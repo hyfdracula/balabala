@@ -1,0 +1,469 @@
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { Tokens } from '../../common/Tokens';
+import { PlayerRouteParam, SearchUpItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCardView } from '../home/VideoCardView';
+
+const SEARCH_TABS: SegmentOption[] = [
+  { id: 'video', label: '视频' },
+  { id: 'up', label: 'UP 主' }
+];
+
+/**
+ * 聚合搜索页：热搜词 + 本地搜索历史 + 视频/UP 主双结果页签。
+ */
+@Component
+export struct SearchPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop initialKeyword: string = '';
+
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private query: string = '';
+  @State private activeTab: string = 'video';
+  @State private discoverWords: string[] = [];
+  @State private hotWords: string[] = [];
+  @State private hideDiscover: boolean = false;
+  @State private hideHot: boolean = false;
+  @State private autoFocusInput: boolean = false;
+  @State private history: string[] = [];
+  @State private videos: VideoCardItem[] = [];
+  @State private ups: SearchUpItem[] = [];
+  @State private searched: boolean = false;
+  @State private loading: boolean = false;
+  @State private errorMsg: string = '';
+  private pageNum: number = 1;
+
+  aboutToAppear(): void {
+    const cfg = PrefsStore.settings();
+    this.hideDiscover = cfg.hideSearchDiscover;
+    this.hideHot = cfg.hideSearchHot;
+    this.autoFocusInput = cfg.searchBtnDirect && this.initialKeyword === '';
+    this.history = PrefsStore.loadSearchHistory();
+    if (!this.hideDiscover) {
+      void this.loadDiscoverWords();
+    }
+    if (!this.hideHot) {
+      void this.loadHotWords();
+    }
+    if (this.initialKeyword !== '') {
+      this.query = this.initialKeyword;
+      void this.doSearch(this.initialKeyword, true);
+    }
+  }
+
+  private async loadDiscoverWords(): Promise<void> {
+    this.discoverWords = await BiliFeedApi.fetchSearchDiscover();
+  }
+
+  private async loadHotWords(): Promise<void> {
+    this.hotWords = await BiliFeedApi.fetchHotSearch();
+  }
+
+  private async doSearch(kw: string, reset: boolean): Promise<void> {
+    const clean: string = kw.trim();
+    if (clean === '') {
+      return;
+    }
+    this.query = clean;
+    this.searched = true;
+    this.loading = true;
+    this.errorMsg = '';
+    if (reset) {
+      this.pageNum = 1;
+      this.history = PrefsStore.addSearchHistory(clean);
+    }
+    const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum);
+    this.loading = false;
+    if (reset) {
+      this.videos = res.videos;
+      this.ups = res.ups;
+    } else {
+      const next: VideoCardItem[] = this.videos.slice();
+      for (let i = 0; i < res.videos.length; i++) {
+        next.push(res.videos[i]);
+      }
+      this.videos = next;
+    }
+    if (res.videos.length > 0) {
+      this.pageNum += 1;
+    }
+    this.errorMsg = res.error;
+  }
+
+  private openVideo(item: VideoCardItem, geoId: string): void {
+    const param: PlayerRouteParam = {
+      bvid: item.bvid,
+      aid: item.aid,
+      cid: item.cid,
+      title: item.title,
+      cover: item.cover,
+      ownerName: item.ownerName,
+      ownerMid: item.ownerMid,
+      ownerFace: item.ownerFace,
+      duration: item.duration,
+      geoId: geoId
+    };
+    this.stack.pushPathByName('player', param);
+  }
+
+  private openUp(mid: number, name: string, face: string): void {
+    const p: UpSpaceRouteParam = { mid: mid, name: name, face: face };
+    this.stack.pushPathByName('up_space', p);
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        // 顶部搜索输入栏
+        Row({ space: 10 }) {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.chevron_left'),
+            label: '返回',
+            btnSize: 38,
+            iconSize: 20,
+            onTap: () => {
+              this.stack.pop();
+            }
+          })
+
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([Tokens.dim2])
+
+            TextInput({ text: this.query, placeholder: '搜索视频、UP 主或 BV 号...' })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Color.Transparent)
+              .enterKeyType(EnterKeyType.Search)
+              .defaultFocus(this.autoFocusInput)
+              .onChange((v: string) => {
+                this.query = v;
+                if (v.trim() === '') {
+                  this.searched = false;
+                }
+              })
+              .onSubmit(() => {
+                Haptics.tap();
+                void this.doSearch(this.query, true);
+              })
+
+            if (this.query !== '') {
+              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                .fontSize(16)
+                .fontColor([Tokens.dim2])
+                .onClick(() => {
+                  Haptics.tap();
+                  this.query = '';
+                  this.searched = false;
+                })
+            }
+          }
+          .layoutWeight(1)
+          .height(40)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+
+          Text('搜索')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 6, right: 4, top: 8, bottom: 8 })
+            .onClick(() => {
+              Haptics.tap();
+              void this.doSearch(this.query, true);
+            })
+        }
+        .width('100%')
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.topInset + 8, bottom: 10 })
+        .alignItems(VerticalAlign.Center)
+
+        if (!this.searched) {
+          Scroll() {
+            Column({ space: 18 }) {
+              if (this.history.length > 0) {
+                Column({ space: 10 }) {
+                  Row() {
+                    Text('搜索历史')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                    Blank()
+                    Text('清空')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .onClick(() => {
+                        Haptics.soft();
+                        PrefsStore.clearSearchHistory();
+                        this.history = [];
+                      })
+                  }
+                  .width('100%')
+
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(this.history, (kw: string) => {
+                      Text(kw)
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.fg)
+                        .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .margin({ right: 8, bottom: 8 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.doSearch(kw, true);
+                        })
+                    }, (kw: string) => kw)
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+              }
+
+              if (!this.hideDiscover && this.discoverWords.length > 0) {
+                Column({ space: 10 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                      .fontSize(16)
+                      .fontColor([Tokens.accent])
+                    Text('搜索发现')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                  }
+                  .width('100%')
+
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(this.discoverWords, (kw: string) => {
+                      Text(kw)
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.fg)
+                        .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .margin({ right: 8, bottom: 8 })
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.doSearch(kw, true);
+                        })
+                    }, (kw: string) => 'disc_' + kw)
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+              }
+
+              if (!this.hideHot && this.hotWords.length > 0) {
+                Column({ space: 10 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.flame_fill'))
+                      .fontSize(17)
+                      .fontColor([Tokens.accent])
+                    Text('B 站热搜')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                  }
+                  .width('100%')
+
+                  Column({ space: 2 }) {
+                    ForEach(this.hotWords, (kw: string, idx: number) => {
+                      Row({ space: 12 }) {
+                        Text(String(idx + 1))
+                          .fontSize(Tokens.fsFoot)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(idx < 3 ? Tokens.accent : Tokens.dim2)
+                          .width(20)
+                          .textAlign(TextAlign.Center)
+                        Text(kw)
+                          .fontSize(Tokens.fsBody)
+                          .fontColor(Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+                      .borderRadius(Tokens.rMd)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        void this.doSearch(kw, true);
+                      })
+                    }, (kw: string, idx: number) => kw + '_' + idx)
+                  }
+                  .width('100%')
+                  .padding(6)
+                  .borderRadius(Tokens.rCard)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
+          }
+          .layoutWeight(1)
+          .align(Alignment.Top)
+          .scrollBar(BarState.Off)
+        } else {
+          Row() {
+            SlidingSegment({
+              options: SEARCH_TABS,
+              selected: this.activeTab,
+              compact: true,
+              onSelect: (id: string) => {
+                this.activeTab = id;
+              }
+            })
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+
+          if (this.loading && this.videos.length === 0 && this.ups.length === 0) {
+            Column() {
+              LoadingProgress().width(32).height(32).color(Tokens.accent)
+            }
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
+          } else if (this.activeTab === 'video') {
+            if (this.videos.length === 0) {
+              EmptyStateView({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                title: '没有找到相关视频',
+                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词试试看'
+              })
+            } else {
+              List({ space: 10 }) {
+                ForEach(this.videos, (item: VideoCardItem) => {
+                  ListItem() {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      entered: true,
+                      onOpen: (v: VideoCardItem, gid: string) => {
+                        this.openVideo(v, gid);
+                      },
+                      onOpenUp: (v: VideoCardItem) => {
+                        this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
+                      }
+                    })
+                  }
+                }, (item: VideoCardItem) => item.id)
+
+                ListItem() {
+                  Row() {
+                    Text(this.loading ? '加载中...' : '加载更多')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => {
+                        if (!this.loading) {
+                          void this.doSearch(this.query, false);
+                        }
+                      })
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .padding({ top: 6, bottom: this.bottomInset + 20 })
+                }
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+              .scrollBar(BarState.Off)
+            }
+          } else {
+            if (this.ups.length === 0) {
+              EmptyStateView({
+                symbol: $r('sys.symbol.person'),
+                title: '没有找到相关 UP 主',
+                desc: '试试完整昵称'
+              })
+            } else {
+              List({ space: 10 }) {
+                ForEach(this.ups, (up: SearchUpItem) => {
+                  ListItem() {
+                    Row({ space: 12 }) {
+                      Image(up.face)
+                        .width(48)
+                        .height(48)
+                        .borderRadius(24)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                      Column({ space: 4 }) {
+                        Text(up.uname)
+                          .fontSize(Tokens.fsSub)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.fg)
+                        Text('粉丝 ' + Format.count(up.fans) + ' · 投稿 ' + up.videos)
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                        if (up.sign !== '') {
+                          Text(up.sign)
+                            .fontSize(Tokens.fsCaption)
+                            .fontColor(Tokens.dim)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+
+                      SymbolGlyph($r('sys.symbol.chevron_right'))
+                        .fontSize(16)
+                        .fontColor([Tokens.dim2])
+                    }
+                    .width('100%')
+                    .padding(14)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.openUp(up.mid, up.uname, up.face);
+                    })
+                  }
+                }, (up: SearchUpItem) => String(up.mid))
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .scrollBar(BarState.Off)
+            }
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}

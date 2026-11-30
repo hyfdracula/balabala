@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BalaBala native HarmonyOS NEXT entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BalaBala"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BalaBala"
+    }
+  ]
+}

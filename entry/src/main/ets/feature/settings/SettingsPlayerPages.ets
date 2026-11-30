@@ -1,0 +1,1085 @@
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { SponsorServerStatus } from '../../common/Types';
+import {
+  SPONSOR_CATEGORIES,
+  SponsorBlockApi,
+  SponsorCategoryMeta,
+  sponsorActionLabel
+} from '../../core/api/SponsorBlockApi';
+import { AppSettings, PrefsStore, applyGesturePresetTo } from '../../core/storage/PrefsStore';
+import {
+  OptionSheetContent,
+  PickOption,
+  qualityShortName,
+  SettingsDivider,
+  SettingsGroupTitle,
+  SettingsHeader,
+  SettingsLinkRow,
+  SettingsToggleRow
+} from './SettingsWidgets';
+
+const WIFI_QN_OPTS: PickOption[] = [
+  { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
+  { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
+  { id: '112', label: '1080P+', desc: '高码率高清画质' },
+  { id: '80', label: '1080P', desc: '标准高清画质' },
+  { id: '64', label: '720P', desc: '均衡省流画质' },
+  { id: '32', label: '480P', desc: '快速起播画质' }
+];
+
+const CELL_QN_OPTS: PickOption[] = [
+  { id: '116', label: '1080P60' },
+  { id: '80', label: '1080P' },
+  { id: '64', label: '720P' },
+  { id: '32', label: '480P' },
+  { id: '16', label: '360P' }
+];
+
+const STORY_QN_OPTS: PickOption[] = [
+  { id: '80', label: '1080P' },
+  { id: '64', label: '720P' },
+  { id: '32', label: '480P', desc: '连刷起播最快（推荐）' },
+  { id: '16', label: '360P' }
+];
+
+const DEFAULT_TAB_OPTS: PickOption[] = [
+  { id: 'intro', label: '简介' },
+  { id: 'comments', label: '评论' },
+  { id: 'related', label: '推荐' },
+  { id: 'ai', label: 'AI总结' }
+];
+
+const SMOOTH_OPTS: PickOption[] = [
+  { id: 'auto', label: '自动', desc: '按设备与网络自动平衡' },
+  { id: 'on', label: '开启', desc: '收紧缓冲、起播最高 720P，极致省流流畅' },
+  { id: 'off', label: '关闭', desc: '始终优先高画质与长预缓冲' }
+];
+
+const ENGINE_OPTS: PickOption[] = [
+  { id: 'auto', label: '自动（推荐）', desc: '优先原生 AVPlayer DASH 音画硬解，失败自动回退 MP4' },
+  { id: 'dash_mpd', label: 'AVPlayer DASH 统一时钟', desc: '强制通过本机回环 MPD 硬解音视频分离流' },
+  { id: 'direct_mp4', label: '直链兼容（MP4 / HLS）', desc: '优先单流 MP4 直链，弱网兼容性最佳' }
+];
+
+const CDN_OPTS: PickOption[] = [
+  { id: 'auto', label: '自动', desc: '智能规避限速节点，优先高质量 CDN' },
+  { id: 'mcdn', label: 'MCDN 运营商节点', desc: '保留 B 站默认运营商调度节点' },
+  { id: 'ali', label: '阿里云 CDN (ali)', desc: '优先走 upos-sz-mirrorali 节点' },
+  { id: 'tx', label: '腾讯云 CDN (tx)', desc: '优先走 upos-sz-mirrorcos 节点' },
+  { id: 'hw', label: '华为云 CDN (hw)', desc: '优先走 upos-sz-mirrorhw 节点' },
+  { id: 'bd', label: '百度云 CDN (bd)', desc: '优先走 upos-sz-mirrorbd 节点' }
+];
+
+const GESTURE_PRESET_OPTS: PickOption[] = [
+  { id: 'bili', label: 'Bilibili 经典', desc: '双击播放/暂停，左亮右音，长按 2x，整段横滑' },
+  { id: 'youtube', label: 'YouTube 风格', desc: '双击左右快退/快进 10 秒，长按 0.3s 触发 2x' },
+  { id: 'minimal', label: '极简防误触', desc: '仅保留单击控条与双击播放/暂停，关闭滑动与缩放' }
+];
+
+const DBL_TAP_OPTS: PickOption[] = [
+  { id: 'play_pause', label: '播放 / 暂停', desc: '双击画面任意处切换播放与暂停' },
+  { id: 'seek_10', label: '左快退 10s / 中暂停 / 右快进 10s', desc: '分三区双击，快速跳过片段' },
+  { id: 'none', label: '关闭', desc: '禁用双击画面手势' }
+];
+
+const SEEK_RANGE_OPTS: PickOption[] = [
+  { id: 'full', label: '整段时长', desc: '横滑一屏对应视频完整时长' },
+  { id: '60', label: '60 秒', desc: '精细微调，横滑一屏 ±60 秒' },
+  { id: '90', label: '90 秒', desc: '横滑一屏 ±90 秒' },
+  { id: '180', label: '180 秒', desc: '长视频适用，横滑一屏 ±3 分钟' }
+];
+
+const VERT_GESTURE_OPTS: PickOption[] = [
+  { id: 'left_bright_right_vol', label: '左半屏亮度 / 右半屏音量' },
+  { id: 'left_vol_right_bright', label: '左半屏音量 / 右半屏亮度' },
+  { id: 'off', label: '关闭竖向滑动手势' }
+];
+
+const LONG_SPEED_OPTS: PickOption[] = [
+  { id: '1.5', label: '1.5x' },
+  { id: '2', label: '2x' },
+  { id: '3', label: '3x' }
+];
+
+const LONG_DELAY_OPTS: PickOption[] = [
+  { id: '300', label: '0.3 秒' },
+  { id: '500', label: '0.5 秒' },
+  { id: '800', label: '0.8 秒' }
+];
+
+const PINCH_MODE_OPTS: PickOption[] = [
+  { id: 'free', label: '自由缩放（1~4x · 可平移）', desc: '缩放后可单指平移，退出全屏自动复位' },
+  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩放后屏幕显示一键「还原」胶囊按钮' }
+];
+
+const SPONSOR_ACTION_OPTS: PickOption[] = [
+  { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
+  { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
+  { id: 'bar', label: '进度条展示', desc: '仅在进度条上以彩色区段标注，不打断播放' },
+  { id: 'off', label: '不启用', desc: '忽略此类别空降片段' }
+];
+
+function optLabel(opts: PickOption[], id: string): string {
+  for (let i = 0; i < opts.length; i++) {
+    if (opts[i].id === id) {
+      return opts[i].label;
+    }
+  }
+  return opts.length > 0 ? opts[0].label : '';
+}
+
+function panelTabLabel(id: string): string {
+  if (id === 'comments') {
+    return '评论';
+  }
+  if (id === 'related') {
+    return '推荐';
+  }
+  if (id === 'ai') {
+    return 'AI 总结';
+  }
+  return '简介';
+}
+
+/**
+ * 播放设置二级页（完整覆盖播放行为、窗口与接续、画质、引擎与线路）。
+ */
+@Component
+export struct SettingsPlayerPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private sheetKind: string = '';
+  @State private sheetOpen: boolean = false;
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    PrefsStore.saveSettings(s);
+    this.cfg = PrefsStore.settings();
+  }
+
+  private openSheet(k: string): void {
+    this.sheetKind = k;
+    this.sheetOpen = true;
+  }
+
+  private togglePanelTab(tabId: string): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = c.infoPanelTabs.slice();
+      const idx: number = next.indexOf(tabId);
+      if (idx >= 0) {
+        next.splice(idx, 1);
+      } else {
+        next.push(tabId);
+      }
+      c.infoPanelTabs = next;
+    });
+  }
+
+  private movePanelTab(tabId: string, delta: number): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = c.infoPanelTabs.slice();
+      const idx: number = next.indexOf(tabId);
+      const target: number = idx + delta;
+      if (idx >= 0 && target >= 0 && target < next.length) {
+        const tmp: string = next[idx];
+        next[idx] = next[target];
+        next[target] = tmp;
+        c.infoPanelTabs = next;
+      }
+    });
+  }
+
+  @Builder
+  playerSheet() {
+    if (this.sheetKind === 'panelTabs') {
+      Column({ space: 10 }) {
+        Text('信息面板标签页')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .width('100%')
+        Text('「简介」常驻首位；可自定义显示以下标签并调整先后顺序：')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .width('100%')
+
+        ForEach(['comments', 'related', 'ai'], (tabId: string) => {
+          Row({ space: 10 }) {
+            Text(panelTabLabel(tabId))
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .layoutWeight(1)
+
+            if (this.cfg.infoPanelTabs.indexOf(tabId) >= 0) {
+              SymbolGlyph($r('sys.symbol.chevron_up'))
+                .fontSize(16)
+                .fontColor([Tokens.dim])
+                .padding(6)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.movePanelTab(tabId, -1);
+                })
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(16)
+                .fontColor([Tokens.dim])
+                .padding(6)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.movePanelTab(tabId, 1);
+                })
+            }
+
+            Toggle({ type: ToggleType.Switch, isOn: this.cfg.infoPanelTabs.indexOf(tabId) >= 0 })
+              .selectedColor(Tokens.accent)
+              .onChange((val: boolean) => {
+                Haptics.toggle(val);
+                this.togglePanelTab(tabId);
+              })
+          }
+          .width('100%')
+          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+        }, (tabId: string) => tabId + '_' + this.cfg.infoPanelTabs.join(','))
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'defaultTab') {
+      OptionSheetContent({
+        title: '进入视频页默认页面',
+        options: DEFAULT_TAB_OPTS,
+        selectedId: this.cfg.defaultVideoTab,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.defaultVideoTab = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'wifiQn') {
+      OptionSheetContent({
+        title: 'Wi-Fi 默认分辨率',
+        options: WIFI_QN_OPTS,
+        selectedId: String(this.cfg.wifiQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.wifiQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'cellQn') {
+      OptionSheetContent({
+        title: '流量默认分辨率',
+        options: CELL_QN_OPTS,
+        selectedId: String(this.cfg.cellularQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.cellularQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'storyQn') {
+      OptionSheetContent({
+        title: 'Story 模式分辨率',
+        options: STORY_QN_OPTS,
+        selectedId: String(this.cfg.storyQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.storyQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'smooth') {
+      OptionSheetContent({
+        title: '流畅优先',
+        options: SMOOTH_OPTS,
+        selectedId: this.cfg.smoothPriority,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.smoothPriority = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'engine') {
+      OptionSheetContent({
+        title: '播放引擎',
+        options: ENGINE_OPTS,
+        selectedId: this.cfg.playerEngine,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerEngine = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else {
+      OptionSheetContent({
+        title: '播放线路（CDN）',
+        options: CDN_OPTS,
+        selectedId: this.cfg.cdnNode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.cdnNode = id; });
+          this.sheetOpen = false;
+        }
+      })
+    }
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        SettingsHeader({
+          title: '播放设置',
+          topInset: this.topInset,
+          onBack: () => { this.stack.pop(); }
+        })
+
+        Scroll() {
+          Column({ space: 10 }) {
+            // 1. 播放行为
+            SettingsGroupTitle({ label: '播放行为' })
+            Column() {
+              SettingsToggleRow({
+                title: '后台播放',
+                isOn: this.cfg.bgPlay,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.bgPlay = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '进入视频页自动播放',
+                isOn: this.cfg.autoPlayOnEnter,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: 'Story 视频自动竖屏连刷',
+                subtitle: '打开 B 站竖屏视频自动进入上下滑连刷，关闭后保持详情页版式',
+                isOn: this.cfg.storyAutoVertical,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '流量播放提醒',
+                subtitle: '移动数据下打开视频先确认再加载，不自动预载',
+                isOn: this.cfg.cellularWarn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.cellularWarn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '省流量阅读模式',
+                subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
+                isOn: this.cfg.dataSaverReadMode,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '进入视频页默认页面',
+                subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
+                valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
+                showArrow: false,
+                onTap: () => { this.openSheet('defaultTab'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '信息面板标签页',
+                subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
+                valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
+                showArrow: false,
+                onTap: () => { this.openSheet('panelTabs'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '播放页自动旋转',
+                isOn: this.cfg.autoRotatePlayer,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '全屏播完自动退出全屏',
+                isOn: this.cfg.exitFullscreenOnComplete,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '锁定画面比例',
+                subtitle: '开启后记住播放器「画面比例」选择（适应 / 填充 / 拉伸），新视频沿用；关闭时每个视频从「适应」开始',
+                isOn: this.cfg.lockAspectRatio,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '播完自动连播',
+                subtitle: '视频结束后自动播放下一个相关推荐',
+                isOn: this.cfg.autoPlayNext,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 2. 窗口与接续
+            SettingsGroupTitle({ label: '窗口与接续' })
+            Column() {
+              SettingsToggleRow({
+                title: '返回自动小窗',
+                isOn: this.cfg.autoPip,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '减弱动态效果',
+                isOn: this.cfg.reduceMotion,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.reduceMotion = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '应用接续',
+                subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
+                isOn: this.cfg.appContinueOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 3. 画质
+            SettingsGroupTitle({ label: '画质' })
+            Column() {
+              SettingsLinkRow({
+                title: 'Wi-Fi 默认分辨率',
+                valueText: qualityShortName(this.cfg.wifiQuality),
+                showArrow: false,
+                onTap: () => { this.openSheet('wifiQn'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '流量默认分辨率',
+                valueText: qualityShortName(this.cfg.cellularQuality),
+                showArrow: false,
+                onTap: () => { this.openSheet('cellQn'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: 'Story 模式分辨率',
+                subtitle: '竖屏连刷页起播与预取优先请求的清晰度档位',
+                valueText: qualityShortName(this.cfg.storyQuality),
+                showArrow: false,
+                onTap: () => { this.openSheet('storyQn'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '免登录1080P',
+                subtitle: '未登录时请求 1080P 试看清晰度（try_look），登录后走账号权限',
+                isOn: this.cfg.guest1080p,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guest1080p = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '卡顿自动降清晰度',
+                subtitle: '连续卡顿时自动切换到更低的清晰度',
+                isOn: this.cfg.autoDowngradeStutter,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoDowngradeStutter = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '流畅优先',
+                subtitle: '低端设备自动优化：停用预抓帧、收紧缓冲、起播最高 720P',
+                valueText: optLabel(SMOOTH_OPTS, this.cfg.smoothPriority),
+                showArrow: false,
+                onTap: () => { this.openSheet('smooth'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 4. 引擎与线路
+            SettingsGroupTitle({ label: '引擎与线路' })
+            Column() {
+              SettingsLinkRow({
+                title: '播放引擎',
+                subtitle: 'DASH 双流的播放内核（AVPlayer 统一时钟 / 直链兼容 / 自动）',
+                valueText: optLabel(ENGINE_OPTS, this.cfg.playerEngine),
+                showArrow: false,
+                onTap: () => { this.openSheet('engine'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '播放线路',
+                valueText: optLabel(CDN_OPTS, this.cfg.cdnNode),
+                showArrow: false,
+                onTap: () => { this.openSheet('cdn'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '音频不跟随 CDN 设置',
+                isOn: this.cfg.audioIgnoreCdn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.audioIgnoreCdn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: 'B站定向流量支持',
+                subtitle: '定向流量标识头 + mcdn 免流节点优先，自动启用',
+                isOn: this.cfg.biliDirectTraffic,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.biliDirectTraffic = v; }); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+        }
+        .layoutWeight(1)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+      .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.sheetOpen = false;
+      }))
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}
+
+/**
+ * 手势操控二级页（交互方案、双击、滑动进度/亮度/音量、长按倍速/延迟、双指缩放、智能握感、实时手势说明）。
+ */
+@Component
+export struct SettingsGesturePage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private sheetKind: string = '';
+  @State private sheetOpen: boolean = false;
+
+  private save(mutator: (c: AppSettings) => void, markCustom: boolean = true): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    if (markCustom) {
+      s.gesturePreset = 'custom';
+    }
+    PrefsStore.saveSettings(s);
+    this.cfg = PrefsStore.settings();
+  }
+
+  private openSheet(k: string): void {
+    this.sheetKind = k;
+    this.sheetOpen = true;
+  }
+
+  private presetName(): string {
+    if (this.cfg.gesturePreset === 'youtube') {
+      return 'YouTube 风格';
+    }
+    if (this.cfg.gesturePreset === 'minimal') {
+      return '极简防误触';
+    }
+    if (this.cfg.gesturePreset === 'custom') {
+      return '自定义';
+    }
+    return 'Bilibili 经典';
+  }
+
+  @Builder
+  gestureSheet() {
+    if (this.sheetKind === 'preset') {
+      OptionSheetContent({
+        title: '手势方案',
+        options: GESTURE_PRESET_OPTS,
+        selectedId: this.cfg.gesturePreset,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { applyGesturePresetTo(c, id); }, false);
+          this.sheetOpen = false;
+          Toast.ok('已应用「' + optLabel(GESTURE_PRESET_OPTS, id) + '」方案');
+        }
+      })
+    } else if (this.sheetKind === 'dblTap') {
+      OptionSheetContent({
+        title: '双击屏幕',
+        options: DBL_TAP_OPTS,
+        selectedId: this.cfg.doubleTapAction,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.doubleTapAction = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'seekRange') {
+      OptionSheetContent({
+        title: '滑动快进/快退时长',
+        options: SEEK_RANGE_OPTS,
+        selectedId: this.cfg.slideSeekRange,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.slideSeekRange = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'vert') {
+      OptionSheetContent({
+        title: '竖向滑动手势',
+        options: VERT_GESTURE_OPTS,
+        selectedId: this.cfg.verticalGestureMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.verticalGestureMode = id; }, false);
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'longSpeed') {
+      OptionSheetContent({
+        title: '长按倍速',
+        options: LONG_SPEED_OPTS,
+        selectedId: String(this.cfg.longPressSpeed),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.longPressSpeed = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'longDelay') {
+      OptionSheetContent({
+        title: '长按触发延迟',
+        options: LONG_DELAY_OPTS,
+        selectedId: String(this.cfg.longPressDelayMs),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.longPressDelayMs = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else {
+      OptionSheetContent({
+        title: '双指缩放模式',
+        options: PINCH_MODE_OPTS,
+        selectedId: this.cfg.pinchZoomMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.pinchZoomMode = id; });
+          this.sheetOpen = false;
+        }
+      })
+    }
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        SettingsHeader({
+          title: '手势操控',
+          topInset: this.topInset,
+          onBack: () => { this.stack.pop(); }
+        })
+
+        Scroll() {
+          Column({ space: 10 }) {
+            SettingsGroupTitle({ label: '交互方案' })
+            Column() {
+              SettingsLinkRow({
+                title: '手势方案',
+                subtitle: '预设一键切换；改动任一分项后会变成「自定义」',
+                valueText: this.presetName(),
+                showArrow: false,
+                onTap: () => { this.openSheet('preset'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '双击屏幕',
+                valueText: optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction),
+                showArrow: false,
+                onTap: () => { this.openSheet('dblTap'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '滑动与点击' })
+            Column() {
+              SettingsToggleRow({
+                title: '滑动调节播放进度',
+                subtitle: '画面横向滑动调节播放进度',
+                isOn: this.cfg.slideSeekOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '滑动快进/快退时长',
+                subtitle: '横向滑满一屏对应的快进/快退量（角落起手不触发）',
+                valueText: optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange),
+                showArrow: false,
+                disabled: !this.cfg.slideSeekOn,
+                onTap: () => { this.openSheet('seekRange'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '竖向滑动手势',
+                subtitle: '上下滑动的动作分配（改它不影响手势方案）',
+                valueText: optLabel(VERT_GESTURE_OPTS, this.cfg.verticalGestureMode),
+                showArrow: false,
+                onTap: () => { this.openSheet('vert'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '左侧滑动调节亮度',
+                subtitle: '画面左半屏上下滑动调节亮度',
+                isOn: this.cfg.leftSlideBrightness,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.leftSlideBrightness = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '右侧滑动调节音量',
+                subtitle: '画面右半屏上下滑动调节媒体音量',
+                isOn: this.cfg.rightSlideVolume,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '中央播放按钮',
+                subtitle: '暂停时在画面中央显示大播放按钮，关闭后中央保持干净',
+                isOn: this.cfg.centerPlayBtn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '隐藏时底部进度条',
+                subtitle: '隐藏播放控件时，屏幕底部保留一条细进度线',
+                isOn: this.cfg.hiddenBottomProgress,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hiddenBottomProgress = v; }); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '长按与缩放' })
+            Column() {
+              SettingsToggleRow({
+                title: '长按加速播放',
+                subtitle: '按住画面时临时加速播放，松手恢复原倍速',
+                isOn: this.cfg.longPressBoostOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressBoostOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '长按倍速',
+                valueText: this.cfg.longPressSpeed + 'x',
+                showArrow: false,
+                disabled: !this.cfg.longPressBoostOn,
+                onTap: () => { this.openSheet('longSpeed'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '长按触发延迟',
+                valueText: (this.cfg.longPressDelayMs / 1000).toFixed(1) + ' 秒',
+                showArrow: false,
+                disabled: !this.cfg.longPressBoostOn,
+                onTap: () => { this.openSheet('longDelay'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '双指缩放',
+                subtitle: '全屏播放时双指捏合缩放画面，缩放后可拖动平移',
+                isOn: this.cfg.pinchZoomOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '双指缩放模式',
+                subtitle: '自由缩放（可平移 / 退全屏复位）或 PiliPlus（还原按钮）',
+                valueText: optLabel(PINCH_MODE_OPTS, this.cfg.pinchZoomMode),
+                showArrow: false,
+                disabled: !this.cfg.pinchZoomOn,
+                onTap: () => { this.openSheet('pinchMode'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '智能握感' })
+            Column() {
+              SettingsToggleRow({
+                title: '智能握感',
+                subtitle: '开启左手便捷握持布局，评论快捷悬浮按钮与回复入口自动换到左侧拇指区；关闭后固定右侧',
+                isOn: this.cfg.smartGripOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartGripOn = v; }, false); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '手势说明' })
+            Column({ space: 5 }) {
+              Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
+              Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction) + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
+              Text('横向滑动：' + (this.cfg.slideSeekOn ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + '）') : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('竖向滑动：左亮度（' + (this.cfg.leftSlideBrightness ? '开' : '关') + '）/ 右音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）').fontSize(12).fontColor(Tokens.dim)
+              Text('长按画面：' + (this.cfg.longPressBoostOn ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(1) + ' 秒（松手恢复）') : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '1x~4x 缩放画面（缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+            }
+            .width('100%')
+            .padding(14)
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .alignItems(HorizontalAlign.Start)
+
+            Text('双击与滑动在直播中受限：直播仅保留单击显隐控制栏，双击与横滑不响应。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .padding({ left: 6, right: 6 })
+              .width('100%')
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+        }
+        .layoutWeight(1)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+      .bindSheet($$this.sheetOpen, this.gestureSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.sheetOpen = false;
+      }))
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}
+
+/**
+ * 空降助手二级页：9 大分项独立四态配置 + bsbsb.top 实时健康与延迟探测。
+ */
+@Component
+export struct SettingsSponsorPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private editingCatId: string = '';
+  @State private editingCatTitle: string = '';
+  @State private sheetOpen: boolean = false;
+  @State private probing: boolean = false;
+  @State private serverStatus: SponsorServerStatus | null = null;
+
+  aboutToAppear(): void {
+    void this.probeServer();
+  }
+
+  private async probeServer(): Promise<void> {
+    if (this.probing) {
+      return;
+    }
+    this.probing = true;
+    this.serverStatus = await SponsorBlockApi.fetchServerStatus();
+    this.probing = false;
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    PrefsStore.saveSettings(s);
+    this.cfg = PrefsStore.settings();
+  }
+
+  private currentAction(catId: string, fallback: string): string {
+    const v: string | undefined = this.cfg.sponsorActions[catId];
+    return v !== undefined ? v : fallback;
+  }
+
+  @Builder
+  actionSheet() {
+    OptionSheetContent({
+      title: this.editingCatTitle,
+      options: SPONSOR_ACTION_OPTS,
+      selectedId: this.currentAction(this.editingCatId, 'manual'),
+      onPick: (id: string) => {
+        const cat: string = this.editingCatId;
+        this.save((c: AppSettings) => {
+          const nextMap: Record<string, string> = {};
+          const keys: string[] = Object.keys(c.sponsorActions);
+          for (let i = 0; i < keys.length; i++) {
+            nextMap[keys[i]] = c.sponsorActions[keys[i]];
+          }
+          nextMap[cat] = id;
+          c.sponsorActions = nextMap;
+        });
+        this.sheetOpen = false;
+      }
+    })
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        SettingsHeader({
+          title: '空降助手',
+          topInset: this.topInset,
+          onBack: () => { this.stack.pop(); }
+        })
+
+        Scroll() {
+          Column({ space: 10 }) {
+            SettingsGroupTitle({ label: '空降助手' })
+            Column() {
+              SettingsToggleRow({
+                title: '启用空降助手',
+                isOn: this.cfg.sponsorBlockOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorBlockOn = v; }); }
+              })
+
+              ForEach(SPONSOR_CATEGORIES, (cat: SponsorCategoryMeta) => {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: cat.label,
+                  valueText: sponsorActionLabel(this.currentAction(cat.id, cat.defaultAction)),
+                  showArrow: false,
+                  disabled: !this.cfg.sponsorBlockOn,
+                  onTap: () => {
+                    this.editingCatId = cat.id;
+                    this.editingCatTitle = cat.label;
+                    this.sheetOpen = true;
+                  }
+                })
+              }, (cat: SponsorCategoryMeta) => cat.id + '_' + this.currentAction(cat.id, cat.defaultAction))
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '服务器状态' })
+            Column() {
+              Row() {
+                Text('检测数据服务器')
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                Blank()
+                Text(this.probing ? '检测中...' : '重新检测')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(this.probing ? Tokens.dim2 : Tokens.accent)
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+              .onClick(() => {
+                Haptics.tap();
+                void this.probeServer();
+              })
+
+              SettingsDivider()
+
+              Column({ space: 5 }) {
+                Row() {
+                  Text(this.serverStatus !== null ? this.serverStatus.hostname : 'bsbsb.top')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.probing
+                    ? '测速中...'
+                    : (this.serverStatus !== null && this.serverStatus.ok ? '运行正常' : '连接异常'))
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.probing
+                      ? Tokens.dim2
+                      : (this.serverStatus !== null && this.serverStatus.ok ? Tokens.ok : Tokens.err))
+                }
+                .width('100%')
+
+                if (this.serverStatus !== null && this.serverStatus.ok) {
+                  Text('主站 · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
+                    .fontSize(12)
+                    .fontColor(Tokens.dim)
+                  Text('API 正常 (' + this.serverStatus.processTimeMs + 'ms) · 数据库 正常 (' + this.serverStatus.dbAvgReadMs + 'ms) · Redis 正常 (' + this.serverStatus.redisTimeMs + 'ms)')
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim2)
+                  Text('负载 ' + this.serverStatus.loadAvg + ' · 连续在线 ' + this.serverStatus.uptimeHours + ' 小时')
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim2)
+                } else if (this.serverStatus !== null && !this.serverStatus.ok) {
+                  Text(this.serverStatus.errorMsg)
+                    .fontSize(12)
+                    .fontColor(Tokens.err)
+                } else {
+                  Text('主站 · 正在探测 bsbsb.top 实时健康状态...')
+                    .fontSize(12)
+                    .fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+        }
+        .layoutWeight(1)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+      .bindSheet($$this.sheetOpen, this.actionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.sheetOpen = false;
+      }))
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}

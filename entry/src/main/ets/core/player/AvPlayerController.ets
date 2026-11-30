@@ -1,0 +1,550 @@
+import { media } from '@kit.MediaKit';
+import { avSession } from '@kit.AVSessionKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { wantAgent, WantAgent } from '@kit.AbilityKit';
+import { PiPWindow } from '@kit.ArkUI';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { AppCtx } from '../../common/AppCtx';
+import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
+import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
+import { NetUtil } from '../net/NetUtil';
+import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import { buildBiliDashMpd, LocalMpdServer } from './DashMpdBuilder';
+
+export interface PlayerCallbacks {
+  onStateChange: (state: string) => void;
+  onTimeUpdate: (timeMs: number) => void;
+  onDuration: (durationMs: number) => void;
+  onBuffering: (isBuffering: boolean) => void;
+  onCompleted: () => void;
+  onError: (msg: string) => void;
+  onStutterDowngrade?: () => void;
+}
+
+/**
+ * 鸿蒙原生播放引擎控制器（PlayerEngine 实现）：
+ * - 优先使用 AVPlayer + MediaSourceLoader 硬件直解 B 站 DASH 音画分离流（1080P/4K/60帧）；
+ * - 遇到不支持编码或源异常时，无缝回退至带 Referer/Cookie 的 MP4 durl 或直播 HLS 流；
+ * - 集成 AVSession 系统播控中心、AUDIO_PLAYBACK 后台保活与 PiPWindow 系统画中画。
+ */
+export class AvPlayerController {
+  private player: media.AVPlayer | null = null;
+  private session: avSession.AVSession | null = null;
+  private pipCtrl: PiPWindow.PiPController | null = null;
+  private bgRunning: boolean = false;
+  private surfaceId: string = '';
+  private currentState: string = 'idle';
+  private pendingSeekMs: number = 0;
+  private currentSpeed: number = 1.0;
+  private currentVolume: number = 1.0;
+  private autoPlayNextPrepare: boolean = true;
+  private stallTimestamps: number[] = [];
+  private fallbackDirectUrl: string = '';
+  private triedFallback: boolean = false;
+  private currentTitle: string = '';
+  private currentAuthor: string = '';
+  private currentCover: string = '';
+  private currentDurationMs: number = 0;
+  private callbacks: PlayerCallbacks;
+
+  constructor(callbacks: PlayerCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  private mapSpeed(speed: number): media.PlaybackSpeed {
+    if (speed <= 0.6) {
+      return media.PlaybackSpeed.SPEED_FORWARD_0_50_X;
+    }
+    if (speed <= 0.85) {
+      return media.PlaybackSpeed.SPEED_FORWARD_0_75_X;
+    }
+    if (speed <= 1.1) {
+      return media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
+    }
+    if (speed <= 1.35) {
+      return media.PlaybackSpeed.SPEED_FORWARD_1_25_X;
+    }
+    if (speed <= 1.6) {
+      return media.PlaybackSpeed.SPEED_FORWARD_1_50_X;
+    }
+    if (speed <= 1.85) {
+      return media.PlaybackSpeed.SPEED_FORWARD_1_75_X;
+    }
+    if (speed <= 2.4) {
+      return media.PlaybackSpeed.SPEED_FORWARD_2_00_X;
+    }
+    return media.PlaybackSpeed.SPEED_FORWARD_3_00_X;
+  }
+
+  private buildHeaders(): Record<string, string> {
+    const h: Record<string, string> = {
+      'Referer': BILI_REFERER,
+      'User-Agent': BILI_WEB_UA
+    };
+    const ck: string = BiliHttp.cookieHeader();
+    if (ck !== '') {
+      h['Cookie'] = ck;
+    }
+    if (PrefsStore.settings().biliDirectTraffic) {
+      h['X-Bili-Traffic-Mode'] = 'direct';
+    }
+    return h;
+  }
+
+  async init(surfaceId: string): Promise<void> {
+    this.surfaceId = surfaceId;
+    if (this.player !== null) {
+      if (this.currentState === 'initialized' && surfaceId !== '') {
+        this.player.surfaceId = surfaceId;
+      }
+      return;
+    }
+    try {
+      const av: media.AVPlayer = await media.createAVPlayer();
+      this.player = av;
+      this.bindEvents(av);
+    } catch (e) {
+      this.callbacks.onError('初始化原生播放器失败: ' + String(e));
+    }
+  }
+
+  private bindEvents(av: media.AVPlayer): void {
+    av.on('stateChange', (state: string) => {
+      this.currentState = state;
+      this.callbacks.onStateChange(state);
+      if (state === 'initialized') {
+        if (this.surfaceId !== '') {
+          av.surfaceId = this.surfaceId;
+        }
+        av.prepare().catch((err: BusinessError) => {
+          this.handlePlaybackError('准备播放失败: ' + err.message);
+        });
+      } else if (state === 'prepared') {
+        if (this.pendingSeekMs > 1500) {
+          av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+          this.pendingSeekMs = 0;
+        }
+        if (this.currentSpeed !== 1.0) {
+          av.setSpeed(this.mapSpeed(this.currentSpeed));
+        }
+        if (this.currentVolume < 0.99) {
+          av.setVolume(this.currentVolume);
+        }
+        if (this.autoPlayNextPrepare) {
+          av.play().catch((err: BusinessError) => {
+            this.handlePlaybackError('启动播放失败: ' + err.message);
+          });
+          void this.syncAvSessionState(true, 0);
+        } else {
+          this.callbacks.onBuffering(false);
+          void this.syncAvSessionState(false, 0);
+        }
+      } else if (state === 'playing') {
+        this.callbacks.onBuffering(false);
+        void this.syncAvSessionState(true, av.currentTime);
+      } else if (state === 'paused') {
+        void this.syncAvSessionState(false, av.currentTime);
+      } else if (state === 'completed') {
+        void this.syncAvSessionState(false, this.currentDurationMs);
+        this.callbacks.onCompleted();
+      }
+    });
+
+    av.on('timeUpdate', (timeMs: number) => {
+      this.callbacks.onTimeUpdate(timeMs);
+    });
+
+    av.on('durationUpdate', (durMs: number) => {
+      this.currentDurationMs = durMs;
+      this.callbacks.onDuration(durMs);
+    });
+
+    av.on('bufferingUpdate', (infoType: media.BufferingInfoType, _val: number) => {
+      if (infoType === media.BufferingInfoType.BUFFERING_START) {
+        this.callbacks.onBuffering(true);
+        if (PrefsStore.settings().autoDowngradeStutter && this.currentState === 'playing') {
+          const now: number = Date.now();
+          this.stallTimestamps.push(now);
+          const recent: number[] = [];
+          for (let i = 0; i < this.stallTimestamps.length; i++) {
+            if (now - this.stallTimestamps[i] <= 15000) {
+              recent.push(this.stallTimestamps[i]);
+            }
+          }
+          this.stallTimestamps = recent;
+          if (this.stallTimestamps.length >= 3 && this.callbacks.onStutterDowngrade !== undefined) {
+            this.stallTimestamps = [];
+            this.callbacks.onStutterDowngrade();
+          }
+        }
+      } else if (infoType === media.BufferingInfoType.BUFFERING_END) {
+        this.callbacks.onBuffering(false);
+      }
+    });
+
+    av.on('error', (err: BusinessError) => {
+      this.handlePlaybackError(err.message !== '' ? err.message : ('错误码 ' + err.code));
+    });
+  }
+
+  private handlePlaybackError(msg: string): void {
+    if (!this.triedFallback && this.fallbackDirectUrl !== '') {
+      this.triedFallback = true;
+      void this.loadDirectUrl(this.fallbackDirectUrl, this.pendingSeekMs);
+      return;
+    }
+    this.callbacks.onError(msg);
+  }
+
+  setMetadata(title: string, author: string, cover: string, durationMs: number): void {
+    this.currentTitle = title;
+    this.currentAuthor = author;
+    this.currentCover = cover;
+    this.currentDurationMs = durationMs;
+    void this.ensureAvSession();
+  }
+
+  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过 DASH 或直链起播 */
+  async playBundle(
+    bundle: PlayStreamBundle,
+    targetQuality: number,
+    directFallbackUrl: string,
+    startMs: number = 0,
+    autoPlay: boolean = true
+  ): Promise<VideoStreamTrack | null> {
+    const cfg: AppSettings = PrefsStore.settings();
+    this.triedFallback = false;
+    this.stallTimestamps = [];
+    this.autoPlayNextPrepare = autoPlay;
+    this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
+    this.pendingSeekMs = startMs;
+
+    // 流畅优先模式强制最高 720P 起播
+    let effectiveTarget: number = targetQuality;
+    if (cfg.smoothPriority === 'on' && effectiveTarget > 64) {
+      effectiveTarget = 64;
+    }
+
+    // 若用户显式选择「直链兼容 (MP4)」引擎且存在直链，则优先走直链
+    if (cfg.playerEngine === 'direct_mp4' && this.fallbackDirectUrl !== '') {
+      this.triedFallback = true;
+      await this.loadDirectUrl(this.fallbackDirectUrl, startMs);
+      return null;
+    }
+
+    if (bundle.dashVideos.length > 0) {
+      const pickedVideo: VideoStreamTrack = this.pickBestVideoTrack(bundle.dashVideos, effectiveTarget);
+      const pickedAudio: VideoStreamTrack | null = bundle.dashAudios.length > 0 ? bundle.dashAudios[0] : null;
+
+      // 应用播放线路（CDN）与定向流量重写策略
+      const videoTrack: VideoStreamTrack = {
+        id: pickedVideo.id,
+        label: pickedVideo.label,
+        baseUrl: NetUtil.pickCdnUrl(pickedVideo.baseUrl, pickedVideo.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic),
+        backupUrls: pickedVideo.backupUrls,
+        bandwidth: pickedVideo.bandwidth,
+        mimeType: pickedVideo.mimeType,
+        codecs: pickedVideo.codecs,
+        width: pickedVideo.width,
+        height: pickedVideo.height,
+        frameRate: pickedVideo.frameRate,
+        initRange: pickedVideo.initRange,
+        indexRange: pickedVideo.indexRange
+      };
+      let audioTrack: VideoStreamTrack | null = null;
+      if (pickedAudio !== null) {
+        audioTrack = {
+          id: pickedAudio.id,
+          label: pickedAudio.label,
+          baseUrl: cfg.audioIgnoreCdn
+            ? pickedAudio.baseUrl
+            : NetUtil.pickCdnUrl(pickedAudio.baseUrl, pickedAudio.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic),
+          backupUrls: pickedAudio.backupUrls,
+          bandwidth: pickedAudio.bandwidth,
+          mimeType: pickedAudio.mimeType,
+          codecs: pickedAudio.codecs,
+          width: pickedAudio.width,
+          height: pickedAudio.height,
+          frameRate: pickedAudio.frameRate,
+          initRange: pickedAudio.initRange,
+          indexRange: pickedAudio.indexRange
+        };
+      }
+
+      const mpdXml: string = buildBiliDashMpd(bundle, videoTrack, audioTrack);
+      await this.loadDashMpd(mpdXml);
+      return videoTrack;
+    }
+
+    if (this.fallbackDirectUrl !== '') {
+      this.triedFallback = true;
+      await this.loadDirectUrl(this.fallbackDirectUrl, startMs);
+      return null;
+    }
+    this.callbacks.onError('未获取到可用视频流');
+    return null;
+  }
+
+  private pickBestVideoTrack(tracks: VideoStreamTrack[], targetQn: number): VideoStreamTrack {
+    // 优先寻找匹配目标清晰度且为 H.264 (avc1) 的轨道（鸿蒙硬解兼容性与功耗最佳）
+    let exactAny: VideoStreamTrack | null = null;
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (t.id === targetQn) {
+        if (t.codecs.startsWith('avc')) {
+          return t;
+        }
+        if (exactAny === null) {
+          exactAny = t;
+        }
+      }
+    }
+    if (exactAny !== null) {
+      return exactAny;
+    }
+    // 否则找不超过 targetQn 的最高清 AVC 轨道
+    let best: VideoStreamTrack = tracks[0];
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (t.id <= targetQn && (t.id > best.id || (t.id === best.id && t.codecs.startsWith('avc')))) {
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  private async loadDashMpd(mpdXml: string): Promise<void> {
+    if (this.player === null) {
+      return;
+    }
+    try {
+      if (this.currentState !== 'idle') {
+        await this.player.reset();
+      }
+      const mpdUrl: string = await LocalMpdServer.shared().publishMpd(mpdXml);
+      if (mpdUrl === '') {
+        this.handlePlaybackError('本机 MPD 服务启动失败');
+        return;
+      }
+      const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 8 : 15;
+      const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
+      await this.player.setMediaSource(src, {
+        preferredBufferDuration: bufDur
+      });
+    } catch (e) {
+      this.handlePlaybackError('加载 DASH 流失败: ' + String(e));
+    }
+  }
+
+  async loadDirectUrl(url: string, startMs: number = 0): Promise<void> {
+    if (this.player === null || url === '') {
+      return;
+    }
+    this.pendingSeekMs = startMs;
+    try {
+      if (this.currentState !== 'idle') {
+        await this.player.reset();
+      }
+      const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
+      await this.player.setMediaSource(src, {
+        preferredBufferDuration: 12
+      });
+    } catch (e) {
+      this.callbacks.onError('加载视频流失败: ' + String(e));
+    }
+  }
+
+  togglePlayPause(): void {
+    if (this.player === null) {
+      return;
+    }
+    if (this.currentState === 'playing') {
+      void this.player.pause();
+    } else if (this.currentState === 'paused' || this.currentState === 'prepared' || this.currentState === 'completed') {
+      void this.player.play();
+    }
+  }
+
+  pause(): void {
+    if (this.player !== null && this.currentState === 'playing') {
+      void this.player.pause();
+    }
+  }
+
+  play(): void {
+    if (this.player !== null && (this.currentState === 'paused' || this.currentState === 'prepared')) {
+      void this.player.play();
+    }
+  }
+
+  seekTo(ms: number): void {
+    if (this.player === null) {
+      return;
+    }
+    const clamped: number = Math.max(0, Math.floor(ms));
+    if (this.currentState === 'prepared' || this.currentState === 'playing' ||
+      this.currentState === 'paused' || this.currentState === 'completed') {
+      this.player.seek(clamped, media.SeekMode.SEEK_CLOSEST);
+    }
+  }
+
+  setSpeed(speed: number): void {
+    this.currentSpeed = speed;
+    if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
+      this.currentState === 'paused')) {
+      this.player.setSpeed(this.mapSpeed(speed));
+    }
+  }
+
+  setVolume(vol: number): void {
+    const clamped: number = Math.max(0.0, Math.min(1.0, vol));
+    this.currentVolume = clamped;
+    if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
+      this.currentState === 'paused' || this.currentState === 'completed')) {
+      this.player.setVolume(clamped);
+    }
+  }
+
+  getVolume(): number {
+    return this.currentVolume;
+  }
+
+  /** 启动后台音频播放保活与系统播控中心 */
+  async enableBackgroundAudio(enable: boolean): Promise<void> {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return;
+    }
+    if (enable && !this.bgRunning) {
+      try {
+        const info: wantAgent.WantAgentInfo = {
+          wants: [{ bundleName: AppCtx.bundleName(), abilityName: AppCtx.abilityName() }],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: 0,
+          actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+        };
+        const agent: WantAgent = await wantAgent.getWantAgent(info);
+        await backgroundTaskManager.startBackgroundRunning(ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
+        this.bgRunning = true;
+      } catch (_e) {
+      }
+    } else if (!enable && this.bgRunning) {
+      try {
+        await backgroundTaskManager.stopBackgroundRunning(ctx);
+      } catch (_e) {
+      }
+      this.bgRunning = false;
+    }
+  }
+
+  private async ensureAvSession(): Promise<void> {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return;
+    }
+    try {
+      if (this.session === null) {
+        this.session = await avSession.createAVSession(ctx, 'BalaBalaPlayer', 'video');
+        this.session.on('play', () => {
+          this.play();
+        });
+        this.session.on('pause', () => {
+          this.pause();
+        });
+        this.session.on('seek', (timeMs: number) => {
+          this.seekTo(timeMs);
+        });
+        await this.session.activate();
+      }
+      await this.session.setAVMetadata({
+        assetId: 'balabala_video',
+        title: this.currentTitle,
+        artist: this.currentAuthor,
+        mediaImage: this.currentCover,
+        duration: this.currentDurationMs > 0 ? this.currentDurationMs : 0
+      });
+    } catch (_e) {
+    }
+  }
+
+  private async syncAvSessionState(playing: boolean, positionMs: number): Promise<void> {
+    if (this.session === null) {
+      return;
+    }
+    try {
+      await this.session.setAVPlaybackState({
+        state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
+        position: { elapsedTime: Math.max(0, Math.floor(positionMs)), updateTime: Date.now() },
+        speed: this.currentSpeed
+      });
+    } catch (_e) {
+    }
+  }
+
+  /** 启动鸿蒙原生画中画小窗（PiPWindow） */
+  async startPiP(xController: XComponentController, navigationId: string): Promise<boolean> {
+    try {
+      if (!PiPWindow.isPiPEnabled()) {
+        return false;
+      }
+      const ctx = AppCtx.abilityOrNull();
+      if (ctx === null) {
+        return false;
+      }
+      if (this.pipCtrl === null) {
+        this.pipCtrl = await PiPWindow.create({
+          context: ctx,
+          componentController: xController,
+          navigationId: navigationId,
+          templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
+          contentWidth: 1920,
+          contentHeight: 1080
+        });
+        this.pipCtrl.on('controlPanelActionEvent', (event: PiPWindow.PiPActionEventType, status?: number) => {
+          if (event === 'playbackStateChanged') {
+            if (status === 1) {
+              this.play();
+            } else {
+              this.pause();
+            }
+          }
+        });
+      }
+      await this.pipCtrl.startPiP();
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  async stopPiP(): Promise<void> {
+    if (this.pipCtrl !== null) {
+      try {
+        await this.pipCtrl.stopPiP();
+      } catch (_e) {
+      }
+    }
+  }
+
+  async release(): Promise<void> {
+    await this.stopPiP();
+    this.pipCtrl = null;
+    await this.enableBackgroundAudio(false);
+    if (this.session !== null) {
+      try {
+        await this.session.deactivate();
+        await this.session.destroy();
+      } catch (_e) {
+      }
+      this.session = null;
+    }
+    if (this.player !== null) {
+      try {
+        await this.player.release();
+      } catch (_e) {
+      }
+      this.player = null;
+    }
+    this.currentState = 'released';
+  }
+}

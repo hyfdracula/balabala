@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BalaBala 原生鸿蒙客户端模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BalaBala"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BalaBala"
+    }
+  ]
+}

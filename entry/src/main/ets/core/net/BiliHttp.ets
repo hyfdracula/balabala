@@ -1,0 +1,500 @@
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { PrefsStore } from '../storage/PrefsStore';
+import { md5Hex } from './Md5';
+
+export const BILI_API_BASE: string = 'https://api.bilibili.com';
+export const BILI_PASS_BASE: string = 'https://passport.bilibili.com';
+export const BILI_LIVE_BASE: string = 'https://api.live.bilibili.com';
+export const BILI_VC_BASE: string = 'https://api.vc.bilibili.com';
+export const BILI_WEB_UA: string =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+export const BILI_REFERER: string = 'https://www.bilibili.com/';
+
+const WBI_MIXIN_TAB: number[] = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13
+];
+
+export interface HttpJsonResult {
+  ok: boolean;
+  statusCode: number;
+  code: number;
+  message: string;
+  raw: Record<string, Object> | null;
+}
+
+export interface HttpBytesResult {
+  ok: boolean;
+  statusCode: number;
+  data: ArrayBuffer | null;
+  headers: Record<string, string>;
+}
+
+/**
+ * 鸿蒙原生 RemoteCommunicationKit (rcp) B 站网络引擎：
+ * - 内置持久化 CookieJar（自动注入 Cookie 并捕获服务端 Set-Cookie）
+ * - 自动初始化 buvid3 / buvid4 防止 412 风控拦截
+ * - 完整实现 WBI 签名（每日自动拉取 img_key / sub_key 并按 32 位表重排）
+ * - 支持二进制流与 Range 分片下载（供弹幕 seg.so 与 AVPlayer DASH Loader 复用）
+ */
+export class BiliHttp {
+  private static session: rcp.Session | null = null;
+  private static cookies: Map<string, string> = new Map<string, string>();
+  private static cookiesLoaded: boolean = false;
+  private static wbiMixin: string = '';
+  private static wbiPending: Promise<string> | null = null;
+  private static buvidBootstrapped: boolean = false;
+
+  private static ensureSession(): rcp.Session {
+    if (BiliHttp.session === null) {
+      BiliHttp.session = rcp.createSession({
+        requestConfiguration: {
+          transfer: {
+            timeout: {
+              connectMs: 10000,
+              transferMs: 20000
+            }
+          }
+        }
+      });
+    }
+    return BiliHttp.session;
+  }
+
+  static initCookies(): void {
+    if (BiliHttp.cookiesLoaded) {
+      return;
+    }
+    BiliHttp.cookies = PrefsStore.loadCookiesMap();
+    BiliHttp.wbiMixin = PrefsStore.loadWbiKey();
+    BiliHttp.cookiesLoaded = true;
+  }
+
+  static hasLoginCookie(): boolean {
+    BiliHttp.initCookies();
+    const sess: string | undefined = BiliHttp.cookies.get('SESSDATA');
+    return sess !== undefined && sess.trim() !== '';
+  }
+
+  static csrfToken(): string {
+    BiliHttp.initCookies();
+    return BiliHttp.cookies.get('bili_jct') ?? '';
+  }
+
+  static cookieMid(): number {
+    BiliHttp.initCookies();
+    const raw: string = BiliHttp.cookies.get('DedeUserID') ?? '';
+    const n: number = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  static cookieHeader(): string {
+    BiliHttp.initCookies();
+    const parts: string[] = [];
+    BiliHttp.cookies.forEach((v: string, k: string) => {
+      if (v !== '') {
+        parts.push(k + '=' + v);
+      }
+    });
+    return parts.join('; ');
+  }
+
+  static setCookiePair(name: string, value: string): void {
+    BiliHttp.initCookies();
+    if (name.trim() === '' || value.trim() === '') {
+      return;
+    }
+    BiliHttp.cookies.set(name.trim(), value.trim());
+    PrefsStore.saveCookiesMap(BiliHttp.cookies);
+  }
+
+  static importRawCookieString(raw: string): boolean {
+    BiliHttp.initCookies();
+    const parts: string[] = raw.split(';');
+    let foundSess: boolean = false;
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      const eq: number = p.indexOf('=');
+      if (eq > 0) {
+        const k: string = p.substring(0, eq).trim();
+        const v: string = p.substring(eq + 1).trim();
+        if (k !== '' && v !== '') {
+          BiliHttp.cookies.set(k, v);
+          if (k === 'SESSDATA') {
+            foundSess = true;
+          }
+        }
+      }
+    }
+    if (foundSess) {
+      PrefsStore.saveCookiesMap(BiliHttp.cookies);
+    }
+    return foundSess;
+  }
+
+  static clearAuthCookies(): void {
+    BiliHttp.initCookies();
+    BiliHttp.cookies.delete('SESSDATA');
+    BiliHttp.cookies.delete('bili_jct');
+    BiliHttp.cookies.delete('DedeUserID');
+    BiliHttp.cookies.delete('DedeUserID__ckMd5');
+    BiliHttp.cookies.delete('sid');
+    PrefsStore.saveCookiesMap(BiliHttp.cookies);
+  }
+
+  private static captureResponseCookies(res: rcp.Response): void {
+    let dirty: boolean = false;
+    if (res.cookies !== undefined && res.cookies.length > 0) {
+      for (let i = 0; i < res.cookies.length; i++) {
+        const c = res.cookies[i];
+        if (c.name !== undefined && c.name !== '' && c.value !== undefined && c.value !== '') {
+          BiliHttp.cookies.set(c.name, c.value);
+          dirty = true;
+        }
+      }
+    }
+    if (res.headers !== undefined) {
+      const sc: Object | undefined = res.headers['set-cookie'];
+      if (typeof sc === 'string') {
+        dirty = BiliHttp.parseSetCookieLine(sc) || dirty;
+      } else if (Array.isArray(sc)) {
+        const arr: string[] = sc as string[];
+        for (let i = 0; i < arr.length; i++) {
+          if (typeof arr[i] === 'string') {
+            dirty = BiliHttp.parseSetCookieLine(arr[i]) || dirty;
+          }
+        }
+      }
+    }
+    if (dirty) {
+      PrefsStore.saveCookiesMap(BiliHttp.cookies);
+    }
+  }
+
+  private static parseSetCookieLine(line: string): boolean {
+    const semi: number = line.indexOf(';');
+    const pair: string = semi > 0 ? line.substring(0, semi) : line;
+    const eq: number = pair.indexOf('=');
+    if (eq <= 0) {
+      return false;
+    }
+    const k: string = pair.substring(0, eq).trim();
+    const v: string = pair.substring(eq + 1).trim();
+    if (k === '' || v === '') {
+      return false;
+    }
+    BiliHttp.cookies.set(k, v);
+    return true;
+  }
+
+  static async ensureBuvid(): Promise<void> {
+    BiliHttp.initCookies();
+    if (BiliHttp.buvidBootstrapped && BiliHttp.cookies.has('buvid3')) {
+      return;
+    }
+    BiliHttp.buvidBootstrapped = true;
+    if (BiliHttp.cookies.has('buvid3') && BiliHttp.cookies.has('buvid4')) {
+      return;
+    }
+    try {
+      const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/frontend/finger/spi', {});
+      if (res.ok && res.raw !== null) {
+        const data = res.raw['data'] as Record<string, Object> | undefined;
+        if (data !== undefined) {
+          const b3: string = String(data['b_3'] ?? '');
+          const b4: string = String(data['b_4'] ?? '');
+          if (b3 !== '') {
+            BiliHttp.cookies.set('buvid3', b3);
+          }
+          if (b4 !== '') {
+            BiliHttp.cookies.set('buvid4', b4);
+          }
+          PrefsStore.saveCookiesMap(BiliHttp.cookies);
+        }
+      }
+    } catch (_e) {
+    }
+  }
+
+  static buildQuery(params: Record<string, string>): string {
+    const keys: string[] = Object.keys(params);
+    if (keys.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
+    }
+    return parts.join('&');
+  }
+
+  private static extractStem(url: string): string {
+    const slash: number = url.lastIndexOf('/');
+    const file: string = slash >= 0 ? url.substring(slash + 1) : url;
+    const dot: number = file.lastIndexOf('.');
+    return dot > 0 ? file.substring(0, dot) : file;
+  }
+
+  private static computeMixinKey(orig: string): string {
+    let out: string = '';
+    for (let i = 0; i < WBI_MIXIN_TAB.length; i++) {
+      const idx: number = WBI_MIXIN_TAB[i];
+      if (idx < orig.length) {
+        out += orig.charAt(idx);
+      }
+    }
+    return out;
+  }
+
+  static async getWbiMixinKey(forceRefresh: boolean = false): Promise<string> {
+    BiliHttp.initCookies();
+    if (!forceRefresh && BiliHttp.wbiMixin !== '') {
+      return BiliHttp.wbiMixin;
+    }
+    if (!forceRefresh && BiliHttp.wbiPending !== null) {
+      return BiliHttp.wbiPending;
+    }
+    BiliHttp.wbiPending = (async (): Promise<string> => {
+      try {
+        const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/nav', {});
+        if (res.raw !== null) {
+          const data = res.raw['data'] as Record<string, Object> | undefined;
+          if (data !== undefined) {
+            const wbi = data['wbi_img'] as Record<string, Object> | undefined;
+            if (wbi !== undefined) {
+              const imgUrl: string = String(wbi['img_url'] ?? '');
+              const subUrl: string = String(wbi['sub_url'] ?? '');
+              if (imgUrl !== '' && subUrl !== '') {
+                const orig: string = BiliHttp.extractStem(imgUrl) + BiliHttp.extractStem(subUrl);
+                const mixin: string = BiliHttp.computeMixinKey(orig);
+                if (mixin.length === 32) {
+                  BiliHttp.wbiMixin = mixin;
+                  PrefsStore.saveWbiKey(mixin);
+                  return mixin;
+                }
+              }
+            }
+          }
+        }
+      } catch (_e) {
+      } finally {
+        BiliHttp.wbiPending = null;
+      }
+      return BiliHttp.wbiMixin;
+    })();
+    return BiliHttp.wbiPending;
+  }
+
+  static async signWbiParams(rawParams: Record<string, string>): Promise<Record<string, string>> {
+    const mixin: string = await BiliHttp.getWbiMixinKey(false);
+    const out: Record<string, string> = {};
+    const rawKeys: string[] = Object.keys(rawParams);
+    for (let i = 0; i < rawKeys.length; i++) {
+      out[rawKeys[i]] = rawParams[rawKeys[i]];
+    }
+    out['wts'] = String(Math.floor(Date.now() / 1000));
+    if (mixin === '') {
+      return out;
+    }
+    const keys: string[] = Object.keys(out).sort();
+    const parts: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const cleaned: string = out[k].replace(/[!'()*]/g, '');
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(cleaned));
+    }
+    out['w_rid'] = md5Hex(parts.join('&') + mixin);
+    return out;
+  }
+
+  private static buildHeaders(extra?: Record<string, string>): rcp.RequestHeaders {
+    const headers: rcp.RequestHeaders = {
+      'user-agent': BILI_WEB_UA,
+      'referer': BILI_REFERER,
+      'accept': 'application/json, text/plain, */*',
+      'accept-language': 'zh-CN,zh;q=0.9'
+    };
+    const ck: string = BiliHttp.cookieHeader();
+    if (ck !== '') {
+      headers['cookie'] = ck;
+    }
+    if (extra !== undefined) {
+      const keys: string[] = Object.keys(extra);
+      for (let i = 0; i < keys.length; i++) {
+        headers[keys[i].toLowerCase()] = extra[keys[i]];
+      }
+    }
+    return headers;
+  }
+
+  private static fullUrl(urlOrPath: string, params?: Record<string, string>): string {
+    const base: string = urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')
+      ? urlOrPath
+      : BILI_API_BASE + urlOrPath;
+    if (params === undefined) {
+      return base;
+    }
+    const q: string = BiliHttp.buildQuery(params);
+    if (q === '') {
+      return base;
+    }
+    return base.indexOf('?') >= 0 ? (base + '&' + q) : (base + '?' + q);
+  }
+
+  static async getJson(
+    urlOrPath: string,
+    params?: Record<string, string>,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpJsonResult> {
+    BiliHttp.initCookies();
+    const url: string = BiliHttp.fullUrl(urlOrPath, params);
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders));
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      BiliHttp.captureResponseCookies(res);
+      const txt: string | null = res.toString();
+      if (txt === null || txt === '') {
+        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
+      }
+      const parsed = JSON.parse(txt) as Record<string, Object>;
+      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
+      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      return {
+        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        statusCode: res.statusCode,
+        code: codeNum,
+        message: msg,
+        raw: parsed
+      };
+    } catch (e) {
+      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+    }
+  }
+
+  static async getWbiJson(
+    urlOrPath: string,
+    params: Record<string, string>,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpJsonResult> {
+    await BiliHttp.ensureBuvid();
+    const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
+    return BiliHttp.getJson(urlOrPath, signed, extraHeaders);
+  }
+
+  static async postFormJson(
+    urlOrPath: string,
+    formParams: Record<string, string>,
+    queryParams?: Record<string, string>,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpJsonResult> {
+    BiliHttp.initCookies();
+    const url: string = BiliHttp.fullUrl(urlOrPath, queryParams);
+    const body: string = BiliHttp.buildQuery(formParams);
+    const merged: Record<string, string> = {
+      'content-type': 'application/x-www-form-urlencoded; charset=utf-8'
+    };
+    if (extraHeaders !== undefined) {
+      const ks: string[] = Object.keys(extraHeaders);
+      for (let i = 0; i < ks.length; i++) {
+        merged[ks[i]] = extraHeaders[ks[i]];
+      }
+    }
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      BiliHttp.captureResponseCookies(res);
+      const txt: string | null = res.toString();
+      if (txt === null || txt === '') {
+        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
+      }
+      const parsed = JSON.parse(txt) as Record<string, Object>;
+      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
+      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      return {
+        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        statusCode: res.statusCode,
+        code: codeNum,
+        message: msg,
+        raw: parsed
+      };
+    } catch (e) {
+      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+    }
+  }
+
+  static async postJson(
+    urlOrPath: string,
+    jsonBody: Object,
+    queryParams?: Record<string, string>,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpJsonResult> {
+    BiliHttp.initCookies();
+    const url: string = BiliHttp.fullUrl(urlOrPath, queryParams);
+    const body: string = JSON.stringify(jsonBody);
+    const merged: Record<string, string> = {
+      'content-type': 'application/json; charset=utf-8'
+    };
+    if (extraHeaders !== undefined) {
+      const ks: string[] = Object.keys(extraHeaders);
+      for (let i = 0; i < ks.length; i++) {
+        merged[ks[i]] = extraHeaders[ks[i]];
+      }
+    }
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      BiliHttp.captureResponseCookies(res);
+      const txt: string | null = res.toString();
+      if (txt === null || txt === '') {
+        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
+      }
+      const parsed = JSON.parse(txt) as Record<string, Object>;
+      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
+      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      return {
+        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        statusCode: res.statusCode,
+        code: codeNum,
+        message: msg,
+        raw: parsed
+      };
+    } catch (e) {
+      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
+    }
+  }
+
+  /** 拉取二进制数据（弹幕 seg.so / DASH .m4s 分片） */
+  static async getBytes(
+    urlOrPath: string,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpBytesResult> {
+    BiliHttp.initCookies();
+    const url: string = BiliHttp.fullUrl(urlOrPath);
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders));
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      const outHeaders: Record<string, string> = {};
+      if (res.headers !== undefined) {
+        const keys: string[] = Object.keys(res.headers);
+        for (let i = 0; i < keys.length; i++) {
+          const k: string = keys[i];
+          const val: Object | undefined = res.headers[k];
+          if (typeof val === 'string') {
+            outHeaders[k.toLowerCase()] = val;
+          } else if (Array.isArray(val) && val.length > 0) {
+            outHeaders[k.toLowerCase()] = String(val[0]);
+          }
+        }
+      }
+      return {
+        ok: res.statusCode >= 200 && res.statusCode < 300 && res.body !== undefined,
+        statusCode: res.statusCode,
+        data: res.body !== undefined ? res.body : null,
+        headers: outHeaders
+      };
+    } catch (_e) {
+      return { ok: false, statusCode: 0, data: null, headers: {} };
+    }
+  }
+}

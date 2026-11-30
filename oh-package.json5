@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "balabala",
+  "version": "1.0.0",
+  "description": "BalaBala - Native HarmonyOS NEXT Bilibili client with liquid-glass HDS UI and flagship spring motion",
+  "main": "",
+  "author": "BalaBala Contributors",
+  "license": "GPL-3.0",
+  "dependencies": {}
+}
