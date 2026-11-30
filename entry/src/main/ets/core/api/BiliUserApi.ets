@@ -4,6 +4,7 @@ import {
   DynamicUpItem,
   FavFolderItem,
   MessageFeedItem,
+  RelationUserItem,
   VideoCardItem
 } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
@@ -215,6 +216,38 @@ interface DynThumbPayload {
   dyn_id_str: string;
   up: number;
   spmid: string;
+}
+
+interface DynContentPiece {
+  raw_text: string;
+  type: number;
+  biz_id: string;
+}
+
+interface DynContentBox {
+  contents: DynContentPiece[];
+}
+
+interface DynCreateInner {
+  content: DynContentBox;
+  scene: number;
+}
+
+interface DynCreatePayload {
+  dyn_req: DynCreateInner;
+}
+
+interface DynRepostSrc {
+  dyn_id_str: string;
+}
+
+interface DynRepostPayload {
+  dyn_req: DynCreateInner;
+  web_repost_src: DynRepostSrc;
+}
+
+interface DynRemovePayload {
+  dyn_id_str: string;
 }
 
 /**
@@ -726,18 +759,27 @@ export class BiliUserApi {
     };
   }
 
-  static async fetchUpVideos(mid: number, page: number = 1, order: string = 'pubdate'): Promise<VideoCardItem[]> {
+  static async fetchUpVideos(
+    mid: number,
+    page: number = 1,
+    order: string = 'pubdate',
+    keyword: string = ''
+  ): Promise<VideoCardItem[]> {
+    const params: Record<string, string> = {
+      'mid': String(mid),
+      'pn': String(page),
+      'ps': '20',
+      'tid': '0',
+      'order': order,
+      'platform': 'web',
+      'web_location': '1550101'
+    };
+    if (keyword.trim() !== '') {
+      params['keyword'] = keyword.trim();
+    }
     const res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/space/wbi/arc/search',
-      {
-        'mid': String(mid),
-        'pn': String(page),
-        'ps': '20',
-        'tid': '0',
-        'order': order,
-        'platform': 'web',
-        'web_location': '1550101'
-      }
+      params
     );
     if (!res.ok || res.raw === null) {
       return [];
@@ -806,5 +848,181 @@ export class BiliUserApi {
       }
     );
     return res.ok;
+  }
+
+  /** 发布纯文本动态（对齐 PiliPlus 发动态） */
+  static async createTextDynamic(text: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = text.trim();
+    if (csrf === '' || clean === '') {
+      return false;
+    }
+    const payload: DynCreatePayload = {
+      dyn_req: {
+        content: {
+          contents: [{ raw_text: clean, type: 1, biz_id: '' }]
+        },
+        scene: 1
+      }
+    };
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/create/dyn',
+      payload,
+      { 'csrf': csrf },
+      { 'referer': 'https://t.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  /** 转发动态（对齐 PiliPlus） */
+  static async repostDynamic(origDynId: string, text: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || origDynId === '') {
+      return false;
+    }
+    const clean: string = text.trim() !== '' ? text.trim() : '转发动态';
+    const payload: DynRepostPayload = {
+      dyn_req: {
+        content: {
+          contents: [{ raw_text: clean, type: 1, biz_id: '' }]
+        },
+        scene: 4
+      },
+      web_repost_src: { dyn_id_str: origDynId }
+    };
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/create/dyn',
+      payload,
+      { 'csrf': csrf },
+      { 'referer': 'https://t.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  /** 删除自己发布的动态 */
+  static async deleteDynamic(dynId: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || dynId === '') {
+      return false;
+    }
+    const payload: DynRemovePayload = { dyn_id_str: dynId };
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/operate/remove',
+      payload,
+      { 'csrf': csrf },
+      { 'referer': 'https://t.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  /** 删除单条云端观看历史 */
+  static async deleteHistoryItem(aid: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || aid <= 0) {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/history/delete',
+      { 'kid': 'archive_' + String(aid), 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 清空云端观看历史 */
+  static async clearHistory(): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/history/clear',
+      { 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 新建收藏夹（对齐 PiliPlus 收藏夹管理） */
+  static async createFavFolder(title: string, intro: string = '', isPrivate: boolean = false): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = title.trim();
+    if (csrf === '' || clean === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/folder/add',
+      {
+        'title': clean,
+        'intro': intro.trim(),
+        'privacy': isPrivate ? '1' : '0',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+
+  /** 删除收藏夹 */
+  static async deleteFavFolder(mediaId: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || mediaId <= 0) {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/folder/del',
+      { 'media_ids': String(mediaId), 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 从收藏夹移除视频 */
+  static async removeFavResource(mediaId: number, aid: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || mediaId <= 0 || aid <= 0) {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/resource/batch-del',
+      { 'media_id': String(mediaId), 'resources': String(aid) + ':2', 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 拉取关注 / 粉丝关系列表（对齐 PiliPlus 关系页） */
+  static async fetchRelations(vmid: number, mode: string, page: number = 1): Promise<RelationUserItem[]> {
+    if (vmid <= 0) {
+      return [];
+    }
+    const path: string = mode === 'follower' ? '/x/relation/followers' : '/x/relation/followings';
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + path,
+      { 'vmid': String(vmid), 'pn': String(page), 'ps': '30', 'order': 'desc' }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const list = data !== null ? data['list'] : undefined;
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: RelationUserItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const mid: number = asNum(o['mid']);
+      if (mid <= 0) {
+        continue;
+      }
+      const attr: number = asNum(o['attribute']);
+      out.push({
+        mid: mid,
+        uname: asStr(o['uname']),
+        face: Format.imgUrl(asStr(o['face']), 120),
+        sign: asStr(o['sign']),
+        isFollowed: mode === 'following' || attr === 2 || attr === 6
+      });
+    }
+    return out;
   }
 }

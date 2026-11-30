@@ -31,14 +31,14 @@ interface SearchableSettingItem {
 const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '外观设置（主题/交互动效/皮肤/列数/底栏/震动）', keywords: '外观 主题 主题色 动效 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 震动 三连', group: '外观', route: 'settings_appearance' },
   { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon' },
-  { title: '播放设置（分辨率/线路/引擎/接续/Story）', keywords: '播放 分辨率 4K 1080P 画质 CDN 线路 引擎 接续 省流 流量 自动播放 旋转 画面比例 标签页', group: '播放与手势', route: 'settings_player' },
+  { title: '播放设置（分辨率/画面比例/循环/字幕/线路/引擎）', keywords: '播放 分辨率 4K 1080P 画质 CDN 线路 引擎 接续 省流 流量 自动播放 旋转 画面比例 拉伸 循环 字幕 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
   { title: '手势操控（双击/滑动/倍速/双指缩放/智能握感）', keywords: '手势 双击 亮度 音量 长按 倍速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
-  { title: '首页筛选（质量档位/播放数/赞率/黑白名单/方案）', keywords: '首页 筛选 过滤 淘沙 严选 播放数 赞率 时长 屏蔽 分区 关键词 方案', group: '首页', route: 'settings_home_filter' },
+  { title: '首页筛选（质量档位/播放数/赞率/黑白名单/游客推荐）', keywords: '首页 筛选 过滤 淘沙 严选 播放数 赞率 时长 屏蔽 分区 关键词 方案 游客推荐', group: '首页', route: 'settings_home_filter' },
   { title: '动态评论（UP 列表/屏蔽带货动态与带货评论）', keywords: '动态 评论 带货 屏蔽 UP 列表 推广 商品', group: '搜索与过滤', route: 'settings_dyn_comment' },
   { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/自定义）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕', group: '搜索与过滤', route: 'settings_ai' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
-  { title: '黑名单管理（已屏蔽 UP / 关键词 / 分区）', keywords: '黑名单 屏蔽 管理 UP 关键词', group: '通用', route: 'settings_blacklist' }
+  { title: '黑名单管理（已屏蔽 UP / 关键词 / 分区 / 无痕 / 备份）', keywords: '黑名单 屏蔽 管理 UP 关键词 无痕 隐私 配置 备份 导入 导出 JSON', group: '通用', route: 'settings_blacklist' }
 ];
 
 const MOTION_MODE_OPTIONS: PickOption[] = [
@@ -79,6 +79,8 @@ export struct SettingsPage {
   @State private motionPopupOpen: boolean = false;
   @State private cacheSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
+  @State private backupSheetOpen: boolean = false;
+  @State private backupJsonInput: string = '';
   @State private entered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
@@ -233,6 +235,77 @@ export struct SettingsPage {
   }
 
   @Builder
+  backupSheet() {
+    Column({ space: 12 }) {
+      Text('配置备份与恢复（本机 JSON）')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Text('仅导出与导入本机偏好设置（不含账号 Cookie 与隐私凭据），可随时复制到剪贴板保存或恢复。')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .lineHeight(18)
+        .width('100%')
+
+      Text('导出当前配置到剪贴板')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          const raw: string = PrefsStore.exportSettingsJson();
+          Format.copyText(raw);
+          this.backupJsonInput = raw;
+          Haptics.success();
+          Toast.ok('已复制配置 JSON 到剪贴板');
+        })
+
+      TextArea({ text: this.backupJsonInput, placeholder: '粘贴之前导出的配置 JSON 文本...' })
+        .width('100%')
+        .height(140)
+        .fontSize(11.5)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => {
+          this.backupJsonInput = v;
+        })
+
+      Text('导入 JSON 并恢复设置')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accent)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 10, bottom: 10 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accentSoft)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          const ok: boolean = PrefsStore.importSettingsJson(this.backupJsonInput);
+          if (ok) {
+            this.syncFromStore();
+            this.backupSheetOpen = false;
+            Haptics.success();
+            Toast.ok('配置已导入并立即生效');
+          } else {
+            Toast.err('JSON 格式无效，请检查内容');
+          }
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+  }
+
+  @Builder
   aboutSheet() {
     Column({ space: 12 }) {
       Text('关于 BalaBala')
@@ -241,13 +314,13 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.0.0（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.0（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('100% 纯鸿蒙原生 ArkTS / ArkUI 打造的开源 B 站第三方客户端。遵循 GPL-3.0 协议开源，零外部三方依赖，融合 HDS 沉浸光感液态玻璃与统一物理弹簧动效体系。')
+      Text('100% 纯鸿蒙原生 ArkTS / ArkUI 打造的开源 B 站第三方客户端。遵循 GPL-3.0 协议开源，零外部三方依赖，全面对齐 PiliPlus 功能矩阵并融合鸿蒙 6 沉浸光感液态玻璃与物理弹簧动效体系。')
         .fontSize(Tokens.fsFoot)
         .fontColor(Tokens.dim)
         .lineHeight(20)
@@ -569,6 +642,19 @@ export struct SettingsPage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.person_2'),
+                    title: '游客推荐模式',
+                    subtitle: '以未登录态拉取首页推荐，不污染个人推荐算法',
+                    isOn: this.cfg.guestRcmdMode,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_home', 600),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.guestRcmdMode = v; });
+                      Toast.info(v ? '已开启游客推荐，首页下拉刷新生效' : '已恢复登录态个性化推荐');
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
                     icon: $r('sys.symbol.magnifyingglass'),
                     title: '推荐参考搜索历史',
                     isOn: this.cfg.rcmdUseSearchHistory,
@@ -732,6 +818,27 @@ export struct SettingsPage {
                 SettingsGroupTitle({ label: '通用' })
                 Column() {
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.eye_slash'),
+                    title: '无痕观看模式',
+                    subtitle: '不记录本机观看历史，不上报 B 站云端播放进度',
+                    isOn: this.cfg.incognitoMode,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.incognitoMode = v; });
+                      Toast.info(v ? '已开启无痕模式' : '已恢复观看历史记录');
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.gearshape'),
+                    title: '配置备份与恢复',
+                    subtitle: '本机导出或导入 JSON 偏好配置',
+                    onTap: () => {
+                      this.backupJsonInput = '';
+                      this.backupSheetOpen = true;
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
                     icon: $r('sys.symbol.link'),
                     title: '用 BalaBala 打开哔哩哔哩链接',
                     isOn: this.cfg.openBiliLinks,
@@ -800,7 +907,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.0.0',
+                    valueText: 'v1.2.0',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
@@ -873,6 +980,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.aboutSheetOpen, this.aboutSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.aboutSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.backupSheetOpen, this.backupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.backupSheetOpen = false;
           }))
       }
       .width('100%')

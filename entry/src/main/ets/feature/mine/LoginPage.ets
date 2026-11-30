@@ -4,8 +4,10 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { AccountProfile, SavedAccountEntry } from '../../common/Types';
 import { BiliAuthApi, QrGenerateResult, QrPollResult } from '../../core/api/BiliAuthApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /**
  * 面向小白极简登录页：
@@ -26,10 +28,12 @@ export struct LoginPage {
   @State private expired: boolean = false;
   @State private showCookieBox: boolean = false;
   @State private cookieInput: string = '';
+  @State private savedAccounts: SavedAccountEntry[] = [];
 
   private pollTimer: number = -1;
 
   aboutToAppear(): void {
+    this.savedAccounts = PrefsStore.loadSavedAccounts();
     void this.loadQr();
   }
 
@@ -63,6 +67,35 @@ export struct LoginPage {
     }, 2400);
   }
 
+  private async persistCurrentAccount(): Promise<void> {
+    const prof: AccountProfile = await BiliAuthApi.fetchProfile();
+    if (prof.isLogin && prof.mid > 0) {
+      const ck: string = BiliHttp.cookieHeader();
+      if (ck !== '') {
+        this.savedAccounts = PrefsStore.saveAccountEntry({
+          mid: prof.mid,
+          uname: prof.uname,
+          face: prof.face,
+          cookieStr: ck,
+          updatedAt: Date.now()
+        });
+      }
+    }
+  }
+
+  private switchAccount(acc: SavedAccountEntry): void {
+    Haptics.confirm();
+    BiliHttp.clearAuthCookies();
+    const ok: boolean = BiliHttp.importRawCookieString(acc.cookieStr);
+    if (ok) {
+      Toast.ok('已切换至「' + acc.uname + '」');
+      AppStorage.setOrCreate('authRefreshTick', Date.now());
+      this.stack.pop();
+    } else {
+      Toast.err('凭据无效，请重新扫码登录');
+    }
+  }
+
   private async pollOnce(): Promise<void> {
     if (this.qrKey === '') {
       return;
@@ -70,6 +103,7 @@ export struct LoginPage {
     const res: QrPollResult = await BiliAuthApi.pollWebQr(this.qrKey);
     if (res.status === 'success') {
       this.stopPolling();
+      await this.persistCurrentAccount();
       Haptics.success();
       Toast.ok('登录成功，正在同步个人数据');
       AppStorage.setOrCreate('authRefreshTick', Date.now());
@@ -90,6 +124,7 @@ export struct LoginPage {
       return;
     }
     Haptics.success();
+    void this.persistCurrentAccount();
     Toast.ok('凭据已保存，正在校验账号');
     AppStorage.setOrCreate('authRefreshTick', Date.now());
     this.stack.pop();
@@ -108,6 +143,86 @@ export struct LoginPage {
 
         Scroll() {
           Column({ space: 16 }) {
+            // 多账号快捷切换（对齐 PiliPlus 多账号管理）
+            if (this.savedAccounts.length > 0) {
+              Column({ space: 10 }) {
+                Row() {
+                  Text('已保存账号（一键切换）')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.savedAccounts.length + ' 个')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                }
+                .width('100%')
+
+                ForEach(this.savedAccounts, (acc: SavedAccountEntry) => {
+                  Row({ space: 10 }) {
+                    Image(acc.face)
+                      .width(38)
+                      .height(38)
+                      .borderRadius(19)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                    Column({ space: 2 }) {
+                      Row({ space: 6 }) {
+                        Text(acc.uname !== '' ? acc.uname : ('UID ' + acc.mid))
+                          .fontSize(Tokens.fsBody)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.fg)
+                        if (acc.mid === BiliHttp.cookieMid()) {
+                          Text('当前')
+                            .fontSize(10)
+                            .fontColor(Tokens.accent)
+                            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accentSoft)
+                        }
+                      }
+                      Text('UID ' + acc.mid)
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    Text('切换')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        this.switchAccount(acc);
+                      })
+
+                    SymbolGlyph($r('sys.symbol.trash'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim2])
+                      .padding(6)
+                      .onClick(() => {
+                        Haptics.soft();
+                        this.savedAccounts = PrefsStore.removeAccountEntry(acc.mid);
+                        Toast.ok('已移除该保存账号');
+                      })
+                  }
+                  .width('100%')
+                  .padding(10)
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                }, (acc: SavedAccountEntry) => String(acc.mid))
+              }
+              .width('100%')
+              .padding(16)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+            }
+
             Column({ space: 16 }) {
               Text('扫码登录')
                 .fontSize(Tokens.fsSection)

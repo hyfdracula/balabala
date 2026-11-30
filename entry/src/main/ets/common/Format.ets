@@ -1,3 +1,5 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+
 /**
  * 常用格式化与 B 站内容辅助工具（播放量、时长、相对时间、HTTPS 图片修复）。
  */
@@ -109,5 +111,34 @@ export class Format {
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'");
+  }
+
+  /** 写入系统剪贴板（复制 BV 号、链接、评论、配置 JSON） */
+  static copyText(text: string): boolean {
+    if (text === '') {
+      return false;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  /** 提取评论中首个时间轴（如 03:45 或 1:02:30），无则返回 -1 */
+  static extractTimestampSec(text: string): number {
+    const m = text.match(/(?:(\d{1,2})[:：])?(\d{1,2})[:：](\d{2})/);
+    if (m === null) {
+      return -1;
+    }
+    const h: number = m[1] !== undefined && m[1] !== '' ? Number(m[1]) : 0;
+    const min: number = Number(m[2]);
+    const sec: number = Number(m[3]);
+    if (!Number.isFinite(h) || !Number.isFinite(min) || !Number.isFinite(sec) || sec >= 60) {
+      return -1;
+    }
+    return h * 3600 + min * 60 + sec;
   }
 }

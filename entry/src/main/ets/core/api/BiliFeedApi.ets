@@ -1,5 +1,5 @@
 import { Format } from '../../common/Format';
-import { SearchUpItem, VideoCardItem } from '../../common/Types';
+import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -7,6 +7,8 @@ import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 export interface SearchResultBundle {
   videos: VideoCardItem[];
   ups: SearchUpItem[];
+  bangumis: BangumiCardItem[];
+  lives: VideoCardItem[];
   error: string;
 }
 
@@ -110,7 +112,8 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
  */
 export class BiliFeedApi {
   /** 尝试拉取 B 站 App 端推荐流（/x/v2/feed/index），失败自动平滑回退 Web 推荐 */
-  private static async fetchAppRecommendRaw(freshIdx: number): Promise<VideoCardItem[]> {
+  private static async fetchAppRecommendRaw(freshIdx: number, guestOnly: boolean = false): Promise<VideoCardItem[]> {
+    const extra: Record<string, string> | undefined = guestOnly ? { '__guest__': '1' } : undefined;
     const res: HttpJsonResult = await BiliHttp.getJson(
       'https://app.bilibili.com/x/v2/feed/index',
       {
@@ -126,7 +129,8 @@ export class BiliFeedApi {
         'pull': freshIdx <= 1 ? 'true' : 'false',
         'qn': '32',
         's_locale': 'zh_CN'
-      }
+      },
+      extra
     );
     if (!res.ok || res.raw === null) {
       return [];
@@ -185,13 +189,15 @@ export class BiliFeedApi {
 
   static async fetchRecommend(freshIdx: number, ps: number = 16): Promise<FeedResult> {
     const cfg: AppSettings = PrefsStore.settings();
+    const guestOnly: boolean = cfg.guestRcmdMode;
     let rawItems: VideoCardItem[] = [];
 
     if (cfg.useAppRcmd) {
-      rawItems = await BiliFeedApi.fetchAppRecommendRaw(freshIdx);
+      rawItems = await BiliFeedApi.fetchAppRecommendRaw(freshIdx, guestOnly);
     }
 
     if (rawItems.length === 0) {
+      const extra: Record<string, string> | undefined = guestOnly ? { '__guest__': '1' } : undefined;
       const res: HttpJsonResult = await BiliHttp.getWbiJson(
         BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
         {
@@ -202,7 +208,8 @@ export class BiliFeedApi {
           'fresh_idx': String(freshIdx),
           'brush': String(freshIdx),
           'fresh_type': '4'
-        }
+        },
+        extra
       );
       if (!res.ok || res.raw === null) {
         return { items: [], error: res.message !== '' ? res.message : '加载推荐失败' };
@@ -510,19 +517,167 @@ export class BiliFeedApi {
     return out;
   }
 
-  static async searchAll(keyword: string, page: number = 1): Promise<SearchResultBundle> {
+  /** 直播分区筛选列表（parentAreaId = 0 为推荐，其他为网游/手游/单机/娱乐/虚拟/电台等） */
+  static async fetchLiveByArea(parentAreaId: number, page: number = 1, pageSize: number = 24): Promise<FeedResult> {
+    if (parentAreaId <= 0) {
+      return await BiliFeedApi.fetchLiveList(page, pageSize);
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_LIVE_BASE + '/xlive/web-interface/v1/second/getList',
+      {
+        'platform': 'web',
+        'parent_area_id': String(parentAreaId),
+        'area_id': '0',
+        'page': String(page),
+        'sort_type': 'online'
+      }
+    );
+    if (!res.ok || res.raw === null) {
+      return { items: [], error: res.message !== '' ? res.message : '加载分区直播失败' };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawList = data !== null ? data['list'] : undefined;
+    if (!Array.isArray(rawList)) {
+      return { items: [], error: '' };
+    }
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < rawList.length && out.length < pageSize; i++) {
+      const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
+      if (obj === null) {
+        continue;
+      }
+      const roomId: number = asNum(obj['roomid']);
+      if (roomId <= 0) {
+        continue;
+      }
+      const watched: Record<string, Object> | null = asObj(obj['watched_show']);
+      out.push({
+        id: 'live_a_' + parentAreaId + '_' + roomId + '_' + page,
+        bvid: '',
+        aid: roomId,
+        cid: roomId,
+        title: Format.stripHtml(asStr(obj['title'])),
+        cover: Format.imgUrl(asStr(obj['cover'] ?? obj['system_cover']), 640),
+        ownerName: asStr(obj['uname']),
+        ownerMid: asNum(obj['uid']),
+        ownerFace: Format.imgUrl(asStr(obj['face']), 100),
+        viewCount: watched !== null ? asNum(watched['num']) : asNum(obj['online']),
+        danmakuCount: 0,
+        likeCount: 0,
+        duration: 0,
+        pubdate: 0,
+        tname: asStr(obj['area_name']),
+        badgeText: '直播中',
+        isLive: true,
+        roomId: roomId,
+        progressSec: 0
+      });
+    }
+    return { items: out, error: '' };
+  }
+
+  /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（对齐 PiliPlus 番剧频道） */
+  static async fetchBangumiIndex(seasonType: number = 1, page: number = 1, pageSize: number = 21): Promise<BangumiCardItem[]> {
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/pgc/season/index/result',
+      {
+        'st': String(seasonType),
+        'season_type': String(seasonType),
+        'order': '2',
+        'sort': '0',
+        'page': String(page),
+        'pagesize': String(pageSize),
+        'type': '1'
+      }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const list = data !== null ? data['list'] : undefined;
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: BangumiCardItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const sid: number = asNum(o['season_id']);
+      if (sid <= 0) {
+        continue;
+      }
+      const orderInfo: string = asStr(o['order']);
+      out.push({
+        seasonId: sid,
+        epId: asNum(o['first_ep']),
+        title: asStr(o['title']),
+        cover: Format.imgUrl(asStr(o['cover']), 480),
+        badge: asStr(o['badge']),
+        indexShow: asStr(o['index_show']),
+        score: asStr(o['score']),
+        desc: orderInfo !== '' ? orderInfo : asStr(o['subTitle']),
+        seasonTypeName: seasonType === 1 ? '番剧' : (seasonType === 4 ? '国创' : (seasonType === 3 ? '纪录片' : (seasonType === 2 ? '电影' : '电视剧')))
+      });
+    }
+    return out;
+  }
+
+  /** 实时搜索联想词建议（对齐 PiliPlus） */
+  static async fetchSearchSuggest(term: string): Promise<string[]> {
+    const clean: string = term.trim();
+    if (clean === '') {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://s.search.bilibili.com/main/suggest',
+      { 'term': clean, 'main_ver': 'v1' }
+    );
+    if (res.raw === null) {
+      return [];
+    }
+    const result: Record<string, Object> | null = asObj(res.raw['result']);
+    const tags = result !== null ? result['tag'] : undefined;
+    if (!Array.isArray(tags)) {
+      return [];
+    }
+    const out: string[] = [];
+    for (let i = 0; i < tags.length && out.length < 8; i++) {
+      const t: Record<string, Object> | null = asObj(tags[i] as Object);
+      if (t !== null) {
+        const v: string = Format.stripHtml(asStr(t['value'] ?? t['name']));
+        if (v !== '' && out.indexOf(v) < 0) {
+          out.push(v);
+        }
+      }
+    }
+    return out;
+  }
+
+  static async searchAll(
+    keyword: string,
+    page: number = 1,
+    order: string = 'totalrank',
+    duration: number = 0
+  ): Promise<SearchResultBundle> {
     const kw: string = keyword.trim();
     if (kw === '') {
-      return { videos: [], ups: [], error: '' };
+      return { videos: [], ups: [], bangumis: [], lives: [], error: '' };
+    }
+    const vParams: Record<string, string> = {
+      'search_type': 'video',
+      'keyword': kw,
+      'page': String(page),
+      'page_size': '20',
+      'order': order
+    };
+    if (duration > 0) {
+      vParams['duration'] = String(duration);
     }
     const vRes: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/search/type',
-      {
-        'search_type': 'video',
-        'keyword': kw,
-        'page': String(page),
-        'page_size': '20'
-      }
+      vParams
     );
     const videos: VideoCardItem[] = [];
     if (vRes.ok && vRes.raw !== null) {
@@ -534,7 +689,7 @@ export class BiliFeedApi {
           if (obj === null) {
             continue;
           }
-          const item: VideoCardItem | null = parseStandardVideo(obj, 'sv_' + page, i);
+          const item: VideoCardItem | null = parseStandardVideo(obj, 'sv_' + page + '_' + order, i);
           if (item !== null) {
             videos.push(item);
           }
@@ -543,16 +698,22 @@ export class BiliFeedApi {
     }
 
     const ups: SearchUpItem[] = [];
+    const bangumis: BangumiCardItem[] = [];
+    const lives: VideoCardItem[] = [];
     if (page === 1) {
-      const uRes: HttpJsonResult = await BiliHttp.getWbiJson(
-        BILI_API_BASE + '/x/web-interface/wbi/search/type',
-        {
-          'search_type': 'bili_user',
-          'keyword': kw,
-          'page': '1',
-          'page_size': '8'
-        }
-      );
+      const extraRes = await Promise.all([
+        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+          'search_type': 'bili_user', 'keyword': kw, 'page': '1', 'page_size': '10'
+        }),
+        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+          'search_type': 'media_bangumi', 'keyword': kw, 'page': '1', 'page_size': '12'
+        }),
+        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+          'search_type': 'live_room', 'keyword': kw, 'page': '1', 'page_size': '12'
+        })
+      ]);
+
+      const uRes: HttpJsonResult = extraRes[0];
       if (uRes.ok && uRes.raw !== null) {
         const uData: Record<string, Object> | null = asObj(uRes.raw['data']);
         const uList = uData !== null ? uData['result'] : undefined;
@@ -577,11 +738,82 @@ export class BiliFeedApi {
           }
         }
       }
+
+      const bRes: HttpJsonResult = extraRes[1];
+      if (bRes.ok && bRes.raw !== null) {
+        const bData: Record<string, Object> | null = asObj(bRes.raw['data']);
+        const bList = bData !== null ? bData['result'] : undefined;
+        if (Array.isArray(bList)) {
+          for (let i = 0; i < bList.length; i++) {
+            const bo: Record<string, Object> | null = asObj(bList[i] as Object);
+            if (bo === null) {
+              continue;
+            }
+            const sid: number = asNum(bo['season_id']);
+            if (sid <= 0) {
+              continue;
+            }
+            const mediaScore: Record<string, Object> | null = asObj(bo['media_score']);
+            bangumis.push({
+              seasonId: sid,
+              epId: 0,
+              title: Format.stripHtml(asStr(bo['title'])),
+              cover: Format.imgUrl(asStr(bo['cover']), 480),
+              badge: asStr(bo['season_type_name']),
+              indexShow: asStr(bo['index_show']),
+              score: mediaScore !== null && asNum(mediaScore['score']) > 0 ? String(asNum(mediaScore['score'])) : '',
+              desc: Format.stripHtml(asStr(bo['desc'])),
+              seasonTypeName: asStr(bo['season_type_name'])
+            });
+          }
+        }
+      }
+
+      const lRes: HttpJsonResult = extraRes[2];
+      if (lRes.ok && lRes.raw !== null) {
+        const lData: Record<string, Object> | null = asObj(lRes.raw['data']);
+        const lList = lData !== null ? lData['result'] : undefined;
+        if (Array.isArray(lList)) {
+          for (let i = 0; i < lList.length; i++) {
+            const lo: Record<string, Object> | null = asObj(lList[i] as Object);
+            if (lo === null) {
+              continue;
+            }
+            const roomId: number = asNum(lo['roomid']);
+            if (roomId <= 0) {
+              continue;
+            }
+            lives.push({
+              id: 'slive_' + roomId,
+              bvid: '',
+              aid: roomId,
+              cid: roomId,
+              title: Format.stripHtml(asStr(lo['title'])),
+              cover: Format.imgUrl(asStr(lo['user_cover'] ?? lo['cover']), 640),
+              ownerName: Format.stripHtml(asStr(lo['uname'])),
+              ownerMid: asNum(lo['uid']),
+              ownerFace: Format.imgUrl(asStr(lo['uface']), 100),
+              viewCount: asNum(lo['online']),
+              danmakuCount: 0,
+              likeCount: 0,
+              duration: 0,
+              pubdate: 0,
+              tname: asStr(lo['cate_name']),
+              badgeText: '直播',
+              isLive: true,
+              roomId: roomId,
+              progressSec: 0
+            });
+          }
+        }
+      }
     }
 
     return {
       videos: videos,
       ups: ups,
+      bangumis: bangumis,
+      lives: lives,
       error: !vRes.ok && videos.length === 0 ? (vRes.message !== '' ? vRes.message : '搜索失败') : ''
     };
   }

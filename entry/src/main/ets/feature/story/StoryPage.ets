@@ -15,7 +15,7 @@ import {
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /**
@@ -38,6 +38,10 @@ export struct StoryPage {
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
   @State private likedIds: string[] = [];
+  @State private stageW: number = 390;
+  @State private stageH: number = 844;
+  @State private videoW: number = 16;
+  @State private videoH: number = 9;
 
   private avCtrl: AvPlayerController | null = null;
   private xController: XComponentController = new XComponentController();
@@ -75,6 +79,12 @@ export struct StoryPage {
       },
       onError: (_msg: string) => {
         this.isBuffering = false;
+      },
+      onVideoSize: (w: number, h: number) => {
+        if (w > 0 && h > 0) {
+          this.videoW = w;
+          this.videoH = h;
+        }
       }
     });
 
@@ -230,17 +240,23 @@ export struct StoryPage {
     this.stack.pushPathByName('player', p);
   }
 
+  private storyRenderBox(): VideoRenderBox {
+    // 竖屏视频无拉伸满屏裁剪，横屏视频严格保持原比例居中播放，彻底根除竖屏拉长变形
+    const mode: string = this.videoH > this.videoW ? 'fill' : 'fit';
+    return computeVideoRenderBox(this.stageW, this.stageH, this.videoW, this.videoH, mode);
+  }
+
   build() {
     HdsNavDestination() {
       Stack({ alignContent: Alignment.Center }) {
-        // 底层单一复用的 XComponent 硬件播放舞台
+        // 底层单一复用的 XComponent 硬件播放舞台（按视频真实分辨率自适应，零拉伸）
         XComponent({
           id: 'balabala_story_surface',
           type: XComponentType.SURFACE,
           controller: this.xController
         })
-          .width('100%')
-          .height('100%')
+          .width(this.storyRenderBox().w)
+          .height(this.storyRenderBox().h)
           .onLoad(() => {
             const sid: string = this.xController.getXComponentSurfaceId();
             void this.onSurfaceReady(sid);
@@ -453,7 +469,16 @@ export struct StoryPage {
       }
       .width('100%')
       .height('100%')
+      .clip(true)
       .backgroundColor('#000000')
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        const h: number = Number(n.height);
+        if (Number.isFinite(w) && w > 100 && Number.isFinite(h) && h > 100) {
+          this.stageW = w;
+          this.stageH = h;
+        }
+      })
     }
     .hideTitleBar(true)
     .hideBackButton(true)

@@ -6,14 +6,16 @@ import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { PlayerRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { PlayerRouteParam, RelationsRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliUserApi, UpSpaceInfo } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
 const UP_SORT_TABS: SegmentOption[] = [
-  { id: 'pubdate', label: '最新发布' },
-  { id: 'click', label: '最多播放' }
+  { id: 'pubdate', label: '最新' },
+  { id: 'click', label: '最多播放' },
+  { id: 'stow', label: '最多收藏' }
 ];
 
 /**
@@ -31,11 +33,14 @@ export struct UpSpacePage {
   @State private info: UpSpaceInfo | null = null;
   @State private videos: VideoCardItem[] = [];
   @State private sortBy: string = 'pubdate';
+  @State private searchKeyword: string = '';
   @State private loading: boolean = true;
   @State private followed: boolean = false;
+  @State private blocked: boolean = false;
   private pageNum: number = 1;
 
   aboutToAppear(): void {
+    this.blocked = PrefsStore.loadBlockedMids().indexOf(this.param.mid) >= 0;
     void this.loadAll();
   }
 
@@ -43,7 +48,7 @@ export struct UpSpacePage {
     this.loading = true;
     const res = await Promise.all([
       BiliUserApi.fetchUpSpaceInfo(this.param.mid),
-      BiliUserApi.fetchUpVideos(this.param.mid, 1, this.sortBy)
+      BiliUserApi.fetchUpVideos(this.param.mid, 1, this.sortBy, this.searchKeyword)
     ]);
     this.info = res[0];
     if (res[0] !== null) {
@@ -59,7 +64,12 @@ export struct UpSpacePage {
       this.pageNum = 1;
       this.loading = true;
     }
-    const list: VideoCardItem[] = await BiliUserApi.fetchUpVideos(this.param.mid, this.pageNum, this.sortBy);
+    const list: VideoCardItem[] = await BiliUserApi.fetchUpVideos(
+      this.param.mid,
+      this.pageNum,
+      this.sortBy,
+      this.searchKeyword
+    );
     if (reset) {
       this.videos = list;
     } else {
@@ -95,6 +105,37 @@ export struct UpSpacePage {
         Toast.err('操作失败');
       }
     });
+  }
+
+  private toggleBlock(): void {
+    if (this.param.mid <= 0) {
+      return;
+    }
+    if (this.blocked) {
+      PrefsStore.removeBlockedMid(this.param.mid);
+      this.blocked = false;
+      Haptics.soft();
+      Toast.ok('已取消屏蔽该 UP 主');
+    } else {
+      PrefsStore.addBlockedMid(this.param.mid);
+      this.blocked = true;
+      Haptics.warn();
+      Toast.ok('已屏蔽该 UP 主，首页推荐将自动过滤');
+    }
+  }
+
+  private openRelations(mode: string): void {
+    if (this.param.mid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const p: RelationsRouteParam = {
+      mid: this.param.mid,
+      mode: mode,
+      title: (this.info !== null && this.info.name !== '' ? this.info.name : this.param.name)
+        + (mode === 'follower' ? ' 的粉丝' : ' 的关注')
+    };
+    this.stack.pushPathByName('relations', p);
   }
 
   build() {
@@ -140,25 +181,45 @@ export struct UpSpacePage {
                   }
 
                   if (this.info !== null) {
-                    Text('关注 ' + Format.count(this.info.following) + ' · 粉丝 ' + Format.count(this.info.follower))
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
+                    Row({ space: 10 }) {
+                      Text('关注 ' + Format.count(this.info.following))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .onClick(() => { this.openRelations('following'); })
+                      Text('粉丝 ' + Format.count(this.info.follower))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .onClick(() => { this.openRelations('follower'); })
+                    }
                   }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                Text(this.followed ? '已关注' : '+ 关注')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.followed ? Tokens.dim : Tokens.accentInk)
-                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.followed ? Tokens.surface2 : Tokens.accent)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.toggleFollow();
-                  })
+                Row({ space: 6 }) {
+                  Text(this.blocked ? '已屏蔽' : '屏蔽')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(this.blocked ? Tokens.err : Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.toggleBlock();
+                    })
+
+                  Text(this.followed ? '已关注' : '+ 关注')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.followed ? Tokens.dim : Tokens.accentInk)
+                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.followed ? Tokens.surface2 : Tokens.accent)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.toggleFollow();
+                    })
+                }
               }
               .width('100%')
 
@@ -173,6 +234,41 @@ export struct UpSpacePage {
             .width('100%')
             .padding(14)
             .borderRadius(Tokens.rCard)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+
+            // 空间内投稿搜索（对齐 PiliPlus）
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(15)
+                .fontColor([Tokens.dim2])
+              TextInput({ text: this.searchKeyword, placeholder: '搜索该 UP 主的投稿视频...' })
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(Tokens.fsFoot)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Color.Transparent)
+                .onChange((v: string) => {
+                  this.searchKeyword = v;
+                })
+                .onSubmit(() => {
+                  void this.loadVideos(true);
+                })
+              if (this.searchKeyword !== '') {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(13)
+                  .fontColor([Tokens.dim2])
+                  .padding(4)
+                  .onClick(() => {
+                    this.searchKeyword = '';
+                    void this.loadVideos(true);
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12 })
+            .borderRadius(Tokens.rPill)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
 

@@ -4,19 +4,41 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { PlayerRouteParam, SearchUpItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BangumiCardItem, PlayerRouteParam, SearchUpItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
 const SEARCH_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
+  { id: 'bangumi', label: '番剧' },
+  { id: 'live', label: '直播' },
   { id: 'up', label: 'UP 主' }
 ];
 
+const VIDEO_ORDERS: SegmentOption[] = [
+  { id: 'totalrank', label: '综合' },
+  { id: 'click', label: '最多播放' },
+  { id: 'pubdate', label: '最新发布' },
+  { id: 'dm', label: '最多弹幕' },
+  { id: 'stow', label: '最多收藏' }
+];
+
+const VIDEO_DURATIONS: SegmentOption[] = [
+  { id: '0', label: '全部时长' },
+  { id: '1', label: '10分以下' },
+  { id: '2', label: '10-30分' },
+  { id: '3', label: '30-60分' },
+  { id: '4', label: '60分以上' }
+];
+
 /**
- * 聚合搜索页：热搜词 + 本地搜索历史 + 视频/UP 主双结果页签。
+ * 聚合搜索页（全面对齐 PiliPlus）：
+ * - 支持直接输入 BV 号 / AV 号 / ss 番剧号 / ep 剧集号 / bilibili.com 链接直达播放；
+ * - 实时搜索联想建议、热搜词、搜索发现、本地历史；
+ * - 四大结果页签（视频 / 番剧 / 直播 / UP 主），视频支持 5 档排序 + 5 档时长筛选。
  */
 @Component
 export struct SearchPage {
@@ -31,6 +53,9 @@ export struct SearchPage {
 
   @State private query: string = '';
   @State private activeTab: string = 'video';
+  @State private videoOrder: string = 'totalrank';
+  @State private videoDuration: number = 0;
+  @State private suggestions: string[] = [];
   @State private discoverWords: string[] = [];
   @State private hotWords: string[] = [];
   @State private hideDiscover: boolean = false;
@@ -38,11 +63,14 @@ export struct SearchPage {
   @State private autoFocusInput: boolean = false;
   @State private history: string[] = [];
   @State private videos: VideoCardItem[] = [];
+  @State private bangumis: BangumiCardItem[] = [];
+  @State private lives: VideoCardItem[] = [];
   @State private ups: SearchUpItem[] = [];
   @State private searched: boolean = false;
   @State private loading: boolean = false;
   @State private errorMsg: string = '';
   private pageNum: number = 1;
+  private suggestTimer: number = -1;
 
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
@@ -62,6 +90,13 @@ export struct SearchPage {
     }
   }
 
+  aboutToDisappear(): void {
+    if (this.suggestTimer >= 0) {
+      clearTimeout(this.suggestTimer);
+      this.suggestTimer = -1;
+    }
+  }
+
   private async loadDiscoverWords(): Promise<void> {
     this.discoverWords = await BiliFeedApi.fetchSearchDiscover();
   }
@@ -70,12 +105,80 @@ export struct SearchPage {
     this.hotWords = await BiliFeedApi.fetchHotSearch();
   }
 
+  private scheduleSuggest(raw: string): void {
+    if (this.suggestTimer >= 0) {
+      clearTimeout(this.suggestTimer);
+      this.suggestTimer = -1;
+    }
+    const clean: string = raw.trim();
+    if (clean === '') {
+      this.suggestions = [];
+      return;
+    }
+    this.suggestTimer = setTimeout(() => {
+      this.suggestTimer = -1;
+      void BiliFeedApi.fetchSearchSuggest(clean).then((list: string[]) => {
+        if (this.query.trim() === clean && !this.searched) {
+          this.suggestions = list;
+        }
+      });
+    }, 240);
+  }
+
+  /** 识别并直达 BV / AV / 番剧 ss / ep 链接 */
+  private tryOpenDirectTarget(clean: string): boolean {
+    const bv = clean.match(/BV1[0-9A-Za-z]{9}/);
+    if (bv !== null && bv.length > 0) {
+      Haptics.success();
+      const p: PlayerRouteParam = {
+        bvid: bv[0], aid: 0, cid: 0, title: bv[0], cover: '',
+        ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
+      };
+      this.stack.pushPathByName('player', p);
+      return true;
+    }
+    const ss = clean.match(/(?:^|\/)ss(\d+)/i);
+    if (ss !== null && ss.length > 1) {
+      const sid: number = Number(ss[1]);
+      if (sid > 0) {
+        Haptics.success();
+        const p: PlayerRouteParam = {
+          bvid: '', aid: 0, cid: 0, title: '番剧 ss' + sid, cover: '',
+          ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
+          isBangumi: true, seasonId: sid
+        };
+        this.stack.pushPathByName('player', p);
+        return true;
+      }
+    }
+    const ep = clean.match(/(?:^|\/)ep(\d+)/i);
+    if (ep !== null && ep.length > 1) {
+      const eid: number = Number(ep[1]);
+      if (eid > 0) {
+        Haptics.success();
+        const p: PlayerRouteParam = {
+          bvid: '', aid: 0, cid: 0, title: '番剧 ep' + eid, cover: '',
+          ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
+          isBangumi: true, epId: eid
+        };
+        this.stack.pushPathByName('player', p);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async doSearch(kw: string, reset: boolean): Promise<void> {
     const clean: string = kw.trim();
     if (clean === '') {
       return;
     }
+    if (reset && this.tryOpenDirectTarget(clean)) {
+      this.history = PrefsStore.addSearchHistory(clean);
+      return;
+    }
     this.query = clean;
+    this.suggestions = [];
     this.searched = true;
     this.loading = true;
     this.errorMsg = '';
@@ -83,11 +186,13 @@ export struct SearchPage {
       this.pageNum = 1;
       this.history = PrefsStore.addSearchHistory(clean);
     }
-    const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum);
+    const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum, this.videoOrder, this.videoDuration);
     this.loading = false;
     if (reset) {
       this.videos = res.videos;
       this.ups = res.ups;
+      this.bangumis = res.bangumis;
+      this.lives = res.lives;
     } else {
       const next: VideoCardItem[] = this.videos.slice();
       for (let i = 0; i < res.videos.length; i++) {
@@ -112,9 +217,30 @@ export struct SearchPage {
       ownerMid: item.ownerMid,
       ownerFace: item.ownerFace,
       duration: item.duration,
-      geoId: geoId
+      geoId: geoId,
+      isLive: item.isLive,
+      roomId: item.roomId
     };
     this.stack.pushPathByName('player', param);
+  }
+
+  private openBangumi(b: BangumiCardItem): void {
+    Haptics.tap();
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: b.title,
+      cover: b.cover,
+      ownerName: b.seasonTypeName,
+      ownerMid: 0,
+      ownerFace: b.cover,
+      duration: 0,
+      isBangumi: true,
+      seasonId: b.seasonId,
+      epId: b.epId
+    };
+    this.stack.pushPathByName('player', p);
   }
 
   private openUp(mid: number, name: string, face: string): void {
@@ -142,7 +268,7 @@ export struct SearchPage {
               .fontSize(16)
               .fontColor([Tokens.dim2])
 
-            TextInput({ text: this.query, placeholder: '搜索视频、UP 主或 BV 号...' })
+            TextInput({ text: this.query, placeholder: '搜索视频/番剧/UP 或粘贴 BV / ss 号...' })
               .layoutWeight(1)
               .height(38)
               .fontSize(Tokens.fsBody)
@@ -155,6 +281,9 @@ export struct SearchPage {
                 this.query = v;
                 if (v.trim() === '') {
                   this.searched = false;
+                  this.suggestions = [];
+                } else if (!this.searched) {
+                  this.scheduleSuggest(v);
                 }
               })
               .onSubmit(() => {
@@ -170,6 +299,7 @@ export struct SearchPage {
                   Haptics.tap();
                   this.query = '';
                   this.searched = false;
+                  this.suggestions = [];
                 })
             }
           }
@@ -195,138 +325,168 @@ export struct SearchPage {
         .alignItems(VerticalAlign.Center)
 
         if (!this.searched) {
-          Scroll() {
-            Column({ space: 18 }) {
-              if (this.history.length > 0) {
-                Column({ space: 10 }) {
-                  Row() {
-                    Text('搜索历史')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
+          if (this.suggestions.length > 0) {
+            List({ space: 2 }) {
+              ForEach(this.suggestions, (sg: string) => {
+                ListItem() {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim2])
+                    Text(sg)
+                      .fontSize(Tokens.fsBody)
                       .fontColor(Tokens.fg)
-                    Blank()
-                    Text('清空')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
-                      .onClick(() => {
-                        Haptics.soft();
-                        PrefsStore.clearSearchHistory();
-                        this.history = [];
-                      })
+                      .layoutWeight(1)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
                   }
                   .width('100%')
-
-                  Flex({ wrap: FlexWrap.Wrap }) {
-                    ForEach(this.history, (kw: string) => {
-                      Text(kw)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.fg)
-                        .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
-                        .margin({ right: 8, bottom: 8 })
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          void this.doSearch(kw, true);
-                        })
-                    }, (kw: string) => kw)
-                  }
-                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    void this.doSearch(sg, true);
+                  })
                 }
-                .width('100%')
-              }
-
-              if (!this.hideDiscover && this.discoverWords.length > 0) {
-                Column({ space: 10 }) {
-                  Row({ space: 6 }) {
-                    SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                      .fontSize(16)
-                      .fontColor([Tokens.accent])
-                    Text('搜索发现')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                  }
-                  .width('100%')
-
-                  Flex({ wrap: FlexWrap.Wrap }) {
-                    ForEach(this.discoverWords, (kw: string) => {
-                      Text(kw)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.fg)
-                        .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
-                        .margin({ right: 8, bottom: 8 })
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          void this.doSearch(kw, true);
-                        })
-                    }, (kw: string) => 'disc_' + kw)
-                  }
-                  .width('100%')
-                }
-                .width('100%')
-              }
-
-              if (!this.hideHot && this.hotWords.length > 0) {
-                Column({ space: 10 }) {
-                  Row({ space: 6 }) {
-                    SymbolGlyph($r('sys.symbol.flame_fill'))
-                      .fontSize(17)
-                      .fontColor([Tokens.accent])
-                    Text('B 站热搜')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                  }
-                  .width('100%')
-
-                  Column({ space: 2 }) {
-                    ForEach(this.hotWords, (kw: string, idx: number) => {
-                      Row({ space: 12 }) {
-                        Text(String(idx + 1))
-                          .fontSize(Tokens.fsFoot)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(idx < 3 ? Tokens.accent : Tokens.dim2)
-                          .width(20)
-                          .textAlign(TextAlign.Center)
-                        Text(kw)
-                          .fontSize(Tokens.fsBody)
-                          .fontColor(Tokens.fg)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .layoutWeight(1)
-                      }
-                      .width('100%')
-                      .padding({ left: 12, right: 12, top: 11, bottom: 11 })
-                      .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-                      .onClick(() => {
-                        Haptics.tap();
-                        void this.doSearch(kw, true);
-                      })
-                    }, (kw: string, idx: number) => kw + '_' + idx)
-                  }
-                  .width('100%')
-                  .padding(6)
-                  .borderRadius(Tokens.rCard)
-                  .backgroundColor(Mat.cardBg(this.hdsOn))
-                  .border(Mat.cardBorder(this.hdsOn))
-                }
-                .width('100%')
-              }
+              }, (sg: string) => sg)
             }
+            .layoutWeight(1)
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
+            .scrollBar(BarState.Off)
+          } else {
+            Scroll() {
+              Column({ space: 18 }) {
+                if (this.history.length > 0) {
+                  Column({ space: 10 }) {
+                    Row() {
+                      Text('搜索历史')
+                        .fontSize(Tokens.fsSub)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                      Blank()
+                      Text('清空')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .onClick(() => {
+                          Haptics.soft();
+                          PrefsStore.clearSearchHistory();
+                          this.history = [];
+                        })
+                    }
+                    .width('100%')
+
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(this.history, (kw: string) => {
+                        Text(kw)
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.fg)
+                          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Mat.cardBg(this.hdsOn))
+                          .border(Mat.cardBorder(this.hdsOn))
+                          .margin({ right: 8, bottom: 8 })
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            void this.doSearch(kw, true);
+                          })
+                      }, (kw: string) => kw)
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                }
+
+                if (!this.hideDiscover && this.discoverWords.length > 0) {
+                  Column({ space: 10 }) {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                        .fontSize(16)
+                        .fontColor([Tokens.accent])
+                      Text('搜索发现')
+                        .fontSize(Tokens.fsSub)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                    }
+                    .width('100%')
+
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(this.discoverWords, (kw: string) => {
+                        Text(kw)
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.fg)
+                          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Mat.cardBg(this.hdsOn))
+                          .border(Mat.cardBorder(this.hdsOn))
+                          .margin({ right: 8, bottom: 8 })
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            void this.doSearch(kw, true);
+                          })
+                      }, (kw: string) => 'disc_' + kw)
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                }
+
+                if (!this.hideHot && this.hotWords.length > 0) {
+                  Column({ space: 10 }) {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.flame_fill'))
+                        .fontSize(17)
+                        .fontColor([Tokens.accent])
+                      Text('B 站热搜')
+                        .fontSize(Tokens.fsSub)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                    }
+                    .width('100%')
+
+                    Column({ space: 2 }) {
+                      ForEach(this.hotWords, (kw: string, idx: number) => {
+                        Row({ space: 12 }) {
+                          Text(String(idx + 1))
+                            .fontSize(Tokens.fsFoot)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(idx < 3 ? Tokens.accent : Tokens.dim2)
+                            .width(20)
+                            .textAlign(TextAlign.Center)
+                          Text(kw)
+                            .fontSize(Tokens.fsBody)
+                            .fontColor(Tokens.fg)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .layoutWeight(1)
+                        }
+                        .width('100%')
+                        .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+                        .borderRadius(Tokens.rMd)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.doSearch(kw, true);
+                        })
+                      }, (kw: string, idx: number) => kw + '_' + idx)
+                    }
+                    .width('100%')
+                    .padding(6)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                  }
+                  .width('100%')
+                }
+              }
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
+            }
+            .layoutWeight(1)
+            .align(Alignment.Top)
+            .scrollBar(BarState.Off)
           }
-          .layoutWeight(1)
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
         } else {
           Row() {
             SlidingSegment({
@@ -341,7 +501,57 @@ export struct SearchPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
 
-          if (this.loading && this.videos.length === 0 && this.ups.length === 0) {
+          if (this.activeTab === 'video') {
+            // PiliPlus 排序 + 时长双行快捷筛选
+            Scroll() {
+              Row({ space: 6 }) {
+                ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
+                  Text(o.label)
+                    .fontSize(11.5)
+                    .fontWeight(this.videoOrder === o.id ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.videoOrder === o.id ? Tokens.accent : Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.videoOrder === o.id ? Tokens.accentSoft : Tokens.surface2)
+                    .onClick(() => {
+                      if (this.videoOrder !== o.id) {
+                        Haptics.tick();
+                        this.videoOrder = o.id;
+                        void this.doSearch(this.query, true);
+                      }
+                    })
+                }, (o: SegmentOption) => o.id)
+
+                Row().width(1).height(14).backgroundColor(Tokens.line)
+
+                ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
+                  Text(d.label)
+                    .fontSize(11.5)
+                    .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(String(this.videoDuration) === d.id ? Tokens.accent : Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(String(this.videoDuration) === d.id ? Tokens.accentSoft : Tokens.surface2)
+                    .onClick(() => {
+                      const dv: number = Number(d.id);
+                      if (this.videoDuration !== dv) {
+                        Haptics.tick();
+                        this.videoDuration = dv;
+                        void this.doSearch(this.query, true);
+                      }
+                    })
+                }, (d: SegmentOption) => 'dur_' + d.id)
+              }
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .align(Alignment.Start)
+            .scrollBar(BarState.Off)
+            .width('100%')
+            .margin({ bottom: 8 })
+          }
+
+          if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
             Column() {
               LoadingProgress().width(32).height(32).color(Tokens.accent)
             }
@@ -352,7 +562,7 @@ export struct SearchPage {
               EmptyStateView({
                 symbol: $r('sys.symbol.magnifyingglass'),
                 title: '没有找到相关视频',
-                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词试试看'
+                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或筛选条件试试'
               })
             } else {
               List({ space: 10 }) {
@@ -394,6 +604,99 @@ export struct SearchPage {
               .layoutWeight(1)
               .width('100%')
               .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+              .scrollBar(BarState.Off)
+            }
+          } else if (this.activeTab === 'bangumi') {
+            if (this.bangumis.length === 0) {
+              EmptyStateView({ symbol: $r('sys.symbol.film'), title: '未找到相关番剧或影视' })
+            } else {
+              List({ space: 10 }) {
+                ForEach(this.bangumis, (b: BangumiCardItem) => {
+                  ListItem() {
+                    Row({ space: 12 }) {
+                      Image(b.cover)
+                        .width(78)
+                        .height(104)
+                        .borderRadius(Tokens.rMd)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                      Column({ space: 5 }) {
+                        Text(b.title)
+                          .fontSize(Tokens.fsSub)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.fg)
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Row({ space: 6 }) {
+                          if (b.badge !== '') {
+                            Text(b.badge)
+                              .fontSize(10.5)
+                              .fontColor(Tokens.accent)
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .borderRadius(4)
+                              .backgroundColor(Tokens.accentSoft)
+                          }
+                          if (b.score !== '') {
+                            Text(b.score + ' 分')
+                              .fontSize(11)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor('#F59E0B')
+                          }
+                          if (b.indexShow !== '') {
+                            Text(b.indexShow)
+                              .fontSize(11)
+                              .fontColor(Tokens.dim2)
+                          }
+                        }
+                        if (b.desc !== '') {
+                          Text(b.desc)
+                            .fontSize(Tokens.fsCaption)
+                            .fontColor(Tokens.dim)
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                    .onClick(() => {
+                      this.openBangumi(b);
+                    })
+                  }
+                }, (b: BangumiCardItem) => String(b.seasonId))
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .scrollBar(BarState.Off)
+            }
+          } else if (this.activeTab === 'live') {
+            if (this.lives.length === 0) {
+              EmptyStateView({ symbol: $r('sys.symbol.play_video'), title: '暂无相关开播直播间' })
+            } else {
+              List({ space: 10 }) {
+                ForEach(this.lives, (lv: VideoCardItem) => {
+                  ListItem() {
+                    VideoCardView({
+                      item: lv,
+                      columns: 1,
+                      entered: true,
+                      onOpen: (v: VideoCardItem, gid: string) => {
+                        this.openVideo(v, gid);
+                      }
+                    })
+                  }
+                }, (lv: VideoCardItem) => lv.id)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
               .scrollBar(BarState.Off)
             }
           } else {

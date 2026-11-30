@@ -11,6 +11,51 @@ import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { buildBiliDashMpd, LocalMpdServer } from './DashMpdBuilder';
 
+export interface VideoRenderBox {
+  w: number;
+  h: number;
+}
+
+/**
+ * 全平台零拉伸视频渲染尺寸计算器（对齐 PiliPlus 6 档画面比例）：
+ * - 'fit'（默认适应）：严格保持视频原始宽高比完整落在舞台内，绝不拉伸变形；
+ * - 'fill'（裁剪填充）：严格保持视频原始宽高比铺满舞台并对称裁剪边缘，绝不拉伸变形；
+ * - 'stretch'（拉伸铺满）：仅用户显式指定时占满舞台；
+ * - '16:9' / '4:3' / '1:1'：按指定目标画幅无变形居中等比适配。
+ */
+export function computeVideoRenderBox(
+  stageW: number,
+  stageH: number,
+  videoW: number,
+  videoH: number,
+  aspectMode: string
+): VideoRenderBox {
+  const sw: number = stageW > 1 ? stageW : 390;
+  const sh: number = stageH > 1 ? stageH : 220;
+  if (aspectMode === 'stretch') {
+    return { w: sw, h: sh };
+  }
+  let targetRatio: number = (videoW > 0 && videoH > 0) ? (videoW / videoH) : (16 / 9);
+  if (aspectMode === '16:9') {
+    targetRatio = 16 / 9;
+  } else if (aspectMode === '4:3') {
+    targetRatio = 4 / 3;
+  } else if (aspectMode === '1:1') {
+    targetRatio = 1.0;
+  }
+  const stageRatio: number = sw / sh;
+  if (aspectMode === 'fill') {
+    if (targetRatio > stageRatio) {
+      return { w: Math.ceil(sh * targetRatio), h: sh };
+    }
+    return { w: sw, h: Math.ceil(sw / targetRatio) };
+  }
+  if (targetRatio > stageRatio) {
+    return { w: sw, h: Math.max(1, Math.round(sw / targetRatio)) };
+  }
+  return { w: Math.max(1, Math.round(sh * targetRatio)), h: sh };
+}
+
 export interface PlayerCallbacks {
   onStateChange: (state: string) => void;
   onTimeUpdate: (timeMs: number) => void;
@@ -19,6 +64,7 @@ export interface PlayerCallbacks {
   onCompleted: () => void;
   onError: (msg: string) => void;
   onStutterDowngrade?: () => void;
+  onVideoSize?: (width: number, height: number) => void;
 }
 
 /**
@@ -37,6 +83,9 @@ export class AvPlayerController {
   private pendingSeekMs: number = 0;
   private currentSpeed: number = 1.0;
   private currentVolume: number = 1.0;
+  private loopSingle: boolean = false;
+  private videoWidth: number = 0;
+  private videoHeight: number = 0;
   private autoPlayNextPrepare: boolean = true;
   private stallTimestamps: number[] = [];
   private fallbackDirectUrl: string = '';
@@ -120,6 +169,7 @@ export class AvPlayerController {
           this.handlePlaybackError('准备播放失败: ' + err.message);
         });
       } else if (state === 'prepared') {
+        av.loop = this.loopSingle;
         if (this.pendingSeekMs > 1500) {
           av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
           this.pendingSeekMs = 0;
@@ -157,6 +207,16 @@ export class AvPlayerController {
     av.on('durationUpdate', (durMs: number) => {
       this.currentDurationMs = durMs;
       this.callbacks.onDuration(durMs);
+    });
+
+    av.on('videoSizeChange', (width: number, height: number) => {
+      if (width > 0 && height > 0) {
+        this.videoWidth = width;
+        this.videoHeight = height;
+        if (this.callbacks.onVideoSize !== undefined) {
+          this.callbacks.onVideoSize(width, height);
+        }
+      }
     });
 
     av.on('bufferingUpdate', (infoType: media.BufferingInfoType, _val: number) => {
@@ -204,13 +264,14 @@ export class AvPlayerController {
     void this.ensureAvSession();
   }
 
-  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过 DASH 或直链起播 */
+  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过 DASH / 纯音频 / 直链起播 */
   async playBundle(
     bundle: PlayStreamBundle,
     targetQuality: number,
     directFallbackUrl: string,
     startMs: number = 0,
-    autoPlay: boolean = true
+    autoPlay: boolean = true,
+    audioOnly: boolean = false
   ): Promise<VideoStreamTrack | null> {
     const cfg: AppSettings = PrefsStore.settings();
     this.triedFallback = false;
@@ -218,6 +279,16 @@ export class AvPlayerController {
     this.autoPlayNextPrepare = autoPlay;
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
     this.pendingSeekMs = startMs;
+
+    // 仅音频模式（听视频）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
+    if (audioOnly && bundle.dashAudios.length > 0) {
+      const pickedAudioOnly: VideoStreamTrack = bundle.dashAudios[0];
+      const audioUrl: string = cfg.audioIgnoreCdn
+        ? pickedAudioOnly.baseUrl
+        : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic);
+      await this.loadDirectUrl(audioUrl, startMs);
+      return pickedAudioOnly;
+    }
 
     // 流畅优先模式强制最高 720P 起播
     let effectiveTarget: number = targetQuality;
@@ -234,6 +305,13 @@ export class AvPlayerController {
 
     if (bundle.dashVideos.length > 0) {
       const pickedVideo: VideoStreamTrack = this.pickBestVideoTrack(bundle.dashVideos, effectiveTarget);
+      if (pickedVideo.width > 0 && pickedVideo.height > 0) {
+        this.videoWidth = pickedVideo.width;
+        this.videoHeight = pickedVideo.height;
+        if (this.callbacks.onVideoSize !== undefined) {
+          this.callbacks.onVideoSize(pickedVideo.width, pickedVideo.height);
+        }
+      }
       const pickedAudio: VideoStreamTrack | null = bundle.dashAudios.length > 0 ? bundle.dashAudios[0] : null;
 
       // 应用播放线路（CDN）与定向流量重写策略
@@ -403,6 +481,22 @@ export class AvPlayerController {
       this.currentState === 'paused' || this.currentState === 'completed')) {
       this.player.setVolume(clamped);
     }
+  }
+
+  setLooping(loop: boolean): void {
+    this.loopSingle = loop;
+    if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
+      this.currentState === 'paused' || this.currentState === 'completed')) {
+      this.player.loop = loop;
+    }
+  }
+
+  getVideoWidth(): number {
+    return this.videoWidth;
+  }
+
+  getVideoHeight(): number {
+    return this.videoHeight;
   }
 
   getVolume(): number {

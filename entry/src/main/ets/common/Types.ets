@@ -15,6 +15,11 @@ export interface PlayerRouteParam {
   isLive?: boolean;
   roomId?: number;
   startMs?: number;
+  isBangumi?: boolean;
+  seasonId?: number;
+  epId?: number;
+  playlist?: VideoCardItem[];
+  playlistIndex?: number;
 }
 
 export interface StoryRouteParam {
@@ -50,6 +55,12 @@ export interface FavDetailRouteParam {
 
 export interface SearchRouteParam {
   initialKeyword?: string;
+}
+
+export interface RelationsRouteParam {
+  mid: number;
+  mode: string; // 'following' | 'follower'
+  title: string;
 }
 
 export interface VideoCardItem {
@@ -156,6 +167,8 @@ export interface CommentItem {
   isUpOwner: boolean;
   subReplies: CommentItem[];
   isGoods?: boolean;
+  images?: string[];
+  isDisliked?: boolean;
 }
 
 export interface VideoPagePart {
@@ -163,6 +176,74 @@ export interface VideoPagePart {
   page: number;
   part: string;
   duration: number;
+}
+
+export interface VideoSeasonEpisode {
+  bvid: string;
+  aid: number;
+  cid: number;
+  title: string;
+  cover: string;
+  duration: number;
+  epId?: number;
+  badge?: string;
+}
+
+export interface VideoViewPoint {
+  fromSec: number;
+  toSec: number;
+  content: string;
+  imgUrl: string;
+}
+
+export interface SubtitleTrackMeta {
+  id: string;
+  lan: string;
+  lanDoc: string;
+  url: string;
+}
+
+export interface VideoShotInfo {
+  pvData: string;
+  imgXLen: number;
+  imgYLen: number;
+  imgXSize: number;
+  imgYSize: number;
+  images: string[];
+  indexSec: number[];
+}
+
+export interface VideoHighEnergy {
+  stepSec: number;
+  events: number[];
+}
+
+export interface BangumiCardItem {
+  seasonId: number;
+  epId: number;
+  title: string;
+  cover: string;
+  badge: string;
+  indexShow: string;
+  score: string;
+  desc: string;
+  seasonTypeName: string;
+}
+
+export interface RelationUserItem {
+  mid: number;
+  uname: string;
+  face: string;
+  sign: string;
+  isFollowed: boolean;
+}
+
+export interface SavedAccountEntry {
+  mid: number;
+  uname: string;
+  face: string;
+  cookieStr: string;
+  updatedAt: number;
 }
 
 export interface VideoDetailModel {
@@ -186,6 +267,14 @@ export interface VideoDetailModel {
   shareCount: number;
   likeCount: number;
   pages: VideoPagePart[];
+  width?: number;
+  height?: number;
+  rotate?: number;
+  seasonId?: number;
+  seasonTitle?: string;
+  seasonEpisodes?: VideoSeasonEpisode[];
+  tags?: string[];
+  isBangumi?: boolean;
 }
 
 export interface VideoStreamTrack {

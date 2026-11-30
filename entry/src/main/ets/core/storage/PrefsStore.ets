@@ -1,6 +1,6 @@
 import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
-import { AiSummaryItem, OfflineCacheItem, VideoCardItem, VideoNoteItem } from '../../common/Types';
+import { AiSummaryItem, OfflineCacheItem, SavedAccountEntry, VideoCardItem, VideoNoteItem } from '../../common/Types';
 import { Haptics } from '../../common/Haptics';
 import { MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
@@ -179,12 +179,26 @@ export interface AppSettings {
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
 
-  // 弹幕
+  // 弹幕（对齐 PiliPlus 完整弹幕过滤与合并）
   danmakuOn: boolean;
   danmakuOpacity: number;
   danmakuFontScale: number;
   danmakuArea: number;
   danmakuSpeed: number;
+  danmakuBlockScroll: boolean;
+  danmakuBlockTop: boolean;
+  danmakuBlockBottom: boolean;
+  danmakuBlockColor: boolean;
+  danmakuMergeDup: boolean;
+  danmakuBlockedWords: string[];
+
+  // 字幕、播放循环与隐私（对齐 PiliPlus）
+  subtitleOn: boolean;
+  subtitleFontSize: number;
+  playLoopMode: string; // 'pause' | 'single' | 'list' | 'reverse'
+  incognitoMode: boolean; // 无痕模式：播放视频不上报历史记录与心跳
+  guestRcmdMode: boolean; // 游客推荐模式：首页推荐视为未登录拉取
+  skipBangumiOpEd: boolean; // 自动跳过番剧片头片尾
 }
 
 export function defaultAppSettings(): AppSettings {
@@ -290,7 +304,20 @@ export function defaultAppSettings(): AppSettings {
     danmakuOpacity: 0.85,
     danmakuFontScale: 1.0,
     danmakuArea: 0.5,
-    danmakuSpeed: 1.0
+    danmakuSpeed: 1.0,
+    danmakuBlockScroll: false,
+    danmakuBlockTop: false,
+    danmakuBlockBottom: false,
+    danmakuBlockColor: false,
+    danmakuMergeDup: true,
+    danmakuBlockedWords: [],
+
+    subtitleOn: true,
+    subtitleFontSize: 14,
+    playLoopMode: 'list',
+    incognitoMode: false,
+    guestRcmdMode: false,
+    skipBangumiOpEd: true
   };
   return s;
 }
@@ -593,6 +620,29 @@ export class PrefsStore {
         out.danmakuFontScale = mergeNum('danmakuFontScale', def.danmakuFontScale);
         out.danmakuArea = mergeNum('danmakuArea', def.danmakuArea);
         out.danmakuSpeed = mergeNum('danmakuSpeed', def.danmakuSpeed);
+        out.danmakuBlockScroll = mergeBool('danmakuBlockScroll', def.danmakuBlockScroll);
+        out.danmakuBlockTop = mergeBool('danmakuBlockTop', def.danmakuBlockTop);
+        out.danmakuBlockBottom = mergeBool('danmakuBlockBottom', def.danmakuBlockBottom);
+        out.danmakuBlockColor = mergeBool('danmakuBlockColor', def.danmakuBlockColor);
+        out.danmakuMergeDup = mergeBool('danmakuMergeDup', def.danmakuMergeDup);
+        const rawDmWords = parsed['danmakuBlockedWords'];
+        if (Array.isArray(rawDmWords)) {
+          const cleanWords: string[] = [];
+          for (let i = 0; i < rawDmWords.length; i++) {
+            const w: string = String(rawDmWords[i] ?? '').trim();
+            if (w !== '' && cleanWords.indexOf(w) < 0) {
+              cleanWords.push(w);
+            }
+          }
+          out.danmakuBlockedWords = cleanWords;
+        }
+
+        out.subtitleOn = mergeBool('subtitleOn', def.subtitleOn);
+        out.subtitleFontSize = mergeNum('subtitleFontSize', def.subtitleFontSize);
+        out.playLoopMode = mergeStr('playLoopMode', def.playLoopMode);
+        out.incognitoMode = mergeBool('incognitoMode', def.incognitoMode);
+        out.guestRcmdMode = mergeBool('guestRcmdMode', def.guestRcmdMode);
+        out.skipBangumiOpEd = mergeBool('skipBangumiOpEd', def.skipBangumiOpEd);
         return out;
       } catch (_e) {
       }
@@ -776,6 +826,11 @@ export class PrefsStore {
     PrefsStore.putStr('blocked_mids', JSON.stringify(list));
   }
 
+  static removeBlockedMid(mid: number): void {
+    const next: number[] = PrefsStore.loadBlockedMids().filter((m: number) => m !== mid);
+    PrefsStore.saveBlockedMids(next);
+  }
+
   static loadBlockedKeywords(): string[] {
     const raw: string = PrefsStore.getStr('blocked_keywords', '');
     if (raw === '') {
@@ -865,6 +920,9 @@ export class PrefsStore {
   }
 
   static pushLocalHistory(item: VideoCardItem): void {
+    if (PrefsStore.settings().incognitoMode) {
+      return;
+    }
     const list: VideoCardItem[] = PrefsStore.loadLocalHistory();
     const next: VideoCardItem[] = [item];
     for (let i = 0; i < list.length && next.length < 40; i++) {
@@ -873,6 +931,15 @@ export class PrefsStore {
       }
     }
     PrefsStore.putStr('local_history', JSON.stringify(next));
+  }
+
+  static deleteLocalHistoryItem(bvid: string): void {
+    const next: VideoCardItem[] = PrefsStore.loadLocalHistory().filter((v: VideoCardItem) => v.bvid !== bvid);
+    PrefsStore.putStr('local_history', JSON.stringify(next));
+  }
+
+  static clearLocalHistory(): void {
+    PrefsStore.putStr('local_history', '[]');
   }
 
   // ===================== AI 总结 / 视频笔记 / 离线缓存索引 =====================
@@ -968,5 +1035,64 @@ export class PrefsStore {
     PrefsStore.putStr('offline_caches', JSON.stringify(list));
     AppStorage.setOrCreate('mineAssetsTick', Date.now());
     return list;
+  }
+
+  // ===================== 多账号保存与配置 JSON 导入导出 =====================
+
+  static loadSavedAccounts(): SavedAccountEntry[] {
+    const raw: string = PrefsStore.getStr('saved_accounts_v1', '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as SavedAccountEntry[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static saveAccountEntry(entry: SavedAccountEntry): SavedAccountEntry[] {
+    if (entry.mid <= 0 || entry.cookieStr === '') {
+      return PrefsStore.loadSavedAccounts();
+    }
+    const list: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+    const next: SavedAccountEntry[] = [entry];
+    for (let i = 0; i < list.length && next.length < 8; i++) {
+      if (list[i].mid !== entry.mid) {
+        next.push(list[i]);
+      }
+    }
+    PrefsStore.putStr('saved_accounts_v1', JSON.stringify(next));
+    return next;
+  }
+
+  static removeAccountEntry(mid: number): SavedAccountEntry[] {
+    const next: SavedAccountEntry[] = PrefsStore.loadSavedAccounts().filter((a: SavedAccountEntry) => a.mid !== mid);
+    PrefsStore.putStr('saved_accounts_v1', JSON.stringify(next));
+    return next;
+  }
+
+  static exportSettingsJson(): string {
+    return JSON.stringify(PrefsStore.settings(), null, 2);
+  }
+
+  static importSettingsJson(raw: string): boolean {
+    const clean: string = raw.trim();
+    if (clean === '') {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(clean) as Record<string, Object>;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      PrefsStore.putStr(SETTINGS_JSON_KEY, clean);
+      PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
+      PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
+      return true;
+    } catch (_e) {
+      return false;
+    }
   }
 }

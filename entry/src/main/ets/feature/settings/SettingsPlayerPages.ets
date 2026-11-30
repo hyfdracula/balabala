@@ -53,6 +53,22 @@ const DEFAULT_TAB_OPTS: PickOption[] = [
   { id: 'ai', label: 'AI总结' }
 ];
 
+const ASPECT_MODE_OPTS: PickOption[] = [
+  { id: 'fit', label: '适应（原比例无拉伸）', desc: '按视频真实分辨率完整显示，严禁变形（推荐）' },
+  { id: 'fill', label: '填充（等比裁切满屏）', desc: '保持原比例放大铺满屏幕，裁去边缘黑边' },
+  { id: 'stretch', label: '拉伸（强行铺满）', desc: '无视原比例强制拉伸填满画面' },
+  { id: '16:9', label: '强制 16:9', desc: '按 16:9 宽屏比例显示' },
+  { id: '4:3', label: '强制 4:3', desc: '按 4:3 传统画幅显示' },
+  { id: '1:1', label: '强制 1:1', desc: '按 1:1 方形画幅显示' }
+];
+
+const LOOP_MODE_OPTS: PickOption[] = [
+  { id: 'pause', label: '播完暂停', desc: '当前视频结束后停止播放' },
+  { id: 'single', label: '单集循环', desc: '重复循环播放当前视频' },
+  { id: 'list', label: '列表连播', desc: '自动顺序播放下一分 P / 合集 / 播放列表 / 相关推荐' },
+  { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' }
+];
+
 const SMOOTH_OPTS: PickOption[] = [
   { id: 'auto', label: '自动', desc: '按设备与网络自动平衡' },
   { id: 'on', label: '开启', desc: '收紧缓冲、起播最高 720P，极致省流流畅' },
@@ -256,6 +272,26 @@ export struct SettingsPlayerPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'aspect') {
+      OptionSheetContent({
+        title: '默认画面比例',
+        options: ASPECT_MODE_OPTS,
+        selectedId: this.cfg.savedAspectRatio,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.savedAspectRatio = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'loopMode') {
+      OptionSheetContent({
+        title: '播完循环模式',
+        options: LOOP_MODE_OPTS,
+        selectedId: this.cfg.playLoopMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playLoopMode = id; });
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.sheetKind === 'defaultTab') {
       OptionSheetContent({
         title: '进入视频页默认页面',
@@ -404,11 +440,41 @@ export struct SettingsPlayerPage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
               })
               SettingsDivider()
+              SettingsLinkRow({
+                title: '默认画面比例',
+                subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
+                valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
+                showArrow: false,
+                onTap: () => { this.openSheet('aspect'); }
+              })
+              SettingsDivider()
               SettingsToggleRow({
                 title: '锁定画面比例',
-                subtitle: '开启后记住播放器「画面比例」选择（适应 / 填充 / 拉伸），新视频沿用；关闭时每个视频从「适应」开始',
+                subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
                 isOn: this.cfg.lockAspectRatio,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '播完循环模式',
+                subtitle: '对齐 PiliPlus：播完暂停 / 单集循环 / 列表连播 / 倒序连播',
+                valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
+                showArrow: false,
+                onTap: () => { this.openSheet('loopMode'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '默认开启 CC / AI 字幕',
+                subtitle: '视频存在官方或 AI 字幕轨时自动挂载渲染',
+                isOn: this.cfg.subtitleOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '自动跳过番剧片头/片尾',
+                subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
+                isOn: this.cfg.skipBangumiOpEd,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({

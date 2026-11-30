@@ -1,4 +1,4 @@
-import { EmptyStateView } from '../../common/Chrome';
+import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -19,7 +19,8 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 
 const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
-  { id: 'video', label: '视频投稿' }
+  { id: 'video', label: '视频' },
+  { id: 'article', label: '专栏' }
 ];
 
 /**
@@ -60,7 +61,14 @@ export struct DynamicTabPage {
   @State private commentTarget: DynamicFeedItem | null = null;
   @State private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = false;
+  @State private commentSortMode: number = 3; // 3=热度 2=时间
   @State private commentDraft: string = '';
+
+  // 发动态 / 转发动态半模态（对齐 PiliPlus）
+  @State private composeSheetOpen: boolean = false;
+  @State private composeRepostTarget: DynamicFeedItem | null = null;
+  @State private composeDraft: string = '';
+  @State private composeSending: boolean = false;
 
   private scroller: Scroller = new Scroller();
   private upScroller: Scroller = new Scroller();
@@ -273,10 +281,63 @@ export struct DynamicTabPage {
     this.comments = [];
     this.commentDraft = '';
     this.commentSheetOpen = true;
+    this.reloadDynComments(item);
+  }
+
+  private reloadDynComments(item: DynamicFeedItem): void {
     this.commentsLoading = true;
-    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, 2).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, this.commentSortMode).then((list: CommentItem[]) => {
       this.comments = list;
       this.commentsLoading = false;
+    });
+  }
+
+  private openComposeSheet(repostTarget: DynamicFeedItem | null): void {
+    Haptics.tap();
+    this.composeRepostTarget = repostTarget;
+    this.composeDraft = '';
+    this.composeSending = false;
+    this.composeSheetOpen = true;
+  }
+
+  private submitCompose(): void {
+    if (this.composeSending) {
+      return;
+    }
+    const text: string = this.composeDraft.trim();
+    if (this.composeRepostTarget === null && text === '') {
+      Toast.info('请先输入动态内容');
+      return;
+    }
+    this.composeSending = true;
+    Haptics.confirm();
+    const task: Promise<boolean> = this.composeRepostTarget !== null
+      ? BiliUserApi.repostDynamic(this.composeRepostTarget.id, text)
+      : BiliUserApi.createTextDynamic(text);
+    void task.then((ok: boolean) => {
+      this.composeSending = false;
+      if (ok) {
+        Haptics.success();
+        Toast.ok(this.composeRepostTarget !== null ? '转发成功' : '动态已发布');
+        this.composeSheetOpen = false;
+        this.composeDraft = '';
+        this.composeRepostTarget = null;
+        void this.loadFeed(true);
+      } else {
+        Toast.err(this.composeRepostTarget !== null ? '转发失败，请检查登录状态' : '发布失败，请检查登录状态');
+      }
+    });
+  }
+
+  private handleDeleteDynamic(item: DynamicFeedItem): void {
+    Haptics.warn();
+    void BiliUserApi.deleteDynamic(item.id).then((ok: boolean) => {
+      if (ok) {
+        this.items = this.items.filter((d: DynamicFeedItem) => d.id !== item.id);
+        Toast.ok('已删除该条动态');
+      } else {
+        Toast.err('删除失败');
+      }
     });
   }
 
@@ -291,9 +352,7 @@ export struct DynamicTabPage {
       if (ok) {
         this.commentDraft = '';
         Toast.ok('评论已发送');
-        void BiliVideoApi.fetchComments(target.commentOid, target.commentType, 1, 2).then((list: CommentItem[]) => {
-          this.comments = list;
-        });
+        this.reloadDynComments(target);
       } else {
         Toast.err('发送评论失败');
       }
@@ -301,17 +360,105 @@ export struct DynamicTabPage {
   }
 
   @Builder
+  composeSheetBuilder() {
+    Column({ space: 12 }) {
+      Row() {
+        Text(this.composeRepostTarget !== null ? '转发动态' : '发布新动态')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text(this.composeSending ? '发送中...' : '发布')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .opacity(this.composeSending ? 0.6 : 1)
+          .onClick(() => {
+            this.submitCompose();
+          })
+      }
+      .width('100%')
+
+      if (this.composeRepostTarget !== null) {
+        Column({ space: 4 }) {
+          Text('@' + this.composeRepostTarget.authorName)
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+          Text(this.composeRepostTarget.text !== '' ? this.composeRepostTarget.text : this.composeRepostTarget.videoTitle)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(HorizontalAlign.Start)
+      }
+
+      TextArea({
+        text: this.composeDraft,
+        placeholder: this.composeRepostTarget !== null ? '说说你的看法（可选）...' : '分享此刻的想法、视频或日常...'
+      })
+        .width('100%')
+        .height(140)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => {
+          this.composeDraft = v;
+        })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+  }
+
+  @Builder
   commentSheetBuilder() {
     Column({ space: 10 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('动态评论')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
         Blank()
-        Text(this.comments.length + ' 条热评')
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.dim2)
+        Row({ space: 6 }) {
+          Text('按热度')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              if (this.commentSortMode !== 3 && this.commentTarget !== null) {
+                Haptics.tick();
+                this.commentSortMode = 3;
+                this.reloadDynComments(this.commentTarget);
+              }
+            })
+          Text('按时间')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              if (this.commentSortMode !== 2 && this.commentTarget !== null) {
+                Haptics.tick();
+                this.commentSortMode = 2;
+                this.reloadDynComments(this.commentTarget);
+              }
+            })
+        }
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 6 })
@@ -606,7 +753,27 @@ export struct DynamicTabPage {
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
         }
-        .padding({ top: 4, bottom: 4 })
+        .padding({ right: 16, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.openComposeSheet(item);
+        })
+
+        Blank()
+
+        if (item.authorMid > 0 && item.authorMid === BiliHttp.cookieMid()) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.trash'))
+              .fontSize(14)
+              .fontColor([Tokens.dim2])
+            Text('删除')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+          }
+          .padding({ left: 8, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.handleDeleteDynamic(item);
+          })
+        }
       }
       .width('100%')
     }
@@ -641,7 +808,7 @@ export struct DynamicTabPage {
             Column({ space: 12 }) {
               Blank().height(this.topInset + 58)
 
-              // 顶部关注 UP 主横滑栏（受「动态评论 → 显示 UP 列表」控制）
+              // 顶部关注 UP 主横滑栏（受「动态评论 / 显示 UP 列表」控制）
               if (this.dynShowUpBar && this.upList.length > 0) {
                 Scroll(this.upScroller) {
                   Row({ space: 14 }) {
@@ -815,7 +982,7 @@ export struct DynamicTabPage {
         Blank()
 
         if (this.selectedMid === 0 && BiliHttp.hasLoginCookie()) {
-          Row() {
+          Row({ space: 8 }) {
             SlidingSegment({
               options: DYN_FILTER_TABS,
               selected: this.filterType,
@@ -827,7 +994,17 @@ export struct DynamicTabPage {
                 void this.loadFeed(true);
               }
             })
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.plus'),
+              label: '发动态',
+              btnSize: 34,
+              iconSize: 17,
+              onTap: () => {
+                this.openComposeSheet(null);
+              }
+            })
           }
+          .alignItems(VerticalAlign.Center)
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
           .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
@@ -877,6 +1054,18 @@ export struct DynamicTabPage {
           this.commentSheetBuilder(),
           Mat.sheetOpts(this.hdsOn, '68%', () => {
             this.commentSheetOpen = false;
+          })
+        )
+
+      // 独立 0x0 锚点挂载发动态 / 转发半模态
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.composeSheetOpen,
+          this.composeSheetBuilder(),
+          Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.composeSheetOpen = false;
           })
         )
     }

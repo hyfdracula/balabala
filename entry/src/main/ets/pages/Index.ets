@@ -10,6 +10,7 @@ import { Tokens } from '../common/Tokens';
 import {
   FavDetailRouteParam,
   PlayerRouteParam,
+  RelationsRouteParam,
   SearchRouteParam,
   StoryRouteParam,
   UpSpaceRouteParam
@@ -22,6 +23,7 @@ import {
   HistoryPage,
   MessagesPage,
   PersonalHubPage,
+  RelationsPage,
   WatchLaterPage
 } from '../feature/mine/MineSubPages';
 import { PlayerPage } from '../feature/player/PlayerPage';
@@ -301,6 +303,8 @@ struct Index {
       PersonalHubPage({ mode: 'offline' })
     } else if (name === 'up_space') {
       UpSpacePage({ param: param as UpSpaceRouteParam })
+    } else if (name === 'relations') {
+      RelationsPage({ param: param as RelationsRouteParam })
     }
   }
 

@@ -192,15 +192,16 @@ export class SafeArea {
     }
   }
 
-  /** 播放页全屏/竖屏切换：隐藏/恢复状态栏并切换屏幕方向 */
-  static async setFullscreenPlayer(fullscreen: boolean): Promise<void> {
+  /** 播放页全屏/竖屏切换：隐藏/恢复状态栏，支持横屏全屏与竖屏视频原向全屏 */
+  static async setFullscreenPlayer(fullscreen: boolean, portraitVideo: boolean = false): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
     }
     try {
-      await SafeArea.mainWin.setPreferredOrientation(
-        fullscreen ? window.Orientation.USER_ROTATION_LANDSCAPE : window.Orientation.USER_ROTATION_PORTRAIT
-      );
+      const targetOrient: window.Orientation = fullscreen
+        ? (portraitVideo ? window.Orientation.USER_ROTATION_PORTRAIT : window.Orientation.USER_ROTATION_LANDSCAPE)
+        : window.Orientation.USER_ROTATION_PORTRAIT;
+      await SafeArea.mainWin.setPreferredOrientation(targetOrient);
       await SafeArea.mainWin.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
       await SafeArea.mainWin.setWindowKeepScreenOn(fullscreen);
     } catch (_e) {

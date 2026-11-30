@@ -3,6 +3,7 @@ import { DanmakuItem } from '../../common/Types';
 
 interface ActiveDanmaku {
   item: DanmakuItem;
+  displayText: string;
   lane: number;
   x: number;
   y: number;
@@ -14,10 +15,10 @@ interface ActiveDanmaku {
 }
 
 /**
- * 原生高帧率弹幕渲染层（CanvasRenderingContext2D + DisplaySync 锁屏刷新率）：
+ * 原生高帧率弹幕渲染层（CanvasRenderingContext2D + DisplaySync 锁屏刷新率，全面对齐 PiliPlus）：
  * - 支持滚动、顶部、底部三种核心弹幕模式；
- * - 碰撞防重叠轨道调度 + 细黑描边，任何亮暗视频画面都清晰易读；
- * - 自动跟随播放进度、倍速、暂停、拖拽 Seek 与弹幕设置（开关/透明度/字号/显示区域/速度）。
+ * - 支持实时屏蔽类型（滚动 / 顶部 / 底部 / 彩色）、屏蔽关键词与 6 秒内重复弹幕合并（×N）；
+ * - 运动学防追尾轨道调度 + 细黑描边，任何亮暗视频画面都清晰易读。
  */
 @Component
 export struct DanmakuOverlay {
@@ -31,6 +32,12 @@ export struct DanmakuOverlay {
   @Prop fontScale: number = 1.0;
   @Prop displayArea: number = 0.5;
   @Prop speedScale: number = 1.0;
+  @Prop blockScroll: boolean = false;
+  @Prop blockTop: boolean = false;
+  @Prop blockBottom: boolean = false;
+  @Prop blockColor: boolean = false;
+  @Prop mergeDup: boolean = true;
+  @Prop blockedWords: string[] = [];
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
@@ -38,6 +45,8 @@ export struct DanmakuOverlay {
   private canvasW: number = 0;
   private canvasH: number = 0;
   private active: ActiveDanmaku[] = [];
+  private recentTexts: Map<string, number> = new Map<string, number>();
+  private recentCounts: Map<string, number> = new Map<string, number>();
   private cursorIdx: number = 0;
   private lastFrameNs: number = 0;
   private lastVideoMs: number = 0;
@@ -69,6 +78,8 @@ export struct DanmakuOverlay {
       this.sync = null;
     }
     this.active = [];
+    this.recentTexts.clear();
+    this.recentCounts.clear();
   }
 
   private onPlayingChange(): void {
@@ -85,6 +96,8 @@ export struct DanmakuOverlay {
 
   private onSeekRevision(): void {
     this.active = [];
+    this.recentTexts.clear();
+    this.recentCounts.clear();
     this.cursorIdx = this.findStartIndex(this.currentMs);
     this.lastVideoMs = this.currentMs;
     this.clearCanvas();
@@ -122,6 +135,34 @@ export struct DanmakuOverlay {
     }
   }
 
+  private isBlocked(item: DanmakuItem): boolean {
+    if (item.mode === 4 && this.blockBottom) {
+      return true;
+    }
+    if (item.mode === 5 && this.blockTop) {
+      return true;
+    }
+    if (item.mode !== 4 && item.mode !== 5 && this.blockScroll) {
+      return true;
+    }
+    if (this.blockColor) {
+      const hex: string = item.colorHex.toUpperCase();
+      if (hex !== '#FFFFFF' && hex !== '#FFFFFFFF') {
+        return true;
+      }
+    }
+    if (this.blockedWords.length > 0) {
+      const low: string = item.content.toLowerCase();
+      for (let i = 0; i < this.blockedWords.length; i++) {
+        const kw: string = this.blockedWords[i].trim().toLowerCase();
+        if (kw !== '' && low.indexOf(kw) >= 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private onFrame(timestampNs: number): void {
     if (!this.dmEnabled || !this.isPlaying || this.canvasW <= 0 || this.canvasH <= 0) {
       return;
@@ -132,9 +173,10 @@ export struct DanmakuOverlay {
     }
     this.lastFrameNs = timestampNs;
 
-    // 如果外部进度大幅跳变（超过 2.5s），重定位游标
     if (Math.abs(this.currentMs - this.lastVideoMs) > 2500) {
       this.active = [];
+      this.recentTexts.clear();
+      this.recentCounts.clear();
       this.cursorIdx = this.findStartIndex(this.currentMs);
     }
     this.lastVideoMs = this.currentMs;
@@ -147,7 +189,7 @@ export struct DanmakuOverlay {
     if (this.items.length === 0) {
       return;
     }
-    const baseFont: number = Math.round(16 * Math.max(0.75, Math.min(1.5, this.fontScale)));
+    const baseFont: number = Math.round(16 * Math.max(0.7, Math.min(1.6, this.fontScale)));
     const lineHeight: number = Math.round(baseFont * 1.45);
     const areaRatio: number = Math.max(0.25, Math.min(1.0, this.displayArea));
     const maxLanes: number = Math.max(2, Math.floor((this.canvasH * areaRatio - 10) / lineHeight));
@@ -162,6 +204,35 @@ export struct DanmakuOverlay {
       if (this.currentMs - item.progressMs > 1200) {
         continue;
       }
+      if (this.isBlocked(item)) {
+        continue;
+      }
+
+      // 6 秒内重复弹幕合并：已有在屏相同文案则直接叠加 ×N 计数，拒绝满屏刷屏遮挡
+      const normKey: string = item.content.trim().toLowerCase();
+      if (this.mergeDup && normKey !== '') {
+        const lastAt: number | undefined = this.recentTexts.get(normKey);
+        if (lastAt !== undefined && Math.abs(this.currentMs - lastAt) < 6000) {
+          const prevCnt: number = this.recentCounts.get(normKey) ?? 1;
+          const nextCnt: number = prevCnt + 1;
+          this.recentCounts.set(normKey, nextCnt);
+          this.recentTexts.set(normKey, this.currentMs);
+          for (let j = this.active.length - 1; j >= 0; j--) {
+            if (this.active[j].item.content.trim().toLowerCase() === normKey) {
+              this.active[j].displayText = this.active[j].item.content + ' x' + nextCnt;
+              break;
+            }
+          }
+          continue;
+        }
+        this.recentTexts.set(normKey, this.currentMs);
+        this.recentCounts.set(normKey, 1);
+        if (this.recentTexts.size > 160) {
+          this.recentTexts.clear();
+          this.recentCounts.clear();
+        }
+      }
+
       if (this.active.length >= 60) {
         continue;
       }
@@ -180,6 +251,7 @@ export struct DanmakuOverlay {
           : (this.canvasH - 16 - lane * lineHeight);
         this.active.push({
           item: item,
+          displayText: item.content,
           lane: lane,
           x: Math.max(8, (this.canvasW - measuredW) * 0.5),
           y: y,
@@ -191,7 +263,7 @@ export struct DanmakuOverlay {
         });
         spawnedThisFrame++;
       } else {
-        const speed: number = (this.canvasW + measuredW) / (6.8 / Math.max(0.6, this.speedScale)) *
+        const speed: number = (this.canvasW + measuredW) / (6.8 / Math.max(0.5, this.speedScale)) *
           Math.max(0.5, this.playbackSpeed);
         const lane: number = this.pickScrollLane(maxLanes, speed);
         if (lane < 0) {
@@ -199,6 +271,7 @@ export struct DanmakuOverlay {
         }
         this.active.push({
           item: item,
+          displayText: item.content,
           lane: lane,
           x: this.canvasW + 8,
           y: 12 + (lane + 1) * lineHeight,
@@ -226,7 +299,6 @@ export struct DanmakuOverlay {
           conflict = true;
           break;
         }
-        // 精确运动学防追尾：若后发弹幕更快，确保它在前车尾部完全离开左边界前绝不追上
         if (speed > a.speedPxPerSec) {
           const leadRemainSec: number = Math.max(0, (a.x + a.width) / a.speedPxPerSec);
           const catchUpDist: number = (speed - a.speedPxPerSec) * leadRemainSec;
@@ -264,7 +336,7 @@ export struct DanmakuOverlay {
 
   private stepAndRender(dtSec: number): void {
     this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
-    this.ctx.globalAlpha = Math.max(0.2, Math.min(1.0, this.opacityLevel));
+    this.ctx.globalAlpha = Math.max(0.15, Math.min(1.0, this.opacityLevel));
     this.ctx.lineWidth = 2.4;
     this.ctx.strokeStyle = 'rgba(0,0,0,0.78)';
     this.ctx.lineJoin = 'round';
@@ -274,7 +346,7 @@ export struct DanmakuOverlay {
       const a: ActiveDanmaku = this.active[i];
       if (a.speedPxPerSec > 0) {
         a.x -= a.speedPxPerSec * dtSec;
-        if (a.x + a.width < -16) {
+        if (a.x + a.width < -24) {
           continue;
         }
       } else {
@@ -283,9 +355,9 @@ export struct DanmakuOverlay {
         }
       }
       this.ctx.font = 'bold ' + a.fontPx + 'vp sans-serif';
-      this.ctx.strokeText(a.item.content, a.x, a.y);
+      this.ctx.strokeText(a.displayText, a.x, a.y);
       this.ctx.fillStyle = a.item.colorHex;
-      this.ctx.fillText(a.item.content, a.x, a.y);
+      this.ctx.fillText(a.displayText, a.x, a.y);
       survivors.push(a);
     }
     this.active = survivors;

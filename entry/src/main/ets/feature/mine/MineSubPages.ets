@@ -13,6 +13,9 @@ import {
   MessageFeedItem,
   OfflineCacheItem,
   PlayerRouteParam,
+  RelationUserItem,
+  RelationsRouteParam,
+  UpSpaceRouteParam,
   VideoCardItem,
   VideoNoteItem
 } from '../../common/Types';
@@ -21,7 +24,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
-function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem): void {
+function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: VideoCardItem[], index?: number): void {
   const p: PlayerRouteParam = {
     bvid: item.bvid,
     aid: item.aid,
@@ -31,12 +34,20 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem): void {
     ownerName: item.ownerName,
     ownerMid: item.ownerMid,
     ownerFace: item.ownerFace,
-    duration: item.duration
+    duration: item.duration,
+    playlist: playlist,
+    playlistIndex: index
   };
   stack.pushPathByName('player', p);
 }
 
-/** 稍后再看列表页 */
+const WL_FILTER_TABS: SegmentOption[] = [
+  { id: 'all', label: '全部' },
+  { id: 'unwatched', label: '未看完' },
+  { id: 'watched', label: '已看完' }
+];
+
+/** 稍后再看列表页（支持筛选与全部连播，对齐 PiliPlus） */
 @Component
 export struct WatchLaterPage {
   @Consume('stack') stack: NavPathStack;
@@ -45,6 +56,7 @@ export struct WatchLaterPage {
   @StorageLink('themeDark') themeDark: boolean = false;
 
   @State private items: VideoCardItem[] = [];
+  @State private filterMode: string = 'all';
   @State private loading: boolean = true;
 
   aboutToAppear(): void {
@@ -54,11 +66,35 @@ export struct WatchLaterPage {
   private async load(): Promise<void> {
     this.loading = true;
     if (BiliHttp.hasLoginCookie()) {
-      this.items = await BiliUserApi.fetchWatchLater(1, 40);
+      this.items = await BiliUserApi.fetchWatchLater(1, 50);
     } else {
       this.items = [];
     }
     this.loading = false;
+  }
+
+  private visibleItems(): VideoCardItem[] {
+    if (this.filterMode === 'all') {
+      return this.items;
+    }
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const it: VideoCardItem = this.items[i];
+      const watched: boolean = it.duration > 0 && it.progressSec >= it.duration * 0.9;
+      if ((this.filterMode === 'watched' && watched) || (this.filterMode === 'unwatched' && !watched)) {
+        out.push(it);
+      }
+    }
+    return out;
+  }
+
+  private playAll(): void {
+    const list: VideoCardItem[] = this.visibleItems();
+    if (list.length === 0) {
+      return;
+    }
+    Haptics.confirm();
+    pushVideoFromCard(this.stack, list[0], list, 0);
   }
 
   private removeOne(item: VideoCardItem): void {
@@ -85,6 +121,39 @@ export struct WatchLaterPage {
           }
         })
 
+        if (this.items.length > 0) {
+          Row({ space: 8 }) {
+            SlidingSegment({
+              options: WL_FILTER_TABS,
+              selected: this.filterMode,
+              compact: true,
+              onSelect: (id: string) => {
+                this.filterMode = id;
+              }
+            })
+            Blank()
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.play_fill'))
+                .fontSize(12)
+                .fontColor([Tokens.accentInk])
+              Text('全部连播')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+            }
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.playAll();
+            })
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+        }
+
         if (this.loading) {
           Column() {
             LoadingProgress().width(32).height(32).color(Tokens.accent)
@@ -101,15 +170,15 @@ export struct WatchLaterPage {
               this.stack.pushPathByName('login', null);
             }
           })
-        } else if (this.items.length === 0) {
+        } else if (this.visibleItems().length === 0) {
           EmptyStateView({
             symbol: $r('sys.symbol.clock'),
-            title: '稍后再看空空如也',
-            desc: '在首页视频卡片点「⋯」即可一键加入'
+            title: this.items.length === 0 ? '稍后再看空空如也' : '该筛选下暂无视频',
+            desc: '在首页视频卡片长按或播放页即可一键加入'
           })
         } else {
           List({ space: 10 }) {
-            ForEach(this.items, (item: VideoCardItem) => {
+            ForEach(this.visibleItems(), (item: VideoCardItem, idx: number) => {
               ListItem() {
                 Row({ space: 8 }) {
                   Column() {
@@ -118,7 +187,8 @@ export struct WatchLaterPage {
                       columns: 1,
                       entered: true,
                       onOpen: (v: VideoCardItem) => {
-                        pushVideoFromCard(this.stack, v);
+                        const list: VideoCardItem[] = this.visibleItems();
+                        pushVideoFromCard(this.stack, v, list, idx);
                       }
                     })
                   }
@@ -140,7 +210,7 @@ export struct WatchLaterPage {
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
               }
-            }, (item: VideoCardItem) => item.id)
+            }, (item: VideoCardItem) => item.id + '_' + this.filterMode)
           }
           .layoutWeight(1)
           .width('100%')
@@ -158,14 +228,17 @@ export struct WatchLaterPage {
   }
 }
 
-/** 观看历史页 */
+
+/** 观看历史页（支持历史搜索、单条删除与一键清空，对齐 PiliPlus） */
 @Component
 export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
   @State private items: VideoCardItem[] = [];
+  @State private keyword: string = '';
   @State private loading: boolean = true;
   private nextMax: number = 0;
   private nextViewAt: number = 0;
@@ -202,6 +275,42 @@ export struct HistoryPage {
     this.loading = false;
   }
 
+  private filteredItems(): VideoCardItem[] {
+    const q: string = this.keyword.trim().toLowerCase();
+    if (q === '') {
+      return this.items;
+    }
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const it: VideoCardItem = this.items[i];
+      if (it.title.toLowerCase().indexOf(q) >= 0 || it.ownerName.toLowerCase().indexOf(q) >= 0) {
+        out.push(it);
+      }
+    }
+    return out;
+  }
+
+  private deleteOne(item: VideoCardItem): void {
+    Haptics.soft();
+    PrefsStore.deleteLocalHistoryItem(item.bvid);
+    this.items = this.items.filter((v: VideoCardItem) => v.bvid !== item.bvid);
+    if (BiliHttp.hasLoginCookie() && item.aid > 0) {
+      void BiliUserApi.deleteHistoryItem(item.aid);
+    }
+    Toast.ok('已删除该条历史');
+  }
+
+  private clearAll(): void {
+    Haptics.warn();
+    PrefsStore.clearLocalHistory();
+    this.items = [];
+    this.hasMore = false;
+    if (BiliHttp.hasLoginCookie()) {
+      void BiliUserApi.clearHistory();
+    }
+    Toast.ok('已清空观看历史');
+  }
+
   build() {
     HdsNavDestination() {
       Column() {
@@ -213,34 +322,93 @@ export struct HistoryPage {
           }
         })
 
+        if (this.items.length > 0 || this.keyword !== '') {
+          Row({ space: 8 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(15)
+                .fontColor([Tokens.dim2])
+              TextInput({ text: this.keyword, placeholder: '搜索历史标题或 UP 主...' })
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(Tokens.fsFoot)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Color.Transparent)
+                .onChange((v: string) => {
+                  this.keyword = v;
+                })
+            }
+            .layoutWeight(1)
+            .padding({ left: 12, right: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+
+            Text('清空')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.err)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.clearAll();
+              })
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+        }
+
         if (this.loading) {
           Column() {
             LoadingProgress().width(32).height(32).color(Tokens.accent)
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (this.items.length === 0) {
+        } else if (this.filteredItems().length === 0) {
           EmptyStateView({
             symbol: $r('sys.symbol.play_circle'),
-            title: '暂无观看历史',
-            desc: '看完的视频会自动记录进度'
+            title: this.items.length === 0 ? '暂无观看历史' : '没有匹配的历史记录',
+            desc: '看完的视频会自动记录进度（无痕模式下不记录）'
           })
         } else {
           List({ space: 10 }) {
-            ForEach(this.items, (item: VideoCardItem) => {
+            ForEach(this.filteredItems(), (item: VideoCardItem) => {
               ListItem() {
-                VideoCardView({
-                  item: item,
-                  columns: 1,
-                  entered: true,
-                  onOpen: (v: VideoCardItem) => {
-                    pushVideoFromCard(this.stack, v);
+                Row({ space: 8 }) {
+                  Column() {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      entered: true,
+                      onOpen: (v: VideoCardItem) => {
+                        pushVideoFromCard(this.stack, v);
+                      }
+                    })
                   }
-                })
+                  .layoutWeight(1)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.trash'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(16)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.deleteOne(item);
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
               }
             }, (item: VideoCardItem) => item.id)
 
-            if (this.hasMore) {
+            if (this.hasMore && this.keyword.trim() === '') {
               ListItem() {
                 Row() {
                   Text('加载更早记录')
@@ -275,6 +443,7 @@ export struct HistoryPage {
   }
 }
 
+
 const FAV_TABS: SegmentOption[] = [
   { id: 'folder', label: '收藏夹' },
   { id: 'bangumi', label: '追番' },
@@ -295,6 +464,10 @@ export struct FavoritesPage {
   @State private bangumis: VideoCardItem[] = [];
   @State private cinemas: VideoCardItem[] = [];
   @State private loading: boolean = true;
+  @State private createSheetOpen: boolean = false;
+  @State private newFolderTitle: string = '';
+  @State private newFolderIntro: string = '';
+  @State private newFolderPrivate: boolean = false;
 
   aboutToAppear(): void {
     this.activeTab = this.initialTab !== '' ? this.initialTab : 'folder';
@@ -317,28 +490,125 @@ export struct FavoritesPage {
     this.loading = false;
   }
 
+  private submitCreateFolder(): void {
+    const title: string = this.newFolderTitle.trim();
+    if (title === '') {
+      Toast.info('请输入收藏夹名称');
+      return;
+    }
+    Haptics.confirm();
+    void BiliUserApi.createFavFolder(title, this.newFolderIntro, this.newFolderPrivate).then((ok: boolean) => {
+      if (ok) {
+        this.createSheetOpen = false;
+        this.newFolderTitle = '';
+        this.newFolderIntro = '';
+        this.newFolderPrivate = false;
+        Toast.ok('已新建收藏夹');
+        void this.loadAll();
+      } else {
+        Toast.err('创建失败，请检查登录状态');
+      }
+    });
+  }
+
+  @Builder
+  createFolderSheet() {
+    Column({ space: 12 }) {
+      Text('新建收藏夹')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      TextInput({ text: this.newFolderTitle, placeholder: '收藏夹标题（必填）' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.newFolderTitle = v; })
+
+      TextInput({ text: this.newFolderIntro, placeholder: '简介（可选）' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsFoot)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.newFolderIntro = v; })
+
+      Row() {
+        Text('设为私密收藏夹')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.fg)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.newFolderPrivate })
+          .selectedColor(Tokens.accent)
+          .onChange((v: boolean) => { this.newFolderPrivate = v; })
+      }
+      .width('100%')
+
+      Text('确认创建')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .onClick(() => { this.submitCreateFolder(); })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+  }
+
   build() {
     HdsNavDestination() {
-      Column() {
-        SubPageHeader({
-          title: '我的收藏',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
-
-        Row() {
-          SlidingSegment({
-            options: FAV_TABS,
-            selected: this.activeTab,
-            compact: true,
-            onSelect: (id: string) => {
-              this.activeTab = id;
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          SubPageHeader({
+            title: '我的收藏',
+            onBack: () => {
+              this.stack.pop();
             }
           })
-        }
-        .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+
+          Row({ space: 8 }) {
+            SlidingSegment({
+              options: FAV_TABS,
+              selected: this.activeTab,
+              compact: true,
+              onSelect: (id: string) => {
+                this.activeTab = id;
+              }
+            })
+            Blank()
+            if (this.activeTab === 'folder' && BiliHttp.hasLoginCookie()) {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(13)
+                  .fontColor([Tokens.accent])
+                Text('新建')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                Haptics.tap();
+                this.createSheetOpen = true;
+              })
+            }
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
 
         if (this.loading) {
           Column() {
@@ -476,6 +746,27 @@ export struct FavoritesPage {
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                    .onClick(() => {
+                      if (item.aid > 0) {
+                        Haptics.tap();
+                        const p: PlayerRouteParam = {
+                          bvid: '',
+                          aid: 0,
+                          cid: 0,
+                          title: item.title,
+                          cover: item.cover,
+                          ownerName: item.tname !== '' ? item.tname : '追番',
+                          ownerMid: 0,
+                          ownerFace: '',
+                          duration: 0,
+                          isBangumi: true,
+                          seasonId: item.aid,
+                          epId: 0
+                        };
+                        this.stack.pushPathByName('player', p);
+                      }
+                    })
                   }
                 }, (item: VideoCardItem) => item.id)
               }
@@ -492,6 +783,17 @@ export struct FavoritesPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.createSheetOpen, this.createFolderSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          this.createSheetOpen = false;
+        }))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Tokens.bg)
     }
     .hideTitleBar(true)
     .hideBackButton(true)
@@ -499,7 +801,7 @@ export struct FavoritesPage {
   }
 }
 
-/** 单个收藏夹详情页（支持夹内搜索） */
+/** 单个收藏夹详情页（支持夹内搜索、全部连播与移除视频，对齐 PiliPlus） */
 @Component
 export struct FavDetailPage {
   @Consume('stack') stack: NavPathStack;
@@ -538,6 +840,18 @@ export struct FavDetailPage {
     this.loading = false;
   }
 
+  private removeOne(item: VideoCardItem): void {
+    void BiliUserApi.removeFavResource(this.param.mediaId, item.aid).then((ok: boolean) => {
+      if (ok) {
+        Haptics.soft();
+        this.items = this.items.filter((v: VideoCardItem) => v.aid !== item.aid);
+        Toast.ok('已移出该收藏夹');
+      } else {
+        Toast.err('移除失败');
+      }
+    });
+  }
+
   build() {
     HdsNavDestination() {
       Column() {
@@ -550,28 +864,52 @@ export struct FavDetailPage {
         })
 
         Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(15)
-            .fontColor([Tokens.dim2])
-          TextInput({ text: this.keyword, placeholder: '在当前收藏夹中搜索...' })
-            .layoutWeight(1)
-            .height(36)
-            .fontSize(Tokens.fsFoot)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Color.Transparent)
-            .onChange((v: string) => {
-              this.keyword = v;
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([Tokens.dim2])
+            TextInput({ text: this.keyword, placeholder: '在当前收藏夹中搜索...' })
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Color.Transparent)
+              .onChange((v: string) => {
+                this.keyword = v;
+              })
+              .onSubmit(() => {
+                void this.load(true);
+              })
+          }
+          .layoutWeight(1)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+
+          if (this.items.length > 0) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.play_fill'))
+                .fontSize(12)
+                .fontColor([Tokens.accentInk])
+              Text('连播')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+            }
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => {
+              Haptics.confirm();
+              pushVideoFromCard(this.stack, this.items[0], this.items, 0);
             })
-            .onSubmit(() => {
-              void this.load(true);
-            })
+          }
         }
-        .margin({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
-        .padding({ left: 12, right: 12 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.cardBg(this.hdsOn))
-        .border(Mat.cardBorder(this.hdsOn))
+        .width('100%')
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+        .alignItems(VerticalAlign.Center)
 
         if (this.loading && this.items.length === 0) {
           Column() {
@@ -583,16 +921,36 @@ export struct FavDetailPage {
           EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '该收藏夹暂无匹配视频' })
         } else {
           List({ space: 10 }) {
-            ForEach(this.items, (item: VideoCardItem) => {
+            ForEach(this.items, (item: VideoCardItem, idx: number) => {
               ListItem() {
-                VideoCardView({
-                  item: item,
-                  columns: 1,
-                  entered: true,
-                  onOpen: (v: VideoCardItem) => {
-                    pushVideoFromCard(this.stack, v);
+                Row({ space: 8 }) {
+                  Column() {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      entered: true,
+                      onOpen: (v: VideoCardItem) => {
+                        pushVideoFromCard(this.stack, v, this.items, idx);
+                      }
+                    })
                   }
-                })
+                  .layoutWeight(1)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.trash'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(16)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.removeOne(item);
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
               }
             }, (item: VideoCardItem) => item.id)
           }
@@ -611,6 +969,7 @@ export struct FavDetailPage {
     .backgroundColor(Tokens.bg)
   }
 }
+
 
 const MSG_TABS: SegmentOption[] = [
   { id: 'reply', label: '回复我的' },
@@ -731,6 +1090,7 @@ export struct MessagesPage {
     .backgroundColor(Tokens.bg)
   }
 }
+
 
 /** 个人资产页（AI 总结库 / 视频笔记库 / 离线缓存管理） */
 @Component
@@ -954,6 +1314,199 @@ export struct PersonalHubPage {
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
             .scrollBar(BarState.Off)
           }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}
+
+const REL_TABS: SegmentOption[] = [
+  { id: 'following', label: '关注' },
+  { id: 'follower', label: '粉丝' }
+];
+
+/** 关注 / 粉丝关系管理页（对齐 PiliPlus 关系页） */
+@Component
+export struct RelationsPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop param: RelationsRouteParam = { mid: 0, mode: 'following', title: '关注与粉丝' };
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+
+  @State private mode: string = 'following';
+  @State private list: RelationUserItem[] = [];
+  @State private loading: boolean = true;
+  private pageNum: number = 1;
+
+  aboutToAppear(): void {
+    this.mode = this.param.mode === 'follower' ? 'follower' : 'following';
+    void this.load(true);
+  }
+
+  private async load(reset: boolean): Promise<void> {
+    if (reset) {
+      this.pageNum = 1;
+      this.loading = true;
+    }
+    const targetMid: number = this.param.mid > 0 ? this.param.mid : BiliHttp.cookieMid();
+    const res: RelationUserItem[] = await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
+    if (reset) {
+      this.list = res;
+    } else {
+      const merged: RelationUserItem[] = this.list.slice();
+      for (let i = 0; i < res.length; i++) {
+        merged.push(res[i]);
+      }
+      this.list = merged;
+    }
+    if (res.length > 0) {
+      this.pageNum += 1;
+    }
+    this.loading = false;
+  }
+
+  private toggleFollow(u: RelationUserItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录');
+      return;
+    }
+    const next: boolean = !u.isFollowed;
+    void BiliUserApi.modifyRelation(u.mid, next).then((ok: boolean) => {
+      if (ok) {
+        const cloned: RelationUserItem[] = this.list.slice();
+        if (idx >= 0 && idx < cloned.length) {
+          cloned[idx] = {
+            mid: u.mid,
+            uname: u.uname,
+            face: u.face,
+            sign: u.sign,
+            isFollowed: next
+          };
+          this.list = cloned;
+        }
+        Toast.ok(next ? '已关注' : '已取消关注');
+      } else {
+        Toast.err('操作失败');
+      }
+    });
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        SubPageHeader({
+          title: this.param.title !== '' ? this.param.title : '关注与粉丝',
+          onBack: () => {
+            this.stack.pop();
+          }
+        })
+
+        Row() {
+          SlidingSegment({
+            options: REL_TABS,
+            selected: this.mode,
+            compact: true,
+            onSelect: (id: string) => {
+              this.mode = id;
+              void this.load(true);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+
+        if (this.loading && this.list.length === 0) {
+          Column() {
+            LoadingProgress().width(30).height(30).color(Tokens.accent)
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+        } else if (this.list.length === 0) {
+          EmptyStateView({
+            symbol: $r('sys.symbol.person_2'),
+            title: this.mode === 'follower' ? '暂无粉丝数据或已设隐私' : '暂无关注列表'
+          })
+        } else {
+          List({ space: 10 }) {
+            ForEach(this.list, (u: RelationUserItem, idx: number) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Image(u.face)
+                    .width(42)
+                    .height(42)
+                    .borderRadius(21)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                  Column({ space: 3 }) {
+                    Text(u.uname)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (u.sign !== '') {
+                      Text(u.sign)
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Text(u.isFollowed ? '已关注' : '+ 关注')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(u.isFollowed ? Tokens.dim : Tokens.accentInk)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
+                    .onClick(() => {
+                      this.toggleFollow(u, idx);
+                    })
+                }
+                .width('100%')
+                .padding(12)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .onClick(() => {
+                  Haptics.tap();
+                  const p: UpSpaceRouteParam = { mid: u.mid, name: u.uname, face: u.face };
+                  this.stack.pushPathByName('up_space', p);
+                })
+              }
+            }, (u: RelationUserItem) => this.mode + '_' + u.mid)
+
+            ListItem() {
+              Row() {
+                Text('加载更多')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    void this.load(false);
+                  })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 6, bottom: this.bottomInset + 20 })
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+          .scrollBar(BarState.Off)
         }
       }
       .width('100%')

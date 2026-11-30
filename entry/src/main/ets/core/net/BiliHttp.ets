@@ -308,21 +308,37 @@ export class BiliHttp {
     return out;
   }
 
-  private static buildHeaders(extra?: Record<string, string>): rcp.RequestHeaders {
+  private static guestCookieHeader(): string {
+    BiliHttp.initCookies();
+    const parts: string[] = [];
+    const b3: string | undefined = BiliHttp.cookies.get('buvid3');
+    const b4: string | undefined = BiliHttp.cookies.get('buvid4');
+    if (b3 !== undefined && b3 !== '') {
+      parts.push('buvid3=' + b3);
+    }
+    if (b4 !== undefined && b4 !== '') {
+      parts.push('buvid4=' + b4);
+    }
+    return parts.join('; ');
+  }
+
+  private static buildHeaders(extra?: Record<string, string>, guestMode: boolean = false): rcp.RequestHeaders {
     const headers: rcp.RequestHeaders = {
       'user-agent': BILI_WEB_UA,
       'referer': BILI_REFERER,
       'accept': 'application/json, text/plain, */*',
       'accept-language': 'zh-CN,zh;q=0.9'
     };
-    const ck: string = BiliHttp.cookieHeader();
+    const ck: string = guestMode ? BiliHttp.guestCookieHeader() : BiliHttp.cookieHeader();
     if (ck !== '') {
       headers['cookie'] = ck;
     }
     if (extra !== undefined) {
       const keys: string[] = Object.keys(extra);
       for (let i = 0; i < keys.length; i++) {
-        headers[keys[i].toLowerCase()] = extra[keys[i]];
+        if (keys[i] !== '__guest__') {
+          headers[keys[i].toLowerCase()] = extra[keys[i]];
+        }
       }
     }
     return headers;
@@ -348,11 +364,14 @@ export class BiliHttp {
     extraHeaders?: Record<string, string>
   ): Promise<HttpJsonResult> {
     BiliHttp.initCookies();
+    const guestMode: boolean = extraHeaders !== undefined && extraHeaders['__guest__'] === '1';
     const url: string = BiliHttp.fullUrl(urlOrPath, params);
     try {
-      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders));
+      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders, guestMode));
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      BiliHttp.captureResponseCookies(res);
+      if (!guestMode) {
+        BiliHttp.captureResponseCookies(res);
+      }
       const txt: string | null = res.toString();
       if (txt === null || txt === '') {
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };

@@ -6,16 +6,22 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { PlayerRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BangumiCardItem, PlayerRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 
+interface IntOption {
+  id: number;
+  label: string;
+}
+
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
   { id: 'hot', label: '热门' },
+  { id: 'bangumi', label: '番剧' },
   { id: 'rank', label: '排行' },
   { id: 'live', label: '直播' }
 ];
@@ -24,6 +30,39 @@ const HOT_SUB_TABS: SegmentOption[] = [
   { id: 'popular', label: '综合热门' },
   { id: 'weekly', label: '每周必看' },
   { id: 'precious', label: '入站必刷' }
+];
+
+const BANGUMI_SUB_TABS: IntOption[] = [
+  { id: 1, label: '番剧' },
+  { id: 4, label: '国创' },
+  { id: 3, label: '纪录片' },
+  { id: 2, label: '电影' },
+  { id: 5, label: '电视剧' }
+];
+
+const RANK_PARTITIONS: IntOption[] = [
+  { id: 0, label: '全站' },
+  { id: 1, label: '动画' },
+  { id: 3, label: '音乐' },
+  { id: 4, label: '游戏' },
+  { id: 36, label: '知识' },
+  { id: 188, label: '科技' },
+  { id: 234, label: '运动' },
+  { id: 223, label: '汽车' },
+  { id: 160, label: '生活' },
+  { id: 211, label: '美食' },
+  { id: 119, label: '鬼畜' },
+  { id: 181, label: '影视' }
+];
+
+const LIVE_AREAS: IntOption[] = [
+  { id: 0, label: '推荐' },
+  { id: 2, label: '网游' },
+  { id: 3, label: '手游' },
+  { id: 6, label: '单机' },
+  { id: 1, label: '娱乐' },
+  { id: 9, label: '虚拟' },
+  { id: 5, label: '电台' }
 ];
 
 /**
@@ -65,7 +104,11 @@ export struct HomeTabPage {
 
   @State private activeTab: string = 'rcmd';
   @State private hotSub: string = 'popular';
+  @State private bangumiType: number = 1;
+  @State private rankRid: number = 0;
+  @State private liveAreaId: number = 0;
   @State private items: VideoCardItem[] = [];
+  @State private bangumis: BangumiCardItem[] = [];
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
   @State private loadingMore: boolean = false;
@@ -238,10 +281,25 @@ export struct HomeTabPage {
     }, 36);
   }
 
+  private hasSubBar(): boolean {
+    return this.activeTab === 'hot'
+      || this.activeTab === 'bangumi'
+      || this.activeTab === 'rank'
+      || this.activeTab === 'live';
+  }
+
+  private supportsLoadMore(): boolean {
+    return this.activeTab === 'rcmd'
+      || (this.activeTab === 'hot' && this.hotSub === 'popular')
+      || this.activeTab === 'bangumi'
+      || this.activeTab === 'live';
+  }
+
   private async loadChannel(isRefresh: boolean, triggerBloom: boolean): Promise<void> {
     if (isRefresh) {
       this.pageNum = 1;
-      if (this.items.length === 0) {
+      const isEmpty: boolean = this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0;
+      if (isEmpty) {
         this.loading = true;
       } else {
         this.refreshing = true;
@@ -256,6 +314,36 @@ export struct HomeTabPage {
 
     const tabAtStart: string = this.activeTab;
     const subAtStart: string = this.hotSub;
+    const bgmAtStart: number = this.bangumiType;
+    const ridAtStart: number = this.rankRid;
+    const areaAtStart: number = this.liveAreaId;
+
+    if (tabAtStart === 'bangumi') {
+      const list: BangumiCardItem[] = await BiliFeedApi.fetchBangumiIndex(bgmAtStart, this.pageNum, 21);
+      if (this.activeTab !== tabAtStart || this.bangumiType !== bgmAtStart) {
+        return;
+      }
+      this.loading = false;
+      this.refreshing = false;
+      this.loadingMore = false;
+      if (list.length > 0) {
+        if (isRefresh) {
+          this.bangumis = list;
+        } else {
+          const mergedBgm: BangumiCardItem[] = this.bangumis.slice();
+          for (let i = 0; i < list.length; i++) {
+            mergedBgm.push(list[i]);
+          }
+          this.bangumis = mergedBgm;
+        }
+        this.pageNum += 1;
+        this.errorMsg = '';
+      } else if (isRefresh && this.bangumis.length === 0) {
+        this.errorMsg = '暂时没有获取到番剧内容';
+      }
+      return;
+    }
+
     let res: FeedResult = { items: [], error: '' };
 
     if (tabAtStart === 'rcmd') {
@@ -270,12 +358,12 @@ export struct HomeTabPage {
         res = await BiliFeedApi.fetchHot(this.pageNum, 20);
       }
     } else if (tabAtStart === 'rank') {
-      res = isRefresh ? await BiliFeedApi.fetchRanking(0) : { items: [], error: '' };
+      res = isRefresh ? await BiliFeedApi.fetchRanking(ridAtStart) : { items: [], error: '' };
     } else {
-      res = await BiliFeedApi.fetchLiveList(this.pageNum, 24);
+      res = await BiliFeedApi.fetchLiveByArea(areaAtStart, this.pageNum, 24);
     }
 
-    if (this.activeTab !== tabAtStart || this.hotSub !== subAtStart) {
+    if (this.activeTab !== tabAtStart || this.hotSub !== subAtStart || this.rankRid !== ridAtStart || this.liveAreaId !== areaAtStart) {
       return;
     }
 
@@ -343,9 +431,31 @@ export struct HomeTabPage {
     }
     this.activeTab = next;
     this.setFeedItems([], false);
+    this.bangumis = [];
     this.scrolled = false;
     this.scroller.scrollEdge(Edge.Top);
     void this.loadChannel(true, true);
+  }
+
+  private openBangumi(b: BangumiCardItem): void {
+    const param: PlayerRouteParam = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: b.title,
+      cover: b.cover,
+      ownerName: b.seasonTypeName !== '' ? b.seasonTypeName : '番剧',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0,
+      geoId: 'bgm_' + b.seasonId,
+      isLive: false,
+      roomId: 0,
+      isBangumi: true,
+      seasonId: b.seasonId,
+      epId: b.epId
+    };
+    this.stack.pushPathByName('player', param);
   }
 
   /**
@@ -497,23 +607,23 @@ export struct HomeTabPage {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroller) {
           Column({ space: 10 }) {
-            // 顶部导航留白（避让浮动顶栏）
-            Blank().height(this.topInset + (this.activeTab === 'hot' ? 92 : 52))
+            // 顶部导航留白（避让浮动顶栏与分区子栏）
+            Blank().height(this.topInset + (this.hasSubBar() ? 92 : 52))
 
-            if (this.loading && this.items.length === 0) {
+            if (this.loading && (this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0)) {
               Column({ space: 12 }) {
                 LoadingProgress()
                   .width(34)
                   .height(34)
                   .color(Tokens.accent)
-                Text('正在拉取精彩视频...')
+                Text(this.activeTab === 'bangumi' ? '正在拉取番剧索引...' : '正在拉取精彩视频...')
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.dim2)
               }
               .width('100%')
               .padding({ top: 110, bottom: 110 })
               .alignItems(HorizontalAlign.Center)
-            } else if (this.errorMsg !== '' && this.items.length === 0) {
+            } else if (this.errorMsg !== '' && (this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0)) {
               EmptyStateView({
                 symbol: $r('sys.symbol.wifi_slash'),
                 title: '加载失败',
@@ -523,6 +633,72 @@ export struct HomeTabPage {
                   void this.loadChannel(true, true);
                 }
               })
+            } else if (this.activeTab === 'bangumi') {
+              // 番剧 / 国创 / 纪录片 / 电影 / 电视剧 三列海报网格（对齐 PiliPlus 番剧频道）
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                ForEach(this.bangumis, (b: BangumiCardItem) => {
+                  Column({ space: 5 }) {
+                    Stack({ alignContent: Alignment.BottomStart }) {
+                      Image(b.cover)
+                        .width('100%')
+                        .aspectRatio(0.74)
+                        .objectFit(ImageFit.Cover)
+                        .borderRadius(Tokens.rMd)
+                        .backgroundColor(Tokens.surface2)
+                      if (b.badge !== '') {
+                        Text(b.badge)
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(6)
+                          .backgroundColor(Tokens.accent)
+                          .position({ right: 5, top: 5 })
+                      }
+                      Row() {
+                        Text(b.indexShow !== '' ? b.indexShow : b.desc)
+                          .fontSize(10)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                        if (b.score !== '') {
+                          Text(b.score)
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFB830')
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: 6, right: 6, top: 14, bottom: 5 })
+                      .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                      .linearGradient({
+                        angle: 180,
+                        colors: [['#00000000', 0.0], ['#C4000000', 1.0]]
+                      })
+                    }
+                    .width('100%')
+                    .clip(true)
+
+                    Text(b.title)
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                  .width('33.33%')
+                  .padding({ left: 4, right: 4, bottom: 12 })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.openBangumi(b);
+                  })
+                }, (b: BangumiCardItem) => 'bgm_' + b.seasonId + '_' + this.bangumiType)
+              }
+              .width('100%')
+              .padding({ left: Tokens.pagePad - 4, right: Tokens.pagePad - 4 })
             } else {
               // 可选：首页沉浸封面推荐大横幅轮播
               if (this.activeTab === 'rcmd' && this.immersiveCoverOn && this.items.length >= 3) {
@@ -613,7 +789,7 @@ export struct HomeTabPage {
               .width('100%')
               .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
 
-              if (this.activeTab === 'rcmd' || (this.activeTab === 'hot' && this.hotSub === 'popular') || this.activeTab === 'live') {
+              if (this.supportsLoadMore()) {
                 Row({ space: 8 }) {
                   if (this.loadingMore) {
                     LoadingProgress().width(18).height(18).color(Tokens.accent)
@@ -636,6 +812,30 @@ export struct HomeTabPage {
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 12, bottom: 8 })
               }
+            }
+
+            if (this.activeTab === 'bangumi' && this.bangumis.length > 0) {
+              Row({ space: 8 }) {
+                if (this.loadingMore) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                  Text('加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                } else {
+                  Text('点击加载更多番剧')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      void this.loadChannel(false, false);
+                    })
+                }
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 4, bottom: 8 })
             }
 
             Blank().height(this.bottomInset + Tokens.dockReserve + 18)
@@ -664,10 +864,9 @@ export struct HomeTabPage {
           this.lastScrollY = y;
         })
         .onScrollEdge((edge: Edge) => {
-          if (edge === Edge.Bottom && !this.loadingMore && this.items.length > 0) {
-            if (this.activeTab === 'rcmd' || (this.activeTab === 'hot' && this.hotSub === 'popular') || this.activeTab === 'live') {
-              void this.loadChannel(false, false);
-            }
+          const hasData: boolean = this.activeTab === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
+          if (edge === Edge.Bottom && !this.loadingMore && hasData && this.supportsLoadMore()) {
+            void this.loadChannel(false, false);
           }
         })
       }
@@ -713,6 +912,7 @@ export struct HomeTabPage {
               }
             })
           }
+          .visibility(this.activeTab === 'bangumi' ? Visibility.Hidden : Visibility.Visible)
           .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
           .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
           .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
@@ -742,6 +942,87 @@ export struct HomeTabPage {
                 })
             }, (opt: SegmentOption) => opt.id)
           }
+          .width('100%')
+          .transition(Motion.panelTransition(this.motionMode))
+        } else if (this.activeTab === 'bangumi') {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(BANGUMI_SUB_TABS, (opt: IntOption) => {
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.bangumiType === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.bangumiType === opt.id ? Tokens.accent : Tokens.dim)
+                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.bangumiType === opt.id ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.bangumiType !== opt.id) {
+                      Haptics.tick();
+                      this.bangumiType = opt.id;
+                      this.bangumis = [];
+                      void this.loadChannel(true, false);
+                    }
+                  })
+              }, (opt: IntOption) => 'bsub_' + opt.id)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .transition(Motion.panelTransition(this.motionMode))
+        } else if (this.activeTab === 'rank') {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(RANK_PARTITIONS, (opt: IntOption) => {
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.rankRid === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.rankRid === opt.id ? Tokens.accent : Tokens.dim)
+                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.rankRid === opt.id ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.rankRid !== opt.id) {
+                      Haptics.tick();
+                      this.rankRid = opt.id;
+                      this.setFeedItems([], false);
+                      void this.loadChannel(true, true);
+                    }
+                  })
+              }, (opt: IntOption) => 'rid_' + opt.id)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .transition(Motion.panelTransition(this.motionMode))
+        } else if (this.activeTab === 'live') {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(LIVE_AREAS, (opt: IntOption) => {
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.liveAreaId === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.liveAreaId === opt.id ? Tokens.accent : Tokens.dim)
+                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.liveAreaId === opt.id ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.liveAreaId !== opt.id) {
+                      Haptics.tick();
+                      this.liveAreaId = opt.id;
+                      this.setFeedItems([], false);
+                      void this.loadChannel(true, true);
+                    }
+                  })
+              }, (opt: IntOption) => 'larea_' + opt.id)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
           .width('100%')
           .transition(Motion.panelTransition(this.motionMode))
         }

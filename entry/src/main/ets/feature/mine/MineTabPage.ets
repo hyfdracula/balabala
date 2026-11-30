@@ -12,6 +12,7 @@ import {
   FavFolderItem,
   OfflineCacheItem,
   PlayerRouteParam,
+  RelationsRouteParam,
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
@@ -143,6 +144,16 @@ export struct MineTabPage {
     const prof: AccountProfile = await BiliAuthApi.fetchProfile();
     this.profile = prof;
     if (prof.isLogin && prof.mid > 0) {
+      const ck: string = BiliHttp.cookieHeader();
+      if (ck !== '') {
+        PrefsStore.saveAccountEntry({
+          mid: prof.mid,
+          uname: prof.uname,
+          face: prof.face,
+          cookieStr: ck,
+          updatedAt: Date.now()
+        });
+      }
       const results = await Promise.all([
         BiliUserApi.fetchHistory(0, 0, 12),
         BiliUserApi.fetchWatchLater(1, 50),
@@ -268,6 +279,53 @@ export struct MineTabPage {
       .padding(14)
       .borderRadius(Tokens.rCard)
       .backgroundColor(Tokens.surface2)
+
+      Row({ space: 8 }) {
+        Text('关注 ' + this.profile.following)
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .padding({ top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.profileSheetOpen = false;
+            const p: RelationsRouteParam = { mid: this.profile.mid, mode: 'following', title: '我的关注' };
+            this.stack.pushPathByName('relations', p);
+          })
+
+        Text('粉丝 ' + this.profile.follower)
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .padding({ top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.profileSheetOpen = false;
+            const p: RelationsRouteParam = { mid: this.profile.mid, mode: 'follower', title: '我的粉丝' };
+            this.stack.pushPathByName('relations', p);
+          })
+
+        Text('切换账号')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .padding({ top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            this.profileSheetOpen = false;
+            this.stack.pushPathByName('login', null);
+          })
+      }
+      .width('100%')
 
       Row({ space: 10 }) {
         Text('进入个人空间')

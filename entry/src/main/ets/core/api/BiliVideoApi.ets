@@ -4,14 +4,26 @@ import {
   AiSummaryItem,
   CommentItem,
   PlayStreamBundle,
+  SubtitleCue,
+  SubtitleTrackMeta,
   VideoCardItem,
   VideoDetailModel,
+  VideoHighEnergy,
   VideoPagePart,
-  VideoStreamTrack
+  VideoSeasonEpisode,
+  VideoShotInfo,
+  VideoStreamTrack,
+  VideoViewPoint
 } from '../../common/Types';
+
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
+
+export interface PlayerV2Meta {
+  subtitles: SubtitleTrackMeta[];
+  viewPoints: VideoViewPoint[];
+}
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
@@ -156,6 +168,22 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     }
   }
 
+  const imgs: string[] = [];
+  if (contentObj !== null) {
+    const rawPics = contentObj['pictures'];
+    if (Array.isArray(rawPics)) {
+      for (let i = 0; i < rawPics.length && imgs.length < 9; i++) {
+        const picObj: Record<string, Object> | null = asObj(rawPics[i] as Object);
+        if (picObj !== null) {
+          const src: string = asStr(picObj['img_src']);
+          if (src !== '') {
+            imgs.push(Format.imgUrl(src, 720));
+          }
+        }
+      }
+    }
+  }
+
   return {
     rpid: rpid,
     oid: oid,
@@ -168,12 +196,14 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     likeCount: asNum(raw['like']),
     replyCount: asNum(raw['rcount']),
     isLiked: asNum(raw['action']) === 1,
+    isDisliked: asNum(raw['action']) === 2,
     ctime: asNum(raw['ctime']),
     location: replyCtrl !== null ? asStr(replyCtrl['location']) : '',
     isTop: isTop,
     isUpOwner: upAction !== null && upAction['like'] === true,
     subReplies: subs,
-    isGoods: isGoods
+    isGoods: isGoods,
+    images: imgs
   };
 }
 
@@ -211,6 +241,54 @@ export class BiliVideoApi {
         }
       }
     }
+    const dim: Record<string, Object> | null = asObj(d['dimension']);
+    let dimW: number = dim !== null ? asNum(dim['width']) : 0;
+    let dimH: number = dim !== null ? asNum(dim['height']) : 0;
+    const dimRotate: number = dim !== null ? asNum(dim['rotate']) : 0;
+    if ((dimRotate === 90 || dimRotate === 270) && dimW > 0 && dimH > 0) {
+      const tmp: number = dimW;
+      dimW = dimH;
+      dimH = tmp;
+    }
+
+    // 解析视频合集（ugc_season）全部剧集，对齐 PiliPlus 合集选集与连播
+    let seasonId: number = 0;
+    let seasonTitle: string = '';
+    const seasonEps: VideoSeasonEpisode[] = [];
+    const ugcSeason: Record<string, Object> | null = asObj(d['ugc_season']);
+    if (ugcSeason !== null) {
+      seasonId = asNum(ugcSeason['id']);
+      seasonTitle = asStr(ugcSeason['title']);
+      const sections = ugcSeason['sections'];
+      if (Array.isArray(sections)) {
+        for (let si = 0; si < sections.length; si++) {
+          const sec: Record<string, Object> | null = asObj(sections[si] as Object);
+          const eps = sec !== null ? sec['episodes'] : undefined;
+          if (Array.isArray(eps)) {
+            for (let ei = 0; ei < eps.length; ei++) {
+              const ep: Record<string, Object> | null = asObj(eps[ei] as Object);
+              if (ep === null) {
+                continue;
+              }
+              const arc: Record<string, Object> | null = asObj(ep['arc']);
+              const epBvid: string = asStr(ep['bvid']);
+              if (epBvid === '') {
+                continue;
+              }
+              seasonEps.push({
+                bvid: epBvid,
+                aid: asNum(ep['aid']),
+                cid: asNum(ep['cid']),
+                title: asStr(ep['title']),
+                cover: arc !== null ? Format.imgUrl(asStr(arc['pic']), 480) : '',
+                duration: arc !== null ? asNum(arc['duration']) : 0
+              });
+            }
+          }
+        }
+      }
+    }
+
     return {
       bvid: asStr(d['bvid']),
       aid: asNum(d['aid']),
@@ -231,7 +309,13 @@ export class BiliVideoApi {
       coinCount: stat !== null ? asNum(stat['coin']) : 0,
       shareCount: stat !== null ? asNum(stat['share']) : 0,
       likeCount: stat !== null ? asNum(stat['like']) : 0,
-      pages: pages
+      pages: pages,
+      width: dimW,
+      height: dimH,
+      rotate: dimRotate,
+      seasonId: seasonId,
+      seasonTitle: seasonTitle,
+      seasonEpisodes: seasonEps
     };
   }
 
@@ -550,6 +634,9 @@ export class BiliVideoApi {
   }
 
   static async reportHeartbeat(bvid: string, cid: number, playedSec: number): Promise<void> {
+    if (PrefsStore.settings().incognitoMode) {
+      return;
+    }
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || bvid === '' || cid <= 0) {
       return;
@@ -755,6 +842,439 @@ export class BiliVideoApi {
       form['parent'] = root;
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_API_BASE + '/x/v2/reply/add', form);
+    return res.ok;
+  }
+
+  /** 评论点踩 / 取消点踩 */
+  static async dislikeComment(oid: string, type: number, rpid: string, dislike: boolean): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/reply/hate',
+      {
+        'type': String(type),
+        'oid': oid,
+        'rpid': rpid,
+        'action': dislike ? '1' : '0',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+
+  /** 拉取视频标签列表（点击标签可直达搜索） */
+  static async fetchVideoTags(bvid: string): Promise<string[]> {
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/tag/archive/tags',
+      { 'bvid': bvid }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const arr = res.raw['data'];
+    if (!Array.isArray(arr)) {
+      return [];
+    }
+    const out: string[] = [];
+    for (let i = 0; i < arr.length && out.length < 12; i++) {
+      const obj: Record<string, Object> | null = asObj(arr[i] as Object);
+      if (obj !== null) {
+        const name: string = asStr(obj['tag_name']);
+        if (name !== '' && out.indexOf(name) < 0) {
+          out.push(name);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 拉取当前实时在线观看人数 */
+  static async fetchOnlineTotal(bvid: string, cid: number): Promise<string> {
+    if (bvid === '' || cid <= 0) {
+      return '';
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/player/online/total',
+      { 'bvid': bvid, 'cid': String(cid) }
+    );
+    if (!res.ok || res.raw === null) {
+      return '';
+    }
+    const d: Record<string, Object> | null = asObj(res.raw['data']);
+    return d !== null ? asStr(d['total']) : '';
+  }
+
+  /** 拉取播放器 v2 元数据：多语言 CC / AI 外挂字幕轨 + UP 主分段章节（view_points） */
+  static async fetchPlayerV2Meta(bvid: string, cid: number): Promise<PlayerV2Meta> {
+    const empty: PlayerV2Meta = { subtitles: [], viewPoints: [] };
+    if (bvid === '' || cid <= 0) {
+      return empty;
+    }
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/player/wbi/v2',
+      { 'bvid': bvid, 'cid': String(cid) }
+    );
+    if (!res.ok || res.raw === null) {
+      return empty;
+    }
+    const d: Record<string, Object> | null = asObj(res.raw['data']);
+    if (d === null) {
+      return empty;
+    }
+    const subs: SubtitleTrackMeta[] = [];
+    const subWrap: Record<string, Object> | null = asObj(d['subtitle']);
+    const rawSubs = subWrap !== null ? subWrap['subtitles'] : undefined;
+    if (Array.isArray(rawSubs)) {
+      for (let i = 0; i < rawSubs.length; i++) {
+        const so: Record<string, Object> | null = asObj(rawSubs[i] as Object);
+        if (so === null) {
+          continue;
+        }
+        let u: string = asStr(so['subtitle_url']);
+        if (u.startsWith('//')) {
+          u = 'https:' + u;
+        }
+        if (u !== '') {
+          subs.push({
+            id: asStr(so['id_str'] ?? so['id']),
+            lan: asStr(so['lan']),
+            lanDoc: asStr(so['lan_doc']) !== '' ? asStr(so['lan_doc']) : asStr(so['lan']),
+            url: u
+          });
+        }
+      }
+    }
+
+    const vps: VideoViewPoint[] = [];
+    const rawVp = d['view_points'];
+    if (Array.isArray(rawVp)) {
+      for (let i = 0; i < rawVp.length; i++) {
+        const vo: Record<string, Object> | null = asObj(rawVp[i] as Object);
+        if (vo === null) {
+          continue;
+        }
+        const fromSec: number = asNum(vo['from']);
+        const toSec: number = asNum(vo['to']);
+        const content: string = asStr(vo['content']);
+        if (content !== '' && toSec >= fromSec) {
+          vps.push({
+            fromSec: fromSec,
+            toSec: toSec,
+            content: content,
+            imgUrl: Format.imgUrl(asStr(vo['imgUrl']), 320)
+          });
+        }
+      }
+    }
+    return { subtitles: subs, viewPoints: vps };
+  }
+
+  /** 拉取指定 CC / AI 字幕轨道的时间轴文本 */
+  static async fetchSubtitleCuesByUrl(url: string): Promise<SubtitleCue[]> {
+    if (url === '') {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(url, {});
+    if (res.raw === null) {
+      return [];
+    }
+    const body = res.raw['body'];
+    if (!Array.isArray(body)) {
+      return [];
+    }
+    const cues: SubtitleCue[] = [];
+    for (let i = 0; i < body.length; i++) {
+      const co: Record<string, Object> | null = asObj(body[i] as Object);
+      if (co === null) {
+        continue;
+      }
+      const text: string = asStr(co['content']).trim();
+      if (text !== '') {
+        cues.push({
+          fromSec: asNum(co['from']),
+          toSec: asNum(co['to']),
+          content: text
+        });
+      }
+    }
+    return cues;
+  }
+
+  /** 拉取 B 站官方高能进度条曲线（PBP） */
+  static async fetchHighEnergy(cid: number): Promise<VideoHighEnergy | null> {
+    if (cid <= 0) {
+      return null;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://bvc.bilivideo.com/pbp/data',
+      { 'cid': String(cid) }
+    );
+    if (res.raw === null) {
+      return null;
+    }
+    const eventsWrap: Record<string, Object> | null = asObj(res.raw['events']);
+    const rawDefault = eventsWrap !== null ? eventsWrap['default'] : undefined;
+    if (!Array.isArray(rawDefault) || rawDefault.length < 4) {
+      return null;
+    }
+    const vals: number[] = [];
+    let maxV: number = 0;
+    for (let i = 0; i < rawDefault.length; i++) {
+      const v: number = asNum(rawDefault[i] as Object, 0);
+      vals.push(v);
+      if (v > maxV) {
+        maxV = v;
+      }
+    }
+    if (maxV <= 0) {
+      return null;
+    }
+    // 归一化至 0..1 区间，便于直接绘制高能折线
+    const norm: number[] = [];
+    for (let i = 0; i < vals.length; i++) {
+      norm.push(vals[i] / maxV);
+    }
+    return {
+      stepSec: asNum(res.raw['step_sec'], 2),
+      events: norm
+    };
+  }
+
+  /** 拉取拖动进度条缩略图雪碧图元数据（videoshot） */
+  static async fetchVideoShot(bvid: string, cid: number): Promise<VideoShotInfo | null> {
+    if (bvid === '' || cid <= 0) {
+      return null;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/player/videoshot',
+      { 'bvid': bvid, 'cid': String(cid), 'index': '1' }
+    );
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const d: Record<string, Object> | null = asObj(res.raw['data']);
+    if (d === null) {
+      return null;
+    }
+    const rawImgs = d['image'];
+    const imgs: string[] = [];
+    if (Array.isArray(rawImgs)) {
+      for (let i = 0; i < rawImgs.length; i++) {
+        let u: string = asStr(rawImgs[i] as Object);
+        if (u.startsWith('//')) {
+          u = 'https:' + u;
+        }
+        if (u !== '') {
+          imgs.push(u);
+        }
+      }
+    }
+    const rawIdx = d['index'];
+    const idxSec: number[] = [];
+    if (Array.isArray(rawIdx)) {
+      for (let i = 0; i < rawIdx.length; i++) {
+        idxSec.push(asNum(rawIdx[i] as Object, 0));
+      }
+    }
+    if (imgs.length === 0 || idxSec.length === 0) {
+      return null;
+    }
+    return {
+      pvData: asStr(d['pvdata']),
+      imgXLen: asNum(d['img_x_len'], 10),
+      imgYLen: asNum(d['img_y_len'], 10),
+      imgXSize: asNum(d['img_x_size'], 160),
+      imgYSize: asNum(d['img_y_size'], 90),
+      images: imgs,
+      indexSec: idxSec
+    };
+  }
+
+  /** 拉取番剧 / 影视 PGC 剧集详情与全部正片分集 */
+  static async fetchBangumiDetail(seasonId: number, epId: number = 0): Promise<VideoDetailModel | null> {
+    const params: Record<string, string> = {};
+    if (epId > 0) {
+      params['ep_id'] = String(epId);
+    } else if (seasonId > 0) {
+      params['season_id'] = String(seasonId);
+    } else {
+      return null;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/view/web/season', params);
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const r: Record<string, Object> | null = asObj(res.raw['result']);
+    if (r === null) {
+      return null;
+    }
+    const stat: Record<string, Object> | null = asObj(r['stat']);
+    const eps: VideoSeasonEpisode[] = [];
+    const pages: VideoPagePart[] = [];
+    const rawEps = r['episodes'];
+    let curEp: VideoSeasonEpisode | null = null;
+    if (Array.isArray(rawEps)) {
+      for (let i = 0; i < rawEps.length; i++) {
+        const eo: Record<string, Object> | null = asObj(rawEps[i] as Object);
+        if (eo === null) {
+          continue;
+        }
+        const eid: number = asNum(eo['id']);
+        const titlePart: string = asStr(eo['title']);
+        const longTitle: string = asStr(eo['long_title']);
+        const label: string = longTitle !== '' ? ('第' + titlePart + '话 ' + longTitle) : ('第' + titlePart + '话');
+        const epObj: VideoSeasonEpisode = {
+          bvid: asStr(eo['bvid']),
+          aid: asNum(eo['aid']),
+          cid: asNum(eo['cid']),
+          title: label,
+          cover: Format.imgUrl(asStr(eo['cover']), 480),
+          duration: Math.floor(asNum(eo['duration']) / 1000),
+          epId: eid,
+          badge: asStr(eo['badge'])
+        };
+        eps.push(epObj);
+        pages.push({
+          cid: epObj.cid,
+          page: i + 1,
+          part: label,
+          duration: epObj.duration
+        });
+        if ((epId > 0 && eid === epId) || (curEp === null && i === 0)) {
+          curEp = epObj;
+        }
+      }
+    }
+    const sid: number = asNum(r['season_id'], seasonId);
+    const sTitle: string = asStr(r['season_title'] ?? r['title']);
+    return {
+      bvid: curEp !== null ? curEp.bvid : '',
+      aid: curEp !== null ? curEp.aid : 0,
+      cid: curEp !== null ? curEp.cid : 0,
+      title: curEp !== null ? (sTitle + ' ' + curEp.title) : sTitle,
+      desc: asStr(r['evaluate']),
+      cover: Format.imgUrl(asStr(r['cover']), 960),
+      duration: curEp !== null ? curEp.duration : 0,
+      pubdate: 0,
+      tname: asStr(r['season_type'] === 1 ? '番剧' : '影视'),
+      ownerMid: 0,
+      ownerName: sTitle,
+      ownerFace: Format.imgUrl(asStr(r['cover']), 120),
+      viewCount: stat !== null ? asNum(stat['views']) : 0,
+      danmakuCount: stat !== null ? asNum(stat['danmakus']) : 0,
+      replyCount: stat !== null ? asNum(stat['reply']) : 0,
+      favoriteCount: stat !== null ? asNum(stat['favorites']) : 0,
+      coinCount: stat !== null ? asNum(stat['coins']) : 0,
+      shareCount: stat !== null ? asNum(stat['share']) : 0,
+      likeCount: stat !== null ? asNum(stat['likes']) : 0,
+      pages: pages,
+      seasonId: sid,
+      seasonTitle: sTitle,
+      seasonEpisodes: eps,
+      isBangumi: true
+    };
+  }
+
+  /** 拉取番剧 / 影视 PGC 播放流（DASH + 直链兜底） */
+  static async fetchBangumiPlayUrl(epId: number, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
+    if (epId <= 0 && cid <= 0) {
+      return null;
+    }
+    const params: Record<string, string> = {
+      'qn': String(qn),
+      'fnval': '4048',
+      'fnver': '0',
+      'fourk': '1'
+    };
+    if (epId > 0) {
+      params['ep_id'] = String(epId);
+    }
+    if (cid > 0) {
+      params['cid'] = String(cid);
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', params);
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const d: Record<string, Object> | null = asObj(res.raw['result']);
+    if (d === null) {
+      return null;
+    }
+    const acceptQ: number[] = [];
+    const rawAq = d['accept_quality'];
+    if (Array.isArray(rawAq)) {
+      for (let i = 0; i < rawAq.length; i++) {
+        acceptQ.push(asNum(rawAq[i] as Object));
+      }
+    }
+    const acceptDesc: string[] = [];
+    const rawAd = d['accept_description'];
+    if (Array.isArray(rawAd)) {
+      for (let i = 0; i < rawAd.length; i++) {
+        acceptDesc.push(asStr(rawAd[i] as Object));
+      }
+    }
+    const dashVideos: VideoStreamTrack[] = [];
+    const dashAudios: VideoStreamTrack[] = [];
+    const dash: Record<string, Object> | null = asObj(d['dash']);
+    if (dash !== null) {
+      const vs = dash['video'];
+      if (Array.isArray(vs)) {
+        for (let i = 0; i < vs.length; i++) {
+          const vo: Record<string, Object> | null = asObj(vs[i] as Object);
+          if (vo !== null) {
+            const t: VideoStreamTrack | null = parseDashTrack(vo);
+            if (t !== null) {
+              dashVideos.push(t);
+            }
+          }
+        }
+      }
+      const as = dash['audio'];
+      if (Array.isArray(as)) {
+        for (let i = 0; i < as.length; i++) {
+          const ao: Record<string, Object> | null = asObj(as[i] as Object);
+          if (ao !== null) {
+            const t: VideoStreamTrack | null = parseDashTrack(ao);
+            if (t !== null) {
+              dashAudios.push(t);
+            }
+          }
+        }
+      }
+    }
+    let durlUrl: string = '';
+    const durl = d['durl'];
+    if (Array.isArray(durl) && durl.length > 0) {
+      const first: Record<string, Object> | null = asObj(durl[0] as Object);
+      if (first !== null) {
+        durlUrl = asStr(first['url']);
+      }
+    }
+    return {
+      quality: asNum(d['quality'], qn),
+      acceptQuality: acceptQ,
+      acceptDescription: acceptDesc,
+      durationMs: asNum(d['timelength'], 0),
+      dashVideos: dashVideos,
+      dashAudios: dashAudios,
+      durlFallbackUrl: durlUrl
+    };
+  }
+
+  /** 追番 / 取消追番 */
+  static async followBangumi(seasonId: number, follow: boolean): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || seasonId <= 0) {
+      return false;
+    }
+    const path: string = follow ? '/pgc/web/follow/add' : '/pgc/web/follow/del';
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + path,
+      { 'season_id': String(seasonId), 'csrf': csrf }
+    );
     return res.ok;
   }
 }
