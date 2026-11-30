@@ -18,6 +18,7 @@ import {
 
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
+import { NetUtil } from '../net/NetUtil';
 import { PrefsStore } from '../storage/PrefsStore';
 
 export interface PlayerV2Meta {
@@ -400,26 +401,24 @@ export class BiliVideoApi {
     if (Array.isArray(durl) && durl.length > 0) {
       const first: Record<string, Object> | null = asObj(durl[0] as Object);
       if (first !== null) {
-        durlUrl = asStr(first['url']);
+        const backups: string[] = [];
+        const rawBu = first['backup_url'];
+        if (Array.isArray(rawBu)) {
+          for (let bi = 0; bi < rawBu.length; bi++) {
+            const s: string = asStr(rawBu[bi] as Object);
+            if (s !== '') {
+              backups.push(s);
+            }
+          }
+        }
+        const cfgCdn = PrefsStore.settings();
+        durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic);
       }
     }
 
     // 若 DASH 与 durl 同时为空，回退请求一次 MP4 (fnval=1) 兜底确保一定能播
     if (dashVideos.length === 0 && durlUrl === '') {
-      const mp4Res: HttpJsonResult = await BiliHttp.getWbiJson(
-        BILI_API_BASE + '/x/player/wbi/playurl',
-        { 'bvid': bvid, 'cid': String(cid), 'qn': String(qn), 'fnval': '1', 'platform': 'html5', 'high_quality': '1' }
-      );
-      if (mp4Res.ok && mp4Res.raw !== null) {
-        const md: Record<string, Object> | null = asObj(mp4Res.raw['data']);
-        const mdurl = md !== null ? md['durl'] : undefined;
-        if (Array.isArray(mdurl) && mdurl.length > 0) {
-          const first: Record<string, Object> | null = asObj(mdurl[0] as Object);
-          if (first !== null) {
-            durlUrl = asStr(first['url']);
-          }
-        }
-      }
+      durlUrl = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, qn);
     }
 
     return {
@@ -454,7 +453,18 @@ export class BiliVideoApi {
     if (Array.isArray(durl) && durl.length > 0) {
       const first: Record<string, Object> | null = asObj(durl[0] as Object);
       if (first !== null) {
-        return asStr(first['url']);
+        const backups: string[] = [];
+        const rawBu = first['backup_url'];
+        if (Array.isArray(rawBu)) {
+          for (let bi = 0; bi < rawBu.length; bi++) {
+            const s: string = asStr(rawBu[bi] as Object);
+            if (s !== '') {
+              backups.push(s);
+            }
+          }
+        }
+        const cfgCdn = PrefsStore.settings();
+        return NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic);
       }
     }
     return '';

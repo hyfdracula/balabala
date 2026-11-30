@@ -68,15 +68,10 @@ export class NetUtil {
     }
 
     if (cdnNode === 'auto') {
-      // 自动模式在 Wi-Fi 下主动绕过易返回 403 或限速的 mcdn / pcdn 节点，优先稳定 upos 镜像
+      // 自动模式在 Wi-Fi 下仅绕过易返回 403 或限速的 mcdn / pcdn 节点，保留原生的最优地理 CDN（含 akamaized / upos 镜像）
       for (let i = 0; i < candidates.length; i++) {
         const low: string = candidates[i].toLowerCase();
-        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 && low.indexOf('bilivideo.com') >= 0) {
-          return candidates[i];
-        }
-      }
-      for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].indexOf('mcdn.bilivideo') < 0) {
+        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 && low.indexOf('.mcdn.') < 0) {
           return candidates[i];
         }
       }

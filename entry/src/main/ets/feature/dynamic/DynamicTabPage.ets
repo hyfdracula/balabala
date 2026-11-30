@@ -44,6 +44,7 @@ export struct DynamicTabPage {
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
+  @State private loggedIn: boolean = false;
   @State private upList: DynamicUpItem[] = [];
   @State private selectedUpIdx: number = 0; // 0 = 全部关注, 1..N = upList[idx-1]
   @State private selectedMid: number = 0;
@@ -78,6 +79,7 @@ export struct DynamicTabPage {
   private hdrTimer: number = -1;
 
   aboutToAppear(): void {
+    this.loggedIn = BiliHttp.hasLoginCookie();
     void this.initLoad();
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
@@ -94,6 +96,12 @@ export struct DynamicTabPage {
   private onShellTabChange(): void {
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
+      const nowLogged: boolean = BiliHttp.hasLoginCookie();
+      const authChanged: boolean = nowLogged !== this.loggedIn;
+      this.loggedIn = nowLogged;
+      if (nowLogged && (authChanged || (this.items.length === 0 && !this.loading))) {
+        void this.initLoad();
+      }
     }
   }
 
@@ -117,19 +125,32 @@ export struct DynamicTabPage {
   }
 
   private onAuthRefresh(): void {
+    this.loggedIn = BiliHttp.hasLoginCookie();
     void this.initLoad();
   }
 
   private async initLoad(): Promise<void> {
-    if (!BiliHttp.hasLoginCookie()) {
+    this.loggedIn = BiliHttp.hasLoginCookie();
+    if (!this.loggedIn) {
       this.upList = [];
       this.items = [];
+      this.loading = false;
+      this.refreshing = false;
       return;
     }
     this.loading = true;
     const ups: DynamicUpItem[] = await BiliUserApi.fetchDynamicUpList();
     this.upList = ups;
     await this.loadFeed(true);
+  }
+
+  private chunkImages(imgs: string[]): string[][] {
+    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
+    const rows: string[][] = [];
+    for (let i = 0; i < imgs.length; i += cols) {
+      rows.push(imgs.slice(i, i + cols));
+    }
+    return rows;
   }
 
   private async loadFeed(reset: boolean): Promise<void> {
@@ -570,7 +591,9 @@ export struct DynamicTabPage {
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.fg)
-          Text(item.pubTime + (item.pubAction !== '' ? ' · ' + item.pubAction : ''))
+          Text((item.pubTime !== '' && item.pubAction !== '')
+            ? (item.pubTime + ' · ' + item.pubAction)
+            : (item.pubTime !== '' ? item.pubTime : item.pubAction))
             .fontSize(11.5)
             .fontColor(Tokens.dim2)
         }
@@ -652,25 +675,28 @@ export struct DynamicTabPage {
             this.openBigImage(item.images[0], 'dyn_img_' + item.id + '_0');
           })
       } else if (item.images.length > 1) {
-        Grid() {
-          ForEach(item.images, (imgUrl: string, imgIdx: number) => {
-            GridItem() {
-              Image(imgUrl)
-                .width('100%')
-                .aspectRatio(1)
-                .borderRadius(Tokens.rSm)
-                .objectFit(ImageFit.Cover)
-                .backgroundColor(Tokens.surface2)
-                .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + imgIdx), { follow: false })
-                .onClick(() => {
-                  this.openBigImage(imgUrl, 'dyn_img_' + item.id + '_' + imgIdx);
-                })
+        Column({ space: 6 }) {
+          ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
+            Row({ space: 6 }) {
+              ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                Image(imgUrl)
+                  .layoutWeight(1)
+                  .aspectRatio(1)
+                  .borderRadius(Tokens.rSm)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                  .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
+                  .onClick(() => {
+                    this.openBigImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx));
+                  })
+              }, (imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
+              if (rowImgs.length < ((item.images.length === 2 || item.images.length === 4) ? 2 : 3)) {
+                Blank().layoutWeight(((item.images.length === 2 || item.images.length === 4) ? 2 : 3) - rowImgs.length)
+              }
             }
-          }, (imgUrl: string, imgIdx: number) => item.id + '_' + imgIdx)
+            .width('100%')
+          }, (_row: string[], rIdx: number) => item.id + '_row_' + rIdx)
         }
-        .columnsTemplate(item.images.length === 2 || item.images.length === 4 ? '1fr 1fr' : '1fr 1fr 1fr')
-        .columnsGap(6)
-        .rowsGap(6)
         .width('100%')
       }
 
@@ -793,7 +819,7 @@ export struct DynamicTabPage {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (!BiliHttp.hasLoginCookie()) {
+      if (!this.loggedIn) {
         Column() {
           Blank().height(this.topInset + 72)
           EmptyStateView({
@@ -905,7 +931,11 @@ export struct DynamicTabPage {
                     EmptyStateView({
                       symbol: $r('sys.symbol.bolt'),
                       title: '暂时没有动态',
-                      desc: this.errorMsg !== '' ? this.errorMsg : '左右滑动可快速切换其他 UP 主'
+                      desc: this.errorMsg !== '' ? this.errorMsg : '左右滑动可快速切换其他 UP 主',
+                      actionLabel: '重新加载',
+                      onAction: () => {
+                        void this.initLoad();
+                      }
                     })
                   } else {
                     ForEach(this.items, (item: DynamicFeedItem, idx: number) => {
@@ -987,7 +1017,7 @@ export struct DynamicTabPage {
 
         Blank()
 
-        if (this.selectedMid === 0 && BiliHttp.hasLoginCookie()) {
+        if (this.selectedMid === 0 && this.loggedIn) {
           Row({ space: 8 }) {
             SlidingSegment({
               options: DYN_FILTER_TABS,

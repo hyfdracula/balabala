@@ -68,7 +68,35 @@ export struct DynamicDetailPage {
     if (this.dyn.id !== '') {
       const full: DynamicFeedItem | null = await BiliUserApi.fetchDynamicDetail(this.dyn.id);
       if (full !== null) {
-        this.dyn = full;
+        const prev: DynamicFeedItem = this.dyn;
+        this.dyn = {
+          id: full.id !== '' ? full.id : prev.id,
+          type: full.type !== '' ? full.type : prev.type,
+          authorMid: full.authorMid > 0 ? full.authorMid : prev.authorMid,
+          authorName: full.authorName !== '' ? full.authorName : prev.authorName,
+          authorFace: full.authorFace !== '' ? full.authorFace : prev.authorFace,
+          pubTime: full.pubTime !== '' ? full.pubTime : prev.pubTime,
+          pubAction: full.pubAction !== '' ? full.pubAction : prev.pubAction,
+          text: full.text !== '' ? full.text : prev.text,
+          images: full.images.length > 0 ? full.images : prev.images,
+          videoBvid: full.videoBvid !== '' ? full.videoBvid : prev.videoBvid,
+          videoAid: full.videoAid > 0 ? full.videoAid : prev.videoAid,
+          videoTitle: full.videoTitle !== '' ? full.videoTitle : prev.videoTitle,
+          videoCover: full.videoCover !== '' ? full.videoCover : prev.videoCover,
+          videoDurationText: full.videoDurationText !== '' ? full.videoDurationText : prev.videoDurationText,
+          videoPlayText: full.videoPlayText !== '' ? full.videoPlayText : prev.videoPlayText,
+          likeCount: Math.max(full.likeCount, prev.likeCount),
+          commentCount: Math.max(full.commentCount, prev.commentCount),
+          forwardCount: Math.max(full.forwardCount, prev.forwardCount),
+          isLiked: full.isLiked || prev.isLiked,
+          commentOid: full.commentOid !== '' ? full.commentOid : prev.commentOid,
+          commentType: full.commentType > 0 ? full.commentType : prev.commentType,
+          origAuthorName: full.origAuthorName !== '' ? full.origAuthorName : prev.origAuthorName,
+          origText: full.origText !== '' ? full.origText : prev.origText,
+          origVideoBvid: full.origVideoBvid !== '' ? full.origVideoBvid : prev.origVideoBvid,
+          origVideoTitle: full.origVideoTitle !== '' ? full.origVideoTitle : prev.origVideoTitle,
+          origVideoCover: full.origVideoCover !== '' ? full.origVideoCover : prev.origVideoCover
+        };
       }
     }
     await this.loadComments();
@@ -85,6 +113,15 @@ export struct DynamicDetailPage {
     const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, this.commentSortMode);
     this.comments = list;
     this.commentsLoading = false;
+  }
+
+  private chunkImages(imgs: string[]): string[][] {
+    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
+    const rows: string[][] = [];
+    for (let i = 0; i < imgs.length; i += cols) {
+      rows.push(imgs.slice(i, i + cols));
+    }
+    return rows;
   }
 
   private openBigImage(url: string, geoId: string): void {
@@ -440,7 +477,9 @@ export struct DynamicDetailPage {
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(Tokens.fg)
-                    Text(this.dyn.pubTime + (this.dyn.pubAction !== '' ? ' · ' + this.dyn.pubAction : ''))
+                    Text((this.dyn.pubTime !== '' && this.dyn.pubAction !== '')
+                      ? (this.dyn.pubTime + ' · ' + this.dyn.pubAction)
+                      : (this.dyn.pubTime !== '' ? this.dyn.pubTime : this.dyn.pubAction))
                       .fontSize(11.5)
                       .fontColor(Tokens.dim2)
                   }
@@ -519,25 +558,28 @@ export struct DynamicDetailPage {
                       this.openBigImage(this.dyn.images[0], 'dynd_img_' + this.dyn.id + '_0');
                     })
                 } else if (this.dyn.images.length > 1) {
-                  Grid() {
-                    ForEach(this.dyn.images, (imgUrl: string, imgIdx: number) => {
-                      GridItem() {
-                        Image(imgUrl)
-                          .width('100%')
-                          .aspectRatio(1)
-                          .borderRadius(Tokens.rSm)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
-                          .geometryTransition(Motion.geoId('dynd_img_' + this.dyn.id + '_' + imgIdx), { follow: false })
-                          .onClick(() => {
-                            this.openBigImage(imgUrl, 'dynd_img_' + this.dyn.id + '_' + imgIdx);
-                          })
+                  Column({ space: 6 }) {
+                    ForEach(this.chunkImages(this.dyn.images), (rowImgs: string[], rIdx: number) => {
+                      Row({ space: 6 }) {
+                        ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                          Image(imgUrl)
+                            .layoutWeight(1)
+                            .aspectRatio(1)
+                            .borderRadius(Tokens.rSm)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                            .geometryTransition(Motion.geoId('dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
+                            .onClick(() => {
+                              this.openBigImage(imgUrl, 'dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx));
+                            })
+                        }, (imgUrl: string, cIdx: number) => 'dimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
+                        if (rowImgs.length < ((this.dyn.images.length === 2 || this.dyn.images.length === 4) ? 2 : 3)) {
+                          Blank().layoutWeight(((this.dyn.images.length === 2 || this.dyn.images.length === 4) ? 2 : 3) - rowImgs.length)
+                        }
                       }
-                    }, (imgUrl: string, imgIdx: number) => 'dimg_' + imgIdx + '_' + imgUrl)
+                      .width('100%')
+                    }, (_row: string[], rIdx: number) => 'drow_' + rIdx)
                   }
-                  .columnsTemplate(this.dyn.images.length === 2 || this.dyn.images.length === 4 ? '1fr 1fr' : '1fr 1fr 1fr')
-                  .columnsGap(6)
-                  .rowsGap(6)
                   .width('100%')
                 }
 

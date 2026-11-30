@@ -2,7 +2,34 @@ import { Format } from '../../common/Format';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+
+const LIVE_APP_KEY: string = '1d8b6e7d45233436';
+const LIVE_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
+const LIVE_APP_UA: string = 'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com)';
+
+function signLiveAppParams(params: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ks: string[] = Object.keys(params);
+  for (let i = 0; i < ks.length; i++) {
+    out[ks[i]] = params[ks[i]];
+  }
+  out['appkey'] = LIVE_APP_KEY;
+  out['build'] = '8430300';
+  out['device'] = 'android';
+  out['mobi_app'] = 'android';
+  out['platform'] = 'android';
+  out['ts'] = String(Math.floor(Date.now() / 1000));
+  const sorted: string[] = Object.keys(out).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const k: string = sorted[i];
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(out[k]));
+  }
+  out['sign'] = md5Hex(parts.join('&') + LIVE_APP_SEC);
+  return out;
+}
 
 export interface SearchResultBundle {
   videos: VideoCardItem[];
@@ -87,7 +114,7 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     aid: aid,
     cid: asNum(raw['cid']),
     title: Format.stripHtml(asStr(raw['title'])),
-    cover: Format.imgUrl(asStr(raw['pic']), 640),
+    cover: Format.imgUrl(asStr(raw['pic']), 480),
     ownerName: owner !== null ? asStr(owner['name']) : asStr(raw['author']),
     ownerMid: owner !== null ? asNum(owner['mid']) : asNum(raw['mid']),
     ownerFace: owner !== null ? Format.imgUrl(asStr(owner['face']), 100) : '',
@@ -505,53 +532,7 @@ export class BiliFeedApi {
   }
 
   static async fetchLiveList(page: number = 1, pageSize: number = 24): Promise<FeedResult> {
-    const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_LIVE_BASE + '/xlive/web-interface/v1/second/getUserRecommend',
-      { 'page': String(page), 'page_size': String(pageSize), 'platform': 'web' }
-    );
-    if (!res.ok || res.raw === null) {
-      return { items: [], error: res.message !== '' ? res.message : '加载直播列表失败' };
-    }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
-    const rawList = data !== null ? data['list'] : undefined;
-    if (!Array.isArray(rawList)) {
-      return { items: [], error: '' };
-    }
-    const out: VideoCardItem[] = [];
-    for (let i = 0; i < rawList.length; i++) {
-      const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
-      if (obj === null) {
-        continue;
-      }
-      const roomId: number = asNum(obj['roomid']);
-      if (roomId <= 0) {
-        continue;
-      }
-      const watched: Record<string, Object> | null = asObj(obj['watched_show']);
-      const item: VideoCardItem = {
-        id: 'live_' + roomId + '_' + page,
-        bvid: '',
-        aid: roomId,
-        cid: roomId,
-        title: Format.stripHtml(asStr(obj['title'])),
-        cover: Format.imgUrl(asStr(obj['cover'] ?? obj['system_cover']), 640),
-        ownerName: asStr(obj['uname']),
-        ownerMid: asNum(obj['uid']),
-        ownerFace: Format.imgUrl(asStr(obj['face']), 100),
-        viewCount: watched !== null ? asNum(watched['num']) : asNum(obj['online']),
-        danmakuCount: 0,
-        likeCount: 0,
-        duration: 0,
-        pubdate: 0,
-        tname: asStr(obj['area_name']),
-        badgeText: '直播中',
-        isLive: true,
-        roomId: roomId,
-        progressSec: 0
-      };
-      out.push(item);
-    }
-    return { items: out, error: '' };
+    return await BiliFeedApi.fetchLiveByArea(0, page, pageSize);
   }
 
   static async fetchHotSearch(): Promise<string[]> {
@@ -599,23 +580,23 @@ export class BiliFeedApi {
     return out;
   }
 
-  /** 直播分区筛选列表（parentAreaId = 0 为推荐，其他为网游/手游/单机/娱乐/虚拟/电台等） */
+  /** 直播分区筛选列表（使用无 -352 风控的签名 App 接口 /room/v3/Area/getRoomList） */
   static async fetchLiveByArea(parentAreaId: number, page: number = 1, pageSize: number = 24): Promise<FeedResult> {
-    if (parentAreaId <= 0) {
-      return await BiliFeedApi.fetchLiveList(page, pageSize);
-    }
+    const areaId: number = parentAreaId > 0 ? parentAreaId : 0;
     const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_LIVE_BASE + '/xlive/web-interface/v1/second/getList',
-      {
-        'platform': 'web',
-        'parent_area_id': String(parentAreaId),
+      BILI_LIVE_BASE + '/room/v3/Area/getRoomList',
+      signLiveAppParams({
+        'parent_area_id': String(areaId),
         'area_id': '0',
+        'cate_id': '0',
         'page': String(page),
+        'page_size': String(pageSize),
         'sort_type': 'online'
-      }
+      }),
+      { 'user-agent': LIVE_APP_UA }
     );
     if (!res.ok || res.raw === null) {
-      return { items: [], error: res.message !== '' ? res.message : '加载分区直播失败' };
+      return { items: [], error: res.message !== '' ? res.message : '加载直播列表失败' };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const rawList = data !== null ? data['list'] : undefined;
@@ -633,13 +614,14 @@ export class BiliFeedApi {
         continue;
       }
       const watched: Record<string, Object> | null = asObj(obj['watched_show']);
+      const rawCover: string = asStr(obj['cover'] ?? obj['user_cover'] ?? obj['system_cover']);
       out.push({
-        id: 'live_a_' + parentAreaId + '_' + roomId + '_' + page,
+        id: 'live_a_' + areaId + '_' + roomId + '_' + page,
         bvid: '',
         aid: roomId,
         cid: roomId,
         title: Format.stripHtml(asStr(obj['title'])),
-        cover: Format.imgUrl(asStr(obj['cover'] ?? obj['system_cover']), 640),
+        cover: Format.imgUrl(rawCover, 480),
         ownerName: asStr(obj['uname']),
         ownerMid: asNum(obj['uid']),
         ownerFace: Format.imgUrl(asStr(obj['face']), 100),

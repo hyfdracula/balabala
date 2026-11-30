@@ -121,6 +121,8 @@ export struct HomeTabPage {
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private indexMap: Map<string, number> = new Map<string, number>();
+  private tabItemsCache: Map<string, VideoCardItem[]> = new Map<string, VideoCardItem[]>();
+  private bangumiCache: Map<number, BangumiCardItem[]> = new Map<number, BangumiCardItem[]>();
   private firstRcmdLoaded: boolean = false;
   private pageNum: number = 1;
   private freshIdx: number = 1;
@@ -420,6 +422,34 @@ export struct HomeTabPage {
     }
   }
 
+  private currentCacheKey(): string {
+    if (this.activeTab === 'hot') {
+      return 'hot_' + this.hotSub;
+    }
+    if (this.activeTab === 'rank') {
+      return 'rank_' + String(this.rankRid);
+    }
+    if (this.activeTab === 'live') {
+      return 'live_' + String(this.liveAreaId);
+    }
+    return this.activeTab;
+  }
+
+  private switchTabByDelta(delta: number): void {
+    let curIdx: number = 0;
+    for (let i = 0; i < HOME_TABS.length; i++) {
+      if (HOME_TABS[i].id === this.activeTab) {
+        curIdx = i;
+        break;
+      }
+    }
+    const nextIdx: number = curIdx + delta;
+    if (nextIdx >= 0 && nextIdx < HOME_TABS.length) {
+      Haptics.tick();
+      this.switchTab(HOME_TABS[nextIdx].id);
+    }
+  }
+
   private switchTab(next: string): void {
     if (this.activeTab === next) {
       this.scroller.scrollTo({
@@ -429,11 +459,43 @@ export struct HomeTabPage {
       });
       return;
     }
+    // 保存当前频道已加载数据到内存缓存，来回切换秒出零转圈
+    if (this.activeTab === 'bangumi') {
+      if (this.bangumis.length > 0) {
+        this.bangumiCache.set(this.bangumiType, this.bangumis.slice());
+      }
+    } else if (this.items.length > 0) {
+      this.tabItemsCache.set(this.currentCacheKey(), this.items.slice());
+    }
+
     this.activeTab = next;
-    this.setFeedItems([], false);
-    this.bangumis = [];
+    this.errorMsg = '';
     this.scrolled = false;
     this.scroller.scrollEdge(Edge.Top);
+
+    if (next === 'bangumi') {
+      const cachedBgm: BangumiCardItem[] | undefined = this.bangumiCache.get(this.bangumiType);
+      if (cachedBgm !== undefined && cachedBgm.length > 0) {
+        this.bangumis = cachedBgm.slice();
+        this.loading = false;
+        this.refreshing = false;
+        return;
+      }
+      this.bangumis = [];
+      void this.loadChannel(true, false);
+      return;
+    }
+
+    const nextKey: string = this.currentCacheKey();
+    const cached: VideoCardItem[] | undefined = this.tabItemsCache.get(nextKey);
+    if (cached !== undefined && cached.length > 0) {
+      this.setFeedItems(cached.slice(), false);
+      this.listEntered = true;
+      this.loading = false;
+      this.refreshing = false;
+      return;
+    }
+    this.setFeedItems([], false);
     void this.loadChannel(true, true);
   }
 
@@ -869,6 +931,16 @@ export struct HomeTabPage {
             void this.loadChannel(false, false);
           }
         })
+        .parallelGesture(
+          SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })
+            .onAction((event: GestureEvent) => {
+              if (event.angle < -130 || event.angle > 130) {
+                this.switchTabByDelta(1);
+              } else if (event.angle > -50 && event.angle < 50) {
+                this.switchTabByDelta(-1);
+              }
+            })
+        )
       }
       .onRefreshing(() => {
         Haptics.soft();

@@ -478,10 +478,12 @@ export class AvPlayerController {
           this.handlePlaybackError(gen, '本机 MPD 服务启动失败');
           return;
         }
-        const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 8 : 15;
+        const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 3 : 5;
         const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
         await this.player.setMediaSource(src, {
-          preferredBufferDuration: bufDur
+          preferredBufferDuration: bufDur,
+          preferredBufferDurationForPlaying: 0.5,
+          showFirstFrameOnPrepare: true
         });
       } catch (e) {
         if (gen !== this.loadGen) {
@@ -510,7 +512,9 @@ export class AvPlayerController {
         }
         const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
         await this.player.setMediaSource(src, {
-          preferredBufferDuration: 12
+          preferredBufferDuration: 4,
+          preferredBufferDurationForPlaying: 0.5,
+          showFirstFrameOnPrepare: true
         });
       } catch (e) {
         if (gen !== this.loadGen) {
@@ -521,12 +525,13 @@ export class AvPlayerController {
     });
   }
 
-  async loadDirectUrl(url: string, startMs: number = 0): Promise<void> {
+  async loadDirectUrl(url: string, startMs: number = 0, autoPlay: boolean = true): Promise<void> {
     if (this.player === null || url === '') {
       return;
     }
     const gen: number = ++this.loadGen;
     this.triedFallback = true;
+    this.autoPlayNextPrepare = autoPlay;
     this.fallbackDirectUrl = '';
     this.fallbackDashBundle = null;
     this.fallbackDashVideo = null;

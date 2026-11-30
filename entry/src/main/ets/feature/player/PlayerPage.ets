@@ -202,10 +202,18 @@ export struct PlayerPage {
   @State private noteDraft: string = '';
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
+  @State private introScrolled: boolean = false;
 
+  private introScroller: Scroller = new Scroller();
   private xController: XComponentController = new XComponentController();
   private avCtrl: AvPlayerController | null = null;
   private surfaceId: string = '';
+  private prefetchedBvid: string = '';
+  private prefetchedCid: number = 0;
+  private prefetchedDetailTask: Promise<VideoDetailModel | null> | null = null;
+  private prefetchedStreamTask: Promise<PlayStreamBundle | null> | null = null;
+  private prefetchedMp4Task: Promise<string> | null = null;
+  private prefetchedBangumiTask: Promise<VideoDetailModel | null> | null = null;
   private hideCtrlTimer: number = -1;
   private sleepInterval: number = -1;
   private lastHeartbeatSec: number = 0;
@@ -342,6 +350,23 @@ export struct PlayerPage {
     this.initSystemVolume();
     if (PrefsStore.settings().bgPlay) {
       void this.avCtrl.enableBackgroundAudio(true);
+    }
+    // 提前在 aboutToAppear 阶段即并发预拉取视频/番剧详情与播放流，不等 XComponent Surface 回调，大幅削减起播等待
+    if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
+      this.prefetchedBangumiTask = BiliVideoApi.fetchBangumiDetail(this.param.seasonId ?? 0, this.param.epId ?? 0);
+    } else if (this.param.isLive !== true && this.currentBvid !== '') {
+      this.prefetchedBvid = this.currentBvid;
+      this.prefetchedCid = this.currentCid;
+      this.prefetchedDetailTask = BiliVideoApi.fetchDetail(this.currentBvid);
+      if (this.currentCid > 0) {
+        this.prefetchedStreamTask = BiliVideoApi.fetchPlayUrl(this.currentBvid, this.currentCid, this.currentQuality);
+        this.prefetchedMp4Task = cfg.playerEngine === 'direct_mp4'
+          ? BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, Math.min(this.currentQuality, 64))
+          : null;
+      } else {
+        this.prefetchedStreamTask = null;
+        this.prefetchedMp4Task = null;
+      }
     }
     this.scheduleAutoHideControls();
   }
@@ -849,7 +874,14 @@ export struct PlayerPage {
     this.viewPoints = [];
     this.highEnergy = null;
 
-    const detail: VideoDetailModel | null = await BiliVideoApi.fetchBangumiDetail(seasonId, epId);
+    let detail: VideoDetailModel | null = null;
+    if (this.prefetchedBangumiTask !== null) {
+      const bt: Promise<VideoDetailModel | null> = this.prefetchedBangumiTask;
+      this.prefetchedBangumiTask = null;
+      detail = await bt;
+    } else {
+      detail = await BiliVideoApi.fetchBangumiDetail(seasonId, epId);
+    }
     if (detail === null) {
       this.isBuffering = false;
       this.playError = '加载番剧信息失败，请稍后重试';
@@ -973,41 +1005,56 @@ export struct PlayerPage {
     this.aiSummary = null;
     this.aiError = '';
 
-    const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid);
-    if (detail !== null) {
-      this.detail = detail;
-      this.likeCount = detail.likeCount;
-      this.currentCid = preferredCid > 0 ? preferredCid : detail.cid;
-      this.durationMs = detail.duration * 1000;
-      if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
-        this.videoW = detail.width;
-        this.videoH = detail.height;
-      }
-      if (!PrefsStore.settings().incognitoMode) {
-        PrefsStore.pushLocalHistory({
-          id: 'lh_' + detail.bvid,
-          bvid: detail.bvid,
-          aid: detail.aid,
-          cid: this.currentCid,
-          title: detail.title,
-          cover: detail.cover,
-          ownerName: detail.ownerName,
-          ownerMid: detail.ownerMid,
-          ownerFace: detail.ownerFace,
-          viewCount: detail.viewCount,
-          danmakuCount: detail.danmakuCount,
-          likeCount: detail.likeCount,
-          duration: detail.duration,
-          pubdate: detail.pubdate,
-          tname: detail.tname,
-          badgeText: '',
-          isLive: false,
-          roomId: 0,
-          progressSec: PrefsStore.loadProgressSec(detail.bvid)
+    // 优先复用 aboutToAppear 阶段已发出的预拉取任务，消除 Surface 等待与串行接口瀑布流
+    let detail: VideoDetailModel | null = null;
+    let streamTask: Promise<PlayStreamBundle | null> | null = null;
+    let mp4Task: Promise<string> | null = null;
+    const cfgPre: AppSettings = PrefsStore.settings();
+    const preferFastDirect: boolean = cfgPre.playerEngine === 'direct_mp4' && !this.audioOnlyMode;
+    if (this.prefetchedBvid === bvid && this.prefetchedDetailTask !== null) {
+      const dt: Promise<VideoDetailModel | null> = this.prefetchedDetailTask;
+      const cidMatched: boolean = this.prefetchedCid > 0 && (preferredCid <= 0 || preferredCid === this.prefetchedCid);
+      const st: Promise<PlayStreamBundle | null> | null = cidMatched ? this.prefetchedStreamTask : null;
+      const mt: Promise<string> | null = cidMatched ? this.prefetchedMp4Task : null;
+      this.prefetchedBvid = '';
+      this.prefetchedCid = 0;
+      this.prefetchedDetailTask = null;
+      this.prefetchedStreamTask = null;
+      this.prefetchedMp4Task = null;
+      streamTask = st;
+      mp4Task = mt;
+      // 若 cid 已已知且流请求已在飞，先不等待 detail，直接先拿到流起播！
+      if (streamTask !== null || mp4Task !== null) {
+        const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
+        this.currentCid = fastCid;
+        void dt.then((d: VideoDetailModel | null) => {
+          if (d !== null && this.currentBvid === bvid) {
+            this.applyLoadedDetail(d, fastCid);
+          }
         });
-        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        detail = await dt;
       }
-    } else if (preferredCid <= 0) {
+    } else if (preferredCid > 0) {
+      // cid 已知时，详情与播放流完全并行拉取，不串行阻塞
+      streamTask = BiliVideoApi.fetchPlayUrl(bvid, preferredCid, this.currentQuality);
+      if (preferFastDirect) {
+        mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, preferredCid, Math.min(this.currentQuality, 64));
+      }
+      const dt: Promise<VideoDetailModel | null> = BiliVideoApi.fetchDetail(bvid);
+      this.currentCid = preferredCid;
+      void dt.then((d: VideoDetailModel | null) => {
+        if (d !== null && this.currentBvid === bvid) {
+          this.applyLoadedDetail(d, preferredCid);
+        }
+      });
+    } else {
+      detail = await BiliVideoApi.fetchDetail(bvid);
+    }
+
+    if (detail !== null) {
+      this.applyLoadedDetail(detail, preferredCid > 0 ? preferredCid : detail.cid);
+    } else if (preferredCid <= 0 && this.currentCid <= 0) {
       this.isBuffering = false;
       this.playError = '获取视频详情失败，请检查网络连接';
       return;
@@ -1016,35 +1063,19 @@ export struct PlayerPage {
     const activeCid: number = this.currentCid;
     const savedSec: number = PrefsStore.loadProgressSec(bvid);
     const paramStart: number = this.param.startMs !== undefined && this.param.startMs > 0 ? this.param.startMs : 0;
+    const durSecEst: number = this.durationMs > 0 ? (this.durationMs / 1000) : this.param.duration;
     const resumeMs: number = paramStart > 0
       ? paramStart
-      : (savedSec > 5 && savedSec < ((this.durationMs / 1000) - 8) ? savedSec * 1000 : 0);
+      : (savedSec > 5 && (durSecEst <= 0 || savedSec < (durSecEst - 8)) ? savedSec * 1000 : 0);
 
     const cfg: AppSettings = PrefsStore.settings();
     const isCell: boolean = NetUtil.isCellular();
     this.dataSaverHold = false;
     this.cellularConfirmHold = false;
 
-    const relTask = BiliVideoApi.fetchRelated(bvid);
-    const cmtOid: string = detail !== null ? String(detail.aid) : bvid;
-    const cmtTask = BiliVideoApi.fetchComments(cmtOid, 1, 1, this.commentSortMode);
-
-    void relTask.then((list: VideoCardItem[]) => {
-      this.related = list;
-    });
-    this.commentsLoading = true;
-    void cmtTask.then((list: CommentItem[]) => {
-      this.comments = list;
-      this.commentsLoading = false;
-    });
-    void this.loadAuxiliaryMeta(bvid, activeCid);
-
-    if (this.activeTab === 'ai' && cfg.aiSummaryOn && this.aiSummary === null) {
-      void this.loadAiSummary();
-    }
-
     // 省流量阅读模式 / 移动数据播放提醒拦截（评论、字幕与 AI 总结依然正常加载）
     if (isCell && !this.bypassNetworkHold) {
+      this.triggerSecondaryLoads(bvid, activeCid, detail !== null ? String(detail.aid) : bvid, cfg);
       if (cfg.dataSaverReadMode) {
         this.isBuffering = false;
         this.dataSaverHold = true;
@@ -1057,13 +1088,49 @@ export struct PlayerPage {
       }
     }
 
-    // 并行拉取播放流、MP4 兜底直链、弹幕首片与 9 类空降助手片段
-    const streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, this.currentQuality);
-    const mp4FallbackTask = BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, 64);
+    // 最高优先级起播策略：
+    // - 游客态或 <= 720P 场景：直走 C++ 原生同源 MP4 直链（零本机回环代理开销、零丢包、首帧秒开），同时后台保留 DASH 轨道用于清晰度切换；
+    // - 登录 1080P/4K 场景：直走零缓冲 Keep-Alive 本机反代 DASH 流，绝不阻塞等待兜底 MP4。
+    if (streamTask === null) {
+      streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, this.currentQuality);
+    }
+    if (preferFastDirect && mp4Task === null) {
+      mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, Math.min(this.currentQuality, 64));
+    }
 
-    const stream: PlayStreamBundle | null = await streamTask;
-    const directMp4: string = await mp4FallbackTask;
-    this.streamBundle = stream;
+    let stream: PlayStreamBundle | null = null;
+    let directMp4: string = '';
+    if (preferFastDirect && mp4Task !== null) {
+      // 极速路径：拿到 MP4 直链立即原生硬解起播，不等待 DASH 元数据返回；DASH 元数据随后静默补齐清晰度选项
+      directMp4 = await mp4Task;
+      if (this.currentBvid !== bvid) {
+        return;
+      }
+      if (directMp4 !== '') {
+        const bgStreamTask: Promise<PlayStreamBundle | null> = streamTask;
+        void bgStreamTask.then((s: PlayStreamBundle | null) => {
+          if (this.currentBvid === bvid && s !== null) {
+            this.streamBundle = s;
+          }
+        });
+      } else {
+        stream = await streamTask;
+        if (this.currentBvid !== bvid) {
+          return;
+        }
+        this.streamBundle = stream;
+      }
+    } else {
+      stream = await streamTask;
+      if (this.currentBvid !== bvid) {
+        return;
+      }
+      this.streamBundle = stream;
+      directMp4 = stream !== null ? stream.durlFallbackUrl : '';
+      if (stream === null) {
+        directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, 64);
+      }
+    }
 
     if (this.avCtrl !== null) {
       const tTitle: string = detail !== null ? detail.title : this.param.title;
@@ -1071,18 +1138,30 @@ export struct PlayerPage {
       const tCover: string = detail !== null ? detail.cover : this.param.cover;
       this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
 
-      if (stream !== null) {
+      if (preferFastDirect && directMp4 !== '') {
+        if (this.currentQuality > 64) {
+          this.currentQuality = 64;
+        }
+        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, cfg.autoPlayOnEnter);
+      } else if (stream !== null) {
         const picked = await this.avCtrl.playBundle(stream, this.currentQuality, directMp4, resumeMs, cfg.autoPlayOnEnter, this.audioOnlyMode);
         if (picked !== null) {
           this.currentQuality = picked.id;
           // 若开启「Story 视频自动竖屏连刷」且检测到原生竖屏视频，先释放当前播放器再平滑切入竖屏连刷页
-          if (cfg.storyAutoVertical && this.param.startMs === undefined && picked.height > picked.width * 1.15 && detail !== null) {
+          if (cfg.storyAutoVertical && this.param.startMs === undefined && picked.height > picked.width * 1.15) {
+            const dNow: VideoDetailModel | null = this.detail;
             const singleCard: VideoCardItem = {
-              id: 'story_' + detail.bvid, bvid: detail.bvid, aid: detail.aid, cid: activeCid,
-              title: detail.title, cover: detail.cover, ownerName: detail.ownerName,
-              ownerMid: detail.ownerMid, ownerFace: detail.ownerFace, viewCount: detail.viewCount,
-              danmakuCount: detail.danmakuCount, likeCount: detail.likeCount, duration: detail.duration,
-              pubdate: detail.pubdate, tname: detail.tname, badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0,
+              id: 'story_' + bvid, bvid: bvid, aid: dNow !== null ? dNow.aid : this.param.aid, cid: activeCid,
+              title: tTitle, cover: tCover, ownerName: tAuthor,
+              ownerMid: dNow !== null ? dNow.ownerMid : this.param.ownerMid,
+              ownerFace: dNow !== null ? dNow.ownerFace : this.param.ownerFace,
+              viewCount: dNow !== null ? dNow.viewCount : 0,
+              danmakuCount: dNow !== null ? dNow.danmakuCount : 0,
+              likeCount: dNow !== null ? dNow.likeCount : 0,
+              duration: dNow !== null ? dNow.duration : this.param.duration,
+              pubdate: dNow !== null ? dNow.pubdate : 0,
+              tname: dNow !== null ? dNow.tname : '',
+              badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0,
               width: picked.width, height: picked.height
             };
             if (this.avCtrl !== null) {
@@ -1103,10 +1182,77 @@ export struct PlayerPage {
       }
     }
 
+    // 播放引擎启动后再异步加载推荐、评论、弹幕、标签与空降助手，避免抢占首帧带宽
+    const cmtOid: string = this.detail !== null && this.detail.aid > 0
+      ? String(this.detail.aid)
+      : (this.param.aid > 0 ? String(this.param.aid) : bvid);
+    this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg);
+  }
+
+  private applyLoadedDetail(detail: VideoDetailModel, resolvedCid: number): void {
+    this.detail = detail;
+    this.likeCount = detail.likeCount;
+    if (resolvedCid > 0) {
+      this.currentCid = resolvedCid;
+    } else if (detail.cid > 0) {
+      this.currentCid = detail.cid;
+    }
+    if (detail.duration > 0) {
+      this.durationMs = detail.duration * 1000;
+    }
+    if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
+      this.videoW = detail.width;
+      this.videoH = detail.height;
+    }
+    if (!PrefsStore.settings().incognitoMode) {
+      PrefsStore.pushLocalHistory({
+        id: 'lh_' + detail.bvid,
+        bvid: detail.bvid,
+        aid: detail.aid,
+        cid: this.currentCid,
+        title: detail.title,
+        cover: detail.cover,
+        ownerName: detail.ownerName,
+        ownerMid: detail.ownerMid,
+        ownerFace: detail.ownerFace,
+        viewCount: detail.viewCount,
+        danmakuCount: detail.danmakuCount,
+        likeCount: detail.likeCount,
+        duration: detail.duration,
+        pubdate: detail.pubdate,
+        tname: detail.tname,
+        badgeText: '',
+        isLive: false,
+        roomId: 0,
+        progressSec: PrefsStore.loadProgressSec(detail.bvid)
+      });
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    }
+  }
+
+  private triggerSecondaryLoads(bvid: string, activeCid: number, cmtOid: string, cfg: AppSettings): void {
+    void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
+      if (this.currentBvid === bvid) {
+        this.related = list;
+      }
+    });
+    this.commentsLoading = true;
+    void BiliVideoApi.fetchComments(cmtOid, 1, 1, this.commentSortMode).then((list: CommentItem[]) => {
+      if (this.currentBvid === bvid) {
+        this.comments = list;
+        this.commentsLoading = false;
+      }
+    });
+    void this.loadAuxiliaryMeta(bvid, activeCid);
+    if (this.activeTab === 'ai' && cfg.aiSummaryOn && this.aiSummary === null) {
+      void this.loadAiSummary();
+    }
     void this.loadDanmakuSegment(activeCid, 1);
     if (cfg.sponsorBlockOn) {
       void SponsorBlockApi.fetchSegments(bvid, activeCid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
-        this.sponsorSegments = segs;
+        if (this.currentBvid === bvid) {
+          this.sponsorSegments = segs;
+        }
       });
     }
   }
@@ -2600,6 +2746,9 @@ export struct PlayerPage {
           })
             .width('100%')
             .height('100%')
+            .padding({ top: this.controlsVisible ? 42 : 4 })
+            .opacity(this.controlsVisible ? 0.45 : 1.0)
+            .animation({ duration: 160, curve: Curve.EaseOut })
 
           // CC / AI 外挂双语字幕实时叠加层
           if (this.subtitleOn && this.activeSubtitleText !== '' && !this.audioOnlyMode) {
@@ -3154,21 +3303,24 @@ export struct PlayerPage {
                   .layoutWeight(1)
 
                 if (this.param.isLive !== true) {
-                  Text(this.danmakuOn ? '弹' : '关')
+                  Text(this.danmakuOn ? '弹' : '弹关')
                     .fontSize(11)
                     .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
-                    .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#66000000')
                     .onClick(() => {
-                      Haptics.tap();
-                      this.dmSettingsSheetOpen = true;
+                      this.danmakuOn = !this.danmakuOn;
+                      Haptics.toggle(this.danmakuOn);
+                      this.saveDanmakuPrefs();
+                      Toast.info(this.danmakuOn ? '已开启弹幕（长按调设置）' : '已关闭弹幕');
+                      this.scheduleAutoHideControls();
                     })
                     .gesture(
                       LongPressGesture({ repeat: false, duration: 350 })
                         .onAction(() => {
                           Haptics.tap();
-                          this.dmSheetOpen = true;
+                          this.dmSettingsSheetOpen = true;
                         })
                     )
 
@@ -3310,11 +3462,12 @@ export struct PlayerPage {
                   SymbolGlyph(this.isFullscreen
                     ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
                     : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                    .fontSize(17)
+                    .fontSize(18)
                     .fontColor(['#FFFFFF'])
                 }
-                .width(32)
-                .height(32)
+                .width(40)
+                .height(40)
+                .borderRadius(20)
                 .onClick(() => {
                   this.toggleFullscreen();
                 })
@@ -3402,7 +3555,7 @@ export struct PlayerPage {
             .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
             if (this.activeTab === 'intro') {
-              Scroll() {
+              Scroll(this.introScroller) {
                 Column({ space: 12 }) {
                   // UP 主 / 番剧信息条（含实时在线观看人数 + 一键关注/追番）
                   Row({ space: 10 }) {
@@ -3627,8 +3780,8 @@ export struct PlayerPage {
                     .border(Mat.cardBorder(this.hdsOn))
                   }
 
-                  // 分 P 选集横滑条
-                  if (this.detail !== null && this.detail.pages.length > 1) {
+                  // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集）
+                  if (this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true) {
                     Column({ space: 8 }) {
                       Text('选集（共 ' + this.detail.pages.length + ' P）')
                         .fontSize(Tokens.fsFoot)
@@ -3865,6 +4018,12 @@ export struct PlayerPage {
               .layoutWeight(1)
               .align(Alignment.Top)
               .scrollBar(BarState.Off)
+              .onDidScroll(() => {
+                const sc: boolean = this.introScroller.currentOffset().yOffset > 140;
+                if (sc !== this.introScrolled) {
+                  this.introScrolled = sc;
+                }
+              })
             } else if (this.activeTab === 'comments') {
               Column() {
                 // 评论排序栏（按热度 / 按时间，对齐 PiliPlus）
@@ -4296,8 +4455,8 @@ export struct PlayerPage {
           .height('100%')
           .backgroundColor(Tokens.bg)
 
-          // 智能握感：左手/右手大拇指侧「评」快捷悬浮按钮（非对称弹性进出转场）
-          if (this.activeTab !== 'comments' && this.param.isLive !== true) {
+          // 智能握感：仅开启智能握感且下滑离顶栏较远时才浮现大拇指侧「评」快捷钮，避免遮挡首屏相关推荐卡片
+          if (this.activeTab !== 'comments' && this.param.isLive !== true && PrefsStore.settings().smartGripOn && this.introScrolled) {
             Stack({ alignContent: Alignment.Center }) {
               Text('评')
                 .fontSize(14)
@@ -4392,6 +4551,20 @@ export struct PlayerPage {
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
     .onShown(() => {
       SafeArea.syncSystemBar(true, '#000000');
+    })
+    .onBackPressed(() => {
+      if (this.screenLocked) {
+        Toast.info('请先点击左侧锁屏图标解锁');
+        return true;
+      }
+      if (this.isFullscreen) {
+        this.toggleFullscreen();
+        return true;
+      }
+      if (PrefsStore.settings().autoPip && this.isPlaying) {
+        this.triggerPiP();
+      }
+      return false;
     })
   }
 }

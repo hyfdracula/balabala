@@ -281,9 +281,11 @@ interface DynRemovePayload {
  */
 export class BiliUserApi {
   static async fetchDynamicUpList(): Promise<DynamicUpItem[]> {
+    await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
-      { 'up_list_more': '1', 'web_location': '333.1365' }
+      { 'up_list_more': '1', 'web_location': '333.1365' },
+      { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' }
     );
     if (!res.ok || res.raw === null) {
       return [];
@@ -319,8 +321,12 @@ export class BiliUserApi {
     type: string = 'all',
     offset: string = ''
   ): Promise<DynamicFeedPage> {
+    await BiliHttp.ensureBuvid();
     const params: Record<string, string> = {
-      'features': 'itemOpusStyle,opusBigCover,forwardListHidden,eva3CardOpus,eva3CardVideo'
+      'timezone_offset': '-480',
+      'platform': 'web',
+      'web_location': '333.1365',
+      'features': 'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,forwardListHidden,ugcDelete'
     };
     if (hostMid > 0) {
       params['host_mid'] = String(hostMid);
@@ -330,10 +336,25 @@ export class BiliUserApi {
     if (offset !== '') {
       params['offset'] = offset;
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(
+    const dynHeaders: Record<string, string> = {
+      'referer': 'https://t.bilibili.com/',
+      'origin': 'https://t.bilibili.com'
+    };
+    let res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
-      params
+      params,
+      dynHeaders
     );
+    if ((!res.ok || res.raw === null) && hostMid > 0) {
+      return await BiliUserApi.fetchUpDynamics(hostMid, offset);
+    }
+    if (!res.ok || res.raw === null) {
+      res = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/all',
+        params,
+        dynHeaders
+      );
+    }
     if (!res.ok || res.raw === null) {
       return { items: [], offset: '', hasMore: false, error: res.message !== '' ? res.message : '加载动态失败' };
     }
