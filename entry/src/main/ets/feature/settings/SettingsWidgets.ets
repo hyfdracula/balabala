@@ -1,6 +1,8 @@
 import { GlassSymbolButton } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { VividSpinIcon } from '../../common/MotionWidgets';
 import { Tokens } from '../../common/Tokens';
 
 export interface PickOption {
@@ -9,42 +11,99 @@ export interface PickOption {
   desc?: string;
 }
 
+/**
+ * 设置类二级/三级页标题栏（带灵动档右 -> 左错峰横扫）：
+ * - 搜索圆钮的 geometryTransition 严格挂在内层节点，与外层横扫 translate/opacity 完全隔离，杜绝切页坐标卡死。
+ */
 @Component
 export struct SettingsHeader {
   @Prop title: string = '';
   @Prop topInset: number = 40;
   @Prop showSearch: boolean = false;
+  @Prop searchGeoId: string = '';
   onBack: () => void = () => {};
   onSearchTap: () => void = () => {};
 
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  @State private hdrEntered: boolean = true;
+  private sweepTimer: number = -1;
+
+  aboutToAppear(): void {
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
   build() {
     Row({ space: 10 }) {
-      GlassSymbolButton({
-        symbol: $r('sys.symbol.chevron_left'),
-        label: '返回',
-        btnSize: 38,
-        iconSize: 20,
-        onTap: () => {
-          this.onBack();
-        }
-      })
+      // 返回圆钮（-64vp, 160ms）
+      Row() {
+        GlassSymbolButton({
+          symbol: $r('sys.symbol.chevron_left'),
+          label: '返回',
+          btnSize: 38,
+          iconSize: 20,
+          onTap: () => {
+            this.onBack();
+          }
+        })
+      }
+      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
+      // 标题（-110vp, 78ms）
       Text(this.title)
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
         .fontColor(Tokens.fg)
         .layoutWeight(1)
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
 
+      // 右侧搜索钮（外层承载横扫 -150vp @ 40ms，内层独立承载 geometryTransition）
       if (this.showSearch) {
-        GlassSymbolButton({
-          symbol: $r('sys.symbol.magnifyingglass'),
-          label: '搜索设置',
-          btnSize: 38,
-          iconSize: 19,
-          onTap: () => {
-            this.onSearchTap();
+        Row() {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.magnifyingglass'),
+              label: '搜索设置',
+              btnSize: 38,
+              iconSize: 19,
+              onTap: () => {
+                this.onSearchTap();
+              }
+            })
           }
-        })
+          .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
+        }
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
       }
     }
     .width('100%')
@@ -56,6 +115,14 @@ export struct SettingsHeader {
 @Component
 export struct SettingsGroupTitle {
   @Prop label: string = '';
+  @Prop entered: boolean = true;
+  @Prop distanceVp: number = -1;
+  @Prop baseDelay: number = Motion.BASE_DELAY_SECONDARY;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  private useBloom(): boolean {
+    return this.distanceVp >= 0 && Motion.isFlagship(this.motionMode);
+  }
 
   build() {
     Text(this.label)
@@ -64,6 +131,17 @@ export struct SettingsGroupTitle {
       .fontColor(Tokens.dim2)
       .width('100%')
       .padding({ left: 6, top: 6, bottom: 2 })
+      .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+        : null)
+      .scale({
+        x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+        y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+      })
+      .animation(this.useBloom() && this.entered
+        ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode, this.baseDelay)
+        : null)
   }
 }
 
@@ -77,7 +155,10 @@ export struct SettingsDivider {
   }
 }
 
-/** 带可选柔和圆底图标的跳转/选择行 */
+/**
+ * 带纯品牌色无底块 22vp 图标（二段式 180° 欠阻尼弹簧旋正）的跳转/选择行：
+ * 灵动档下随宿主卡片空间距离延迟，先快速显形再沿 Z 轴 180° 旋正回弹。
+ */
 @Component
 export struct SettingsLinkRow {
   @Prop icon?: Resource = undefined;
@@ -87,20 +168,24 @@ export struct SettingsLinkRow {
   @Prop showArrow: boolean = true;
   @Prop disabled: boolean = false;
   @Prop danger: boolean = false;
+  @Prop entered: boolean = true;
+  @Prop cardDelay: number = 0;
   onTap: () => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Row({ space: 12 }) {
       if (this.icon !== undefined) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(this.icon)
-            .fontSize(15)
-            .fontColor([this.danger ? Tokens.err : Tokens.accent])
-        }
-        .width(28)
-        .height(28)
-        .borderRadius(9)
-        .backgroundColor(this.danger ? '#1AEF4444' : Tokens.accentSoft)
+        VividSpinIcon({
+          symbol: this.icon,
+          entered: this.entered,
+          cardDelay: this.cardDelay,
+          glyphSize: 22,
+          slotSize: 24,
+          danger: this.danger
+        })
       }
 
       Column({ space: 3 }) {
@@ -139,7 +224,7 @@ export struct SettingsLinkRow {
     .padding({ left: 14, right: 14, top: 13, bottom: 13 })
     .opacity(this.disabled ? 0.42 : 1.0)
     .alignItems(VerticalAlign.Center)
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .onClick(() => {
       if (this.disabled) {
         return;
@@ -150,7 +235,7 @@ export struct SettingsLinkRow {
   }
 }
 
-/** 带可选图标的开关行 */
+/** 带纯品牌色无底块 22vp 图标（二段式 180° 旋正）的开关行 */
 @Component
 export struct SettingsToggleRow {
   @Prop icon?: Resource = undefined;
@@ -158,20 +243,24 @@ export struct SettingsToggleRow {
   @Prop subtitle: string = '';
   @Prop isOn: boolean = false;
   @Prop disabled: boolean = false;
+  @Prop entered: boolean = true;
+  @Prop cardDelay: number = 0;
   onChanged: (on: boolean) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
 
   build() {
     Row({ space: 12 }) {
       if (this.icon !== undefined) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(this.icon)
-            .fontSize(15)
-            .fontColor([Tokens.accent])
-        }
-        .width(28)
-        .height(28)
-        .borderRadius(9)
-        .backgroundColor(Tokens.accentSoft)
+        VividSpinIcon({
+          symbol: this.icon,
+          entered: this.entered,
+          cardDelay: this.cardDelay,
+          glyphSize: 22,
+          slotSize: 24,
+          danger: false
+        })
       }
 
       Column({ space: 3 }) {
@@ -204,6 +293,60 @@ export struct SettingsToggleRow {
     .padding({ left: 14, right: 14, top: 11, bottom: 11 })
     .opacity(this.disabled ? 0.42 : 1.0)
     .alignItems(VerticalAlign.Center)
+  }
+}
+
+/**
+ * 锚点液态玻璃多选一下拉卡内容（用于 bindPopup + springSnappy 轻弹 + 勾选形变 + 刻度触感）。
+ */
+@Component
+export struct AnchorPopupOptions {
+  @Prop options: PickOption[] = [];
+  @Prop selectedId: string = '';
+  onPick: (id: string) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Column({ space: 4 }) {
+      ForEach(this.options, (opt: PickOption) => {
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(opt.label)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.selectedId === opt.id ? Tokens.accent : Tokens.fg)
+            if (opt.desc !== undefined && opt.desc !== '') {
+              Text(opt.desc)
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxLines(2)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          if (this.selectedId === opt.id) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(16)
+              .fontColor([Tokens.accent])
+              .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Color.Transparent)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tick();
+          this.onPick(opt.id);
+        })
+      }, (opt: PickOption) => opt.id)
+    }
+    .width(236)
+    .padding(6)
   }
 }
 
@@ -244,13 +387,14 @@ export struct OptionSheetContent {
             SymbolGlyph($r('sys.symbol.checkmark'))
               .fontSize(17)
               .fontColor([Tokens.accent])
+              .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
           }
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .borderRadius(Tokens.rMd)
         .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Tokens.surface2)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
         .onClick(() => {
           Haptics.tick();
           this.onPick(opt.id);

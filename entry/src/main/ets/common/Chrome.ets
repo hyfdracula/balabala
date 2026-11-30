@@ -4,21 +4,28 @@ import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
 /**
- * 玻璃圆形矢量图标按钮（统一使用系统 SymbolGlyph，零位图模糊，自动适配深浅色与沉浸光感）。
+ * 玻璃圆形矢量图标按钮（统一使用系统 SymbolGlyph，零位图模糊，自动适配深浅色与沉浸光感）：
+ * - 支持 ReplaceSymbolEffect 原生矢量图标形变与 180° 欠阻尼交互旋正（如主页切列按钮）；
+ * - 灵动档下按压自动呈现玻璃高光微亮反馈。
  */
 @Component
 export struct GlassSymbolButton {
-  symbol: Resource = $r('sys.symbol.chevron_left');
-  label: string = '';
+  @Prop symbol: Resource = $r('sys.symbol.chevron_left');
+  @Prop label: string = '';
   btnSize: number = 40;
   iconSize: number = 20;
   @Prop badgeCount: number = 0;
   @Prop accentTint: boolean = false;
+  @Prop spinAngle: number = 0;
+  @Prop replaceTrigger: number = -1;
   onTap: () => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  @State private pressing: boolean = false;
 
   private badgeText(): string {
     if (this.badgeCount <= 0) {
@@ -27,19 +34,41 @@ export struct GlassSymbolButton {
     return this.badgeCount > 99 ? '99+' : String(this.badgeCount);
   }
 
+  private rimBorder(): BorderOptions {
+    if (this.pressing && Motion.isFlagship(this.motionMode) && this.hdsOn) {
+      const lit: BorderOptions = {
+        width: 1.2,
+        color: Tokens.accent
+      };
+      return lit;
+    }
+    return Mat.glassRimBorder(this.hdsOn);
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(this.symbol)
-          .fontSize(this.iconSize)
-          .fontColor([this.accentTint ? Tokens.accent : Tokens.fg])
+        if (this.replaceTrigger >= 0) {
+          SymbolGlyph(this.symbol)
+            .fontSize(this.iconSize)
+            .fontColor([this.accentTint ? Tokens.accent : Tokens.fg])
+            .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
+            .rotate({ z: 1, angle: this.spinAngle })
+            .animation(Motion.iconTapSpinAnim(this.motionMode))
+        } else {
+          SymbolGlyph(this.symbol)
+            .fontSize(this.iconSize)
+            .fontColor([this.accentTint ? Tokens.accent : Tokens.fg])
+            .rotate({ z: 1, angle: this.spinAngle })
+            .animation(Motion.iconTapSpinAnim(this.motionMode))
+        }
       }
       .width(this.btnSize)
       .height(this.btnSize)
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
       .backgroundEffect(Mat.glassEffect(this.hdsOn, false))
-      .border(Mat.glassRimBorder(this.hdsOn))
+      .border(this.rimBorder())
       .shadow(this.hdsOn ? { radius: 10, color: Tokens.isDark ? '#33000000' : '#121C2C4D', offsetY: 2 } : { radius: 0, color: Color.Transparent })
 
       if (this.badgeCount > 0) {
@@ -50,13 +79,21 @@ export struct GlassSymbolButton {
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .borderRadius(Tokens.rPill)
           .backgroundColor('#EF4444')
+          .contentTransition(Motion.numTransitionIfPos(this.badgeCount))
           .offset({ x: 4, y: -3 })
       }
     }
     .width(this.btnSize)
     .height(this.btnSize)
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .accessibilityText(this.label)
+    .onTouch((e: TouchEvent) => {
+      if (e.type === TouchType.Down) {
+        this.pressing = true;
+      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+        this.pressing = false;
+      }
+    })
     .onClick(() => {
       if (this.label === '返回') {
         Haptics.soft();
@@ -69,8 +106,9 @@ export struct GlassSymbolButton {
 }
 
 /**
- * 二级页防穿帮吸顶标题栏：
- * 当列表上滑（scrolled=true）时自动启用高密度磨砂背景，彻底杜绝内容与顶栏图标重叠穿帮。
+ * 二级页防穿帮吸顶标题栏（含灵动档顶栏右 -> 左错峰横扫入场）：
+ * - 右侧动作钮（-150vp, 40ms）-> 标题（-110vp, 78ms）-> 左上返回钮（-64vp, 160ms）；
+ * - 当列表上滑（scrolled=true）时自动启用高密度磨砂背景，顶栏停靠顶部时完全通透无渐变发雾。
  */
 @Component
 export struct SubPageHeader {
@@ -87,18 +125,52 @@ export struct SubPageHeader {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
+  @State private hdrEntered: boolean = true;
+  private sweepTimer: number = -1;
+
+  aboutToAppear(): void {
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
   build() {
     Row({ space: 10 }) {
-      GlassSymbolButton({
-        symbol: $r('sys.symbol.chevron_left'),
-        label: '返回',
-        btnSize: 38,
-        iconSize: 20,
-        onTap: () => {
-          this.onBack();
-        }
-      })
+      // 返回圆钮（横扫最晚落位：-64vp, 160ms）
+      Row() {
+        GlassSymbolButton({
+          symbol: $r('sys.symbol.chevron_left'),
+          label: '返回',
+          btnSize: 38,
+          iconSize: 20,
+          onTap: () => {
+            this.onBack();
+          }
+        })
+      }
+      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
+      // 标题（中拍横扫：-110vp, 78ms）
       Column() {
         Text(this.title)
           .fontSize(Tokens.fsTitle)
@@ -117,30 +189,47 @@ export struct SubPageHeader {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
+      .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+      .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+      .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+      .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
 
+      // 右侧按钮（首拍率先横扫：-150vp, 40ms）
       if (this.rightLabel !== '') {
-        Text(this.rightLabel)
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .onClick(() => {
-            Haptics.tap();
-            this.onRight();
-          })
+        Row() {
+          Text(this.rightLabel)
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tap();
+              this.onRight();
+            })
+        }
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
       } else if (this.rightSymbol !== undefined) {
-        GlassSymbolButton({
-          symbol: this.rightSymbol,
-          label: '更多',
-          btnSize: 38,
-          iconSize: 19,
-          onTap: () => {
-            this.onRight();
-          }
-        })
+        Row() {
+          GlassSymbolButton({
+            symbol: this.rightSymbol,
+            label: '更多',
+            btnSize: 38,
+            iconSize: 19,
+            onTap: () => {
+              this.onRight();
+            }
+          })
+        }
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
       }
     }
     .width('100%')

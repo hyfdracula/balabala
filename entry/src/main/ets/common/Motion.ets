@@ -4,10 +4,10 @@ export const MOTION_VIVID: string = 'vivid';
 export const MOTION_CLASSIC: string = 'classic';
 
 /**
- * 卡片瀑布绽放的空间距离追踪器（移植自 Agent Mobile）：
- * 通过 onAreaChange 记录各卡片真实纵向中心坐标（vp），
- * 以恒定空间传播速度（0.32 ms/vp，封顶 340ms）换算首屏错峰延时，
- * 仅写入普通 Map，零多余重绘；上滑滚动复用卡片零延迟。
+ * 卡片瀑布绽放的空间距离追踪器：
+ * 通过 onAreaChange 记录各卡片与分组标题的真实纵向中心坐标（vp），
+ * 以恒定空间传播速度（0.32 ms/vp，封顶 340ms）换算首屏错峰延时；
+ * 仅维护普通 Map，零多余重绘，长列表第 19 项起自动跳过错峰以保持 120Hz 流畅。
  */
 export class BloomWaveTracker {
   private centers: Map<string, number> = new Map<string, number>();
@@ -54,28 +54,64 @@ export class BloomWaveTracker {
 }
 
 /**
- * 全站统一物理动效引擎（严格遵循 Agent Mobile 快慢有序曲线规范）：
- * - unifiedElastic：springMotion(0.44, 0.82) — 首屏空间绽放、顶栏滑入、输入框跟弹；
- * - springPhysics：springMotion(0.34, 0.88) — 容器展开、通用交互；
- * - springSnappy：springMotion(0.24, 0.84) — 按压回弹、分段滑块、锚点弹窗、三连反馈；
- * - flagshipSheet：springMotion(0.32, 0.88) — 评论/选集/AI 总结高帧率悬浮抽屉；
- * - flagshipParallax：springMotion(0.38, 0.90) — 动态页左右切 UP 主与频道横滑过渡。
+ * 全站统一物理动效引擎（严格遵循 HarmonyOS 6 快慢有序曲线规范）：
+ * - unifiedElastic：springMotion(0.44, 0.82) — 空间距离瀑布绽放、顶栏横扫、主页一镜到底重排、输入栏耦合；
+ * - unifiedElasticScroll：interpolatingSpring(0, 1, 203.917, 23.419) — 与 unifiedElastic 严格数学等价，供 Scroller 同频同步；
+ * - iconFlyScaleSpring：springMotion(0.34, 0.72) — 图标二段式第一拍饱满显形；
+ * - iconFlyRotateSpring：springMotion(0.48, 0.66) — 图标二段式第二拍 180° 旋正回弹（过冲约 -11° 后利落归零）；
+ * - springPhysics：springMotion(0.34, 0.88) — 容器形变、通用交互；
+ * - springSnappy：springMotion(0.24, 0.84) — 按压回弹、分段滑块、锚点弹窗、搜索胶囊；
+ * - springFollow：responsiveSpringMotion(0.28, 0.88) — 拖拽跟手回弹与右滑清除；
+ * - flagshipSheet：springMotion(0.32, 0.88) — 悬浮阅读卡与抽屉弹回；
+ * - flagshipParallax：springMotion(0.38, 0.90) — 全屏视差推拉与动态页左右切 UP 主；
+ * - std：cubicBezierCurve(0.2, 0.72, 0.32, 1) — 无回弹平滑贝塞尔，专供淡入淡出与阅读内容展开/收起。
  */
 export class Motion {
   static readonly fade: number = 160;
   static readonly move: number = 220;
   static readonly emph: number = 320;
 
-  /** 视频流卡片绽放采用克制的 0.92 轻浮入场，兼顾灵动空间波纹与画面清爽不花哨 */
+  /** 独立圆角卡片中心轴等比绽放初值（零纵向 translateY 防抖动） */
+  static readonly CARD_AXIS_SCALE_START: number = 0.04;
+  /** 视频流卡片默认缩放初值（配合用户可选缩放/微亮/上浮入场设置） */
   static readonly CARD_BLOOM_SCALE_START: number = 0.92;
   static readonly CARD_BLOOM_LIFT_VP: number = 14;
+
   static readonly BLOOM_MS_PER_VP: number = 0.32;
-  static readonly BLOOM_MAX_STAGGER_MS: number = 320;
+  static readonly BLOOM_MAX_STAGGER_MS: number = 340;
   static readonly BLOOM_FALLBACK_STEP_VP: number = 96;
+  static readonly BLOOM_MAX_ITEMS: number = 18;
+  static readonly BASE_DELAY_PRIMARY: number = 16;
+  static readonly BASE_DELAY_SECONDARY: number = 112;
+
+  /** 顶栏右 -> 左错峰横扫规范参数（一级主页） */
+  static readonly HDR_PRIMARY_RIGHT_OUTER_X: number = -280;
+  static readonly HDR_PRIMARY_RIGHT_OUTER_DELAY: number = 10;
+  static readonly HDR_PRIMARY_RIGHT_INNER_X: number = -240;
+  static readonly HDR_PRIMARY_RIGHT_INNER_DELAY: number = 52;
+  static readonly HDR_PRIMARY_LEFT_X: number = -210;
+  static readonly HDR_PRIMARY_LEFT_DELAY: number = 118;
+
+  /** 顶栏右 -> 左错峰横扫规范参数（二/三级子页） */
+  static readonly HDR_SUB_RIGHT_X: number = -150;
+  static readonly HDR_SUB_RIGHT_DELAY: number = 40;
+  static readonly HDR_SUB_TITLE_X: number = -110;
+  static readonly HDR_SUB_TITLE_DELAY: number = 78;
+  static readonly HDR_SUB_BACK_X: number = -64;
+  static readonly HDR_SUB_BACK_DELAY: number = 160;
+
+  /** 二段式 180° 图标旋正相对宿主卡片延时 */
+  static readonly ICON_BEAT1_OFFSET_MS: number = 64;
+  static readonly ICON_BEAT2_OFFSET_MS: number = 88;
 
   static readonly std = curves.cubicBezierCurve(0.2, 0.72, 0.32, 1);
   static readonly unifiedElastic = curves.springMotion(0.44, 0.82);
   static readonly unifiedElasticScroll = curves.interpolatingSpring(0, 1, 203.917, 23.419);
+  /** 主页一镜到底跨行列重组专用舒展物理弹簧（零晃动，清晰展现每张卡片优雅滑入目标卡位） */
+  static readonly layoutMorphSpring = curves.springMotion(0.50, 0.84);
+  static readonly layoutMorphScroll = curves.interpolatingSpring(0, 1, 157.914, 21.112);
+  static readonly iconFlyScaleSpring = curves.springMotion(0.34, 0.72);
+  static readonly iconFlyRotateSpring = curves.springMotion(0.48, 0.66);
   static readonly springPhysics = curves.springMotion(0.34, 0.88);
   static readonly springSnappy = curves.springMotion(0.24, 0.84);
   static readonly springFollow = curves.responsiveSpringMotion(0.28, 0.88);
@@ -110,13 +146,26 @@ export class Motion {
     return opts;
   }
 
-  static flagshipSpring(): AnimateParam {
+  static flagshipSpring(delayMs: number = 0): AnimateParam {
+    if (delayMs > 0) {
+      const delayed: AnimateParam = { delay: delayMs, curve: Motion.springPhysics };
+      return delayed;
+    }
     const opts: AnimateParam = { curve: Motion.springPhysics };
     return opts;
   }
 
-  static flagshipSnappy(): AnimateParam {
+  static flagshipSnappy(delayMs: number = 0): AnimateParam {
+    if (delayMs > 0) {
+      const delayed: AnimateParam = { delay: delayMs, curve: Motion.springSnappy };
+      return delayed;
+    }
     const opts: AnimateParam = { curve: Motion.springSnappy };
+    return opts;
+  }
+
+  static flagshipFollow(): AnimateParam {
+    const opts: AnimateParam = { curve: Motion.springFollow };
     return opts;
   }
 
@@ -130,31 +179,46 @@ export class Motion {
     return opts;
   }
 
-  static fadeOpts(): AnimateParam {
-    const opts: AnimateParam = { duration: Motion.fade, curve: Motion.std };
+  static fadeOpts(durationMs: number = Motion.fade): AnimateParam {
+    const opts: AnimateParam = { duration: durationMs, curve: Motion.std };
     return opts;
   }
 
-  static bloomDelayByDistance(distanceVp: number, baseDelay: number = 14): number {
+  /** 阅读型容器展开/收起专用无回弹平滑贝塞尔（220ms std） */
+  static readingOpts(): AnimateParam {
+    const opts: AnimateParam = { duration: Motion.move, curve: Motion.std };
+    return opts;
+  }
+
+  /** 按恒定空间波速（0.32 ms/vp，封顶 340ms）换算瀑布绽放延时 */
+  static bloomDelayByDistance(distanceVp: number, baseDelay: number = Motion.BASE_DELAY_PRIMARY): number {
     const d: number = distanceVp > 0 ? distanceVp : 0;
     const raw: number = Math.round(d * Motion.BLOOM_MS_PER_VP);
     const clamped: number = raw > Motion.BLOOM_MAX_STAGGER_MS ? Motion.BLOOM_MAX_STAGGER_MS : raw;
     return baseDelay + clamped;
   }
 
-  static bloomOpacityAnimByDist(distanceVp: number, mode: string, baseDelay: number = 14): AnimateParam | undefined {
+  static bloomOpacityAnimByDist(
+    distanceVp: number,
+    mode: string,
+    baseDelay: number = Motion.BASE_DELAY_PRIMARY
+  ): AnimateParam | undefined {
     if (!Motion.isFlagship(mode) || distanceVp < 0) {
       return undefined;
     }
     const opts: AnimateParam = {
-      duration: 180,
+      duration: 175,
       delay: Motion.bloomDelayByDistance(distanceVp, baseDelay),
       curve: Motion.std
     };
     return opts;
   }
 
-  static bloomTransformAnimByDist(distanceVp: number, mode: string, baseDelay: number = 14): AnimateParam | undefined {
+  static bloomTransformAnimByDist(
+    distanceVp: number,
+    mode: string,
+    baseDelay: number = Motion.BASE_DELAY_PRIMARY
+  ): AnimateParam | undefined {
     if (!Motion.isFlagship(mode) || distanceVp < 0) {
       return undefined;
     }
@@ -165,7 +229,107 @@ export class Motion {
     return opts;
   }
 
-  /** 动态页左右切 UP 主 / 频道同构页左右横推视差转场（方向随点击左/右 UP 自动翻转） */
+  /** 图标二段式第一拍：快速饱满显形（cardDelay + 64ms） */
+  static iconOpacityAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+    if (!Motion.isFlagship(mode)) {
+      return undefined;
+    }
+    const opts: AnimateParam = {
+      duration: 95,
+      delay: cardDelay + Motion.ICON_BEAT1_OFFSET_MS,
+      curve: Motion.std
+    };
+    return opts;
+  }
+
+  static iconScaleAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+    if (!Motion.isFlagship(mode)) {
+      return undefined;
+    }
+    const opts: AnimateParam = {
+      delay: cardDelay + Motion.ICON_BEAT1_OFFSET_MS,
+      curve: Motion.iconFlyScaleSpring
+    };
+    return opts;
+  }
+
+  /** 图标二段式第二拍：沿 Z 轴 180° 欠阻尼旋正回弹（cardDelay + 88ms） */
+  static iconRotateAnim(cardDelay: number, mode: string): AnimateParam | undefined {
+    if (!Motion.isFlagship(mode)) {
+      return undefined;
+    }
+    const opts: AnimateParam = {
+      delay: cardDelay + Motion.ICON_BEAT2_OFFSET_MS,
+      curve: Motion.iconFlyRotateSpring
+    };
+    return opts;
+  }
+
+  /** 点击触发的瞬时 180° 欠阻尼旋正动画（供主页切列按钮等高频触发器使用） */
+  static iconTapSpinAnim(mode: string): AnimateParam {
+    const opts: AnimateParam = {
+      curve: Motion.isFlagship(mode) ? Motion.iconFlyRotateSpring : Motion.springSnappy
+    };
+    return opts;
+  }
+
+  /** 顶栏右 -> 左错峰横扫动画 */
+  static headerSweepAnim(delayMs: number, mode: string): AnimateParam | undefined {
+    if (!Motion.isFlagship(mode)) {
+      return undefined;
+    }
+    const opts: AnimateParam = {
+      delay: delayMs,
+      curve: Motion.unifiedElastic
+    };
+    return opts;
+  }
+
+  static headerOpacityAnim(delayMs: number, mode: string): AnimateParam | undefined {
+    if (!Motion.isFlagship(mode)) {
+      return undefined;
+    }
+    const opts: AnimateParam = {
+      duration: 160,
+      delay: delayMs,
+      curve: Motion.std
+    };
+    return opts;
+  }
+
+  /** 方向感知堆栈 / 抽屉清单 one-by-one 依次跟随弹簧 */
+  static oneByOneAnim(
+    idx: number,
+    mode: string,
+    stepMs: number = 34,
+    baseDelay: number = 12
+  ): AnimateParam {
+    if (!Motion.isFlagship(mode)) {
+      return Motion.flagshipSpring();
+    }
+    const clampedIdx: number = idx < 0 ? 0 : (idx > 10 ? 10 : idx);
+    const opts: AnimateParam = {
+      delay: baseDelay + clampedIdx * stepMs,
+      curve: Motion.unifiedElastic
+    };
+    return opts;
+  }
+
+  /** 主页一镜到底切列布局卡位错峰弹簧 */
+  static layoutMorphAnim(visibleRank: number, mode: string): AnimateParam {
+    if (!Motion.isFlagship(mode)) {
+      const classicOpts: AnimateParam = { curve: Motion.springPhysics };
+      return classicOpts;
+    }
+    const rank: number = visibleRank < 0 ? 0 : (visibleRank > 10 ? 10 : visibleRank);
+    const opts: AnimateParam = {
+      delay: rank * 22,
+      curve: Motion.layoutMorphSpring
+    };
+    return opts;
+  }
+
+  /** 动态页左右切 UP 主 / 频道同构页左右横推视差转场 */
   static horizontalSlide(forward: boolean, mode: string): TransitionEffect {
     if (!Motion.isFlagship(mode)) {
       return TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std });
@@ -178,6 +342,42 @@ export class Motion {
         .combine(TransitionEffect.translate({ x: enterX }).animation(anim)),
       TransitionEffect.OPACITY.animation({ duration: 130, curve: Motion.std })
         .combine(TransitionEffect.translate({ x: exitX }).animation(anim))
+    );
+  }
+
+  /** 非对称浮层面板转场（入场弹性轻放、退场 120ms std 利落消失） */
+  static panelTransition(mode: string): TransitionEffect {
+    const enterAnim: AnimateParam = Motion.isFlagship(mode) ? Motion.flagshipSpring() : Motion.flagshipSnappy();
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.94, y: 0.94 }).animation(enterAnim))
+        .combine(TransitionEffect.translate({ y: 10 }).animation(enterAnim)),
+      TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.96, y: 0.96 }).animation({ duration: 120, curve: Motion.std }))
+    );
+  }
+
+  /** 非对称悬浮圆钮转场（如「评」快捷悬浮钮、沉底按钮） */
+  static fabTransition(mode: string): TransitionEffect {
+    const enterAnim: AnimateParam = Motion.flagshipSnappy();
+    const startScale: number = Motion.isFlagship(mode) ? 0.78 : 0.90;
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: 140, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: startScale, y: startScale }).animation(enterAnim))
+        .combine(TransitionEffect.translate({ y: 14 }).animation(enterAnim)),
+      TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation({ duration: 120, curve: Motion.std }))
+    );
+  }
+
+  /** 新消息 / 评论 / 提示气泡非对称转场 */
+  static bubbleTransition(mode: string): TransitionEffect {
+    const anim: AnimateParam = Motion.isFlagship(mode) ? Motion.baseElastic() : Motion.flagshipSnappy();
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }).animation(anim))
+        .combine(TransitionEffect.translate({ y: 12 }).animation(anim)),
+      TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
     );
   }
 
@@ -214,7 +414,7 @@ export class Motion {
     );
   }
 
-  /** 鸿蒙原生正整数数字翻滚转场（点赞/投币/待看数） */
+  /** 鸿蒙原生正整数数字翻滚转场（仅允许绑定在纯正整数 > 0 的独立 Text 节点上） */
   static numTransition(): Optional<ContentTransition> {
     if (Motion.cachedNumTrans === undefined) {
       const opts: NumericTextTransitionOptions = {
@@ -224,6 +424,14 @@ export class Motion {
       Motion.cachedNumTrans = new NumericTextTransition(opts);
     }
     return Motion.cachedNumTrans;
+  }
+
+  /** 仅当值为 1..9999 的纯正整数时启用数字翻滚，严禁混入 0 / 单位 / 万字后缀 */
+  static numTransitionIfPos(value: number): Optional<ContentTransition> {
+    if (value > 0 && value < 10000 && Math.floor(value) === value) {
+      return Motion.numTransition();
+    }
+    return undefined;
   }
 
   static geoId(id: string): string {

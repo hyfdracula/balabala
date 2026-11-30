@@ -2,7 +2,8 @@ import { GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
+import { VividSpinIcon } from '../../common/MotionWidgets';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -37,6 +38,8 @@ export struct MineTabPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('showVipBadge') showVipBadge: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
 
@@ -52,12 +55,55 @@ export struct MineTabPage {
   @State private scrolled: boolean = false;
   @State private refreshing: boolean = false;
   @State private profileSheetOpen: boolean = false;
+  @State private hdrEntered: boolean = true;
+  @State private entered: boolean = true;
 
+  private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private enterTimer: number = -1;
 
   aboutToAppear(): void {
     this.reloadLocalCounts();
     void this.reloadAll();
+    if (this.shellTab === 2) {
+      this.triggerEntrance();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private onShellTabChange(): void {
+    if (this.shellTab === 2) {
+      this.triggerEntrance();
+    }
+  }
+
+  private triggerEntrance(): void {
+    if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
+      this.hdrEntered = true;
+      this.entered = true;
+      return;
+    }
+    this.wave.reset();
+    this.hdrEntered = false;
+    this.entered = false;
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+    }
+    this.enterTimer = setTimeout(() => {
+      this.enterTimer = -1;
+      this.hdrEntered = true;
+      this.entered = true;
+    }, 28);
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
   }
 
   private onRefreshSignal(): void {
@@ -446,21 +492,30 @@ export struct MineTabPage {
               }
               .width('100%')
 
-              // Row 2：AI 总结 + 视频笔记（紧凑双胶囊）
+              // Row 2：AI 总结 + 视频笔记（紧凑双胶囊 + 纯色无底块图标二段 180° 旋正 + 严格正整数翻滚）
               Row({ space: 9 }) {
                 Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                    .fontSize(18)
-                    .fontColor([Tokens.fg])
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.wand_and_stars'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 180), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('AI 总结')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                   Blank()
-                  Text(this.aiSummaryCount + ' 篇')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .contentTransition(Motion.numTransition())
+                  Row({ space: 2 }) {
+                    Text(String(this.aiSummaryCount))
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .contentTransition(Motion.numTransitionIfPos(this.aiSummaryCount))
+                    Text('篇')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                  }
                 }
                 .layoutWeight(1)
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -475,18 +530,27 @@ export struct MineTabPage {
                 })
 
                 Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                    .fontSize(18)
-                    .fontColor([Tokens.fg])
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.square_and_pencil'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 200), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 20,
+                    slotSize: 22
+                  })
                   Text('视频笔记')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                   Blank()
-                  Text(this.noteCount + ' 条')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .contentTransition(Motion.numTransition())
+                  Row({ space: 2 }) {
+                    Text(String(this.noteCount))
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .contentTransition(Motion.numTransitionIfPos(this.noteCount))
+                    Text('条')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                  }
                 }
                 .layoutWeight(1)
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -501,6 +565,7 @@ export struct MineTabPage {
                 })
               }
               .width('100%')
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row2', n); })
             }
             .width('100%')
 
@@ -790,35 +855,51 @@ export struct MineTabPage {
       .width('100%')
       .height('100%')
 
-      // 顶部栏：仅保留「我的」+ 统一「消息中心」+「设置」，上滑磨砂防穿帮
+      // 顶部栏：仅保留「我的」+ 统一「消息中心」+「设置」，灵动档右 -> 左错峰横扫
       Row({ space: 10 }) {
         Text('我的')
           .fontSize(Tokens.fsHero)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
 
         Blank()
 
-        GlassSymbolButton({
-          symbol: $r('sys.symbol.bell'),
-          label: '消息中心',
-          btnSize: 38,
-          iconSize: 19,
-          badgeCount: this.unreadMsgCount,
-          onTap: () => {
-            this.stack.pushPathByName('messages', null);
-          }
-        })
+        Row() {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.bell'),
+            label: '消息中心',
+            btnSize: 38,
+            iconSize: 19,
+            badgeCount: this.unreadMsgCount,
+            onTap: () => {
+              this.stack.pushPathByName('messages', null);
+            }
+          })
+        }
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
 
-        GlassSymbolButton({
-          symbol: $r('sys.symbol.gearshape'),
-          label: '设置',
-          btnSize: 38,
-          iconSize: 19,
-          onTap: () => {
-            this.stack.pushPathByName('settings', null);
-          }
-        })
+        Row() {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.gearshape'),
+            label: '设置',
+            btnSize: 38,
+            iconSize: 19,
+            onTap: () => {
+              this.stack.pushPathByName('settings', null);
+            }
+          })
+        }
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
       }
       .width('100%')
       .padding({
@@ -835,16 +916,21 @@ export struct MineTabPage {
       })
       .animation(Motion.fadeOpts())
       .alignItems(VerticalAlign.Center)
+
+      // 独立 0x0 锚点挂载个人详情半模态
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.profileSheetOpen,
+          this.profileDetailSheet(),
+          Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.profileSheetOpen = false;
+          })
+        )
     }
     .width('100%')
     .height('100%')
     .backgroundColor(Tokens.bg)
-    .bindSheet(
-      $$this.profileSheetOpen,
-      this.profileDetailSheet(),
-      Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.profileSheetOpen = false;
-      })
-    )
   }
 }

@@ -5,6 +5,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -1251,7 +1252,8 @@ export struct PlayerPage {
 
   build() {
     HdsNavDestination() {
-      Column() {
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
         // 状态栏黑色顶衬（竖屏视频上方留出安全区）
         if (!this.isFullscreen) {
           Row()
@@ -1943,7 +1945,7 @@ export struct PlayerPage {
                     }
                   })
 
-                  // 标题与可折叠简介
+                  // 标题与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
                   Column({ space: 6 }) {
                     Text(this.detail !== null ? this.detail.title : this.param.title)
                       .fontSize(Tokens.fsSection)
@@ -1963,25 +1965,30 @@ export struct PlayerPage {
                   }
                   .width('100%')
                   .onClick(() => {
-                    this.descExpanded = !this.descExpanded;
+                    Haptics.tick();
+                    this.getUIContext().animateTo(Motion.readingOpts(), () => {
+                      this.descExpanded = !this.descExpanded;
+                    });
                   })
 
-                  // 一键互动行（直接绑定 @State，杜绝 @Builder 值传递不刷新的问题）
+                  // 一键互动行（直接绑定 @State + ReplaceSymbolEffect 矢量形变 + 严格正整数数字翻滚）
                   if (this.param.isLive !== true) {
                     Row() {
                       Column({ space: 4 }) {
                         SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(21)
                           .fontColor([(this.liked || this.tripleCharging) ? Tokens.accent : Tokens.fg])
+                          .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
                         Text(this.tripleCharging ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
                           .fontSize(11)
                           .fontColor((this.liked || this.tripleCharging) ? Tokens.accent : Tokens.dim)
+                          .contentTransition(this.tripleCharging ? undefined : Motion.numTransitionIfPos(this.likeCount))
                       }
                       .layoutWeight(1)
                       .padding({ top: 8, bottom: 8 })
                       .borderRadius(Tokens.rMd)
                       .backgroundColor(this.tripleCharging ? Tokens.accentSoft : Color.Transparent)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .gesture(
                         LongPressGesture({ repeat: false, duration: 350 })
                           .onAction(() => {
@@ -2009,7 +2016,7 @@ export struct PlayerPage {
                       .layoutWeight(1)
                       .padding({ top: 8, bottom: 8 })
                       .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .onClick(() => {
                         this.handleCoin();
                       })
@@ -2018,6 +2025,7 @@ export struct PlayerPage {
                         SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
                           .fontSize(21)
                           .fontColor([this.faved ? Tokens.accent : Tokens.fg])
+                          .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
                         Text(this.faved ? '已收藏' : (this.detail !== null && this.detail.favoriteCount > 0 ? Format.count(this.detail.favoriteCount) : '收藏'))
                           .fontSize(11)
                           .fontColor(this.faved ? Tokens.accent : Tokens.dim)
@@ -2025,7 +2033,7 @@ export struct PlayerPage {
                       .layoutWeight(1)
                       .padding({ top: 8, bottom: 8 })
                       .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .onClick(() => {
                         this.openFavSheet();
                       })
@@ -2041,7 +2049,7 @@ export struct PlayerPage {
                       .layoutWeight(1)
                       .padding({ top: 8, bottom: 8 })
                       .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .onClick(() => {
                         this.handleTriple();
                       })
@@ -2314,13 +2322,21 @@ export struct PlayerPage {
               Scroll() {
                 Column({ space: 12 }) {
                   if (this.aiLoading) {
-                    Column({ space: 10 }) {
-                      LoadingProgress().width(30).height(30).color(Tokens.accent)
-                      Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                    Stack({ alignContent: Alignment.Center }) {
+                      AiFlowGlow({ radius: Tokens.rCard })
+                      Column({ space: 10 }) {
+                        LoadingProgress().width(30).height(30).color(Tokens.accent)
+                        Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                      }
+                      .width('100%')
+                      .padding({ top: 56, bottom: 56, left: 20, right: 20 })
+                      .alignItems(HorizontalAlign.Center)
                     }
                     .width('100%')
-                    .padding({ top: 70, bottom: 70 })
-                    .alignItems(HorizontalAlign.Center)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .clip(true)
                   } else if (this.aiSummary !== null) {
                     Column({ space: 8 }) {
                       Row({ space: 6 }) {
@@ -2363,11 +2379,21 @@ export struct PlayerPage {
                         .width('100%')
 
                         ForEach(part.points, (pt: string, pi: number) => {
-                          Text('• ' + pt)
-                            .fontSize(Tokens.fsFoot)
-                            .fontColor(Tokens.dim)
-                            .lineHeight(20)
-                            .width('100%')
+                          Row({ space: 7 }) {
+                            Row()
+                              .width(4)
+                              .height(4)
+                              .borderRadius(2)
+                              .backgroundColor(Tokens.accent)
+                              .margin({ top: 8 })
+                            Text(pt)
+                              .fontSize(Tokens.fsFoot)
+                              .fontColor(Tokens.dim)
+                              .lineHeight(20)
+                              .layoutWeight(1)
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Top)
                         }, (_pt: string, pi: number) => idx + '_' + pi)
                       }
                       .width('100%')
@@ -2376,7 +2402,7 @@ export struct PlayerPage {
                       .backgroundColor(Mat.cardBg(this.hdsOn))
                       .border(Mat.cardBorder(this.hdsOn))
                       .alignItems(HorizontalAlign.Start)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                       .onClick(() => {
                         Haptics.tick();
                         this.seekAndSync(part.timestamp * 1000);
@@ -2419,7 +2445,7 @@ export struct PlayerPage {
           .height('100%')
           .backgroundColor(Tokens.bg)
 
-          // 智能握感：左手/右手大拇指侧「评」快捷悬浮按钮（点即切至评论区）
+          // 智能握感：左手/右手大拇指侧「评」快捷悬浮按钮（非对称弹性进出转场）
           if (this.activeTab !== 'comments' && this.param.isLive !== true) {
             Stack({ alignContent: Alignment.Center }) {
               Text('评')
@@ -2430,7 +2456,7 @@ export struct PlayerPage {
             .width(42)
             .height(42)
             .borderRadius(21)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
             .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
             .border(Mat.glassRimBorder(this.hdsOn))
             .shadow(Mat.glassFloatShadow(this.hdsOn))
@@ -2439,7 +2465,8 @@ export struct PlayerPage {
               right: this.smartGripLeft ? 0 : 16,
               bottom: this.bottomInset + 18
             })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+            .transition(Motion.fabTransition(this.motionMode))
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
               Haptics.tap();
               this.activeTab = 'comments';
@@ -2449,28 +2476,40 @@ export struct PlayerPage {
           .layoutWeight(1)
           .width('100%')
         }
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+
+        // 6 个 bindSheet 分别挂载于独立 0x0 锚点，彻底杜绝 HarmonyOS 6 同节点互相覆盖
+        Row().width(0).height(0)
+          .bindSheet($$this.qualitySheetOpen, this.qualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.qualitySheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.speedSheetOpen, this.speedSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.speedSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.noteSheetOpen, this.noteSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.noteSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.dmSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.favSheetOpen, this.favPickSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.favSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.subSheetOpen, this.subReplySheet(), Mat.sheetOpts(this.hdsOn, '64%', () => {
+            this.subSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
-      .bindSheet($$this.qualitySheetOpen, this.qualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.qualitySheetOpen = false;
-      }))
-      .bindSheet($$this.speedSheetOpen, this.speedSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.speedSheetOpen = false;
-      }))
-      .bindSheet($$this.noteSheetOpen, this.noteSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.noteSheetOpen = false;
-      }))
-      .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.dmSheetOpen = false;
-      }))
-      .bindSheet($$this.favSheetOpen, this.favPickSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.favSheetOpen = false;
-      }))
-      .bindSheet($$this.subSheetOpen, this.subReplySheet(), Mat.sheetOpts(this.hdsOn, '64%', () => {
-        this.subSheetOpen = false;
-      }))
     }
     .hideTitleBar(true)
     .hideBackButton(true)

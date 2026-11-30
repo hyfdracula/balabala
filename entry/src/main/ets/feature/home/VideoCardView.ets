@@ -1,3 +1,4 @@
+import { resolveFeedColumns } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -5,11 +6,500 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
 
+/** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
+export interface CardRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  coverH: number;
+  infoH: number;
+  cols: number;
+  gapY: number;
+}
+
 /**
- * 自适应视频卡片组件：
- * - columns === 1：精致横排长条卡（大封面 + 完整标题 + 清晰数据）
- * - columns === 2：经典双列卡（16:9 封面 + 角标 + 2 行标题 + ⋯ 玻璃锚点菜单）
- * - columns === 3：紧凑三列卡（干净克制、零溢出，手机端也能轻松同屏浏览更多内容）
+ * 主页四态布局（长条 / 双列卡 / 三列卡 / 大封面）统一几何计算器：
+ * 确保所有卡片在任意布局间切换时拥有精确可插值的目标坐标与尺寸，
+ * 配合单树常驻组件实现零重建、零闪烁、全卡片 120Hz 一镜到底平滑飞行。
+ */
+export class HomeLayoutCalc {
+  static colsFor(layout: string, winWidthVp: number): number {
+    if (layout === 'large' || layout === 'list') {
+      return 1;
+    }
+    const pref: number = layout === 'grid3' ? 3 : 2;
+    return resolveFeedColumns(winWidthVp, pref);
+  }
+
+  static rectOf(index: number, layout: string, feedWidthVp: number, winWidthVp: number): CardRect {
+    const safeIdx: number = index < 0 ? 0 : index;
+    const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
+
+    if (layout === 'list') {
+      const cardH: number = 112;
+      const gapY: number = 10;
+      return {
+        x: 0,
+        y: safeIdx * (cardH + gapY),
+        w: width,
+        h: cardH,
+        coverH: 92,
+        infoH: 92,
+        cols: 1,
+        gapY: gapY
+      };
+    }
+
+    if (layout === 'large') {
+      const coverH: number = Math.round(width / 1.77);
+      const infoH: number = 84;
+      const cardH: number = coverH + infoH;
+      const gapY: number = 12;
+      return {
+        x: 0,
+        y: safeIdx * (cardH + gapY),
+        w: width,
+        h: cardH,
+        coverH: coverH,
+        infoH: infoH,
+        cols: 1,
+        gapY: gapY
+      };
+    }
+
+    const isGrid3: boolean = layout === 'grid3';
+    const cols: number = HomeLayoutCalc.colsFor(layout, winWidthVp);
+    const gapX: number = isGrid3 ? 7 : 10;
+    const gapY: number = isGrid3 ? 8 : 11;
+    const cardW: number = (width - gapX * (cols - 1)) / cols;
+    const coverH: number = Math.round(cardW / (isGrid3 ? 1.55 : 1.72));
+    const infoH: number = isGrid3 ? 62 : 78;
+    const cardH: number = coverH + infoH;
+    const col: number = safeIdx % cols;
+    const row: number = Math.floor(safeIdx / cols);
+    return {
+      x: col * (cardW + gapX),
+      y: row * (cardH + gapY),
+      w: cardW,
+      h: cardH,
+      coverH: coverH,
+      infoH: infoH,
+      cols: cols,
+      gapY: gapY
+    };
+  }
+
+  static totalHeight(count: number, layout: string, feedWidthVp: number, winWidthVp: number): number {
+    if (count <= 0) {
+      return 0;
+    }
+    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp);
+    return last.y + last.h;
+  }
+
+  /** 根据当前滚动位置反推可视区首张锚点卡片下标，保证切列时视线不丢失 */
+  static anchorIndexAt(scrollY: number, count: number, layout: string, feedWidthVp: number, winWidthVp: number): number {
+    if (count <= 1 || scrollY <= 24) {
+      return 0;
+    }
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp);
+    const rowStep: number = probe.h + probe.gapY;
+    if (rowStep <= 0) {
+      return 0;
+    }
+    const row: number = Math.max(0, Math.floor((scrollY + 20) / rowStep));
+    const idx: number = row * probe.cols;
+    return idx >= count ? count - 1 : idx;
+  }
+}
+
+/**
+ * 主页专用单树一镜到底变形视频卡：
+ * - 外壳、封面、头像、标题与作者行全程保持同一棵 ArkUI 组件树，绝不在切列时卸载重建；
+ * - 通过 @Consume 实时响应主页布局模式（list / grid2 / grid3 / large），
+ *   每张卡片以统一物理弹簧（灵动档带空间错峰波浪、经典档同步丝滑）优雅飞行并形变至目标位置。
+ */
+@Component
+export struct MorphVideoCard {
+  @Prop item: VideoCardItem = {
+    id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
+    ownerName: '', ownerMid: 0, ownerFace: '', viewCount: 0,
+    danmakuCount: 0, likeCount: 0, duration: 0, pubdate: 0,
+    tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
+  };
+  lookupIndex: (id: string) => number = () => 0;
+  lookupDistanceVp: (id: string, fallback: number) => number = (_id: string, fb: number) => fb;
+  onReportArea: (id: string, index: number, area: Area) => void = () => {};
+  onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
+  onWatchLater: (item: VideoCardItem) => void = () => {};
+  onOpenUp: (item: VideoCardItem) => void = () => {};
+  onBlockUp: (item: VideoCardItem) => void = () => {};
+
+  @Consume('homeLayoutMode') layoutMode: string;
+  @Consume('homeFeedWidth') feedWidthVp: number;
+  @Consume('homeWinWidth') feedWinWidthVp: number;
+  @Consume('homeMorphActive') morphActive: boolean;
+  @Consume('homeMorphArmed') morphArmed: boolean;
+  @Consume('homeMorphAnchor') morphAnchorIdx: number;
+  @Consume('homeListEntered') listEntered: boolean;
+  @Consume('homeBloomSession') bloomSession: number;
+  @Consume('homeIndexMapRev') indexMapRev: number;
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
+
+  @State private menuOpen: boolean = false;
+
+  private geoKey(): string {
+    return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
+  }
+
+  private currentIndex(): number {
+    // 显式读取 indexMapRev 建立响应式依赖，列表增删重排时同步更新卡位
+    const _rev: number = this.indexMapRev;
+    if (_rev < 0) {
+      return 0;
+    }
+    return this.lookupIndex(this.item.id);
+  }
+
+  private currentRect(): CardRect {
+    return HomeLayoutCalc.rectOf(this.currentIndex(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+  }
+
+  private visibleRank(): number {
+    const idx: number = this.currentIndex();
+    const diff: number = idx - this.morphAnchorIdx;
+    if (diff < 0) {
+      return 0;
+    }
+    return diff > 10 ? 10 : diff;
+  }
+
+  private morphAnim(): AnimateParam | null {
+    if (!this.morphArmed) {
+      return null;
+    }
+    return Motion.layoutMorphAnim(this.visibleRank(), this.motionMode);
+  }
+
+  private enableBloom(): boolean {
+    const idx: number = this.currentIndex();
+    return idx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && !this.morphActive;
+  }
+
+  private bloomDistVp(): number {
+    const idx: number = this.currentIndex();
+    return this.lookupDistanceVp(this.item.id, idx * 56);
+  }
+
+  private enterStartScale(): number {
+    if (this.itemEnterAnim === 'glow') {
+      return 0.992;
+    }
+    if (this.itemEnterAnim === 'float') {
+      return 1.0;
+    }
+    return Motion.CARD_BLOOM_SCALE_START;
+  }
+
+  private enterStartLift(): number {
+    if (this.itemEnterAnim === 'glow') {
+      return 4;
+    }
+    if (this.itemEnterAnim === 'float') {
+      return 22;
+    }
+    return Motion.CARD_BLOOM_LIFT_VP;
+  }
+
+  @Builder
+  moreMenuBuilder() {
+    Column({ space: 2 }) {
+      if (!this.item.isLive && this.item.bvid !== '') {
+        this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+          this.menuOpen = false;
+          this.onWatchLater(this.item);
+        })
+      }
+      if (this.item.ownerMid > 0) {
+        this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+          this.menuOpen = false;
+          this.onOpenUp(this.item);
+        })
+        this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+          this.menuOpen = false;
+          this.onBlockUp(this.item);
+        })
+      }
+    }
+    .width(172)
+    .padding(6)
+  }
+
+  @Builder
+  menuActionRow(sym: Resource, label: string, ink: string, action: () => void) {
+    Row({ space: 10 }) {
+      SymbolGlyph(sym)
+        .fontSize(16)
+        .fontColor([ink])
+      Text(label)
+        .fontSize(Tokens.fsFoot)
+        .fontColor(ink)
+        .fontWeight(FontWeight.Medium)
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rMd)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      Haptics.tap();
+      action();
+    })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 单树常驻卡片主体（承载视觉样式、空间绽放与点击轻弹）
+      Stack({ alignContent: Alignment.TopStart }) {
+        // 1. 常驻封面容器（在左侧 148x92 缩略图与顶部全宽封面之间无缝飞移形变）
+        Stack({ alignContent: Alignment.BottomStart }) {
+          Image(this.item.cover)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
+
+          // 底部微暗渐变蒙层（保障白字时长与播放量在明亮封面上清晰可读）
+          Row()
+            .width('100%')
+            .height(this.layoutMode === 'grid3' ? 26 : 36)
+            .linearGradient({
+              angle: 180,
+              colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+            })
+            .hitTestBehavior(HitTestMode.None)
+
+          Row() {
+            if (this.item.isLive) {
+              Row({ space: 3 }) {
+                Row()
+                  .width(5)
+                  .height(5)
+                  .borderRadius(3)
+                  .backgroundColor('#FFFFFF')
+                Text('直播')
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+              }
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+            } else if (this.item.viewCount > 0) {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.play_circle'))
+                  .fontSize(11)
+                  .fontColor(['#F2FFFFFF'])
+                Text(Format.count(this.item.viewCount))
+                  .fontSize(10.5)
+                  .fontColor('#F2FFFFFF')
+              }
+              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
+              .animation(Motion.fadeOpts())
+            }
+            Blank()
+            if (!this.item.isLive && this.item.duration > 0) {
+              Text(Format.duration(this.item.duration))
+                .fontSize(this.layoutMode === 'grid3' ? 9.5 : 10.5)
+                .fontColor('#FFFFFF')
+                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .borderRadius(5)
+                .backgroundColor('#80000000')
+            }
+          }
+          .width('100%')
+          .padding({ left: 6, right: 6, bottom: 5 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
+
+          if (this.item.badgeText !== '' && !this.item.isLive) {
+            Text(this.item.badgeText)
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(6)
+              .backgroundColor('#CCFB7299')
+              .position({ x: 6, y: 6 })
+              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
+              .animation(Motion.fadeOpts())
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .position({
+          x: this.layoutMode === 'list' ? 10 : 0,
+          y: this.layoutMode === 'list' ? 10 : 0
+        })
+        .width(this.layoutMode === 'list' ? 148 : this.currentRect().w)
+        .height(this.layoutMode === 'list' ? 92 : this.currentRect().coverH)
+        .borderRadius(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd)
+        .clip(true)
+        .animation(this.morphAnim())
+
+        // 2. 常驻文案与操作区（随布局在封面下方与封面右侧之间优雅滑行贴位）
+        Row() {
+          // 大封面专属 UP 主圆形头像（平滑展开/收起，零跳变）
+          if (this.item.ownerFace !== '') {
+            Image(this.item.ownerFace)
+              .width(this.layoutMode === 'large' ? 34 : 0)
+              .height(this.layoutMode === 'large' ? 34 : 0)
+              .borderRadius(17)
+              .margin({ right: this.layoutMode === 'large' ? 10 : 0 })
+              .opacity(this.layoutMode === 'large' ? 1 : 0)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .animation(this.morphAnim())
+          }
+
+          Column({ space: this.layoutMode === 'grid3' ? 3 : 4 }) {
+            Text(this.item.title)
+              .fontSize(this.layoutMode === 'large' ? Tokens.fsSub : (this.layoutMode === 'list' ? Tokens.fsBody : (this.layoutMode === 'grid3' ? 11.8 : 13.5)))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(2)
+              .lineHeight(this.layoutMode === 'large' ? 20 : (this.layoutMode === 'list' ? 20 : (this.layoutMode === 'grid3' ? 16.5 : 18.5)))
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+
+            Blank()
+
+            Row({ space: 4 }) {
+              Text(
+                this.layoutMode === 'large' && this.item.viewCount > 0
+                  ? (this.item.ownerName + ' · ' + Format.count(this.item.viewCount) + '播放')
+                  : this.item.ownerName
+              )
+                .fontSize(this.layoutMode === 'grid3' ? 10.5 : Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              if (this.layoutMode === 'list' && !this.item.isLive && this.item.viewCount > 0) {
+                Text(Format.count(this.item.viewCount) + '播放')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              }
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+                  .fontSize(13)
+                  .fontColor([Tokens.dim2])
+              }
+              .width(this.layoutMode === 'grid3' ? 0 : 22)
+              .height(22)
+              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
+              .animation(Motion.fadeOpts())
+              .borderRadius(Tokens.rPill)
+              .enabled(this.layoutMode !== 'grid3')
+              .onClick(() => {
+                Haptics.tap();
+                this.menuOpen = true;
+              })
+              .bindPopup(
+                this.menuOpen,
+                Mat.popupOpts(
+                  this.hdsOn,
+                  () => {
+                    this.moreMenuBuilder();
+                  },
+                  Placement.BottomRight,
+                  { x: 0, y: 4 },
+                  (visible: boolean) => {
+                    this.menuOpen = visible;
+                  },
+                  16,
+                  Motion.popupMenuTransition(this.motionMode, true)
+                )
+              )
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .position({
+          x: this.layoutMode === 'list' ? 168 : 0,
+          y: this.layoutMode === 'list' ? 10 : this.currentRect().coverH
+        })
+        .width(this.layoutMode === 'list' ? Math.max(120, this.currentRect().w - 178) : this.currentRect().w)
+        .height(this.layoutMode === 'list' ? 92 : this.currentRect().infoH)
+        .padding(
+          this.layoutMode === 'list'
+            ? { left: 0, right: 0, top: 0, bottom: 0 }
+            : (this.layoutMode === 'large'
+              ? { left: 12, right: 10, top: 10, bottom: 10 }
+              : (this.layoutMode === 'grid3'
+                ? { left: 6, right: 6, top: 6, bottom: 6 }
+                : { left: 9, right: 8, top: 8, bottom: 8 }))
+        )
+        .alignItems(VerticalAlign.Top)
+        .animation(this.morphAnim())
+      }
+      .width('100%')
+      .height('100%')
+      .borderRadius(this.layoutMode === 'large' ? Tokens.rLg : (this.layoutMode === 'grid3' ? Tokens.rMd : Tokens.rCard))
+      .backgroundColor(this.morphActive ? Tokens.surface : Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
+      .opacity(this.enableBloom() ? (this.listEntered ? 1 : 0) : 1)
+      .animation(this.enableBloom() && this.listEntered ? Motion.bloomOpacityAnimByDist(this.bloomDistVp(), this.motionMode) : null)
+      .scale({
+        x: this.enableBloom() && !this.listEntered ? this.enterStartScale() : 1,
+        y: this.enableBloom() && !this.listEntered ? this.enterStartScale() : 1
+      })
+      .translate({ y: this.enableBloom() && !this.listEntered ? this.enterStartLift() : 0 })
+      .animation(this.enableBloom() && this.listEntered ? Motion.bloomTransformAnimByDist(this.bloomDistVp(), this.motionMode) : null)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            Haptics.long();
+            this.menuOpen = true;
+          })
+      )
+      .onClick(() => {
+        Haptics.tap();
+        this.onOpen(this.item, this.geoKey());
+      })
+    }
+    .position({ x: this.currentRect().x, y: this.currentRect().y })
+    .width(this.currentRect().w)
+    .height(this.currentRect().h)
+    .zIndex(this.morphActive ? Math.max(1, 80 - this.currentIndex()) : 0)
+    .animation(this.morphAnim())
+    .onAreaChange((_o: Area, n: Area) => {
+      const idx: number = this.currentIndex();
+      if (idx < Motion.BLOOM_MAX_ITEMS) {
+        this.onReportArea(this.item.id, idx, n);
+      }
+    })
+  }
+}
+
+/**
+ * 通用自适应视频卡片组件（供搜索页、播放页相关推荐、UP 主空间、历史/收藏/稍后再看列表使用）：
+ * - 统一采用轻量 clickEffect（避免与手动 scale 叠加造成双重过缩）；
+ * - 支持封面 geometryTransition 一镜到底打开播放器。
  */
 @Component
 export struct VideoCardView {
@@ -35,7 +525,6 @@ export struct VideoCardView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
 
-  @State private pressing: boolean = false;
   @State private menuOpen: boolean = false;
 
   private geoKey(): string {
@@ -98,7 +587,6 @@ export struct VideoCardView {
         .borderRadius(radius)
         .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
 
-      // 底部微暗渐变蒙层，保证时长与播放量在明亮封面下依然清晰可读
       Row()
         .width('100%')
         .height(this.columns >= 3 ? 28 : 38)
@@ -187,7 +675,6 @@ export struct VideoCardView {
 
   build() {
     if (this.largeCover) {
-      // 大封面单列沉浸卡片（16:9 宽幅大封面）
       Column() {
         this.coverBox(Tokens.rMd, 1.77)
 
@@ -261,26 +748,17 @@ export struct VideoCardView {
       .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
       .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
       .scale({
-        x: this.pressing ? 0.97 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1),
-        y: this.pressing ? 0.97 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1)
+        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
+        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
       })
       .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.pressing
-        ? Motion.flagshipSnappy()
-        : (this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : Motion.flagshipSnappy()))
-      .onTouch((e: TouchEvent) => {
-        if (e.type === TouchType.Down) {
-          this.pressing = true;
-        } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-          this.pressing = false;
-        }
-      })
+      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })
     } else if (this.columns === 1) {
-      // 单列长条精致卡片
       Row({ space: 12 }) {
         Column() {
           this.coverBox(Tokens.rMd, 1.6)
@@ -359,26 +837,17 @@ export struct VideoCardView {
       .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
       .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
       .scale({
-        x: this.pressing ? 0.97 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1),
-        y: this.pressing ? 0.97 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1)
+        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
+        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
       })
       .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.pressing
-        ? Motion.flagshipSnappy()
-        : (this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : Motion.flagshipSnappy()))
-      .onTouch((e: TouchEvent) => {
-        if (e.type === TouchType.Down) {
-          this.pressing = true;
-        } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-          this.pressing = false;
-        }
-      })
+      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })
     } else {
-      // 双列卡 / 三列卡
       Column() {
         this.coverBox(this.columns >= 3 ? Tokens.rSm : Tokens.rMd, this.columns >= 3 ? 1.55 : 1.72)
 
@@ -453,20 +922,12 @@ export struct VideoCardView {
       .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
       .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
       .scale({
-        x: this.pressing ? 0.96 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1),
-        y: this.pressing ? 0.96 : (this.enableBloom && !this.entered ? this.enterStartScale() : 1)
+        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
+        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
       })
       .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.pressing
-        ? Motion.flagshipSnappy()
-        : (this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : Motion.flagshipSnappy()))
-      .onTouch((e: TouchEvent) => {
-        if (e.type === TouchType.Down) {
-          this.pressing = true;
-        } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-          this.pressing = false;
-        }
-      })
+      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {

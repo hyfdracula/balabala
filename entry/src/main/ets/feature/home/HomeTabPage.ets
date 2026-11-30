@@ -1,4 +1,3 @@
-import { resolveFeedColumns } from '../../common/Adaptive';
 import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -12,7 +11,7 @@ import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { VideoCardView } from './VideoCardView';
+import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -29,18 +28,19 @@ const HOT_SUB_TABS: SegmentOption[] = [
 
 /**
  * 首页主视图：
- * - 四大内容流（推荐 / 热门[整合每周必看与入站必刷] / 排行榜 / 直播），顶栏实测宽度弹性滑块切换；
- * - 实时响应设置中的首页列数（单列长条 / 双列卡 / 三列卡），大屏/折叠屏自动扩展；
- * - 首屏冷启动快照秒开 + 空间距离波纹轻绽放，上滑无限加载零花哨零掉帧。
+ * - 四大内容流（推荐 / 热门[整合每周必看与入站必刷] / 排行榜 / 直播），顶栏右 -> 左错峰横扫入场；
+ * - 右上角四态布局切换（长条 / 双列卡 / 三列卡 / 大封面）采用确定性坐标 + 单树 MorphVideoCard
+ *   一镜到底物理弹簧编排，每张视频卡片优雅滑行并形变至目标位置，同时以等价滚动弹簧锚定当前阅读位置；
+ * - 首屏冷启动快照秒开 + 真实空间距离波纹轻绽放，上滑无限加载零掉帧。
  */
 @Component
 export struct HomeTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('homeColumns') homeColumns: number = 2;
-  @StorageLink('homeLayout') homeLayout: string = 'grid2';
+  @StorageLink('homeLayout') @Watch('onExternalLayoutChange') homeLayout: string = 'grid2';
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -48,8 +48,20 @@ export struct HomeTabPage {
   @StorageLink('immersiveCoverOn') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('appForegroundTick') @Watch('onAppForeground') appForegroundTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
+
+  // 通过 @Provide 向常驻 MorphVideoCard 广播实时几何参数，彻底规避 ForEach 闭包陈旧与节点重建
+  @Provide('homeLayoutMode') layoutMode: string = 'grid2';
+  @Provide('homeFeedWidth') feedWidthVp: number = 362;
+  @Provide('homeWinWidth') feedWinWidthVp: number = 390;
+  @Provide('homeMorphActive') morphActive: boolean = false;
+  @Provide('homeMorphArmed') morphArmed: boolean = false;
+  @Provide('homeMorphAnchor') morphAnchorIdx: number = 0;
+  @Provide('homeListEntered') listEntered: boolean = true;
+  @Provide('homeBloomSession') bloomSession: number = 0;
+  @Provide('homeIndexMapRev') indexMapRev: number = 0;
 
   @State private activeTab: string = 'rcmd';
   @State private hotSub: string = 'popular';
@@ -59,15 +71,41 @@ export struct HomeTabPage {
   @State private loadingMore: boolean = false;
   @State private errorMsg: string = '';
   @State private scrolled: boolean = false;
-  @State private listEntered: boolean = true;
-  @State private bloomSession: number = 0;
+  @State private hdrEntered: boolean = true;
+  @State private layoutSpinAngle: number = 0;
+  @State private layoutIconTick: number = -1;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
+  private indexMap: Map<string, number> = new Map<string, number>();
+  private firstRcmdLoaded: boolean = false;
   private pageNum: number = 1;
   private freshIdx: number = 1;
   private bloomTimer: number = -1;
+  private morphTimer: number = -1;
+  private armTimer: number = -1;
+  private hdrTimer: number = -1;
   private lastScrollY: number = 0;
+
+  private onWinWidthChange(): void {
+    this.feedWinWidthVp = this.winWidthVp;
+    const est: number = Math.max(240, this.winWidthVp - Tokens.pagePad * 2);
+    if (Math.abs(est - this.feedWidthVp) > 1) {
+      this.feedWidthVp = est;
+    }
+  }
+
+  private onExternalLayoutChange(): void {
+    if (this.layoutMode !== this.homeLayout) {
+      this.applyLayoutTransition(this.homeLayout, false);
+    }
+  }
+
+  private onShellTabChange(): void {
+    if (this.shellTab === 0) {
+      this.triggerHeaderSweep();
+    }
+  }
 
   private onAppForeground(): void {
     if (this.activeTab === 'rcmd' && PrefsStore.settings().enterAutoRefresh) {
@@ -77,17 +115,26 @@ export struct HomeTabPage {
 
   private onTabReselect(): void {
     if (this.tabReselectTick.startsWith('0|')) {
-      this.scroller.scrollEdge(Edge.Top);
+      this.scroller.scrollTo({
+        xOffset: 0,
+        yOffset: 0,
+        animation: { curve: Motion.unifiedElasticScroll }
+      });
       AppStorage.setOrCreate('dockHidden', false);
     }
   }
 
   aboutToAppear(): void {
+    this.layoutMode = this.homeLayout;
+    this.feedWinWidthVp = this.winWidthVp;
+    this.feedWidthVp = Math.max(240, this.winWidthVp - Tokens.pagePad * 2);
+
     const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
     if (snap.length > 0) {
-      this.items = snap;
+      this.setFeedItems(snap, false);
       this.listEntered = true;
     }
+    this.triggerHeaderSweep();
     void this.loadChannel(true, false);
   }
 
@@ -96,22 +143,82 @@ export struct HomeTabPage {
       clearTimeout(this.bloomTimer);
       this.bloomTimer = -1;
     }
+    if (this.morphTimer >= 0) {
+      clearTimeout(this.morphTimer);
+      this.morphTimer = -1;
+    }
+    if (this.armTimer >= 0) {
+      clearTimeout(this.armTimer);
+      this.armTimer = -1;
+    }
+    if (this.hdrTimer >= 0) {
+      clearTimeout(this.hdrTimer);
+      this.hdrTimer = -1;
+    }
+  }
+
+  private scheduleArmMorph(delayMs: number): void {
+    if (this.armTimer >= 0) {
+      clearTimeout(this.armTimer);
+    }
+    this.armTimer = setTimeout(() => {
+      this.armTimer = -1;
+      this.morphArmed = true;
+    }, delayMs);
+  }
+
+  private triggerHeaderSweep(): void {
+    if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
+      this.hdrEntered = true;
+      return;
+    }
+    this.hdrEntered = false;
+    if (this.hdrTimer >= 0) {
+      clearTimeout(this.hdrTimer);
+    }
+    this.hdrTimer = setTimeout(() => {
+      this.hdrTimer = -1;
+      this.hdrEntered = true;
+    }, 24);
+  }
+
+  private setFeedItems(next: VideoCardItem[], animateReorder: boolean): void {
+    this.indexMap.clear();
+    for (let i = 0; i < next.length; i++) {
+      this.indexMap.set(next[i].id, i);
+    }
+    if (animateReorder) {
+      this.morphArmed = true;
+      this.armMorphWindow();
+    } else {
+      this.morphArmed = false;
+      this.morphActive = false;
+      if (this.firstRcmdLoaded) {
+        this.scheduleArmMorph(160);
+      }
+    }
+    this.items = next;
+    this.indexMapRev += 1;
+  }
+
+  private lookupCardIndex(id: string): number {
+    const idx: number | undefined = this.indexMap.get(id);
+    return idx !== undefined ? idx : 0;
+  }
+
+  private armMorphWindow(): void {
+    this.morphActive = true;
+    if (this.morphTimer >= 0) {
+      clearTimeout(this.morphTimer);
+    }
+    this.morphTimer = setTimeout(() => {
+      this.morphTimer = -1;
+      this.morphActive = false;
+    }, 920);
   }
 
   private effectiveCols(): number {
-    if (this.homeLayout === 'large') {
-      return 1;
-    }
-    return resolveFeedColumns(this.winWidthVp, this.homeColumns);
-  }
-
-  private columnsTemplateStr(): string {
-    const n: number = this.effectiveCols();
-    const parts: string[] = [];
-    for (let i = 0; i < n; i++) {
-      parts.push('1fr');
-    }
-    return parts.join(' ');
+    return HomeLayoutCalc.colsFor(this.layoutMode, this.winWidthVp);
   }
 
   private triggerWaveReveal(): void {
@@ -152,7 +259,7 @@ export struct HomeTabPage {
     let res: FeedResult = { items: [], error: '' };
 
     if (tabAtStart === 'rcmd') {
-      const idx: number = isRefresh ? (++this.freshIdx) : (++this.freshIdx);
+      const idx: number = ++this.freshIdx;
       res = await BiliFeedApi.fetchRecommend(idx, this.effectiveCols() >= 3 ? 18 : 14);
     } else if (tabAtStart === 'hot') {
       if (subAtStart === 'weekly') {
@@ -179,7 +286,7 @@ export struct HomeTabPage {
     if (res.items.length > 0) {
       if (isRefresh) {
         if (tabAtStart === 'rcmd' && this.items.length > 0 && !triggerBloom) {
-          // 新内容置顶刷新，旧内容顺延不跳变
+          // 新内容置顶刷新，旧内容顺延平滑让位不跳变
           const seen: Set<string> = new Set<string>();
           const merged: VideoCardItem[] = [];
           for (let i = 0; i < res.items.length; i++) {
@@ -196,9 +303,14 @@ export struct HomeTabPage {
               merged.push(this.items[i]);
             }
           }
-          this.items = merged;
+          const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
+          this.firstRcmdLoaded = true;
+          this.setFeedItems(merged, shouldAnimateMerge);
         } else {
-          this.items = res.items;
+          if (tabAtStart === 'rcmd') {
+            this.firstRcmdLoaded = true;
+          }
+          this.setFeedItems(res.items, false);
           if (triggerBloom) {
             this.triggerWaveReveal();
           }
@@ -211,7 +323,7 @@ export struct HomeTabPage {
         for (let i = 0; i < res.items.length; i++) {
           merged.push(res.items[i]);
         }
-        this.items = merged;
+        this.setFeedItems(merged, false);
       }
       this.pageNum += 1;
       this.errorMsg = '';
@@ -222,30 +334,95 @@ export struct HomeTabPage {
 
   private switchTab(next: string): void {
     if (this.activeTab === next) {
-      this.scroller.scrollEdge(Edge.Top);
+      this.scroller.scrollTo({
+        xOffset: 0,
+        yOffset: 0,
+        animation: { curve: Motion.unifiedElasticScroll }
+      });
       return;
     }
     this.activeTab = next;
-    this.items = [];
+    this.setFeedItems([], false);
     this.scrolled = false;
     this.scroller.scrollEdge(Edge.Top);
     void this.loadChannel(true, true);
   }
 
+  /**
+   * 丝滑一镜到底布局变换核心：
+   * 1. 反推当前视口锚点卡片下标，让其在新布局中保持同等视觉高度；
+   * 2. 开启 morphActive 并同帧提交新布局，所有常驻卡片按空间次序沿弹簧轨迹优雅飞入目标卡位；
+   * 3. 同步以与 unifiedElastic 数学等价的 unifiedElasticScroll 驱动 Scroller 跟随对齐。
+   */
+  private applyLayoutTransition(nextLayout: string, showToast: boolean): void {
+    const oldLayout: string = this.layoutMode;
+    const scrollY: number = this.scroller.currentOffset().yOffset;
+    const anchorIdx: number = HomeLayoutCalc.anchorIndexAt(
+      scrollY,
+      this.items.length,
+      oldLayout,
+      this.feedWidthVp,
+      this.feedWinWidthVp
+    );
+    let targetScrollY: number = 0;
+    if (scrollY > 24 && this.items.length > 0) {
+      const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp);
+      const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp);
+      const relOffset: number = oldRect.y - scrollY;
+      targetScrollY = Math.max(0, newRect.y - relOffset);
+    }
+
+    this.morphAnchorIdx = anchorIdx;
+    this.morphArmed = true;
+    this.armMorphWindow();
+    this.layoutMode = nextLayout;
+
+    if (scrollY > 24 || targetScrollY > 0) {
+      this.scroller.scrollTo({
+        xOffset: 0,
+        yOffset: targetScrollY,
+        animation: { curve: Motion.layoutMorphScroll }
+      });
+    }
+
+    if (showToast) {
+      const label: string = nextLayout === 'list'
+        ? '长条'
+        : (nextLayout === 'grid2' ? '双列卡' : (nextLayout === 'grid3' ? '三列卡' : '大封面'));
+      Toast.info('已切换为「' + label + '」');
+    }
+  }
+
   private cycleColumnsQuick(): void {
-    const nextLayout: string = this.homeLayout === 'list'
+    const nextLayout: string = this.layoutMode === 'list'
       ? 'grid2'
-      : (this.homeLayout === 'grid2' ? 'grid3' : (this.homeLayout === 'grid3' ? 'large' : 'list'));
+      : (this.layoutMode === 'grid2' ? 'grid3' : (this.layoutMode === 'grid3' ? 'large' : 'list'));
     const nextCols: number = nextLayout === 'grid3' ? 3 : (nextLayout === 'grid2' ? 2 : 1);
-    this.homeLayout = nextLayout;
-    this.homeColumns = nextCols;
+
+    // 按钮图标执行原生形变 + 180° 欠阻尼交互旋正
+    this.layoutIconTick = this.layoutIconTick < 0 ? 1 : (this.layoutIconTick + 1);
+    if (Motion.isFlagship(this.motionMode)) {
+      this.layoutSpinAngle += 180;
+    }
+
+    if (!this.morphArmed) {
+      this.morphArmed = true;
+      setTimeout(() => {
+        this.applyLayoutTransition(nextLayout, true);
+        this.homeLayout = nextLayout;
+        this.homeColumns = nextCols;
+      }, 16);
+    } else {
+      this.applyLayoutTransition(nextLayout, true);
+      this.homeLayout = nextLayout;
+      this.homeColumns = nextCols;
+    }
+
     const cfg: AppSettings = PrefsStore.settings();
     cfg.homeLayout = nextLayout;
     cfg.homeColumns = nextCols;
     PrefsStore.saveSettings(cfg);
     Haptics.tick();
-    const label: string = nextLayout === 'list' ? '长条' : (nextLayout === 'grid2' ? '双列卡' : (nextLayout === 'grid3' ? '三列卡' : '大封面'));
-    Toast.info('已切换为「' + label + '」');
   }
 
   private openVideo(item: VideoCardItem, geoId: string): void {
@@ -293,18 +470,26 @@ export struct HomeTabPage {
 
   private handleBlockUp(item: VideoCardItem): void {
     PrefsStore.addBlockedMid(item.ownerMid);
-    this.items = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    this.setFeedItems(remaining, true);
     Toast.ok('已屏蔽「' + item.ownerName + '」');
   }
 
   private colIconRes(): Resource {
-    if (this.homeColumns === 1) {
+    if (this.layoutMode === 'list') {
       return $r('sys.symbol.list_bullet');
     }
-    if (this.homeColumns === 3) {
+    if (this.layoutMode === 'grid3') {
       return $r('sys.symbol.square_grid_2x2');
     }
+    if (this.layoutMode === 'large') {
+      return $r('sys.symbol.rectangle_stack');
+    }
     return $r('sys.symbol.rectangle_split_2x1');
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
   }
 
   build() {
@@ -339,7 +524,7 @@ export struct HomeTabPage {
                 }
               })
             } else {
-              // 可选：首页沉浸封面推荐大横幅轮播（受「首页沉浸封面推荐」与「沉浸封面自动轮播」控制）
+              // 可选：首页沉浸封面推荐大横幅轮播
               if (this.activeTab === 'rcmd' && this.immersiveCoverOn && this.items.length >= 3) {
                 Swiper() {
                   ForEach(this.items.slice(0, 5), (hero: VideoCardItem) => {
@@ -372,6 +557,7 @@ export struct HomeTabPage {
                     .height(210)
                     .borderRadius(Tokens.rLg)
                     .clip(true)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
                       Haptics.tap();
                       this.openVideo(hero, 'hero_' + hero.bvid);
@@ -386,16 +572,19 @@ export struct HomeTabPage {
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
               }
 
-              Grid() {
-                ForEach(this.items, (item: VideoCardItem, index: number) => {
-                  GridItem() {
-                    VideoCardView({
+              // 一镜到底确定性布局画布（ForEach 恒定使用 item.id，绝不销毁重建视频卡）
+              Column() {
+                Stack({ alignContent: Alignment.TopStart }) {
+                  ForEach(this.items, (item: VideoCardItem) => {
+                    MorphVideoCard({
                       item: item,
-                      columns: this.effectiveCols(),
-                      largeCover: this.homeLayout === 'large',
-                      entered: this.listEntered,
-                      enableBloom: index < 12 && this.bloomSession > 0,
-                      distanceVp: this.wave.distanceOf(item.id, index * 56),
+                      lookupIndex: (id: string) => this.lookupCardIndex(id),
+                      lookupDistanceVp: (id: string, fb: number) => this.wave.distanceOf(id, fb),
+                      onReportArea: (id: string, idx: number, area: Area) => {
+                        if (idx < Motion.BLOOM_MAX_ITEMS) {
+                          this.wave.record(id, area);
+                        }
+                      },
                       onOpen: (v: VideoCardItem, gid: string) => {
                         this.openVideo(v, gid);
                       },
@@ -409,17 +598,18 @@ export struct HomeTabPage {
                         this.handleBlockUp(v);
                       }
                     })
-                      .onAreaChange((_o: Area, n: Area) => {
-                        if (index < 12) {
-                          this.wave.record(item.id, n);
-                        }
-                      })
+                  }, (item: VideoCardItem) => item.id)
+                }
+                .width('100%')
+                .height(HomeLayoutCalc.totalHeight(this.items.length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp))
+                .animation(this.morphActive ? Motion.baseElastic() : null)
+                .onAreaChange((_o: Area, n: Area) => {
+                  const w: number = Number(n.width);
+                  if (Number.isFinite(w) && w > 180 && Math.abs(w - this.feedWidthVp) > 1) {
+                    this.feedWidthVp = w;
                   }
-                }, (item: VideoCardItem) => item.id + '_' + this.homeLayout)
+                })
               }
-              .columnsTemplate(this.columnsTemplateStr())
-              .columnsGap(this.effectiveCols() >= 3 ? 7 : 10)
-              .rowsGap(this.effectiveCols() >= 3 ? 8 : 11)
               .width('100%')
               .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
 
@@ -435,6 +625,7 @@ export struct HomeTabPage {
                       .padding({ left: 16, right: 16, top: 8, bottom: 8 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                       .onClick(() => {
                         Haptics.tap();
                         void this.loadChannel(false, false);
@@ -487,29 +678,45 @@ export struct HomeTabPage {
       .width('100%')
       .height('100%')
 
-      // 顶部防穿帮浮动磨砂栏
+      // 顶部栏：顶部通透无发雾渐变，上滑自动吸顶磨砂；灵动档执行右 -> 左错峰横扫入场
       Column({ space: 8 }) {
         Row({ space: 10 }) {
-          SlidingSegment({
-            options: HOME_TABS,
-            selected: this.activeTab,
-            compact: true,
-            onSelect: (id: string) => {
-              this.switchTab(id);
-            }
-          })
+          // 左侧分段胶囊（-210vp, 118ms）
+          Row() {
+            SlidingSegment({
+              options: HOME_TABS,
+              selected: this.activeTab,
+              compact: true,
+              onSelect: (id: string) => {
+                this.switchTab(id);
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
 
           Blank()
 
-          GlassSymbolButton({
-            symbol: this.colIconRes(),
-            label: '切换列数',
-            btnSize: 36,
-            iconSize: 17,
-            onTap: () => {
-              this.cycleColumnsQuick();
-            }
-          })
+          // 右上角切列按钮（首拍率先横扫：-280vp, 10ms；点击触发原生图标形变 + 180° 旋正 + 全卡片一镜到底移位）
+          Row() {
+            GlassSymbolButton({
+              symbol: this.colIconRes(),
+              label: '切换列数',
+              btnSize: 36,
+              iconSize: 17,
+              spinAngle: this.layoutSpinAngle,
+              replaceTrigger: this.layoutIconTick,
+              onTap: () => {
+                this.cycleColumnsQuick();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -529,13 +736,14 @@ export struct HomeTabPage {
                   if (this.hotSub !== opt.id) {
                     Haptics.tick();
                     this.hotSub = opt.id;
-                    this.items = [];
+                    this.setFeedItems([], false);
                     void this.loadChannel(true, true);
                   }
                 })
             }, (opt: SegmentOption) => opt.id)
           }
           .width('100%')
+          .transition(Motion.panelTransition(this.motionMode))
         }
       }
       .width('100%')

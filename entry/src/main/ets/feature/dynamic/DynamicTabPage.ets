@@ -39,6 +39,7 @@ export struct DynamicTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private upList: DynamicUpItem[] = [];
@@ -52,6 +53,7 @@ export struct DynamicTabPage {
   @State private scrolled: boolean = false;
   @State private slideForward: boolean = true;
   @State private feedPaneKey: string = 'dyn_0_all';
+  @State private hdrEntered: boolean = true;
 
   // 动态评论浮层
   @State private commentSheetOpen: boolean = false;
@@ -64,9 +66,45 @@ export struct DynamicTabPage {
   private upScroller: Scroller = new Scroller();
   private nextOffset: string = '';
   private hasMore: boolean = false;
+  private hdrTimer: number = -1;
 
   aboutToAppear(): void {
     void this.initLoad();
+    if (this.shellTab === 1) {
+      this.triggerHeaderSweep();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.hdrTimer >= 0) {
+      clearTimeout(this.hdrTimer);
+      this.hdrTimer = -1;
+    }
+  }
+
+  private onShellTabChange(): void {
+    if (this.shellTab === 1) {
+      this.triggerHeaderSweep();
+    }
+  }
+
+  private triggerHeaderSweep(): void {
+    if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
+      this.hdrEntered = true;
+      return;
+    }
+    this.hdrEntered = false;
+    if (this.hdrTimer >= 0) {
+      clearTimeout(this.hdrTimer);
+    }
+    this.hdrTimer = setTimeout(() => {
+      this.hdrTimer = -1;
+      this.hdrEntered = true;
+    }, 24);
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
   }
 
   private onAuthRefresh(): void {
@@ -536,10 +574,11 @@ export struct DynamicTabPage {
           SymbolGlyph(item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
             .fontSize(16)
             .fontColor([item.isLiked ? Tokens.accent : Tokens.dim2])
+            .symbolEffect(Motion.replaceEffect(), item.isLiked ? 1 : 0)
           Text(Format.count(item.likeCount))
             .fontSize(Tokens.fsCaption)
             .fontColor(item.isLiked ? Tokens.accent : Tokens.dim2)
-            .contentTransition(Motion.numTransition())
+            .contentTransition(Motion.numTransitionIfPos(item.likeCount))
         }
         .padding({ right: 20, top: 4, bottom: 4 })
         .onClick(() => {
@@ -762,38 +801,55 @@ export struct DynamicTabPage {
         .height('100%')
       }
 
-      // 顶部标题与过滤栏
+      // 顶部标题与过滤栏（灵动档右 -> 左错峰横扫，零文本装饰箭头）
       Row() {
         Text('动态')
           .fontSize(Tokens.fsHero)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
 
         Blank()
 
         if (this.selectedMid === 0 && BiliHttp.hasLoginCookie()) {
-          SlidingSegment({
-            options: DYN_FILTER_TABS,
-            selected: this.filterType,
-            compact: true,
-            onSelect: (id: string) => {
-              this.filterType = id;
-              this.items = [];
-              this.feedPaneKey = 'dyn_0_' + id + '_' + Date.now();
-              void this.loadFeed(true);
-            }
-          })
-        } else if (this.selectedMid > 0) {
-          Text('← 全部动态')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-            .onClick(() => {
-              this.selectUpIndex(0);
+          Row() {
+            SlidingSegment({
+              options: DYN_FILTER_TABS,
+              selected: this.filterType,
+              compact: true,
+              onSelect: (id: string) => {
+                this.filterType = id;
+                this.items = [];
+                this.feedPaneKey = 'dyn_0_' + id + '_' + Date.now();
+                void this.loadFeed(true);
+              }
             })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
+        } else if (this.selectedMid > 0) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(12)
+              .fontColor([Tokens.accent])
+            Text('全部动态')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+          }
+          .padding({ left: 10, right: 12, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.selectUpIndex(0);
+          })
         }
       }
       .width('100%')
@@ -811,16 +867,21 @@ export struct DynamicTabPage {
       })
       .animation(Motion.fadeOpts())
       .alignItems(VerticalAlign.Center)
+
+      // 独立 0x0 锚点挂载动态评论半模态
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.commentSheetOpen,
+          this.commentSheetBuilder(),
+          Mat.sheetOpts(this.hdsOn, '68%', () => {
+            this.commentSheetOpen = false;
+          })
+        )
     }
     .width('100%')
     .height('100%')
     .backgroundColor(Tokens.bg)
-    .bindSheet(
-      $$this.commentSheetOpen,
-      this.commentSheetBuilder(),
-      Mat.sheetOpts(this.hdsOn, '68%', () => {
-        this.commentSheetOpen = false;
-      })
-    )
   }
 }

@@ -9,8 +9,9 @@ import { MineTabPage } from '../mine/MineTabPage';
 
 /**
  * 主外壳（首页 / 动态 / 我的 + 独立悬浮圆形搜索键 + 可选 Story 竖屏连刷入口）：
- * - 支持外观设置中的：底栏宽度（自适应/标准/紧凑/迷你）、布局（居中/分开）、滚动自动隐藏；
- * - 支持「首页 Story 模式入口」与「搜索与 Story 按钮位置互换」实时切换。
+ * - 页签图标使用原生 ReplaceSymbolEffect 矢量形变，拒绝双重按压过缩；
+ * - 底部悬浮胶囊与圆钮采用方向感知 one-by-one 弹簧依次跟随（收起时右侧圆钮先行退场、弹出时主胶囊率先归位）；
+ * - 悬浮层统一使用 Rosen GPU .backgroundEffect，完整兼容沉浸光感与经典实色双皮肤。
  */
 @Component
 export struct ShellPage {
@@ -31,9 +32,7 @@ export struct ShellPage {
   @StorageLink('swapSearchStoryBtn') swapSearchStoryBtn: boolean = false;
 
   @State private tabIdx: number = 0;
-  @State private pressIdx: number = -1;
-  @State private searchPress: boolean = false;
-  @State private storyPress: boolean = false;
+  @State private tabSwitchTick: number = -1;
 
   aboutToAppear(): void {
     const saved: number | undefined = AppStorage.get<number>('shellTab');
@@ -50,6 +49,7 @@ export struct ShellPage {
     }
     Haptics.tap();
     this.tabIdx = i;
+    this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
     AppStorage.setOrCreate('shellTab', i);
     AppStorage.setOrCreate('dockHidden', false);
   }
@@ -64,7 +64,6 @@ export struct ShellPage {
     if (this.dockWidth === 'mini') {
       return 182;
     }
-    // auto: 按屏宽与是否显示 Story 按钮动态适配
     const base: number = this.storyEntryOn ? 204 : 236;
     return this.winWidthVp < 370 ? base - 16 : base;
   }
@@ -94,12 +93,24 @@ export struct ShellPage {
     this.stack.pushPathByName('story', p);
   }
 
+  private isDockCollapsed(): boolean {
+    return this.dockAutoHide && this.dockHidden;
+  }
+
+  /** 方向感知阶梯延时：隐藏时右侧圆钮先退（0->1->2），恢复时左侧胶囊先回（2->1->0） */
+  private dockPartAnim(orderFromLeft: number): AnimateParam {
+    const hiding: boolean = this.isDockCollapsed();
+    const rank: number = hiding ? (2 - orderFromLeft) : orderFromLeft;
+    return Motion.oneByOneAnim(rank, this.motionMode, 34, 8);
+  }
+
   @Builder
   dockTabButton(i: number, label: string) {
     Column({ space: this.dockWidth === 'mini' ? 1 : 3 }) {
       SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
         .fontSize(this.dockWidth === 'mini' ? 19 : 21)
         .fontColor([this.tabIdx === i ? Tokens.accent : Tokens.dim])
+        .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
       if (this.dockWidth !== 'mini') {
         Text(label)
           .fontSize(10.5)
@@ -111,25 +122,14 @@ export struct ShellPage {
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
-    .scale({
-      x: this.pressIdx === i ? 0.84 : 1,
-      y: this.pressIdx === i ? 0.84 : 1
-    })
-    .animation(Motion.flagshipSnappy())
-    .onTouch((e: TouchEvent) => {
-      if (e.type === TouchType.Down) {
-        this.pressIdx = i;
-      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-        this.pressIdx = -1;
-      }
-    })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.switchTab(i);
     })
   }
 
   @Builder
-  searchOrb() {
+  searchOrb(orderFromLeft: number) {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(21)
@@ -142,22 +142,17 @@ export struct ShellPage {
     .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
     .border(Mat.glassRimBorder(this.hdsOn))
     .shadow(Mat.glassFloatShadow(this.hdsOn))
-    .scale({ x: this.searchPress ? 0.86 : 1, y: this.searchPress ? 0.86 : 1 })
-    .animation(Motion.flagshipSnappy())
-    .onTouch((e: TouchEvent) => {
-      if (e.type === TouchType.Down) {
-        this.searchPress = true;
-      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-        this.searchPress = false;
-      }
-    })
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .animation(this.dockPartAnim(orderFromLeft))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openSearch();
     })
   }
 
   @Builder
-  storyOrb() {
+  storyOrb(orderFromLeft: number) {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.play_circle_fill'))
         .fontSize(22)
@@ -170,15 +165,10 @@ export struct ShellPage {
     .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
     .border(Mat.glassRimBorder(this.hdsOn))
     .shadow(Mat.glassFloatShadow(this.hdsOn))
-    .scale({ x: this.storyPress ? 0.86 : 1, y: this.storyPress ? 0.86 : 1 })
-    .animation(Motion.flagshipSnappy())
-    .onTouch((e: TouchEvent) => {
-      if (e.type === TouchType.Down) {
-        this.storyPress = true;
-      } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-        this.storyPress = false;
-      }
-    })
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .animation(this.dockPartAnim(orderFromLeft))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openStory();
     })
@@ -212,11 +202,10 @@ export struct ShellPage {
       .width('100%')
       .height('100%')
 
-      // 底部悬浮液态玻璃胶囊 + 搜索 / Story 快捷圆钮
+      // 底部悬浮液态玻璃胶囊 + 搜索 / Story 快捷圆钮（方向感知依次跟随）
       Row({ space: 10 }) {
-        // 开启 Story 且未互换时，搜索居右、Story 紧邻（互换则相反）
         if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
-          this.searchOrb()
+          this.searchOrb(0)
         }
 
         Row() {
@@ -232,6 +221,9 @@ export struct ShellPage {
         .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
         .border(Mat.glassRimBorder(this.hdsOn))
         .shadow(Mat.glassFloatShadow(this.hdsOn))
+        .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+        .opacity(this.isDockCollapsed() ? 0 : 1)
+        .animation(this.dockPartAnim(0))
 
         if (this.dockLayout === 'split') {
           Blank()
@@ -240,24 +232,21 @@ export struct ShellPage {
         if (this.storyEntryOn) {
           if (this.swapSearchStoryBtn) {
             if (this.dockLayout === 'split') {
-              this.searchOrb()
+              this.searchOrb(1)
             }
-            this.storyOrb()
+            this.storyOrb(2)
           } else {
-            this.storyOrb()
-            this.searchOrb()
+            this.storyOrb(1)
+            this.searchOrb(2)
           }
         } else {
-          this.searchOrb()
+          this.searchOrb(1)
         }
       }
       .width(this.dockLayout === 'split' ? '100%' : undefined)
       .padding(this.dockLayout === 'split' ? { left: Tokens.pagePad, right: Tokens.pagePad } : 0)
       .margin({ bottom: this.bottomInset + 10 })
       .alignItems(VerticalAlign.Center)
-      .translate({ y: (this.dockAutoHide && this.dockHidden) ? 110 : 0 })
-      .opacity((this.dockAutoHide && this.dockHidden) ? 0 : 1)
-      .animation(Motion.flagshipSpring())
     }
     .width('100%')
     .height('100%')
