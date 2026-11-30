@@ -1,3 +1,4 @@
+import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppCtx } from '../../common/AppCtx';
@@ -121,6 +122,10 @@ export struct PlayerPage {
   @State private videoPanX: number = 0;
   @State private videoPanY: number = 0;
   @State private gestureHudText: string = '';
+  @State private gestureHudKind: string = ''; // 'volume' | 'brightness' | ''
+  @State private gestureHudPct: number = 0;
+  @State private sysVolLevel: number = 7;
+  @State private volPanelMounted: boolean = false;
   @State private dataSaverHold: boolean = false;
   @State private cellularConfirmHold: boolean = false;
   @State private panelTabs: SegmentOption[] = [
@@ -205,8 +210,17 @@ export struct PlayerPage {
   private loadedDmSegments: Set<number> = new Set<number>();
   private speedBeforeBoost: number = 1.0;
   private gestureStartMs: number = 0;
-  private brightnessVal: number = 0.6;
-  private volumeVal: number = 0.85;
+  private brightnessVal: number = 0.5;
+  private hasCustomBrightness: boolean = false;
+  private gestureStartBright: number = 0.5;
+  private volumeVal: number = 1.0;
+  private gestureStartSysVol: number = 7;
+  private sysVolMin: number = 0;
+  private sysVolMax: number = 15;
+  private sysVolReady: boolean = false;
+  private volManager: audio.AudioVolumeManager | null = null;
+  private sysVolCb: ((ev: audio.StreamVolumeEvent) => void) | null = null;
+  private volPanelHideTimer: number = -1;
   private dragMode: string = ''; // 'seek' | 'brightness' | 'volume' | 'pan'
   private pinchBaseScale: number = 1.0;
   private panBaseX: number = 0;
@@ -323,16 +337,65 @@ export struct PlayerPage {
 
     void SafeArea.setKeepScreenOn(true);
     SafeArea.syncSystemBar(true, '#000000');
+    this.initSystemVolume();
     if (PrefsStore.settings().bgPlay) {
       void this.avCtrl.enableBackgroundAudio(true);
     }
     this.scheduleAutoHideControls();
   }
 
+  private initSystemVolume(): void {
+    try {
+      const vm: audio.AudioVolumeManager = audio.getAudioManager().getVolumeManager();
+      this.volManager = vm;
+      this.sysVolMin = vm.getMinVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
+      this.sysVolMax = Math.max(this.sysVolMin + 1, vm.getMaxVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC));
+      const cur: number = vm.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
+      this.sysVolLevel = Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
+      this.sysVolReady = true;
+      this.sysVolCb = (ev: audio.StreamVolumeEvent) => {
+        if (this.dragMode !== 'volume') {
+          this.sysVolLevel = Math.max(this.sysVolMin, Math.min(this.sysVolMax, ev.volume));
+        }
+      };
+      vm.on('streamVolumeChange', audio.StreamUsage.STREAM_USAGE_MUSIC, this.sysVolCb);
+    } catch (_e) {
+      this.sysVolReady = false;
+    }
+  }
+
+  private readFreshSystemVolume(): number {
+    if (this.volManager !== null) {
+      try {
+        const cur: number = this.volManager.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
+        return Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
+      } catch (_e) {
+      }
+    }
+    return this.sysVolLevel;
+  }
+
+  private releaseSystemVolume(): void {
+    if (this.volPanelHideTimer >= 0) {
+      clearTimeout(this.volPanelHideTimer);
+      this.volPanelHideTimer = -1;
+    }
+    if (this.volManager !== null && this.sysVolCb !== null) {
+      try {
+        this.volManager.off('streamVolumeChange', this.sysVolCb);
+      } catch (_e) {
+      }
+    }
+    this.sysVolCb = null;
+    this.volManager = null;
+    this.volPanelMounted = false;
+  }
+
   aboutToDisappear(): void {
     this.clearHideTimer();
     this.clearSleepTimer();
     this.stopTripleCharge();
+    this.releaseSystemVolume();
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     if (this.currentBvid !== '' && this.currentMs > 2000 && !PrefsStore.settings().incognitoMode) {
       PrefsStore.saveProgressSec(this.currentBvid, this.currentMs / 1000);
@@ -2345,8 +2408,32 @@ export struct PlayerPage {
                         const wantBright: boolean = cfg.verticalGestureMode === 'left_bright_right_vol' ? isLeft : !isLeft;
                         if (wantBright && cfg.leftSlideBrightness) {
                           this.dragMode = 'brightness';
+                          if (!this.hasCustomBrightness) {
+                            this.brightnessVal = SafeArea.getScreenBrightness(0.5);
+                          }
+                          this.gestureStartBright = this.brightnessVal;
+                          this.gestureHudKind = 'brightness';
+                          this.gestureHudPct = Math.round(this.brightnessVal * 100);
+                          this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
                         } else if (!wantBright && cfg.rightSlideVolume) {
                           this.dragMode = 'volume';
+                          if (this.volPanelHideTimer >= 0) {
+                            clearTimeout(this.volPanelHideTimer);
+                            this.volPanelHideTimer = -1;
+                          }
+                          if (this.sysVolReady) {
+                            const curVol: number = this.readFreshSystemVolume();
+                            this.gestureStartSysVol = curVol;
+                            this.sysVolLevel = curVol;
+                            this.volPanelMounted = true;
+                            const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+                            this.gestureHudPct = Math.round(((curVol - this.sysVolMin) / span) * 100);
+                          } else {
+                            this.gestureStartSysVol = this.volumeVal;
+                            this.gestureHudPct = Math.round(this.volumeVal * 100);
+                          }
+                          this.gestureHudKind = 'volume';
+                          this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
                         } else {
                           this.dragMode = '';
                         }
@@ -2364,15 +2451,44 @@ export struct PlayerPage {
                         const deltaMs: number = (e.offsetX / Math.max(200, this.stageW)) * spanMs;
                         this.dragPreviewMs = Math.max(0, Math.min(this.durationMs, this.gestureStartMs + deltaMs));
                       } else if (this.dragMode === 'brightness') {
-                        this.brightnessVal = Math.max(0.05, Math.min(1.0, this.brightnessVal - e.offsetY * 0.002));
-                        void SafeArea.setScreenBrightness(this.brightnessVal);
-                        this.gestureHudText = '亮度 ' + Math.round(this.brightnessVal * 100) + '%';
+                        const dragSpan: number = this.isFullscreen ? Math.max(280, this.stageH * 0.78) : Math.max(260, this.stageH * 1.15);
+                        const ratioDelta: number = -e.offsetY / dragSpan;
+                        const nextBright: number = Math.max(0.02, Math.min(1.0, this.gestureStartBright + ratioDelta));
+                        this.brightnessVal = nextBright;
+                        this.hasCustomBrightness = true;
+                        void SafeArea.setScreenBrightness(nextBright);
+                        this.gestureHudKind = 'brightness';
+                        this.gestureHudPct = Math.round(nextBright * 100);
+                        this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
                       } else if (this.dragMode === 'volume') {
-                        this.volumeVal = Math.max(0.0, Math.min(1.0, this.volumeVal - e.offsetY * 0.002));
-                        if (this.avCtrl !== null) {
-                          this.avCtrl.setVolume(this.volumeVal);
+                        // 线性 1:1 映射系统媒体音量（基于起始音量 + 累计位移 / 滑动行程，彻底杜绝帧累积加速度）
+                        const dragSpan: number = this.isFullscreen ? Math.max(280, this.stageH * 0.78) : Math.max(260, this.stageH * 1.15);
+                        const ratioDelta: number = -e.offsetY / dragSpan;
+                        if (this.sysVolReady) {
+                          const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+                          const targetFloat: number = Math.max(
+                            this.sysVolMin,
+                            Math.min(this.sysVolMax, this.gestureStartSysVol + ratioDelta * span)
+                          );
+                          const targetStep: number = Math.round(targetFloat);
+                          if (targetStep !== this.sysVolLevel) {
+                            this.sysVolLevel = targetStep;
+                            Haptics.tick();
+                          }
+                          const pct: number = Math.round(((targetStep - this.sysVolMin) / span) * 100);
+                          this.gestureHudKind = 'volume';
+                          this.gestureHudPct = pct;
+                          this.gestureHudText = '音量 ' + pct + '%';
+                        } else {
+                          const nextVol: number = Math.max(0.0, Math.min(1.0, this.gestureStartSysVol + ratioDelta));
+                          this.volumeVal = nextVol;
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setVolume(nextVol);
+                          }
+                          this.gestureHudKind = 'volume';
+                          this.gestureHudPct = Math.round(nextVol * 100);
+                          this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
                         }
-                        this.gestureHudText = '音量 ' + Math.round(this.volumeVal * 100) + '%';
                       }
                     })
                     .onActionEnd(() => {
@@ -2380,7 +2496,34 @@ export struct PlayerPage {
                         this.isDraggingSlider = false;
                         this.seekAndSync(this.dragPreviewMs);
                       }
+                      if (this.dragMode === 'volume' && this.volPanelMounted) {
+                        if (this.volPanelHideTimer >= 0) {
+                          clearTimeout(this.volPanelHideTimer);
+                        }
+                        this.volPanelHideTimer = setTimeout(() => {
+                          this.volPanelHideTimer = -1;
+                          this.volPanelMounted = false;
+                        }, 500);
+                      }
                       this.dragMode = '';
+                      this.gestureHudKind = '';
+                      this.gestureHudText = '';
+                    })
+                    .onActionCancel(() => {
+                      if (this.isDraggingSlider) {
+                        this.isDraggingSlider = false;
+                      }
+                      if (this.volPanelMounted) {
+                        if (this.volPanelHideTimer >= 0) {
+                          clearTimeout(this.volPanelHideTimer);
+                        }
+                        this.volPanelHideTimer = setTimeout(() => {
+                          this.volPanelHideTimer = -1;
+                          this.volPanelMounted = false;
+                        }, 500);
+                      }
+                      this.dragMode = '';
+                      this.gestureHudKind = '';
                       this.gestureHudText = '';
                     })
                 ),
@@ -2508,13 +2651,41 @@ export struct PlayerPage {
           }
 
           if (this.gestureHudText !== '') {
-            Text(this.gestureHudText)
-              .fontSize(Tokens.fsSub)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#FFFFFF')
-              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor('#B8000000')
+            Row({ space: 10 }) {
+              SymbolGlyph(this.gestureHudKind === 'brightness'
+                ? $r('sys.symbol.sun_max')
+                : (this.gestureHudPct <= 0 ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2')))
+                .fontSize(17)
+                .fontColor(['#FFFFFF'])
+
+              Stack({ alignContent: Alignment.Start }) {
+                Row()
+                  .width(104)
+                  .height(4)
+                  .borderRadius(2)
+                  .backgroundColor('#4DFFFFFF')
+                Row()
+                  .width(Math.max(0, Math.min(104, Math.round(104 * (this.gestureHudPct / 100)))))
+                  .height(4)
+                  .borderRadius(2)
+                  .backgroundColor(Tokens.accent)
+              }
+              .width(104)
+              .height(4)
+
+              Text(this.gestureHudPct + '%')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .width(38)
+                .textAlign(TextAlign.End)
+            }
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#C4000000')
+            .border({ width: 0.5, color: '#2EFFFFFF' })
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.None)
           }
 
           if (this.isDraggingSlider) {
@@ -3801,7 +3972,20 @@ export struct PlayerPage {
         .height('100%')
         .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
 
-        // 6 个 bindSheet 分别挂载于独立 0x0 锚点，彻底杜绝 HarmonyOS 6 同节点互相覆盖
+        // 鸿蒙原生系统媒体音量面板（仅在音量滑动调节期间挂载，彻底与系统音量同步且不影响物理键原生面板）
+        if (this.volPanelMounted) {
+          AVVolumePanel({
+            volumeLevel: this.sysVolLevel,
+            volumeParameter: {
+              position: { x: -1, y: -1 }
+            }
+          })
+            .width(0)
+            .height(0)
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        // 8 个 bindSheet 分别挂载于独立 0x0 锚点，彻底杜绝 HarmonyOS 6 同节点互相覆盖
         Row().width(0).height(0)
           .bindSheet($$this.qualitySheetOpen, this.qualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.qualitySheetOpen = false;

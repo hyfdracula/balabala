@@ -218,6 +218,20 @@ export class SafeArea {
     }
   }
 
+  static getScreenBrightness(fallback: number = 0.5): number {
+    if (SafeArea.mainWin === null) {
+      return fallback;
+    }
+    try {
+      const b: number = SafeArea.mainWin.getWindowProperties().brightness;
+      if (Number.isFinite(b) && b >= 0 && b <= 1) {
+        return b;
+      }
+    } catch (_e) {
+    }
+    return fallback;
+  }
+
   static async setScreenBrightness(level: number): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
