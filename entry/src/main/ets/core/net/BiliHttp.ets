@@ -486,12 +486,22 @@ export class BiliHttp {
   /** 拉取二进制数据（弹幕 seg.so / DASH .m4s 分片） */
   static async getBytes(
     urlOrPath: string,
-    extraHeaders?: Record<string, string>
+    extraHeaders?: Record<string, string>,
+    method: string = 'GET'
   ): Promise<HttpBytesResult> {
     BiliHttp.initCookies();
     const url: string = BiliHttp.fullUrl(urlOrPath);
+    const merged: Record<string, string> = {
+      'accept': '*/*'
+    };
+    if (extraHeaders !== undefined) {
+      const eks: string[] = Object.keys(extraHeaders);
+      for (let i = 0; i < eks.length; i++) {
+        merged[eks[i]] = extraHeaders[eks[i]];
+      }
+    }
     try {
-      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders));
+      const req: rcp.Request = new rcp.Request(url, method, BiliHttp.buildHeaders(merged));
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       const outHeaders: Record<string, string> = {};
       if (res.headers !== undefined) {
@@ -506,8 +516,9 @@ export class BiliHttp {
           }
         }
       }
+      const isOk: boolean = res.statusCode >= 200 && res.statusCode < 300 && (method === 'HEAD' || res.body !== undefined);
       return {
-        ok: res.statusCode >= 200 && res.statusCode < 300 && res.body !== undefined,
+        ok: isOk,
         statusCode: res.statusCode,
         data: res.body !== undefined ? res.body : null,
         headers: outHeaders

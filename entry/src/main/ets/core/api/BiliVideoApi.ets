@@ -212,10 +212,19 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
  * 评论区与楼中楼、以及 B 站官方 AI 视频总结接口。
  */
 export class BiliVideoApi {
-  static async fetchDetail(bvid: string): Promise<VideoDetailModel | null> {
+  static async fetchDetail(bvidOrAid: string): Promise<VideoDetailModel | null> {
+    const clean: string = bvidOrAid.trim();
+    const params: Record<string, string> = {};
+    if (clean.startsWith('BV') || clean.startsWith('bv')) {
+      params['bvid'] = clean;
+    } else if (/^\d+$/.test(clean)) {
+      params['aid'] = clean;
+    } else {
+      params['bvid'] = clean;
+    }
     const res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/view',
-      { 'bvid': bvid }
+      params
     );
     if (!res.ok || res.raw === null) {
       return null;

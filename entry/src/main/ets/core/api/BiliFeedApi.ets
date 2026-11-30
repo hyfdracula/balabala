@@ -268,6 +268,88 @@ export class BiliFeedApi {
     return { items: filtered, error: '' };
   }
 
+  /** 拉取 B 站原生竖屏 Story 短视频流（app.bilibili.com/x/v2/feed/index/story），失败自动回退推荐流 */
+  static async fetchStoryFeed(anchorAid: number = 0): Promise<FeedResult> {
+    const params: Record<string, string> = {
+      'build': '8430300',
+      'mobi_app': 'android',
+      'platform': 'android',
+      'ps': '10',
+      'vm': '1'
+    };
+    if (anchorAid > 0) {
+      params['aid'] = String(anchorAid);
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/feed/index/story',
+      params,
+      { 'user-agent': 'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com)' }
+    );
+    const out: VideoCardItem[] = [];
+    if (res.ok && res.raw !== null) {
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const list = data !== null ? data['items'] : undefined;
+      if (Array.isArray(list)) {
+        for (let i = 0; i < list.length; i++) {
+          const obj: Record<string, Object> | null = asObj(list[i] as Object);
+          if (obj === null) {
+            continue;
+          }
+          const cardGoto: string = asStr(obj['card_goto']);
+          if (cardGoto !== '' && cardGoto !== 'vertical_av' && cardGoto !== 'av') {
+            continue;
+          }
+          const playerArgs: Record<string, Object> | null = asObj(obj['player_args']);
+          const owner: Record<string, Object> | null = asObj(obj['owner']);
+          const stat: Record<string, Object> | null = asObj(obj['stat']);
+          const dim: Record<string, Object> | null = asObj(obj['dimension']);
+          const bvid: string = asStr(obj['bvid']);
+          const aid: number = playerArgs !== null ? asNum(playerArgs['aid']) : asNum(obj['param']);
+          const cid: number = playerArgs !== null ? asNum(playerArgs['cid']) : 0;
+          if (bvid === '' && aid <= 0) {
+            continue;
+          }
+          let dimW: number = dim !== null ? asNum(dim['width']) : 1080;
+          let dimH: number = dim !== null ? asNum(dim['height']) : 1920;
+          const rot: number = dim !== null ? asNum(dim['rotate']) : 0;
+          if ((rot === 90 || rot === 270) && dimW > 0 && dimH > 0) {
+            const tmp: number = dimW;
+            dimW = dimH;
+            dimH = tmp;
+          }
+          out.push({
+            id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
+            bvid: bvid,
+            aid: aid,
+            cid: cid,
+            title: Format.stripHtml(asStr(obj['title'])),
+            cover: Format.imgUrl(asStr(obj['cover']), 720),
+            ownerName: owner !== null ? asStr(owner['name']) : '',
+            ownerMid: owner !== null ? asNum(owner['mid']) : 0,
+            ownerFace: owner !== null ? Format.imgUrl(asStr(owner['face']), 120) : '',
+            viewCount: stat !== null ? asNum(stat['view']) : 0,
+            danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
+            likeCount: stat !== null ? asNum(stat['like']) : 0,
+            duration: asNum(obj['duration']),
+            pubdate: asNum(obj['pubdate']),
+            tname: '竖屏',
+            badgeText: 'Story',
+            isLive: false,
+            roomId: 0,
+            progressSec: 0,
+            width: dimW,
+            height: dimH
+          });
+        }
+      }
+    }
+    if (out.length > 0) {
+      return { items: out, error: '' };
+    }
+    // 兜底：若 Story 接口暂时限流或空列表，自动平滑降级到推荐流确保永不白屏
+    return await BiliFeedApi.fetchRecommend(Math.max(1, anchorAid % 10 + 1), 12);
+  }
+
   /** 拉取搜索「发现」推荐词 */
   static async fetchSearchDiscover(): Promise<string[]> {
     const out: string[] = [];

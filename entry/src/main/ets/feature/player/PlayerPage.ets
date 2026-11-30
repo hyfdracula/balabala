@@ -185,6 +185,8 @@ export struct PlayerPage {
   @State private subSheetOpen: boolean = false;
   @State private subRoot: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
+  @State private subReplyDraft: string = '';
+  @State private episodeSheetOpen: boolean = false;
 
   @State private aiSummary: AiSummaryItem | null = null;
   @State private aiLoading: boolean = false;
@@ -1073,15 +1075,21 @@ export struct PlayerPage {
         const picked = await this.avCtrl.playBundle(stream, this.currentQuality, directMp4, resumeMs, cfg.autoPlayOnEnter, this.audioOnlyMode);
         if (picked !== null) {
           this.currentQuality = picked.id;
-          // 若开启「Story 视频自动竖屏连刷」且检测到原生竖屏视频，自动跳转至竖屏连刷页
+          // 若开启「Story 视频自动竖屏连刷」且检测到原生竖屏视频，先释放当前播放器再平滑切入竖屏连刷页
           if (cfg.storyAutoVertical && this.param.startMs === undefined && picked.height > picked.width * 1.15 && detail !== null) {
             const singleCard: VideoCardItem = {
               id: 'story_' + detail.bvid, bvid: detail.bvid, aid: detail.aid, cid: activeCid,
               title: detail.title, cover: detail.cover, ownerName: detail.ownerName,
               ownerMid: detail.ownerMid, ownerFace: detail.ownerFace, viewCount: detail.viewCount,
               danmakuCount: detail.danmakuCount, likeCount: detail.likeCount, duration: detail.duration,
-              pubdate: detail.pubdate, tname: detail.tname, badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0
+              pubdate: detail.pubdate, tname: detail.tname, badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0,
+              width: picked.width, height: picked.height
             };
+            if (this.avCtrl !== null) {
+              const oldCtrl: AvPlayerController = this.avCtrl;
+              this.avCtrl = null;
+              await oldCtrl.release();
+            }
             const sp: StoryRouteParam = { initialItems: [singleCard], startIndex: 0 };
             this.stack.replacePathByName('story', sp);
             return;
@@ -1778,17 +1786,252 @@ export struct PlayerPage {
     .padding({ left: 18, right: 18, top: 8, bottom: 24 })
   }
 
+  private currentSeasonEpisodeIndex(): number {
+    if (this.detail === null || this.detail.seasonEpisodes === undefined) {
+      return 0;
+    }
+    for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
+      const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[i];
+      if (ep.cid === this.currentCid || (ep.bvid !== '' && ep.bvid === this.currentBvid)) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private submitSubReply(): void {
+    const msg: string = this.subReplyDraft.trim();
+    if (msg === '' || this.subRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可回复评论');
+      return;
+    }
+    const root: CommentItem = this.subRoot;
+    Haptics.confirm();
+    void BiliVideoApi.postComment(root.oid, root.type, msg, root.rpid).then((ok: boolean) => {
+      if (ok) {
+        this.subReplyDraft = '';
+        Haptics.success();
+        Toast.ok('回复已发送');
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+          if (list.length > 0) {
+            this.subReplies = list;
+          }
+        });
+      } else {
+        Toast.err('发送回复失败');
+      }
+    });
+  }
+
+  @Builder
+  episodeListSheet() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text(this.detail !== null && this.detail.isBangumi === true ? '正片' : '合集')
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(5)
+              .backgroundColor(Tokens.accent)
+            Text(this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+            Text('当前播放第 ' + (this.currentSeasonEpisodeIndex() + 1) + ' / ' + this.detail.seasonEpisodes.length + ' 集')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.episodeSheetOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 20, bottom: 6 })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+        List({ space: 8 }) {
+          ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Text(String(epIdx + 1))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(ep.cid === this.currentCid ? Tokens.accentInk : Tokens.dim)
+                  .textAlign(TextAlign.Center)
+                  .width(26)
+                  .height(26)
+                  .borderRadius(13)
+                  .backgroundColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.surface2)
+
+                Column({ space: 3 }) {
+                  Text(ep.title)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(ep.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (ep.duration > 0) {
+                    Text(Format.duration(ep.duration))
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (ep.cid === this.currentCid) {
+                  Text('播放中')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(ep.cid === this.currentCid ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: ep.cid === this.currentCid ? 1 : 0, color: Tokens.accentTintBorder })
+              .onClick(() => {
+                this.episodeSheetOpen = false;
+                this.switchSeasonEpisode(ep);
+              })
+            }
+          }, (ep: VideoSeasonEpisode, epIdx: number) => 'esheet_' + epIdx + '_' + ep.cid)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 20 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   @Builder
   subReplySheet() {
-    Column({ space: 10 }) {
-      Text('楼中楼回复')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 6 })
+    Column({ space: 0 }) {
+      // 顶部预留充足避让空间（彻底告别贴顶拥挤），内置回复总数与关闭按钮
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('评论详情')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          if (this.subRoot !== null) {
+            Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
 
-      List({ space: 10 }) {
+        Blank()
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(Tokens.surface2)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+        .onClick(() => {
+          this.subSheetOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 18, right: 16, top: 22, bottom: 12 })
+      .alignItems(VerticalAlign.Center)
+
+      // 置顶主评论卡片（清楚展示被回复的原评论）
+      if (this.subRoot !== null) {
+        Row({ space: 10 }) {
+          Image(this.subRoot.avatar)
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+          Column({ space: 4 }) {
+            Row({ space: 6 }) {
+              Text(this.subRoot.uname)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+              if (this.subRoot.level > 0) {
+                Text('LV' + this.subRoot.level)
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .backgroundColor(Tokens.levelBg)
+              }
+              Blank()
+              Text(Format.relativeTime(this.subRoot.ctime))
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+            }
+            .width('100%')
+
+            Text(this.subRoot.content)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .lineHeight(20)
+              .width('100%')
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 10, bottom: 14 })
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Top)
+        .border({ width: { top: 0.5, bottom: 0.5 }, color: Tokens.lineSoft })
+      }
+
+      Row() {
+        Text('全部回复')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.dim2)
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 10, bottom: 6 })
+
+      List({ space: 12 }) {
         ForEach(this.subReplies, (c: CommentItem) => {
           ListItem() {
             Row({ space: 10 }) {
@@ -1797,28 +2040,104 @@ export struct PlayerPage {
                 .height(32)
                 .borderRadius(16)
                 .objectFit(ImageFit.Cover)
+                .backgroundColor(Tokens.surface2)
               Column({ space: 4 }) {
-                Text(c.uname)
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.dim)
+                Row({ space: 6 }) {
+                  Text(c.uname)
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.dim)
+                  if (c.level > 0) {
+                    Text('LV' + c.level)
+                      .fontSize(9.5)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                      .borderRadius(4)
+                      .backgroundColor(Tokens.levelBg)
+                  }
+                  Blank()
+                  Text(Format.relativeTime(c.ctime))
+                    .fontSize(10.5)
+                    .fontColor(Tokens.dim2)
+                }
+                .width('100%')
+
                 Text(c.content)
                   .fontSize(Tokens.fsBody)
                   .fontColor(Tokens.fg)
                   .lineHeight(20)
+                  .width('100%')
+
+                if (c.likeCount > 0 || c.location !== '') {
+                  Row({ space: 10 }) {
+                    if (c.likeCount > 0) {
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.hand_thumbsup'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                        Text(Format.count(c.likeCount))
+                          .fontSize(10.5)
+                          .fontColor(Tokens.dim2)
+                      }
+                    }
+                    if (c.location !== '') {
+                      Text(c.location)
+                        .fontSize(10.5)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .padding({ top: 2 })
+                }
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
-            .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+            .padding({ left: 18, right: 18, top: 2, bottom: 2 })
             .alignItems(VerticalAlign.Top)
           }
         }, (c: CommentItem) => c.rpid)
       }
       .layoutWeight(1)
       .width('100%')
+      .padding({ bottom: 8 })
       .scrollBar(BarState.Off)
+
+      // 底部快捷回复楼中楼输入框
+      Row({ space: 8 }) {
+        TextInput({
+          text: this.subReplyDraft,
+          placeholder: this.subRoot !== null ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'
+        })
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(Tokens.fsBody)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rPill)
+          .padding({ left: 14, right: 14 })
+          .onChange((v: string) => {
+            this.subReplyDraft = v;
+          })
+          .onSubmit(() => {
+            this.submitSubReply();
+          })
+
+        Text('发送')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => {
+            this.submitSubReply();
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 20 })
+      .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
     }
     .width('100%')
     .height('100%')
@@ -3390,32 +3709,68 @@ export struct PlayerPage {
                     .alignItems(HorizontalAlign.Start)
                   }
 
-                  // 视频合集 / 番剧正片剧集列表（ugc_season / PGC episodes）
+                  // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
                   if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 1) {
-                    Column({ space: 6 }) {
-                      Row() {
-                        Text((this.detail.isBangumi === true ? '正片剧集：' : '视频合集：') + (this.detail.seasonTitle ?? ''))
+                    Column({ space: 10 }) {
+                      // 顶部合集横条（带官方风格图标、合集角标、当前集数与右箭头，点击展开完整选集列表）
+                      Row({ space: 8 }) {
+                        SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                          .fontSize(15)
+                          .fontColor([Tokens.accent])
+                        Text(this.detail.isBangumi === true ? '正片' : '合集')
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.accentInk)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(5)
+                          .backgroundColor(Tokens.accent)
+                        Text(this.detail.seasonTitle !== undefined && this.detail.seasonTitle !== ''
+                          ? this.detail.seasonTitle
+                          : '视频合集')
                           .fontSize(Tokens.fsFoot)
                           .fontWeight(FontWeight.Bold)
                           .fontColor(Tokens.fg)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .layoutWeight(1)
-                        Text('共 ' + this.detail.seasonEpisodes.length + ' 集')
-                          .fontSize(11)
-                          .fontColor(Tokens.dim2)
-                      }.width('100%')
+                        Row({ space: 2 }) {
+                          Text((this.currentSeasonEpisodeIndex() + 1) + '/' + this.detail.seasonEpisodes.length)
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                          SymbolGlyph($r('sys.symbol.chevron_right'))
+                            .fontSize(13)
+                            .fontColor([Tokens.accent])
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.episodeSheetOpen = true;
+                      })
+
+                      // 卡片内剧集快选条（带序号编号与播放中高亮边框）
                       Scroll() {
                         Row({ space: 8 }) {
                           ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
-                            Row({ space: 4 }) {
+                            Row({ space: 6 }) {
+                              Text(String(epIdx + 1))
+                                .fontSize(10.5)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(ep.cid === this.currentCid ? Tokens.accentInk : Tokens.dim)
+                                .textAlign(TextAlign.Center)
+                                .width(20)
+                                .height(20)
+                                .borderRadius(10)
+                                .backgroundColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.surface2)
                               Text(ep.title)
                                 .fontSize(Tokens.fsCaption)
                                 .fontWeight(ep.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
                                 .fontColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.fg)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .constraintSize({ maxWidth: 180 })
+                                .constraintSize({ maxWidth: 168 })
                               if (ep.badge !== undefined && ep.badge !== '') {
                                 Text(ep.badge)
                                   .fontSize(9)
@@ -3425,12 +3780,12 @@ export struct PlayerPage {
                                   .backgroundColor(Tokens.accent)
                               }
                             }
-                            .padding({ left: 11, right: 11, top: 8, bottom: 8 })
-                            .borderRadius(Tokens.rMd)
-                            .backgroundColor(ep.cid === this.currentCid ? Tokens.accentSoft : Tokens.surface2)
+                            .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                            .borderRadius(Tokens.rSm)
+                            .backgroundColor(ep.cid === this.currentCid ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
                             .border({
-                              width: ep.cid === this.currentCid ? 1 : 0,
-                              color: Tokens.accent
+                              width: ep.cid === this.currentCid ? 1 : 0.5,
+                              color: ep.cid === this.currentCid ? Tokens.accent : Tokens.lineSoft
                             })
                             .onClick(() => {
                               this.switchSeasonEpisode(ep);
@@ -3444,20 +3799,25 @@ export struct PlayerPage {
                       .width('100%')
                     }
                     .width('100%')
+                    .padding(12)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Tokens.accentTintCard)
+                    .border({ width: 1, color: Tokens.accentTintBorder })
                     .alignItems(HorizontalAlign.Start)
                   }
 
-                  // 视频标签（点击标签直达搜索页）
+                  // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）
                   if (this.videoTags.length > 0) {
                     Scroll() {
                       Row({ space: 6 }) {
                         ForEach(this.videoTags, (tag: string) => {
                           Text('# ' + tag)
                             .fontSize(11)
-                            .fontColor(Tokens.dim)
-                            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                            .fontColor(Tokens.dim2)
+                            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                             .borderRadius(Tokens.rPill)
                             .backgroundColor(Tokens.surface2)
+                            .border({ width: 0.5, color: Tokens.lineSoft })
                             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                             .onClick(() => {
                               Haptics.tap();
@@ -4007,8 +4367,12 @@ export struct PlayerPage {
             this.favSheetOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplySheet(), Mat.sheetOpts(this.hdsOn, '64%', () => {
+          .bindSheet($$this.subSheetOpen, this.subReplySheet(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.subSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.episodeSheetOpen, this.episodeListSheet(), Mat.sheetOpts(this.hdsOn, '66%', () => {
+            this.episodeSheetOpen = false;
           }))
         Row().width(0).height(0)
           .bindSheet($$this.dmSettingsSheetOpen, this.dmSettingsSheet(), Mat.sheetOpts(this.hdsOn, '66%', () => {
@@ -4026,5 +4390,8 @@ export struct PlayerPage {
     .hideTitleBar(true)
     .hideBackButton(true)
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+    .onShown(() => {
+      SafeArea.syncSystemBar(true, '#000000');
+    })
   }
 }

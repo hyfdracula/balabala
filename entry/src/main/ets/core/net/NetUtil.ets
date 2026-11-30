@@ -56,8 +56,9 @@ export class NetUtil {
       }
     }
 
-    // 开启定向流量支持且处于自动/MCDN 时，优先保留 MCDN / 运营商直连节点
-    if (directTraffic && (cdnNode === 'auto' || cdnNode === 'mcdn')) {
+    // 仅在移动蜂窝数据下开启定向流量支持（或显式选 MCDN）时才优先使用 mcdn 节点，
+    // 避免 Wi-Fi 环境下误走 mcdn 触发 B 站 CDN 403 鉴权失败与 10 秒重试卡顿！
+    if (cdnNode === 'mcdn' || (directTraffic && cdnNode === 'auto' && NetUtil.isCellular())) {
       for (let i = 0; i < candidates.length; i++) {
         if (candidates[i].indexOf('mcdn.bilivideo') >= 0) {
           return candidates[i];
@@ -67,20 +68,15 @@ export class NetUtil {
     }
 
     if (cdnNode === 'auto') {
-      // 自动模式优先绕过易限速的 mcdn，挑选常规高质量 CDN 备用地址
-      if (baseUrl.indexOf('mcdn.bilivideo') >= 0) {
-        for (let i = 0; i < candidates.length; i++) {
-          if (candidates[i].indexOf('mcdn.bilivideo') < 0 && candidates[i].indexOf('bilivideo.com') >= 0) {
-            return candidates[i];
-          }
+      // 自动模式在 Wi-Fi 下主动绕过易返回 403 或限速的 mcdn / pcdn 节点，优先稳定 upos 镜像
+      for (let i = 0; i < candidates.length; i++) {
+        const low: string = candidates[i].toLowerCase();
+        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 && low.indexOf('bilivideo.com') >= 0) {
+          return candidates[i];
         }
       }
-      return baseUrl;
-    }
-
-    if (cdnNode === 'mcdn') {
       for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].indexOf('mcdn.bilivideo') >= 0) {
+        if (candidates[i].indexOf('mcdn.bilivideo') < 0) {
           return candidates[i];
         }
       }

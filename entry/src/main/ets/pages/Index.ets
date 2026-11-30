@@ -8,6 +8,7 @@ import { Motion, MOTION_VIVID } from '../common/Motion';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { Tokens } from '../common/Tokens';
 import {
+  DynamicDetailRouteParam,
   FavDetailRouteParam,
   PlayerRouteParam,
   RelationsRouteParam,
@@ -16,6 +17,7 @@ import {
   UpSpaceRouteParam
 } from '../common/Types';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { DynamicDetailPage } from '../feature/dynamic/DynamicDetailPage';
 import { LoginPage } from '../feature/mine/LoginPage';
 import {
   FavDetailPage,
@@ -305,6 +307,8 @@ struct Index {
       UpSpacePage({ param: param as UpSpaceRouteParam })
     } else if (name === 'relations') {
       RelationsPage({ param: param as RelationsRouteParam })
+    } else if (name === 'dynamic_detail') {
+      DynamicDetailPage({ param: param as DynamicDetailRouteParam })
     }
   }
 

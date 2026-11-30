@@ -8,6 +8,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   CommentItem,
+  DynamicDetailRouteParam,
   DynamicFeedItem,
   DynamicUpItem,
   PlayerRouteParam,
@@ -275,13 +276,14 @@ export struct DynamicTabPage {
     });
   }
 
-  private openCommentDrawer(item: DynamicFeedItem): void {
+  private openDynamicDetail(item: DynamicFeedItem, focusComment: boolean = false): void {
     Haptics.tap();
-    this.commentTarget = item;
-    this.comments = [];
-    this.commentDraft = '';
-    this.commentSheetOpen = true;
-    this.reloadDynComments(item);
+    const p: DynamicDetailRouteParam = { item: item, focusComment: focusComment };
+    this.stack.pushPathByName('dynamic_detail', p);
+  }
+
+  private openCommentDrawer(item: DynamicFeedItem): void {
+    this.openDynamicDetail(item, true);
   }
 
   private reloadDynComments(item: DynamicFeedItem): void {
@@ -783,6 +785,10 @@ export struct DynamicTabPage {
     .backgroundColor(Mat.cardBg(this.hdsOn))
     .border(Mat.cardBorder(this.hdsOn))
     .shadow(Mat.cardShadow(this.hdsOn))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+    .onClick(() => {
+      this.openDynamicDetail(item, false);
+    })
   }
 
   build() {

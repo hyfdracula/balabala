@@ -8,7 +8,33 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { md5Hex } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
+
+const BILI_APP_KEY: string = '1d8b6e7d45233436';
+const BILI_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
+const BILI_APP_UA: string = 'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com)';
+
+function signBiliAppParams(params: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ks: string[] = Object.keys(params);
+  for (let i = 0; i < ks.length; i++) {
+    out[ks[i]] = params[ks[i]];
+  }
+  out['appkey'] = BILI_APP_KEY;
+  out['build'] = '8430300';
+  out['mobi_app'] = 'android';
+  out['platform'] = 'android';
+  out['ts'] = String(Math.floor(Date.now() / 1000));
+  const sorted: string[] = Object.keys(out).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const k: string = sorted[i];
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(out[k]));
+  }
+  out['sign'] = md5Hex(parts.join('&') + BILI_APP_SEC);
+  return out;
+}
 
 export interface DynamicFeedPage {
   items: DynamicFeedItem[];
@@ -335,6 +361,167 @@ export class BiliUserApi {
       hasMore: data['has_more'] === true,
       error: ''
     };
+  }
+
+  /** 拉取指定 UP 主空间的动态列表（登录优先全量空间流，412/游客无缝降级至 opus 空间动态） */
+  static async fetchUpDynamics(
+    hostMid: number,
+    offset: string = '',
+    fallbackAuthorName: string = '',
+    fallbackAuthorFace: string = ''
+  ): Promise<DynamicFeedPage> {
+    if (hostMid <= 0) {
+      return { items: [], offset: '', hasMore: false, error: '' };
+    }
+    const blockGoods: boolean = PrefsStore.settings().blockGoodsDyn;
+    if (BiliHttp.hasLoginCookie()) {
+      const params: Record<string, string> = {
+        'host_mid': String(hostMid),
+        'features': 'itemOpusStyle,opusBigCover,forwardListHidden,eva3CardOpus,eva3CardVideo',
+        'web_location': '333.999'
+      };
+      if (offset !== '') {
+        params['offset'] = offset;
+      }
+      const res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/space',
+        params,
+        { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
+      );
+      if (res.ok && res.raw !== null) {
+        const data: Record<string, Object> | null = asObj(res.raw['data']);
+        const rawItems = data !== null ? data['items'] : undefined;
+        if (data !== null && Array.isArray(rawItems) && rawItems.length > 0) {
+          const out: DynamicFeedItem[] = [];
+          for (let i = 0; i < rawItems.length; i++) {
+            const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
+            if (obj !== null) {
+              const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
+              if (parsed !== null && (!blockGoods || parsed.isGoods !== true)) {
+                out.push(parsed);
+              }
+            }
+          }
+          return {
+            items: out,
+            offset: asStr(data['offset']),
+            hasMore: data['has_more'] === true,
+            error: ''
+          };
+        }
+      }
+    }
+
+    // 游客或 Web 空间流受 412 风控时，回退 B 站无风控 opus 空间动态接口（点击任意卡片由 detail 补全完整正文/图片/评论）
+    const opParams: Record<string, string> = {
+      'host_mid': String(hostMid),
+      'page': '1'
+    };
+    if (offset !== '') {
+      opParams['offset'] = offset;
+    }
+    const opRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/opus/feed/space',
+      opParams,
+      { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
+    );
+    if (!opRes.ok || opRes.raw === null) {
+      return { items: [], offset: '', hasMore: false, error: opRes.message !== '' ? opRes.message : '加载 UP 动态失败' };
+    }
+    const opData: Record<string, Object> | null = asObj(opRes.raw['data']);
+    if (opData === null) {
+      return { items: [], offset: '', hasMore: false, error: '' };
+    }
+    const opItems = opData['items'];
+    const opOut: DynamicFeedItem[] = [];
+    if (Array.isArray(opItems)) {
+      for (let i = 0; i < opItems.length; i++) {
+        const obj: Record<string, Object> | null = asObj(opItems[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const oid: string = asStr(obj['opus_id']);
+        if (oid === '') {
+          continue;
+        }
+        const imgs: string[] = [];
+        const cov: Record<string, Object> | null = asObj(obj['cover']);
+        if (cov !== null) {
+          const cu: string = Format.imgUrl(asStr(cov['url']), 720);
+          if (cu !== '') {
+            imgs.push(cu);
+          }
+        }
+        const statObj: Record<string, Object> | null = asObj(obj['stat']);
+        const authObj: Record<string, Object> | null = asObj(obj['author']);
+        opOut.push({
+          id: oid,
+          type: 'DYNAMIC_TYPE_OPUS',
+          authorMid: hostMid,
+          authorName: authObj !== null && asStr(authObj['name']) !== '' ? asStr(authObj['name']) : fallbackAuthorName,
+          authorFace: authObj !== null && asStr(authObj['face']) !== ''
+            ? Format.imgUrl(asStr(authObj['face']), 120)
+            : fallbackAuthorFace,
+          pubTime: asStr(obj['pub_time']),
+          pubAction: '发布了动态',
+          text: asStr(obj['content']),
+          images: imgs,
+          videoBvid: '',
+          videoAid: 0,
+          videoTitle: '',
+          videoCover: '',
+          videoDurationText: '',
+          videoPlayText: '',
+          likeCount: statObj !== null ? asNum(statObj['like']) : 0,
+          commentCount: 0,
+          forwardCount: 0,
+          isLiked: false,
+          commentOid: '',
+          commentType: 11,
+          origAuthorName: '',
+          origText: '',
+          origVideoBvid: '',
+          origVideoTitle: '',
+          origVideoCover: ''
+        });
+      }
+    }
+    return {
+      items: opOut,
+      offset: asStr(opData['offset']),
+      hasMore: opData['has_more'] === true,
+      error: ''
+    };
+  }
+
+  /** 拉取单条动态完整详情（优先无 412 直连 detail，补全长文本/全部图片/转发正文/评论 oid） */
+  static async fetchDynamicDetail(dynId: string): Promise<DynamicFeedItem | null> {
+    if (dynId === '') {
+      return null;
+    }
+    const params: Record<string, string> = {
+      'id': dynId,
+      'features': 'itemOpusStyle,opusBigCover,eva3CardOpus,eva3CardVideo'
+    };
+    const hdr: Record<string, string> = { 'referer': 'https://t.bilibili.com/' + dynId };
+    let res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail',
+      params,
+      hdr
+    );
+    if (!res.ok || res.raw === null) {
+      res = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/detail',
+        params,
+        hdr
+      );
+    }
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const itemObj: Record<string, Object> | null = data !== null ? asObj(data['item']) : null;
+    return itemObj !== null ? parseDynamicItem(itemObj) : null;
   }
 
   static async thumbDynamic(dynId: string, like: boolean): Promise<boolean> {
@@ -739,8 +926,36 @@ export class BiliUserApi {
       BILI_API_BASE + '/x/relation/stat',
       { 'vmid': String(mid) }
     );
-    const d: Record<string, Object> | null = res.ok && res.raw !== null ? asObj(res.raw['data']) : null;
+    let d: Record<string, Object> | null = res.ok && res.raw !== null ? asObj(res.raw['data']) : null;
     const s: Record<string, Object> | null = statRes.ok && statRes.raw !== null ? asObj(statRes.raw['data']) : null;
+    // Web 空间资料遇 412 风控时无缝切至 App 空间接口
+    if (d === null) {
+      const appRes: HttpJsonResult = await BiliHttp.getJson(
+        'https://app.bilibili.com/x/v2/space',
+        signBiliAppParams({ 'vmid': String(mid) }),
+        { 'user-agent': BILI_APP_UA }
+      );
+      if (appRes.ok && appRes.raw !== null) {
+        const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+        const card: Record<string, Object> | null = ad !== null ? asObj(ad['card']) : null;
+        if (card !== null) {
+          const lvObj: Record<string, Object> | null = asObj(card['level_info']);
+          const vipObj: Record<string, Object> | null = asObj(card['vip']);
+          const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
+          return {
+            mid: mid,
+            name: asStr(card['name']),
+            face: Format.imgUrl(asStr(card['face']), 160),
+            sign: asStr(card['sign']),
+            level: lvObj !== null ? asNum(lvObj['current_level']) : 0,
+            isFollowed: asNum(card['relation']) === 2 || asNum(card['relation']) === 6,
+            following: s !== null ? asNum(s['following']) : asNum(card['attention']),
+            follower: s !== null ? asNum(s['follower']) : asNum(card['fans']),
+            vipLabel: vipLab !== null ? asStr(vipLab['text']) : ''
+          };
+        }
+      }
+    }
     if (d === null && s === null) {
       return null;
     }
@@ -763,36 +978,107 @@ export class BiliUserApi {
     mid: number,
     page: number = 1,
     order: string = 'pubdate',
-    keyword: string = ''
+    keyword: string = '',
+    lastAid: number = 0
   ): Promise<VideoCardItem[]> {
-    const params: Record<string, string> = {
-      'mid': String(mid),
-      'pn': String(page),
+    const kw: string = keyword.trim();
+    // 登录态优先走 Web WBI 搜索（支持服务端关键词筛选）；游客或遇 412 自动回退 App 签名接口
+    if (BiliHttp.hasLoginCookie()) {
+      const params: Record<string, string> = {
+        'mid': String(mid),
+        'pn': String(page),
+        'ps': '20',
+        'tid': '0',
+        'order': order,
+        'platform': 'web',
+        'web_location': '1550101'
+      };
+      if (kw !== '') {
+        params['keyword'] = kw;
+      }
+      const res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/space/wbi/arc/search',
+        params,
+        { 'referer': 'https://space.bilibili.com/' + String(mid) + '/video' }
+      );
+      if (res.ok && res.raw !== null) {
+        const data: Record<string, Object> | null = asObj(res.raw['data']);
+        const listObj: Record<string, Object> | null = data !== null ? asObj(data['list']) : null;
+        const vlist = listObj !== null ? listObj['vlist'] : undefined;
+        if (Array.isArray(vlist) && (vlist.length > 0 || page > 1)) {
+          const out: VideoCardItem[] = [];
+          for (let i = 0; i < vlist.length; i++) {
+            const obj: Record<string, Object> | null = asObj(vlist[i] as Object);
+            if (obj === null) {
+              continue;
+            }
+            const bvid: string = asStr(obj['bvid']);
+            if (bvid === '') {
+              continue;
+            }
+            const lenStr: string = asStr(obj['length']);
+            const parts: string[] = lenStr.split(':');
+            let dur: number = 0;
+            if (parts.length === 2) {
+              dur = asNum(parts[0]) * 60 + asNum(parts[1]);
+            } else if (parts.length === 3) {
+              dur = asNum(parts[0]) * 3600 + asNum(parts[1]) * 60 + asNum(parts[2]);
+            }
+            out.push({
+              id: 'upv_' + bvid + '_' + i,
+              bvid: bvid,
+              aid: asNum(obj['aid']),
+              cid: 0,
+              title: asStr(obj['title']),
+              cover: Format.imgUrl(asStr(obj['pic']), 480),
+              ownerName: asStr(obj['author']),
+              ownerMid: mid,
+              ownerFace: '',
+              viewCount: asNum(obj['play']),
+              danmakuCount: asNum(obj['video_review']),
+              likeCount: 0,
+              duration: dur,
+              pubdate: asNum(obj['created']),
+              tname: '',
+              badgeText: '',
+              isLive: false,
+              roomId: 0,
+              progressSec: 0
+            });
+          }
+          return out;
+        }
+      }
+    }
+
+    // 对齐 PiliPlus：App 签名接口 /x/v2/space/archive/cursor（零 412，未登录稳定拉取 UP 投稿列表）
+    const appParams: Record<string, string> = {
+      'vmid': String(mid),
       'ps': '20',
-      'tid': '0',
-      'order': order,
-      'platform': 'web',
-      'web_location': '1550101'
+      'order': order === 'click' ? 'click' : 'pubdate'
     };
-    if (keyword.trim() !== '') {
-      params['keyword'] = keyword.trim();
+    if (lastAid > 0) {
+      appParams['aid'] = String(lastAid);
+    } else if (page > 1) {
+      return [];
     }
-    const res: HttpJsonResult = await BiliHttp.getWbiJson(
-      BILI_API_BASE + '/x/space/wbi/arc/search',
-      params
+    const appRes: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/space/archive/cursor',
+      signBiliAppParams(appParams),
+      { 'user-agent': BILI_APP_UA }
     );
-    if (!res.ok || res.raw === null) {
+    if (!appRes.ok || appRes.raw === null) {
       return [];
     }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
-    const listObj: Record<string, Object> | null = data !== null ? asObj(data['list']) : null;
-    const vlist = listObj !== null ? listObj['vlist'] : undefined;
-    if (!Array.isArray(vlist)) {
+    const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+    const items = ad !== null ? ad['item'] : undefined;
+    if (!Array.isArray(items)) {
       return [];
     }
+    const kwLow: string = kw.toLowerCase();
     const out: VideoCardItem[] = [];
-    for (let i = 0; i < vlist.length; i++) {
-      const obj: Record<string, Object> | null = asObj(vlist[i] as Object);
+    for (let i = 0; i < items.length; i++) {
+      const obj: Record<string, Object> | null = asObj(items[i] as Object);
       if (obj === null) {
         continue;
       }
@@ -800,30 +1086,26 @@ export class BiliUserApi {
       if (bvid === '') {
         continue;
       }
-      const lenStr: string = asStr(obj['length']);
-      const parts: string[] = lenStr.split(':');
-      let dur: number = 0;
-      if (parts.length === 2) {
-        dur = asNum(parts[0]) * 60 + asNum(parts[1]);
-      } else if (parts.length === 3) {
-        dur = asNum(parts[0]) * 3600 + asNum(parts[1]) * 60 + asNum(parts[2]);
+      const title: string = asStr(obj['title']);
+      if (kwLow !== '' && title.toLowerCase().indexOf(kwLow) < 0) {
+        continue;
       }
       out.push({
         id: 'upv_' + bvid + '_' + i,
         bvid: bvid,
-        aid: asNum(obj['aid']),
-        cid: 0,
-        title: asStr(obj['title']),
-        cover: Format.imgUrl(asStr(obj['pic']), 480),
+        aid: asNum(obj['param']),
+        cid: asNum(obj['first_cid']),
+        title: title,
+        cover: Format.imgUrl(asStr(obj['cover']), 480),
         ownerName: asStr(obj['author']),
         ownerMid: mid,
         ownerFace: '',
         viewCount: asNum(obj['play']),
-        danmakuCount: asNum(obj['video_review']),
+        danmakuCount: asNum(obj['danmaku']),
         likeCount: 0,
-        duration: dur,
-        pubdate: asNum(obj['created']),
-        tname: '',
+        duration: asNum(obj['duration']),
+        pubdate: asNum(obj['ctime']),
+        tname: asStr(obj['tname']),
         badgeText: '',
         isLive: false,
         roomId: 0,

@@ -63,6 +63,11 @@ export interface RelationsRouteParam {
   title: string;
 }
 
+export interface DynamicDetailRouteParam {
+  item: DynamicFeedItem;
+  focusComment?: boolean;
+}
+
 export interface VideoCardItem {
   id: string;
   bvid: string;
@@ -83,6 +88,8 @@ export interface VideoCardItem {
   isLive: boolean;
   roomId: number;
   progressSec: number;
+  width?: number;
+  height?: number;
 }
 
 export interface AccountProfile {

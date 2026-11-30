@@ -9,7 +9,7 @@ import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
-import { buildBiliDashMpd, LocalMpdServer } from './DashMpdBuilder';
+import { LocalMpdServer } from './DashMpdBuilder';
 
 export interface VideoRenderBox {
   w: number;
@@ -89,7 +89,12 @@ export class AvPlayerController {
   private autoPlayNextPrepare: boolean = true;
   private stallTimestamps: number[] = [];
   private fallbackDirectUrl: string = '';
+  private fallbackDashBundle: PlayStreamBundle | null = null;
+  private fallbackDashVideo: VideoStreamTrack | null = null;
+  private fallbackDashAudio: VideoStreamTrack | null = null;
   private triedFallback: boolean = false;
+  private loadGen: number = 0;
+  private opChain: Promise<void> = Promise.resolve();
   private currentTitle: string = '';
   private currentAuthor: string = '';
   private currentCover: string = '';
@@ -98,6 +103,12 @@ export class AvPlayerController {
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private enqueueOp(task: () => Promise<void>): Promise<void> {
+    const next: Promise<void> = this.opChain.then(task, task);
+    this.opChain = next;
+    return next;
   }
 
   private mapSpeed(speed: number): media.PlaybackSpeed {
@@ -159,30 +170,46 @@ export class AvPlayerController {
 
   private bindEvents(av: media.AVPlayer): void {
     av.on('stateChange', (state: string) => {
+      const gen: number = this.loadGen;
       this.currentState = state;
       this.callbacks.onStateChange(state);
       if (state === 'initialized') {
         if (this.surfaceId !== '') {
-          av.surfaceId = this.surfaceId;
+          try {
+            av.surfaceId = this.surfaceId;
+          } catch (_se) {
+          }
         }
         av.prepare().catch((err: BusinessError) => {
-          this.handlePlaybackError('准备播放失败: ' + err.message);
+          if (gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
+            return;
+          }
+          this.handlePlaybackError(gen, '准备播放失败: ' + err.message);
         });
       } else if (state === 'prepared') {
-        av.loop = this.loopSingle;
-        if (this.pendingSeekMs > 1500) {
-          av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
-          this.pendingSeekMs = 0;
-        }
-        if (this.currentSpeed !== 1.0) {
-          av.setSpeed(this.mapSpeed(this.currentSpeed));
-        }
-        if (this.currentVolume < 0.99) {
-          av.setVolume(this.currentVolume);
+        try {
+          av.loop = this.loopSingle;
+          if (this.pendingSeekMs > 1500) {
+            av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+            this.pendingSeekMs = 0;
+          }
+          if (this.currentSpeed !== 1.0) {
+            av.setSpeed(this.mapSpeed(this.currentSpeed));
+          }
+          if (this.currentVolume < 0.99) {
+            av.setVolume(this.currentVolume);
+          }
+        } catch (_pe) {
         }
         if (this.autoPlayNextPrepare) {
+          if (gen !== this.loadGen || this.currentState !== 'prepared') {
+            return;
+          }
           av.play().catch((err: BusinessError) => {
-            this.handlePlaybackError('启动播放失败: ' + err.message);
+            if (gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
+              return;
+            }
+            this.handlePlaybackError(gen, '启动播放失败: ' + err.message);
           });
           void this.syncAvSessionState(true, 0);
         } else {
@@ -243,14 +270,34 @@ export class AvPlayerController {
     });
 
     av.on('error', (err: BusinessError) => {
-      this.handlePlaybackError(err.message !== '' ? err.message : ('错误码 ' + err.code));
+      const gen: number = this.loadGen;
+      if (this.currentState === 'idle' || this.currentState === 'released') {
+        return;
+      }
+      this.handlePlaybackError(gen, err.message !== '' ? err.message : ('错误码 ' + err.code));
     });
   }
 
-  private handlePlaybackError(msg: string): void {
+  private handlePlaybackError(gen: number, msg: string): void {
+    if (gen !== this.loadGen) {
+      return;
+    }
     if (!this.triedFallback && this.fallbackDirectUrl !== '') {
       this.triedFallback = true;
-      void this.loadDirectUrl(this.fallbackDirectUrl, this.pendingSeekMs);
+      const url: string = this.fallbackDirectUrl;
+      this.fallbackDirectUrl = '';
+      void this.loadDirectUrlInternal(gen, url, this.pendingSeekMs);
+      return;
+    }
+    if (!this.triedFallback && this.fallbackDashBundle !== null && this.fallbackDashVideo !== null) {
+      this.triedFallback = true;
+      const b: PlayStreamBundle = this.fallbackDashBundle;
+      const v: VideoStreamTrack = this.fallbackDashVideo;
+      const a: VideoStreamTrack | null = this.fallbackDashAudio;
+      this.fallbackDashBundle = null;
+      this.fallbackDashVideo = null;
+      this.fallbackDashAudio = null;
+      void this.loadDashSession(gen, b, v, a);
       return;
     }
     this.callbacks.onError(msg);
@@ -264,20 +311,25 @@ export class AvPlayerController {
     void this.ensureAvSession();
   }
 
-  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过 DASH / 纯音频 / 直链起播 */
+  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过本机反代 DASH / 纯音频 / 直链起播 */
   async playBundle(
     bundle: PlayStreamBundle,
     targetQuality: number,
     directFallbackUrl: string,
     startMs: number = 0,
     autoPlay: boolean = true,
-    audioOnly: boolean = false
+    audioOnly: boolean = false,
+    preferDirect: boolean = false
   ): Promise<VideoStreamTrack | null> {
+    const gen: number = ++this.loadGen;
     const cfg: AppSettings = PrefsStore.settings();
     this.triedFallback = false;
     this.stallTimestamps = [];
     this.autoPlayNextPrepare = autoPlay;
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
+    this.fallbackDashBundle = null;
+    this.fallbackDashVideo = null;
+    this.fallbackDashAudio = null;
     this.pendingSeekMs = startMs;
 
     // 仅音频模式（听视频）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
@@ -286,7 +338,7 @@ export class AvPlayerController {
       const audioUrl: string = cfg.audioIgnoreCdn
         ? pickedAudioOnly.baseUrl
         : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic);
-      await this.loadDirectUrl(audioUrl, startMs);
+      await this.loadDirectUrlInternal(gen, audioUrl, startMs);
       return pickedAudioOnly;
     }
 
@@ -296,13 +348,8 @@ export class AvPlayerController {
       effectiveTarget = 64;
     }
 
-    // 若用户显式选择「直链兼容 (MP4)」引擎且存在直链，则优先走直链
-    if (cfg.playerEngine === 'direct_mp4' && this.fallbackDirectUrl !== '') {
-      this.triedFallback = true;
-      await this.loadDirectUrl(this.fallbackDirectUrl, startMs);
-      return null;
-    }
-
+    let videoTrack: VideoStreamTrack | null = null;
+    let audioTrack: VideoStreamTrack | null = null;
     if (bundle.dashVideos.length > 0) {
       const pickedVideo: VideoStreamTrack = this.pickBestVideoTrack(bundle.dashVideos, effectiveTarget);
       if (pickedVideo.width > 0 && pickedVideo.height > 0) {
@@ -313,9 +360,7 @@ export class AvPlayerController {
         }
       }
       const pickedAudio: VideoStreamTrack | null = bundle.dashAudios.length > 0 ? bundle.dashAudios[0] : null;
-
-      // 应用播放线路（CDN）与定向流量重写策略
-      const videoTrack: VideoStreamTrack = {
+      videoTrack = {
         id: pickedVideo.id,
         label: pickedVideo.label,
         baseUrl: NetUtil.pickCdnUrl(pickedVideo.baseUrl, pickedVideo.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic),
@@ -329,7 +374,6 @@ export class AvPlayerController {
         initRange: pickedVideo.initRange,
         indexRange: pickedVideo.indexRange
       };
-      let audioTrack: VideoStreamTrack | null = null;
       if (pickedAudio !== null) {
         audioTrack = {
           id: pickedAudio.id,
@@ -348,15 +392,33 @@ export class AvPlayerController {
           indexRange: pickedAudio.indexRange
         };
       }
+    }
 
-      const mpdXml: string = buildBiliDashMpd(bundle, videoTrack, audioTrack);
-      await this.loadDashMpd(mpdXml);
+    // Story 竖屏秒开或用户显式选择「直链兼容 (MP4)」引擎时优先走同源 MP4 直链，失败时无缝切回 DASH
+    if ((preferDirect || cfg.playerEngine === 'direct_mp4') && this.fallbackDirectUrl !== '') {
+      const directUrl: string = this.fallbackDirectUrl;
+      this.fallbackDirectUrl = '';
+      if (videoTrack !== null) {
+        this.fallbackDashBundle = bundle;
+        this.fallbackDashVideo = videoTrack;
+        this.fallbackDashAudio = audioTrack;
+      } else {
+        this.triedFallback = true;
+      }
+      await this.loadDirectUrlInternal(gen, directUrl, startMs);
+      return videoTrack;
+    }
+
+    if (videoTrack !== null) {
+      await this.loadDashSession(gen, bundle, videoTrack, audioTrack);
       return videoTrack;
     }
 
     if (this.fallbackDirectUrl !== '') {
       this.triedFallback = true;
-      await this.loadDirectUrl(this.fallbackDirectUrl, startMs);
+      const directUrl: string = this.fallbackDirectUrl;
+      this.fallbackDirectUrl = '';
+      await this.loadDirectUrlInternal(gen, directUrl, startMs);
       return null;
     }
     this.callbacks.onError('未获取到可用视频流');
@@ -391,45 +453,85 @@ export class AvPlayerController {
     return best;
   }
 
-  private async loadDashMpd(mpdXml: string): Promise<void> {
-    if (this.player === null) {
-      return;
-    }
-    try {
-      if (this.currentState !== 'idle') {
-        await this.player.reset();
-      }
-      const mpdUrl: string = await LocalMpdServer.shared().publishMpd(mpdXml);
-      if (mpdUrl === '') {
-        this.handlePlaybackError('本机 MPD 服务启动失败');
+  private async loadDashSession(
+    gen: number,
+    bundle: PlayStreamBundle,
+    videoTrack: VideoStreamTrack,
+    audioTrack: VideoStreamTrack | null
+  ): Promise<void> {
+    await this.enqueueOp(async () => {
+      if (gen !== this.loadGen || this.player === null) {
         return;
       }
-      const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 8 : 15;
-      const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
-      await this.player.setMediaSource(src, {
-        preferredBufferDuration: bufDur
-      });
-    } catch (e) {
-      this.handlePlaybackError('加载 DASH 流失败: ' + String(e));
+      try {
+        if (this.currentState !== 'idle' && this.currentState !== 'released') {
+          await this.player.reset();
+        }
+        if (gen !== this.loadGen || this.player === null) {
+          return;
+        }
+        const mpdUrl: string = await LocalMpdServer.shared().publishDashSession(bundle, videoTrack, audioTrack);
+        if (gen !== this.loadGen || this.player === null) {
+          return;
+        }
+        if (mpdUrl === '') {
+          this.handlePlaybackError(gen, '本机 MPD 服务启动失败');
+          return;
+        }
+        const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 8 : 15;
+        const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
+        await this.player.setMediaSource(src, {
+          preferredBufferDuration: bufDur
+        });
+      } catch (e) {
+        if (gen !== this.loadGen) {
+          return;
+        }
+        this.handlePlaybackError(gen, '加载 DASH 流失败: ' + String(e));
+      }
+    });
+  }
+
+  private async loadDirectUrlInternal(gen: number, url: string, startMs: number): Promise<void> {
+    if (url === '') {
+      return;
     }
+    this.pendingSeekMs = startMs;
+    await this.enqueueOp(async () => {
+      if (gen !== this.loadGen || this.player === null) {
+        return;
+      }
+      try {
+        if (this.currentState !== 'idle' && this.currentState !== 'released') {
+          await this.player.reset();
+        }
+        if (gen !== this.loadGen || this.player === null) {
+          return;
+        }
+        const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
+        await this.player.setMediaSource(src, {
+          preferredBufferDuration: 12
+        });
+      } catch (e) {
+        if (gen !== this.loadGen) {
+          return;
+        }
+        this.handlePlaybackError(gen, '加载视频流失败: ' + String(e));
+      }
+    });
   }
 
   async loadDirectUrl(url: string, startMs: number = 0): Promise<void> {
     if (this.player === null || url === '') {
       return;
     }
-    this.pendingSeekMs = startMs;
-    try {
-      if (this.currentState !== 'idle') {
-        await this.player.reset();
-      }
-      const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
-      await this.player.setMediaSource(src, {
-        preferredBufferDuration: 12
-      });
-    } catch (e) {
-      this.callbacks.onError('加载视频流失败: ' + String(e));
-    }
+    const gen: number = ++this.loadGen;
+    this.triedFallback = true;
+    this.fallbackDirectUrl = '';
+    this.fallbackDashBundle = null;
+    this.fallbackDashVideo = null;
+    this.fallbackDashAudio = null;
+    await this.loadDirectUrlInternal(gen, url, startMs);
   }
 
   togglePlayPause(): void {
@@ -621,6 +723,11 @@ export class AvPlayerController {
   }
 
   async release(): Promise<void> {
+    this.loadGen += 1;
+    this.fallbackDirectUrl = '';
+    this.fallbackDashBundle = null;
+    this.fallbackDashVideo = null;
+    this.fallbackDashAudio = null;
     await this.stopPiP();
     this.pipCtrl = null;
     await this.enableBackgroundAudio(false);
@@ -632,13 +739,15 @@ export class AvPlayerController {
       }
       this.session = null;
     }
-    if (this.player !== null) {
-      try {
-        await this.player.release();
-      } catch (_e) {
+    await this.enqueueOp(async () => {
+      if (this.player !== null) {
+        try {
+          await this.player.release();
+        } catch (_e) {
+        }
+        this.player = null;
       }
-      this.player = null;
-    }
-    this.currentState = 'released';
+      this.currentState = 'released';
+    });
   }
 }
