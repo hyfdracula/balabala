@@ -4336,11 +4336,15 @@ export struct PlayerPage {
                         )
                       }
                     }, (c: CommentItem) => c.rpid)
+                    ListItem() {
+                      Column().width('100%').height(this.bottomInset + 86)
+                    }
                   }
                   .layoutWeight(1)
                   .width('100%')
-                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 86 })
+                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 0 })
                   .scrollBar(BarState.Off)
+                  .edgeEffect(EdgeEffect.Spring)
                 }
               }
               .layoutWeight(1)

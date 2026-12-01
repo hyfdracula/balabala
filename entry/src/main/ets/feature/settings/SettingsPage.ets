@@ -314,7 +314,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.4（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.5（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -325,6 +325,42 @@ export struct SettingsPage {
         .fontColor(Tokens.dim)
         .lineHeight(20)
         .width('100%')
+
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.person_2'))
+          .fontSize(17)
+          .fontColor([Tokens.accent])
+        Column({ space: 2 }) {
+          Text('QQ 交流群')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+          Text('1131519744')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Text('复制群号')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.surface2)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .onClick(() => {
+        if (Format.copyText('1131519744')) {
+          Haptics.success();
+          Toast.ok('已复制 QQ 群号：1131519744');
+        }
+      })
 
       Text('协议参考与致谢：PiliPlus、小电视空降助手（bsbsb.top）。所有账号凭据、筛选规则与 API 密钥均仅保存在当前设备本地，绝不上传至任何第三方服务器。')
         .fontSize(Tokens.fsCaption)
@@ -907,9 +943,21 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.4',
+                    valueText: 'v1.2.5',
                     onTap: () => {
                       this.aboutSheetOpen = true;
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.person_2'),
+                    title: 'QQ 交流群',
+                    valueText: '1131519744',
+                    onTap: () => {
+                      if (Format.copyText('1131519744')) {
+                        Haptics.success();
+                        Toast.ok('已复制 QQ 群号：1131519744');
+                      }
                     }
                   })
                 }
