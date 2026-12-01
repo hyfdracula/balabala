@@ -111,6 +111,8 @@ export class AvPlayerController {
   private disposed: boolean = false;
   private surfaceId: string = '';
   private currentState: string = 'idle';
+  private prepareStarted: boolean = false;
+  private audioOnlyActive: boolean = false;
   private pendingSeekMs: number = 0;
   private currentSpeed: number = 1.0;
   private currentVolume: number = 1.0;
@@ -298,11 +300,30 @@ export class AvPlayerController {
     this.surfaceId = surfaceId;
     await this.ensureCreated();
     if (this.player !== null && this.currentState === 'initialized' && surfaceId !== '') {
+      this.triggerPrepareIfReady(this.player, this.loadGen);
+    }
+  }
+
+  private triggerPrepareIfReady(av: media.AVPlayer, gen: number): void {
+    if (this.disposed || gen !== this.loadGen || this.prepareStarted || this.currentState !== 'initialized') {
+      return;
+    }
+    if (this.surfaceId === '' && !this.audioOnlyActive) {
+      return;
+    }
+    this.prepareStarted = true;
+    if (this.surfaceId !== '') {
       try {
-        this.player.surfaceId = surfaceId;
+        av.surfaceId = this.surfaceId;
       } catch (_se) {
       }
     }
+    av.prepare().catch((err: BusinessError) => {
+      if (this.disposed || gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
+        return;
+      }
+      this.handlePlaybackError(gen, '准备播放失败: ' + err.message);
+    });
   }
 
   private notifyMatchedQualityBySize(width: number, height: number): void {
@@ -427,22 +448,14 @@ export class AvPlayerController {
       const gen: number = this.loadGen;
       this.currentState = state;
       this.callbacks.onStateChange(state);
-      if (state === 'initialized') {
+      if (state === 'idle') {
+        this.prepareStarted = false;
+      } else if (state === 'initialized') {
+        this.prepareStarted = false;
         if (this.disposed || gen !== this.loadGen) {
           return;
         }
-        if (this.surfaceId !== '') {
-          try {
-            av.surfaceId = this.surfaceId;
-          } catch (_se) {
-          }
-        }
-        av.prepare().catch((err: BusinessError) => {
-          if (this.disposed || gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
-            return;
-          }
-          this.handlePlaybackError(gen, '准备播放失败: ' + err.message);
-        });
+        this.triggerPrepareIfReady(av, gen);
       } else if (state === 'prepared') {
         if (this.disposed || gen !== this.loadGen) {
           try {
@@ -576,7 +589,7 @@ export class AvPlayerController {
       return;
     }
     this.clearUpgradeTimer();
-    // Stage 1 兜底：若预热反代 DASH 异常，无缝切至直连 CDN DASH
+    // Stage 1 兜底：若直连 CDN DASH 异常，无缝切至带 backupUrls 故障转移的短连接反代 DASH
     if (this.fallbackStage < 1 && this.fallbackProxyBundle !== null && this.fallbackProxyLadder.length > 0) {
       this.fallbackStage = 1;
       const b: PlayStreamBundle = this.fallbackProxyBundle;
@@ -587,7 +600,7 @@ export class AvPlayerController {
       this.fallbackProxyLadder = [];
       this.fallbackProxyAudio = null;
       this.fallbackProxyQuickTrack = null;
-      void this.loadDashSession(gen, b, ladder, a, qt, false);
+      void this.loadDashSession(gen, b, ladder, a, qt, 'proxy');
       return;
     }
     // Stage 2 兜底：回退同源 MP4 直链
@@ -703,11 +716,20 @@ export class AvPlayerController {
         pick360 = t;
       }
     }
-    if (pick480 !== null) {
-      return pick480;
-    }
-    if (pick360 !== null) {
-      return pick360;
+    if (NetUtil.isCellular()) {
+      if (pick360 !== null) {
+        return pick360;
+      }
+      if (pick480 !== null) {
+        return pick480;
+      }
+    } else {
+      if (pick480 !== null) {
+        return pick480;
+      }
+      if (pick360 !== null) {
+        return pick360;
+      }
     }
     return lowestBelow;
   }
@@ -731,6 +753,8 @@ export class AvPlayerController {
       return null;
     }
     const gen: number = ++this.loadGen;
+    this.audioOnlyActive = audioOnly;
+    this.prepareStarted = false;
     const cfg: AppSettings = PrefsStore.settings();
     this.clearUpgradeTimer();
     this.pendingUpgradeTarget = null;
@@ -826,8 +850,8 @@ export class AvPlayerController {
       this.fallbackProxyLadder = compactLadder;
       this.fallbackProxyAudio = audioTrack;
       this.fallbackProxyQuickTrack = quickStartTrack;
-      // 主链路走「384KB+96KB 并行内存预热 + rcp HTTP/2 短连接反代 DASH」，将 HiStreamer 4x 串行 RTT 压至 < 2ms
-      await this.loadDashSession(gen, bundle, compactLadder, audioTrack, quickStartTrack, true);
+      // 主链路走 100% 原生 C++ HiStreamer 直连就近 CDN DASH（零 JS 代理、零 rcp 带宽争抢，保留反代+MP4 二三级兜底）
+      await this.loadDashSession(gen, bundle, compactLadder, audioTrack, quickStartTrack, 'direct');
       return quickStartTrack !== null ? quickStartTrack : targetTrack;
     }
 
@@ -903,22 +927,28 @@ export class AvPlayerController {
     videoLadder: VideoStreamTrack[],
     audioTrack: VideoStreamTrack | null,
     quickStartTrack: VideoStreamTrack | null,
-    useProxy: boolean
+    dashMode: string
   ): Promise<void> {
     await this.enqueueOp(async () => {
       if (gen !== this.loadGen || this.player === null) {
         return;
       }
       try {
+        this.prepareStarted = false;
         if (this.currentState !== 'idle' && this.currentState !== 'released') {
           await this.player.reset();
         }
         if (gen !== this.loadGen || this.player === null) {
           return;
         }
-        const mpdUrl: string = useProxy
-          ? await LocalMpdServer.shared().publishProxyDashSession(bundle, videoLadder, audioTrack)
-          : await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
+        let mpdUrl: string = '';
+        if (dashMode === 'hybrid') {
+          mpdUrl = await LocalMpdServer.shared().publishHybridDashSession(bundle, videoLadder, audioTrack);
+        } else if (dashMode === 'proxy') {
+          mpdUrl = await LocalMpdServer.shared().publishProxyDashSession(bundle, videoLadder, audioTrack);
+        } else {
+          mpdUrl = await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
+        }
         if (gen !== this.loadGen || this.player === null) {
           return;
         }
@@ -936,7 +966,7 @@ export class AvPlayerController {
         const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
         const strategy: media.PlaybackStrategy = {
           preferredBufferDuration: bufDur,
-          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.15 : 0.25,
+          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.1 : 0.2,
           showFirstFrameOnPrepare: true
         };
         if (startTrack.width > 0 && startTrack.height > 0) {

@@ -497,7 +497,7 @@ export function defaultAppSettings(): AppSettings {
     danmakuSpeed: 1.0,
     danmakuLineHeight: 1.5,
     danmakuClickEnabled: true,
-    danmakuHighEnergyMode: 'auto',
+    danmakuHighEnergyMode: 'off',
     pipHideDanmaku: true,
     danmakuBlockScroll: false,
     danmakuBlockTop: false,
@@ -507,7 +507,7 @@ export function defaultAppSettings(): AppSettings {
     danmakuMergeScaleOn: true,
     danmakuMergeThreshold: 2,
     danmakuMergeRate: 0.15,
-    danmakuGaussianCurve: true,
+    danmakuGaussianCurve: false,
     danmakuBlockedWords: [],
     danmakuBlockedHashes: [],
 

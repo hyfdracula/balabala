@@ -70,14 +70,32 @@ function pickInitialTrackForWarm(tracks: VideoStreamTrack[], targetQn: number, c
         q360 = t;
       }
     }
-    if (q480 !== null) {
-      return q480;
-    }
-    if (q360 !== null) {
-      return q360;
+    if (NetUtil.isCellular()) {
+      if (q360 !== null) {
+        return q360;
+      }
+      if (q480 !== null) {
+        return q480;
+      }
+    } else {
+      if (q480 !== null) {
+        return q480;
+      }
+      if (q360 !== null) {
+        return q360;
+      }
     }
   }
   return target;
+}
+
+function parseRangeEndVal(rangeStr: string): number {
+  const dash: number = rangeStr.indexOf('-');
+  if (dash < 0) {
+    return 0;
+  }
+  const n: number = Number(rangeStr.substring(dash + 1).trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
 function pickAudioTrackForWarm(tracks: VideoStreamTrack[], targetQn: number): VideoStreamTrack | null {
@@ -112,31 +130,9 @@ export class PlayPreloadCache {
     return cid > 0 ? (bvid + '_' + cid) : bvid;
   }
 
-  private static prewarmBundleHead(bundle: PlayStreamBundle | null, targetQn: number): void {
-    if (bundle === null || bundle.dashVideos.length === 0) {
-      return;
-    }
-    const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.playerEngine === 'direct_mp4') {
-      return;
-    }
-    let effQn: number = targetQn;
-    if (cfg.smoothPriority === 'on' && effQn > 64) {
-      effQn = 64;
-    }
-    const vTrack: VideoStreamTrack | null = pickInitialTrackForWarm(bundle.dashVideos, effQn, cfg);
-    const aQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
-    const aTrack: VideoStreamTrack | null = pickAudioTrackForWarm(bundle.dashAudios, aQn);
-    if (vTrack !== null) {
-      const vUrl: string = NetUtil.pickCdnUrl(vTrack.baseUrl, vTrack.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
-      LocalMpdServer.shared().prewarmTrackUrl(vUrl, vTrack.mimeType !== '' ? vTrack.mimeType : 'video/mp4', 229375);
-    }
-    if (aTrack !== null) {
-      const aUrl: string = cfg.audioIgnoreCdn
-        ? aTrack.baseUrl
-        : NetUtil.pickCdnUrl(aTrack.baseUrl, aTrack.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
-      LocalMpdServer.shared().prewarmTrackUrl(aUrl, aTrack.mimeType !== '' ? aTrack.mimeType : 'audio/mp4', 65535);
-    }
+  private static prewarmBundleHead(_bundle: PlayStreamBundle | null, _targetQn: number): void {
+    // 仅确保 127.0.0.1 MPD 回环端口就绪；严禁在 ArkTS 侧用 rcp 预拉 bilivideo.com 媒体分片（会阻塞或与原生 C++ HiStreamer 争抢带宽）
+    void LocalMpdServer.shared().warmUp();
   }
 
   /** 在卡片点击或 Story 下一条预取时调用，立即并发起飞网络与首帧分片预热 */

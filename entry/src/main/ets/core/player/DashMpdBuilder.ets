@@ -76,7 +76,7 @@ export function buildBiliDashMpdMulti(
 
   let mpd: string = '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
-    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.8S" ' +
+    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.2S" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
     '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true">\n';
@@ -146,9 +146,6 @@ interface TrackHeadData {
 }
 
 interface TrackHeadSlot {
-  sidxMaxEnd: number;
-  sidxData: TrackHeadData | null;
-  sidxPending: Promise<TrackHeadData | null> | null;
   maxEnd: number;
   data: TrackHeadData | null;
   pending: Promise<TrackHeadData | null> | null;
@@ -159,6 +156,7 @@ interface ProxyTrackTarget {
   backupUrls: string[];
   mimeType: string;
   head: TrackHeadSlot | null;
+  redirectSegments: boolean;
 }
 
 interface DashProxySession {
@@ -168,10 +166,8 @@ interface DashProxySession {
 }
 
 const TCP_SEND_SLICE: number = 65536;
-const SIDX_BURST_END: number = 12287;              // 12KB: 单 RTT 秒回 ftyp + moov + sidx，彻底避免等待整段首帧阻塞 Prepare
-const DEFAULT_VIDEO_PREFETCH_END: number = 229375; // 224KB: 与 sidx 并行拉取首个 2~4 秒视频 GOP
-const DEFAULT_AUDIO_PREFETCH_END: number = 65535;  // 64KB: 与 sidx 并行拉取首 4~5 秒音频分片
-const MAX_HEAD_CACHE_SLOTS: number = 10;
+const DEFAULT_SIDX_PREFETCH_END: number = 4095; // 4KB: 仅预拉取精确 init+sidx，零带宽抢占
+const MAX_HEAD_CACHE_SLOTS: number = 12;
 
 /**
  * 超轻本机 MPD 分发器 + 高容错短连接反代兜底（127.0.0.1）：
@@ -208,21 +204,18 @@ export class LocalMpdServer {
     await this.ensureStarted();
   }
 
-  /** 双脉冲并行预热：12KB sidx 极速脉冲（1 RTT 秒回 Prepare）+ 224KB/64KB 首帧 GOP 并行预拉取 */
+  /** 极轻微字节预热：仅并行拉取精确 init+sidx（~2~4KB，单包即达），绝不抢占首帧带宽 */
   prewarmTrackUrl(url: string, defaultMime: string, prefetchEnd: number): TrackHeadSlot | null {
     if (url === '' || prefetchEnd <= 0) {
       return null;
     }
+    const clampedEnd: number = Math.min(32767, Math.max(DEFAULT_SIDX_PREFETCH_END, prefetchEnd));
     const existing: TrackHeadSlot | undefined = this.headCache.get(url);
-    if (existing !== undefined && existing.maxEnd >= prefetchEnd) {
+    if (existing !== undefined && existing.maxEnd >= clampedEnd) {
       return existing;
     }
-    const sidxEnd: number = Math.min(SIDX_BURST_END, prefetchEnd);
     const slot: TrackHeadSlot = {
-      sidxMaxEnd: sidxEnd,
-      sidxData: null,
-      sidxPending: null,
-      maxEnd: prefetchEnd,
+      maxEnd: clampedEnd,
       data: null,
       pending: null
     };
@@ -234,22 +227,11 @@ export class LocalMpdServer {
         this.headCache.delete(oldUrl);
       }
     }
-    // 脉冲 1：极小 12KB sidx 请求，1 RTT 秒达，保证 HiStreamer Prepare 零等待
-    slot.sidxPending = this.fetchTrackHead(url, sidxEnd, defaultMime).then((res: TrackHeadData | null) => {
-      slot.sidxData = res;
-      slot.sidxPending = null;
+    slot.pending = this.fetchTrackHead(url, clampedEnd, defaultMime).then((res: TrackHeadData | null) => {
+      slot.data = res;
+      slot.pending = null;
       return res;
     });
-    // 脉冲 2：完整首段 GOP 同步起飞，Prepare 完毕瞬间 Segment 1 已就绪
-    if (prefetchEnd > sidxEnd) {
-      slot.pending = this.fetchTrackHead(url, prefetchEnd, defaultMime).then((res: TrackHeadData | null) => {
-        slot.data = res;
-        slot.pending = null;
-        return res;
-      });
-    } else {
-      slot.pending = slot.sidxPending;
-    }
     return slot;
   }
 
@@ -315,15 +297,13 @@ export class LocalMpdServer {
     url: string,
     initRange: string,
     indexRange: string,
-    defaultMime: string,
-    isAudio: boolean
+    defaultMime: string
   ): TrackHeadSlot | null {
     if (url === '') {
       return null;
     }
-    const minEnd: number = isAudio ? DEFAULT_AUDIO_PREFETCH_END : DEFAULT_VIDEO_PREFETCH_END;
     const rangeEnd: number = Math.max(parseRangeEnd(initRange), parseRangeEnd(indexRange));
-    const targetEnd: number = Math.max(minEnd, rangeEnd);
+    const targetEnd: number = rangeEnd > 0 ? rangeEnd : DEFAULT_SIDX_PREFETCH_END;
     return this.prewarmTrackUrl(url, defaultMime, targetEnd);
   }
 
@@ -386,12 +366,34 @@ export class LocalMpdServer {
   }
 
   /**
+   * 极速混合模式（sidx RAM 秒回 + 307 直连 C++ 拉流）：
+   * - 仅将 2~4KB init+sidx 并行预热在 RAM，1ms 秒回 HiStreamer Prepare；
+   * - 所有音视频正片分片 307 重定向至 B 站就近 CDN，由鸿蒙原生 C++ HiStreamer 零拷贝直连拉流，零 JS 代理开销。
+   */
+  async publishHybridDashSession(
+    bundle: PlayStreamBundle,
+    videoTracks: VideoStreamTrack[],
+    selectedAudio: VideoStreamTrack | null
+  ): Promise<string> {
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, true);
+  }
+
+  /**
    * 高容错反代模式（仅作直连兜底）：所有分片走无 45s 限时、Connection: close、带 backupUrls 故障转移的本机反代。
    */
   async publishProxyDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null
+  ): Promise<string> {
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false);
+  }
+
+  private async publishLocalMpdSession(
+    bundle: PlayStreamBundle,
+    videoTracks: VideoStreamTrack[],
+    selectedAudio: VideoStreamTrack | null,
+    redirectSegments: boolean
   ): Promise<string> {
     if (videoTracks.length === 0) {
       return '';
@@ -408,15 +410,15 @@ export class LocalMpdServer {
       const vt: VideoStreamTrack = videoTracks[i];
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
-      // 仅预热起播首轨（最低码率轨），优先直接复用 PlayPreloadCache 已飞出的 RAM 首段
       const head: TrackHeadSlot | null = i === 0
-        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime, false)
+        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime)
         : null;
       vTargets.push({
         primaryUrl: vt.baseUrl,
         backupUrls: vt.backupUrls,
         mimeType: mime,
-        head: head
+        head: head,
+        redirectSegments: redirectSegments
       });
     }
     let aProxy: string = '';
@@ -428,7 +430,8 @@ export class LocalMpdServer {
         primaryUrl: selectedAudio.baseUrl,
         backupUrls: selectedAudio.backupUrls,
         mimeType: aMime,
-        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime, true)
+        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime),
+        redirectSegments: redirectSegments
       };
     }
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
@@ -506,6 +509,16 @@ export class LocalMpdServer {
     }
   }
 
+  private async sendRedirect(conn: socket.TCPSocketConnection, locationUrl: string): Promise<void> {
+    const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+    const hdr: string =
+      'HTTP/1.1 307 Temporary Redirect\r\n' +
+      'Location: ' + locationUrl + '\r\n' +
+      'Content-Length: 0\r\n' +
+      'Connection: close\r\n\r\n';
+    await this.sendBytesChunked(conn, enc.encodeInto(hdr));
+  }
+
   private async tryServeFromHeadCache(
     conn: socket.TCPSocketConnection,
     slot: TrackHeadSlot | null,
@@ -519,23 +532,9 @@ export class LocalMpdServer {
     if (parsed === null || parsed.end < 0 || parsed.end > slot.maxEnd) {
       return false;
     }
-    let headData: TrackHeadData | null = null;
-    if (parsed.end <= slot.sidxMaxEnd) {
-      // 小字节 init/sidx 请求：优先命中已完成的大缓存，否则直等 12KB 极速脉冲（1 RTT 秒回）
-      if (slot.data !== null) {
-        headData = slot.data;
-      } else if (slot.sidxData !== null) {
-        headData = slot.sidxData;
-      } else if (slot.sidxPending !== null) {
-        headData = await slot.sidxPending;
-      } else if (slot.pending !== null) {
-        headData = await slot.pending;
-      }
-    } else {
-      headData = slot.data;
-      if (headData === null && slot.pending !== null) {
-        headData = await slot.pending;
-      }
+    let headData: TrackHeadData | null = slot.data;
+    if (headData === null && slot.pending !== null) {
+      headData = await slot.pending;
     }
     if (isConnDead() || headData === null || parsed.end >= headData.bytes.byteLength) {
       return false;
@@ -849,6 +848,11 @@ export class LocalMpdServer {
             if (hit) {
               return;
             }
+          }
+
+          if (target.redirectSegments) {
+            await this.sendRedirect(conn, target.primaryUrl);
+            return;
           }
 
           await this.proxySegmentWithFailover(conn, target, rangeHdr, isConnDead, setActiveCancel);

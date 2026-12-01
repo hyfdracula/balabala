@@ -329,6 +329,7 @@ export struct PlayerPage {
   private castUnsub: (() => void) | null = null;
   private panelSwiperCtrl: SwiperController = new SwiperController();
   private panelSwiperInitIdx: number = 0;
+  private initialSessionBooted: boolean = false;
 
   private panelTabIndexOf(id: string): number {
     for (let i = 0; i < this.panelTabs.length; i++) {
@@ -547,6 +548,9 @@ export struct PlayerPage {
           this.prefetchedMp4Task = null;
         }
       }
+      // 立即在 aboutToAppear 阶段并行启动播放器会话（不阻塞等待 XComponent.onLoad 动画完毕，surface 就绪即刻 prepare）
+      this.initialSessionBooted = true;
+      void this.loadVideoSession(this.currentBvid, this.currentCid);
     }
     this.scheduleAutoHideControls();
   }
@@ -1404,7 +1408,8 @@ export struct PlayerPage {
       await this.startLivePlayback(this.param.roomId);
     } else if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0)) {
       await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
-    } else if (this.currentBvid !== '') {
+    } else if (this.currentBvid !== '' && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
       await this.loadVideoSession(this.currentBvid, this.currentCid);
     }
   }
@@ -1995,11 +2000,15 @@ export struct PlayerPage {
       const merged: DanmakuItem[] = this.danmakus.concat(segList);
       merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
       this.danmakus = merged;
-      if (this.highEnergy === null && PrefsStore.settings().danmakuGaussianCurve && merged.length >= 6) {
+      const heModeNow: string = PrefsStore.settings().danmakuHighEnergyMode;
+      if (this.highEnergy === null && heModeNow !== 'off' && PrefsStore.settings().danmakuGaussianCurve && merged.length >= 6) {
         const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : (this.detail !== null ? this.detail.duration : 0);
-        const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(merged, durSec);
-        if (localCurve !== null) {
-          this.highEnergy = localCurve;
+        // 仅在短片单分片弹幕覆盖完整时长时才生成本地高斯曲线，避免长视频仅左侧出现截断柱状
+        if (durSec > 0 && durSec <= 360) {
+          const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(merged, durSec);
+          if (localCurve !== null) {
+            this.highEnergy = localCurve;
+          }
         }
       }
     }
@@ -4602,7 +4611,7 @@ export struct PlayerPage {
             }
             .width('100%')
             .height('100%')
-            .padding({ bottom: this.controlsVisible ? (this.highEnergy !== null && this.highEnergy.events.length > 0 ? 72 : 52) : 14 })
+            .padding({ bottom: this.controlsVisible ? (this.isDraggingSlider && this.highEnergy !== null && this.highEnergy.events.length > 0 ? 72 : 52) : 14 })
             .alignItems(HorizontalAlign.Center)
             .hitTestBehavior(HitTestMode.None)
           }
@@ -5638,8 +5647,9 @@ export struct PlayerPage {
 
               Blank()
 
-              // 高能进度条折线（PBP 看点热度预览，严格 [0,1] 归一 + 16vp 硬裁切，杜绝白条溢出画面）
-              if (this.highEnergy !== null && this.highEnergy.events.length > 0 && this.param.isLive !== true) {
+              // 高能进度条折线：仅在开启高能曲线且用户主动拖动进度条时临时浮现，常态播放/加载绝不遮挡画面
+              if (this.isDraggingSlider && PrefsStore.settings().danmakuHighEnergyMode !== 'off' &&
+                this.highEnergy !== null && this.highEnergy.events.length > 0 && this.param.isLive !== true) {
                 Row({ space: 1.5 }) {
                   ForEach(this.sampleHighEnergyBars(this.highEnergy.events, 48), (val: number, hiIdx: number) => {
                     Row()
