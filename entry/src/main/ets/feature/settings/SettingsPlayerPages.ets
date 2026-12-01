@@ -1,4 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -615,18 +615,22 @@ export struct SettingsPlayerPage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '播放设置',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '播放设置',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            // 1. 播放行为
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          // 1. 播放行为
             SettingsGroupTitle({ label: '播放行为' })
             Column() {
               SettingsToggleRow({
@@ -1020,20 +1024,22 @@ export struct SettingsPlayerPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.playerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1170,18 +1176,22 @@ export struct SettingsGesturePage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '手势操控',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '手势操控',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '交互方案' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '交互方案' })
             Column() {
               SettingsLinkRow({
                 title: '手势方案',
@@ -1367,20 +1377,22 @@ export struct SettingsGesturePage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.gestureSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1452,18 +1464,22 @@ export struct SettingsSponsorPage {
     })
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '空降助手',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '空降助手',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '空降助手' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '空降助手' })
             Column() {
               SettingsToggleRow({
                 title: '启用空降助手',
@@ -1566,20 +1582,22 @@ export struct SettingsSponsorPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.actionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

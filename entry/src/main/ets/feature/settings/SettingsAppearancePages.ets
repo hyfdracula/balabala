@@ -1,6 +1,6 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { HdsNavDestination } from '@kit.UIDesignKit';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
@@ -383,21 +383,25 @@ export struct SettingsAppearancePage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SettingsHeader({
-            title: '外观设置',
-            topInset: this.topInset,
-            onBack: () => {
-              this.stack.pop();
-            }
-          })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '外观设置',
+      topInset: this.topInset,
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
 
-          Scroll() {
-            Column({ space: 9 }) {
-              SettingsGroupTitle({
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 9 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            SettingsGroupTitle({
                 label: '主题',
                 entered: this.entered,
                 distanceVp: this.cardDist('g_theme', 0)
@@ -758,13 +762,11 @@ export struct SettingsAppearancePage {
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
           }
-          .layoutWeight(1)
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-        }
         .width('100%')
         .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点挂载 bindSheet，杜绝同节点冲突
         Row()
@@ -778,8 +780,12 @@ export struct SettingsAppearancePage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -943,62 +949,69 @@ export struct SettingsAppIconPage {
     })
   }
 
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '应用图标',
+      topInset: this.topInset,
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '应用图标',
-          topInset: this.topInset,
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+    NavDestination() {
+      Scroll() {
+        Column({ space: 14 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-        Scroll() {
-          Column({ space: 14 }) {
-            Row() {
-              this.iconOptionCard('', '经典默认', '粉色播放电视', $r('app.media.icon_default_tv'))
-              this.iconOptionCard('dark_bala', '暗黑 Bala', '曜石黑双色标', $r('app.media.icon_default_dark'))
-              this.iconOptionCard('tv_pink', '萌粉电视', 'Bala 粉框', $r('app.media.icon_tv_pink'))
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-
-            Column({ space: 6 }) {
-              Text(this.statusNote)
-                .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.dim)
-                .lineHeight(18)
-                .width('100%')
-              Text('提示：若手机在「主题」中应用了包含本应用图标的第三方自定义主题，鸿蒙系统会拦截动态换标（错误码 17700310），切回系统官方主题后即可立即生效。')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .lineHeight(17)
-                .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-
-            Blank().height(this.bottomInset + 24)
+          Row() {
+            this.iconOptionCard('', '经典默认', '粉色播放电视', $r('app.media.icon_default_tv'))
+            this.iconOptionCard('dark_bala', '暗黑 Bala', '曜石黑双色标', $r('app.media.icon_default_dark'))
+            this.iconOptionCard('tv_pink', '萌粉电视', 'Bala 粉框', $r('app.media.icon_tv_pink'))
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+
+          Column({ space: 6 }) {
+            Text(this.statusNote)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .lineHeight(18)
+              .width('100%')
+            Text('提示：若手机在「主题」中应用了包含本应用图标的第三方自定义主题，鸿蒙系统会拦截动态换标（错误码 17700310），切回系统官方主题后即可立即生效。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .lineHeight(17)
+              .width('100%')
+          }
+          .width('100%')
+          .padding(14)
+          .borderRadius(Tokens.rLg)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+
+          Blank().height(this.bottomInset + 24)
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
+        .width('100%')
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
       }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

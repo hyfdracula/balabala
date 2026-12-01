@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -39,6 +38,7 @@ export struct DynamicDetailPage {
       origVideoBvid: '', origVideoTitle: '', origVideoCover: ''
     }
   };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -812,21 +812,25 @@ export struct DynamicDetailPage {
     .padding({ left: 16, right: 16, top: 20, bottom: 26 })
   }
 
-  build() {
-    HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SubPageHeader({
-            title: '动态详情',
-            subtitle: this.dyn.authorName !== '' ? ('@' + this.dyn.authorName) : '',
-            onBack: () => {
-              this.stack.pop();
-            }
-          })
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '动态详情',
+      subtitle: this.dyn.authorName !== '' ? ('@' + this.dyn.authorName) : '',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
 
-          Scroll() {
-            Column({ space: 12 }) {
-              // 动态正文主卡片（完整展示不截断）
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 12 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            // 动态正文主卡片（完整展示不截断）
               Column({ space: 12 }) {
                 Row({ space: 10 }) {
                   Image(this.dyn.authorFace)
@@ -1246,13 +1250,11 @@ export struct DynamicDetailPage {
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
           }
-          .layoutWeight(1)
-          .width('100%')
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-        }
         .width('100%')
         .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
 
         // 悬浮液态玻璃圆形发评论键（与首页搜索圆钮同款，随智感握姿左右切换）
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
@@ -1321,8 +1323,12 @@ export struct DynamicDetailPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

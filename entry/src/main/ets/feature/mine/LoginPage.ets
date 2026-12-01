@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { SubPageHeader } from '../../common/Chrome';
+import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
@@ -17,6 +16,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 @Component
 export struct LoginPage {
   @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -130,20 +130,24 @@ export struct LoginPage {
     this.stack.pop();
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SubPageHeader({
-          title: '登录 B 站账号',
-          subtitle: '凭据仅存本机，解锁 1080P+ 与收藏/动态',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '登录 B 站账号',
+      subtitle: '凭据仅存本机，解锁 1080P+ 与收藏/动态',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 16 }) {
-            // 多账号快捷切换（对齐 PiliPlus 多账号管理）
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 16 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          // 多账号快捷切换（对齐 PiliPlus 多账号管理）
             if (this.savedAccounts.length > 0) {
               Column({ space: 10 }) {
                 Row() {
@@ -357,16 +361,19 @@ export struct LoginPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

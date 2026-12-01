@@ -4,9 +4,47 @@ import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
 /**
- * 玻璃圆形矢量图标按钮（统一使用系统 SymbolGlyph，零位图模糊，自动适配深浅色与沉浸光感）：
- * - 支持 ReplaceSymbolEffect 原生矢量图标形变与 180° 欠阻尼交互旋正（如主页切列按钮）；
- * - 灵动档下按压自动呈现玻璃高光微亮反馈。
+ * 全站悬浮顶栏几何与导航配置单一真源：
+ * - Navigation / NavDestination 采用 BarStyle.STACK + Color.Transparent，彻底零遮罩、内容全屏穿透至状态栏下方；
+ * - 顶栏内全部圆钮与标题胶囊均落于原生标题栏作用域内，100% 激活 API 26 硬件 ImmersiveMaterial 液态折射光感。
+ */
+export class FloatingBarSpec {
+  /** 单行悬浮顶栏内容高（上 6 + 42 胶囊 + 下 14 阴影余量 = 62vp） */
+  static readonly SINGLE_H: number = 62;
+  /** 双行悬浮顶栏内容高（首页含子分区浮签：6 + 40 + 8 + 32 + 16 = 102vp） */
+  static readonly DOUBLE_H: number = 102;
+  /** ignoreLayoutSafeArea(TOP) 下标题栏从 y=0 起算，由 builder 自动避让状态栏 topInset */
+  static readonly BUILDER_ADDS_TOP_INSET: boolean = true;
+
+  static titleH(topInset: number, doubleRow: boolean = false): number {
+    const base: number = doubleRow ? FloatingBarSpec.DOUBLE_H : FloatingBarSpec.SINGLE_H;
+    return FloatingBarSpec.BUILDER_ADDS_TOP_INSET ? (topInset + base) : base;
+  }
+
+  static titleTopPad(topInset: number): number {
+    return FloatingBarSpec.BUILDER_ADDS_TOP_INSET ? (topInset + 6) : 6;
+  }
+
+  /** 滚动内容区顶部留白（静止时位于悬浮胶囊正下方 ~8vp，上滑时无缝穿透悬浮胶囊与状态栏背后） */
+  static contentTopPad(topInset: number, doubleRow: boolean = false): number {
+    return topInset + (doubleRow ? 94 : 56);
+  }
+
+  /** 标准无遮罩叠层标题栏配置 */
+  static titleOpts(): NavigationTitleOptions {
+    const opts: NavigationTitleOptions = {
+      barStyle: BarStyle.STACK,
+      backgroundColor: Color.Transparent
+    };
+    return opts;
+  }
+}
+
+/**
+ * 悬浮液态玻璃圆形矢量图标按钮：
+ * - 处于 Navigation/NavDestination 标题栏或底部 Tabs TabBar 作用域内时，自动启用 API 26 原生 ImmersiveMaterial；
+ * - 经典实色皮肤（hdsOn=false）或流畅材质档自动回退为清晰无糊实体圆钮；
+ * - 支持 ReplaceSymbolEffect 原生矢量图标形变与 180° 欠阻尼交互旋正。
  */
 @Component
 export struct GlassSymbolButton {
@@ -18,9 +56,11 @@ export struct GlassSymbolButton {
   @Prop accentTint: boolean = false;
   @Prop spinAngle: number = 0;
   @Prop replaceTrigger: number = -1;
+  @Prop inMaterialScope: boolean = true;
   onTap: () => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -35,6 +75,10 @@ export struct GlassSymbolButton {
   }
 
   private rimBorder(): BorderOptions {
+    if (Mat.useNativeGlass(this.hdsOn, this.inMaterialScope)) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
     if (this.pressing && Motion.isFlagship(this.motionMode) && this.hdsOn) {
       const lit: BorderOptions = {
         width: 1.2,
@@ -42,7 +86,7 @@ export struct GlassSymbolButton {
       };
       return lit;
     }
-    return Mat.glassRimBorder(this.hdsOn);
+    return Mat.floatingBorder(this.hdsOn, this.inMaterialScope);
   }
 
   build() {
@@ -66,10 +110,11 @@ export struct GlassSymbolButton {
       .width(this.btnSize)
       .height(this.btnSize)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-      .backgroundEffect(Mat.glassEffect(this.hdsOn, false))
+      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
       .border(this.rimBorder())
-      .shadow(this.hdsOn ? { radius: 10, color: Tokens.isDark ? '#33000000' : '#121C2C4D', offsetY: 2 } : { radius: 0, color: Color.Transparent })
+      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
+      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
 
       if (this.badgeCount > 0) {
         Text(this.badgeText())
@@ -106,9 +151,138 @@ export struct GlassSymbolButton {
 }
 
 /**
- * 二级页防穿帮吸顶标题栏（含灵动档顶栏右 -> 左错峰横扫入场）：
- * - 右侧动作钮（-150vp, 40ms）-> 标题（-110vp, 78ms）-> 左上返回钮（-64vp, 160ms）；
- * - 当列表上滑（scrolled=true）时自动启用高密度磨砂背景，顶栏停靠顶部时完全通透无渐变发雾。
+ * 顶部独立悬浮液态玻璃标题胶囊（对齐鸿蒙 API 26 沉浸光感设计范式）：
+ * - 按内容自适应宽度而非拉满整行，底部滚动内容从胶囊四周与状态栏背后自然透出；
+ * - 支持可选副标题状态圆点、右侧下拉/展开图标及交互点击。
+ */
+@Component
+export struct FloatingTitlePill {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop dotColor: string = '';
+  @Prop trailingSymbol: Resource | undefined = undefined;
+  @Prop maxWidthVp: number = 228;
+  @Prop clickable: boolean = false;
+  @Prop inMaterialScope: boolean = true;
+  onTap: () => void = () => {};
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Row({ space: 6 }) {
+      Column({ space: this.subtitle !== '' ? 1 : 0 }) {
+        Row({ space: 4 }) {
+          Text(this.title)
+            .fontSize(this.subtitle !== '' ? 14.5 : 16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: this.maxWidthVp - (this.trailingSymbol !== undefined ? 40 : 28) })
+
+          if (this.trailingSymbol !== undefined) {
+            SymbolGlyph(this.trailingSymbol)
+              .fontSize(12)
+              .fontColor([Tokens.dim])
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+
+        if (this.subtitle !== '') {
+          Row({ space: 4 }) {
+            if (this.dotColor !== '') {
+              Row()
+                .width(6)
+                .height(6)
+                .borderRadius(3)
+                .backgroundColor(this.dotColor)
+            }
+            Text(this.subtitle)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: this.maxWidthVp - 34 })
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+    }
+    .height(this.subtitle !== '' ? 42 : 40)
+    .padding({ left: 15, right: 15 })
+    .constraintSize({ maxWidth: this.maxWidthVp })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
+    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
+    .systemMaterial(Mat.titlePill(this.hdsOn, this.clickable, this.inMaterialScope))
+    .alignItems(VerticalAlign.Center)
+    .clickEffect(this.clickable ? { level: ClickEffectLevel.LIGHT, scale: 0.95 } : null)
+    .onClick(() => {
+      if (this.clickable) {
+        Haptics.tap();
+        this.onTap();
+      }
+    })
+  }
+}
+
+/**
+ * 顶部悬浮液态玻璃文字操作胶囊（如「清空」「全部已读」「全部动态」「搜索」）。
+ */
+@Component
+export struct FloatingTextPill {
+  @Prop label: string = '';
+  @Prop leadingSymbol: Resource | undefined = undefined;
+  @Prop accentText: boolean = true;
+  @Prop inMaterialScope: boolean = true;
+  onTap: () => void = () => {};
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Row({ space: 4 }) {
+      if (this.leadingSymbol !== undefined) {
+        SymbolGlyph(this.leadingSymbol)
+          .fontSize(13)
+          .fontColor([this.accentText ? Tokens.accent : Tokens.fg])
+      }
+      Text(this.label)
+        .fontSize(Tokens.fsFoot)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.accentText ? Tokens.accent : Tokens.fg)
+        .maxLines(1)
+    }
+    .height(40)
+    .padding({ left: 14, right: 14 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
+    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
+    .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      Haptics.tap();
+      this.onTap();
+    })
+  }
+}
+
+/**
+ * 二级页完全悬浮零遮罩标题栏（配合 NavDestination.title(..., BarStyle.STACK) 使用）：
+ * - 左：独立悬浮圆形返回键；中左：独立悬浮液态玻璃标题胶囊；右：独立悬浮操作圆钮/文字胶囊；
+ * - 整条背景 100% 透明零遮罩，中间空白区透传触摸，页面内容可一直滑动至状态栏下方。
  */
 @Component
 export struct SubPageHeader {
@@ -121,7 +295,9 @@ export struct SubPageHeader {
   onRight: () => void = () => {};
 
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
@@ -151,6 +327,11 @@ export struct SubPageHeader {
     return Motion.isFlagship(this.motionMode);
   }
 
+  private titlePillMaxW(): number {
+    const rightReserve: number = this.rightLabel !== '' ? 96 : (this.rightSymbol !== undefined ? 54 : 12);
+    return Math.max(140, this.winWidthVp - Tokens.pagePad * 2 - 40 - 10 - rightReserve);
+  }
+
   build() {
     Row({ space: 10 }) {
       // 返回圆钮（横扫最晚落位：-64vp, 160ms）
@@ -158,7 +339,7 @@ export struct SubPageHeader {
         GlassSymbolButton({
           symbol: $r('sys.symbol.chevron_left'),
           label: '返回',
-          btnSize: 38,
+          btnSize: 40,
           iconSize: 20,
           onTap: () => {
             this.onBack();
@@ -170,45 +351,32 @@ export struct SubPageHeader {
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
       .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
-      // 标题（中拍横扫：-110vp, 78ms）
-      Column() {
-        Text(this.title)
-          .fontSize(Tokens.fsTitle)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.subtitle !== '') {
-          Text(this.subtitle)
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 1 })
-        }
+      // 独立悬浮标题胶囊（中拍横扫：-110vp, 78ms）
+      Row() {
+        FloatingTitlePill({
+          title: this.title,
+          subtitle: this.subtitle,
+          maxWidthVp: this.titlePillMaxW()
+        })
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
       .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
       .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
       .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
 
-      // 右侧按钮（首拍率先横扫：-150vp, 40ms）
+      Blank()
+        .hitTestBehavior(HitTestMode.None)
+
+      // 右侧独立悬浮按钮（首拍率先横扫：-150vp, 40ms）
       if (this.rightLabel !== '') {
         Row() {
-          Text(this.rightLabel)
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              Haptics.tap();
+          FloatingTextPill({
+            label: this.rightLabel,
+            accentText: true,
+            onTap: () => {
               this.onRight();
-            })
+            }
+          })
         }
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
@@ -219,7 +387,7 @@ export struct SubPageHeader {
           GlassSymbolButton({
             symbol: this.rightSymbol,
             label: '更多',
-            btnSize: 38,
+            btnSize: 40,
             iconSize: 19,
             onTap: () => {
               this.onRight();
@@ -236,16 +404,11 @@ export struct SubPageHeader {
     .padding({
       left: Tokens.pagePad,
       right: Tokens.pagePad,
-      top: this.topInset + 8,
-      bottom: 10
+      top: FloatingBarSpec.titleTopPad(this.topInset),
+      bottom: 8
     })
-    .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
-    .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
-    .border({
-      width: { bottom: this.scrolled ? 0.5 : 0 },
-      color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
-    })
-    .animation(Motion.fadeOpts())
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 }

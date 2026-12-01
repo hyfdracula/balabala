@@ -85,7 +85,11 @@ export struct ShellPage {
   }
 
   private orbSize(): number {
-    return this.dockWidth === 'mini' ? 50 : 56;
+    return this.dockWidth === 'mini' ? 50 : 58;
+  }
+
+  private dockBarHeight(): number {
+    return this.orbSize() + this.bottomInset + 24;
   }
 
   private tabSymbol(i: number, active: boolean): Resource {
@@ -145,6 +149,27 @@ export struct ShellPage {
   }
 
   @Builder
+  dockMainCapsule(orderFromLeft: number) {
+    Row() {
+      this.dockTabButton(0, '首页')
+      this.dockTabButton(1, '动态')
+      this.dockTabButton(2, '我的')
+    }
+    .width(this.resolvedCapsuleWidth())
+    .height(this.orbSize())
+    .padding({ left: 8, right: 8 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true))
+    .border(Mat.floatingBorder(this.hdsOn, true))
+    .shadow(Mat.floatingShadow(this.hdsOn, true))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true))
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .animation(this.dockPartAnim(orderFromLeft))
+  }
+
+  @Builder
   searchOrb(orderFromLeft: number) {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -154,10 +179,11 @@ export struct ShellPage {
     .width(this.orbSize())
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)
-    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-    .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-    .border(Mat.glassRimBorder(this.hdsOn))
-    .shadow(Mat.glassFloatShadow(this.hdsOn))
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true))
+    .border(Mat.floatingBorder(this.hdsOn, true))
+    .shadow(Mat.floatingShadow(this.hdsOn, true))
+    .systemMaterial(Mat.capsule(this.hdsOn, true))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.dockPartAnim(orderFromLeft))
@@ -177,10 +203,11 @@ export struct ShellPage {
     .width(this.orbSize())
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)
-    .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-    .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-    .border(Mat.glassRimBorder(this.hdsOn))
-    .shadow(Mat.glassFloatShadow(this.hdsOn))
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true))
+    .border(Mat.floatingBorder(this.hdsOn, true))
+    .shadow(Mat.floatingShadow(this.hdsOn, true))
+    .systemMaterial(Mat.capsule(this.hdsOn, true))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.dockPartAnim(orderFromLeft))
@@ -190,35 +217,10 @@ export struct ShellPage {
     })
   }
 
-  build() {
+  /** 横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮导航栏（100% 激活 API 26 原生 ImmersiveMaterial） */
+  @Builder
+  floatingDockBar() {
     Stack({ alignContent: Alignment.Bottom }) {
-      // 主内容区（三页签保活切换）
-      Stack() {
-        Column() {
-          HomeTabPage()
-        }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
-
-        Column() {
-          DynamicTabPage()
-        }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
-
-        Column() {
-          MineTabPage()
-        }
-        .width('100%')
-        .height('100%')
-        .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
-      }
-      .width('100%')
-      .height('100%')
-
-      // 底部悬浮液态玻璃胶囊 + 搜索 / Story 快捷圆钮（支持智感握姿左右自适应切换）
       Row({ space: 10 }) {
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
           // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
@@ -236,48 +238,20 @@ export struct ShellPage {
 
           if (this.dockLayout === 'split') {
             Blank()
+              .hitTestBehavior(HitTestMode.None)
           }
 
-          Row() {
-            this.dockTabButton(0, '首页')
-            this.dockTabButton(1, '动态')
-            this.dockTabButton(2, '我的')
-          }
-          .width(this.resolvedCapsuleWidth())
-          .height(this.orbSize())
-          .padding({ left: 8, right: 8 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-          .border(Mat.glassRimBorder(this.hdsOn))
-          .shadow(Mat.glassFloatShadow(this.hdsOn))
-          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-          .opacity(this.isDockCollapsed() ? 0 : 1)
-          .animation(this.dockPartAnim(2))
+          this.dockMainCapsule(2)
         } else {
           if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
             this.searchOrb(0)
           }
 
-          Row() {
-            this.dockTabButton(0, '首页')
-            this.dockTabButton(1, '动态')
-            this.dockTabButton(2, '我的')
-          }
-          .width(this.resolvedCapsuleWidth())
-          .height(this.orbSize())
-          .padding({ left: 8, right: 8 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-          .border(Mat.glassRimBorder(this.hdsOn))
-          .shadow(Mat.glassFloatShadow(this.hdsOn))
-          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-          .opacity(this.isDockCollapsed() ? 0 : 1)
-          .animation(this.dockPartAnim(0))
+          this.dockMainCapsule(0)
 
           if (this.dockLayout === 'split') {
             Blank()
+              .hitTestBehavior(HitTestMode.None)
           }
 
           if (this.storyEntryOn) {
@@ -299,8 +273,54 @@ export struct ShellPage {
       .padding(this.dockLayout === 'split' ? { left: Tokens.pagePad, right: Tokens.pagePad } : 0)
       .margin({ bottom: this.bottomInset + 10 })
       .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
       .animation(Motion.baseElastic())
     }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  build() {
+    Tabs({ barPosition: BarPosition.End }) {
+      TabContent() {
+        // 主内容区（三页签保活切换，完全穿透底部悬浮液态玻璃导航栏）
+        Stack() {
+          Column() {
+            HomeTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
+
+          Column() {
+            DynamicTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
+
+          Column() {
+            MineTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .tabBar(this.floatingDockBar())
+    }
+    .vertical(false)
+    .scrollable(false)
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .barWidth('100%')
+    .barHeight(this.dockBarHeight())
+    .divider(null)
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)

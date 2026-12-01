@@ -1,9 +1,9 @@
-import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
-import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SegmentOption } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, PlayerRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
@@ -90,6 +90,12 @@ export struct HomeTabPage {
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('appForegroundTick') @Watch('onAppForeground') appForegroundTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
+  @StorageLink('homeActiveTab') @Watch('onExternalHomeTab') syncedHomeTab: string = 'rcmd';
+  @StorageLink('homeHotSub') @Watch('onExternalHotSub') syncedHotSub: string = 'popular';
+  @StorageLink('homeBangumiType') @Watch('onExternalBangumiType') syncedBangumiType: number = 1;
+  @StorageLink('homeRankRid') @Watch('onExternalRankRid') syncedRankRid: number = 0;
+  @StorageLink('homeLiveAreaId') @Watch('onExternalLiveArea') syncedLiveAreaId: number = 0;
+  @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
 
   // 通过 @Provide 向常驻 MorphVideoCard 广播实时几何参数，彻底规避 ForEach 闭包陈旧与节点重建
   @Provide('homeLayoutMode') layoutMode: string = 'grid2';
@@ -234,6 +240,11 @@ export struct HomeTabPage {
     if (defTab === 'hot' || defTab === 'bangumi' || defTab === 'rank' || defTab === 'live') {
       this.activeTab = defTab;
     }
+    this.syncedHomeTab = this.activeTab;
+    this.syncedHotSub = this.hotSub;
+    this.syncedBangumiType = this.bangumiType;
+    this.syncedRankRid = this.rankRid;
+    this.syncedLiveAreaId = this.liveAreaId;
     if (this.activeTab === 'rcmd') {
       const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
       if (snap.length > 0) {
@@ -542,6 +553,50 @@ export struct HomeTabPage {
     }
   }
 
+  private onExternalHomeTab(): void {
+    if (this.syncedHomeTab !== '' && this.syncedHomeTab !== this.activeTab) {
+      this.switchTab(this.syncedHomeTab);
+    }
+  }
+
+  private onExternalHotSub(): void {
+    if (this.syncedHotSub !== '' && this.syncedHotSub !== this.hotSub) {
+      this.hotSub = this.syncedHotSub;
+      this.setFeedItems([], false);
+      void this.loadChannel(true, true);
+    }
+  }
+
+  private onExternalBangumiType(): void {
+    if (this.syncedBangumiType !== this.bangumiType) {
+      this.bangumiType = this.syncedBangumiType;
+      this.bangumis = [];
+      void this.loadChannel(true, false);
+    }
+  }
+
+  private onExternalRankRid(): void {
+    if (this.syncedRankRid !== this.rankRid) {
+      this.rankRid = this.syncedRankRid;
+      this.setFeedItems([], false);
+      void this.loadChannel(true, true);
+    }
+  }
+
+  private onExternalLiveArea(): void {
+    if (this.syncedLiveAreaId !== this.liveAreaId) {
+      this.liveAreaId = this.syncedLiveAreaId;
+      this.setFeedItems([], false);
+      void this.loadChannel(true, true);
+    }
+  }
+
+  private onCycleLayoutTick(): void {
+    if (this.homeCycleLayoutTick > 0) {
+      this.cycleColumnsQuick();
+    }
+  }
+
   private switchTab(next: string): void {
     if (this.activeTab === next) {
       this.scroller.scrollTo({
@@ -561,6 +616,7 @@ export struct HomeTabPage {
     }
 
     this.activeTab = next;
+    this.syncedHomeTab = next;
     this.errorMsg = '';
     this.scrolled = false;
     this.scroller.scrollEdge(Edge.Top);
@@ -774,8 +830,8 @@ export struct HomeTabPage {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroller) {
           Column({ space: 10 }) {
-            // 顶部导航留白（避让浮动顶栏与分区子栏）
-            Blank().height(this.topInset + (this.hasSubBar() ? 92 : 52))
+            // 顶部导航留白（避让完全悬浮的液态玻璃顶栏与分区子栏）
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, this.hasSubBar()))
 
             if (this.loading && (this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0)) {
               Column({ space: 12 }) {
@@ -1137,171 +1193,6 @@ export struct HomeTabPage {
       })
       .width('100%')
       .height('100%')
-
-      // 顶部栏：顶部通透无发雾渐变，上滑自动吸顶磨砂；灵动档执行右 -> 左错峰横扫入场
-      Column({ space: 8 }) {
-        Row({ space: 10 }) {
-          // 左侧分段胶囊（-210vp, 118ms）
-          Row() {
-            SlidingSegment({
-              options: HOME_TABS,
-              selected: this.activeTab,
-              compact: true,
-              onSelect: (id: string) => {
-                this.switchTab(id);
-              }
-            })
-          }
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-
-          Blank()
-
-          // 右上角切列按钮（首拍率先横扫：-280vp, 10ms；点击触发原生图标形变 + 180° 旋正 + 全卡片一镜到底移位）
-          Row() {
-            GlassSymbolButton({
-              symbol: this.colIconRes(),
-              label: '切换列数',
-              btnSize: 36,
-              iconSize: 17,
-              spinAngle: this.layoutSpinAngle,
-              replaceTrigger: this.layoutIconTick,
-              onTap: () => {
-                this.cycleColumnsQuick();
-              }
-            })
-          }
-          .visibility(this.activeTab === 'bangumi' ? Visibility.Hidden : Visibility.Visible)
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        if (this.activeTab === 'hot') {
-          Row({ space: 8 }) {
-            ForEach(HOT_SUB_TABS, (opt: SegmentOption) => {
-              Text(opt.label)
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(this.hotSub === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(this.hotSub === opt.id ? Tokens.accent : Tokens.dim)
-                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.hotSub === opt.id ? Tokens.accentSoft : Tokens.surface2)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  if (this.hotSub !== opt.id) {
-                    Haptics.tick();
-                    this.hotSub = opt.id;
-                    this.setFeedItems([], false);
-                    void this.loadChannel(true, true);
-                  }
-                })
-            }, (opt: SegmentOption) => opt.id)
-          }
-          .width('100%')
-          .transition(Motion.panelTransition(this.motionMode))
-        } else if (this.activeTab === 'bangumi') {
-          Scroll() {
-            Row({ space: 8 }) {
-              ForEach(BANGUMI_SUB_TABS, (opt: IntOption) => {
-                Text(opt.label)
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(this.bangumiType === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.bangumiType === opt.id ? Tokens.accent : Tokens.dim)
-                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.bangumiType === opt.id ? Tokens.accentSoft : Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    if (this.bangumiType !== opt.id) {
-                      Haptics.tick();
-                      this.bangumiType = opt.id;
-                      this.bangumis = [];
-                      void this.loadChannel(true, false);
-                    }
-                  })
-              }, (opt: IntOption) => 'bsub_' + opt.id)
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-          .transition(Motion.panelTransition(this.motionMode))
-        } else if (this.activeTab === 'rank') {
-          Scroll() {
-            Row({ space: 8 }) {
-              ForEach(RANK_PARTITIONS, (opt: IntOption) => {
-                Text(opt.label)
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(this.rankRid === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.rankRid === opt.id ? Tokens.accent : Tokens.dim)
-                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.rankRid === opt.id ? Tokens.accentSoft : Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    if (this.rankRid !== opt.id) {
-                      Haptics.tick();
-                      this.rankRid = opt.id;
-                      this.setFeedItems([], false);
-                      void this.loadChannel(true, true);
-                    }
-                  })
-              }, (opt: IntOption) => 'rid_' + opt.id)
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-          .transition(Motion.panelTransition(this.motionMode))
-        } else if (this.activeTab === 'live') {
-          Scroll() {
-            Row({ space: 8 }) {
-              ForEach(LIVE_AREAS, (opt: IntOption) => {
-                Text(opt.label)
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(this.liveAreaId === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.liveAreaId === opt.id ? Tokens.accent : Tokens.dim)
-                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.liveAreaId === opt.id ? Tokens.accentSoft : Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    if (this.liveAreaId !== opt.id) {
-                      Haptics.tick();
-                      this.liveAreaId = opt.id;
-                      this.setFeedItems([], false);
-                      void this.loadChannel(true, true);
-                    }
-                  })
-              }, (opt: IntOption) => 'larea_' + opt.id)
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-          .transition(Motion.panelTransition(this.motionMode))
-        }
-      }
-      .width('100%')
-      .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
-        top: this.topInset + 8,
-        bottom: 10
-      })
-      .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
-      .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
-      .border({
-        width: { bottom: this.scrolled ? 0.5 : 0 },
-        color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
-      })
-      .animation(Motion.fadeOpts())
     }
     .width('100%')
     .height('100%')

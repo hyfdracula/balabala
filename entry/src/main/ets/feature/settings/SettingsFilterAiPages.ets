@@ -1,4 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Toast } from '../../common/Toast';
@@ -509,18 +509,22 @@ export struct SettingsHomeFilterPage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '首页筛选',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '首页筛选',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '开关' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '开关' })
             Column() {
               SettingsToggleRow({
                 title: '启用首页筛选',
@@ -757,20 +761,22 @@ export struct SettingsHomeFilterPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.sheetOpen, this.filterSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.sheetOpen = false;
       }))
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -986,19 +992,23 @@ export struct SettingsDynCommentPage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SettingsHeader({
-            title: '动态与评论过滤',
-            topInset: this.topInset,
-            onBack: () => { this.stack.pop(); }
-          })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '动态与评论过滤',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-          Scroll() {
-            Column({ space: 10 }) {
-              SettingsGroupTitle({ label: '动态流过滤' })
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 10 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            SettingsGroupTitle({ label: '动态流过滤' })
               Column() {
                 SettingsToggleRow({
                   title: '显示 UP 列表',
@@ -1167,13 +1177,11 @@ export struct SettingsDynCommentPage {
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
           }
-          .layoutWeight(1)
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
-        }
         .width('100%')
         .height('100%')
-        .backgroundColor(Tokens.bg)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
 
         Row()
           .width(0)
@@ -1184,9 +1192,14 @@ export struct SettingsDynCommentPage {
       }
       .width('100%')
       .height('100%')
+      .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1293,18 +1306,22 @@ export struct SettingsAiSummaryPage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: 'AI 总结',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: 'AI 总结',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '总开关' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '总开关' })
             Column() {
               SettingsToggleRow({
                 title: '启用 AI 总结',
@@ -1545,20 +1562,22 @@ export struct SettingsAiSummaryPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
       .bindSheet($$this.effortSheetOpen, this.effortSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
         this.effortSheetOpen = false;
       }))
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1585,18 +1604,22 @@ export struct SettingsAsrPage {
     this.cfg = PrefsStore.settings();
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '转写模型',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '转写模型',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '语音转写兜底' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 10 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '语音转写兜底' })
             Column() {
               SettingsToggleRow({
                 title: '启用无字幕语音转写',
@@ -1725,16 +1748,19 @@ export struct SettingsAsrPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1854,18 +1880,22 @@ export struct SettingsBlacklistPage {
     this.reload();
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '黑白名单与 UP 备注',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '黑白名单与 UP 备注',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-        Scroll() {
-          Column({ space: 12 }) {
-            SettingsGroupTitle({ label: '本地无限屏蔽 UP 黑名单（不占 B 站限额）' })
+  build() {
+    NavDestination() {
+      Scroll() {
+        Column({ space: 12 }) {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+          SettingsGroupTitle({ label: '本地无限屏蔽 UP 黑名单（不占 B 站限额）' })
             Column({ space: 6 }) {
               if (this.blockedMids.length === 0 && this.blockedUps.length === 0) {
                 Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单或 UP 空间一键屏蔽')
@@ -2059,16 +2089,19 @@ export struct SettingsBlacklistPage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-      }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

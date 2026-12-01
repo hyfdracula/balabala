@@ -1,4 +1,4 @@
-import { GlassSymbolButton } from '../../common/Chrome';
+import { FloatingBarSpec, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -12,18 +12,26 @@ export interface PickOption {
 }
 
 /**
- * 设置类二级/三级页标题栏（带灵动档右 -> 左错峰横扫）：
- * - 搜索圆钮的 geometryTransition 严格挂在内层节点，与外层横扫 translate/opacity 完全隔离，杜绝切页坐标卡死。
+ * 设置类二级/三级页完全悬浮零遮罩标题栏（配合 NavDestination.title(..., BarStyle.STACK) 使用）：
+ * - 左：独立悬浮圆形返回钮；中左：独立悬浮液态玻璃标题胶囊；右：可选独立悬浮搜索圆钮；
+ * - 支持内联展开液态玻璃搜索胶囊（位于标题栏作用域内，享受原生沉浸光感折射）。
  */
 @Component
 export struct SettingsHeader {
   @Prop title: string = '';
   @Prop topInset: number = 40;
   @Prop showSearch: boolean = false;
+  @Prop searchOpen: boolean = false;
+  @Prop searchQuery: string = '';
   @Prop searchGeoId: string = '';
   onBack: () => void = () => {};
   onSearchTap: () => void = () => {};
+  onSearchChange: (v: string) => void = () => {};
+  onSearchClose: () => void = () => {};
 
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -54,6 +62,11 @@ export struct SettingsHeader {
     return Motion.isFlagship(this.motionMode);
   }
 
+  private titlePillMaxW(): number {
+    const rightReserve: number = this.showSearch ? 54 : 12;
+    return Math.max(150, this.winWidthVp - Tokens.pagePad * 2 - 40 - 10 - rightReserve);
+  }
+
   build() {
     Row({ space: 10 }) {
       // 返回圆钮（-64vp, 160ms）
@@ -61,7 +74,7 @@ export struct SettingsHeader {
         GlassSymbolButton({
           symbol: $r('sys.symbol.chevron_left'),
           label: '返回',
-          btnSize: 38,
+          btnSize: 40,
           iconSize: 20,
           onTap: () => {
             this.onBack();
@@ -73,41 +86,96 @@ export struct SettingsHeader {
       .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
       .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
-      // 标题（-110vp, 78ms）
-      Text(this.title)
-        .fontSize(20)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
+      if (this.searchOpen) {
+        // 悬浮液态玻璃搜索输入胶囊（原生标题栏作用域内，真实折射光感）
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(15)
+            .fontColor([Tokens.accent])
+          TextInput({ text: this.searchQuery, placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...' })
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Color.Transparent)
+            .defaultFocus(true)
+            .onChange((v: string) => {
+              this.onSearchChange(v);
+            })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(14)
+              .fontColor([Tokens.dim2])
+          }
+          .width(26)
+          .height(26)
+          .borderRadius(13)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            Haptics.soft();
+            this.onSearchClose();
+          })
+        }
         .layoutWeight(1)
+        .height(40)
+        .padding({ left: 14, right: 10 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.floatingBg(this.hdsOn, true))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
+        .border(Mat.floatingBorder(this.hdsOn, true))
+        .shadow(Mat.floatingShadow(this.hdsOn, true))
+        .systemMaterial(Mat.capsule(this.hdsOn, true))
+        .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
+        .alignItems(VerticalAlign.Center)
+      } else {
+        // 独立悬浮标题胶囊（-110vp, 78ms）
+        Row() {
+          FloatingTitlePill({
+            title: this.title,
+            maxWidthVp: this.titlePillMaxW()
+          })
+        }
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
         .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
         .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
 
-      // 右侧搜索钮（外层承载横扫 -150vp @ 40ms，内层独立承载 geometryTransition）
-      if (this.showSearch) {
-        Row() {
+        Blank()
+          .hitTestBehavior(HitTestMode.None)
+
+        // 右侧搜索钮（外层承载横扫 -150vp @ 40ms，内层独立承载 geometryTransition）
+        if (this.showSearch) {
           Row() {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.magnifyingglass'),
-              label: '搜索设置',
-              btnSize: 38,
-              iconSize: 19,
-              onTap: () => {
-                this.onSearchTap();
-              }
-            })
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                label: '搜索设置',
+                btnSize: 40,
+                iconSize: 19,
+                onTap: () => {
+                  this.onSearchTap();
+                }
+              })
+            }
+            .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
           }
-          .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
         }
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
       }
     }
     .width('100%')
-    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.topInset + 8, bottom: 10 })
+    .padding({
+      left: Tokens.pagePad,
+      right: Tokens.pagePad,
+      top: FloatingBarSpec.titleTopPad(this.topInset),
+      bottom: 8
+    })
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }
 }

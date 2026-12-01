@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -71,6 +70,7 @@ function decodeHtmlText(raw: string): string {
 export struct ArticleDetailPage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: ArticleDetailRouteParam = { id: '' };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -338,17 +338,21 @@ export struct ArticleDetailPage {
     });
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SubPageHeader({
-          title: '专栏阅读',
-          subtitle: this.param.id !== '' ? ('ID ' + this.param.id) : '',
-          onBack: () => { this.stack.pop(); }
-        })
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '专栏阅读',
+      subtitle: this.param.id !== '' ? ('ID ' + this.param.id) : '',
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
+  build() {
+    NavDestination() {
+      Column() {
         if (this.loading) {
           Column({ space: 10 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             LoadingProgress().width(32).height(32).color(Tokens.accent)
             Text('正在排版专栏正文...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
           }
@@ -356,15 +360,21 @@ export struct ArticleDetailPage {
           .width('100%')
           .justifyContent(FlexAlign.Center)
         } else if (this.errorMsg !== '' && this.blocks.length === 0) {
-          EmptyStateView({
-            symbol: $r('sys.symbol.doc_plaintext'),
-            title: this.errorMsg,
-            actionLabel: '重新加载',
-            onAction: () => { void this.loadArticle(); }
-          })
+          Column() {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+            EmptyStateView({
+              symbol: $r('sys.symbol.doc_plaintext'),
+              title: this.errorMsg,
+              actionLabel: '重新加载',
+              onAction: () => { void this.loadArticle(); }
+            })
+          }
+          .layoutWeight(1)
+          .width('100%')
         } else {
           Scroll() {
             Column({ space: 14 }) {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
               if (this.title !== '') {
                 Text(this.title)
                   .fontSize(21)
@@ -574,8 +584,12 @@ export struct ArticleDetailPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

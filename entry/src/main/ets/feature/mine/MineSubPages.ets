@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -55,6 +54,7 @@ const WL_FILTER_TABS: SegmentOption[] = [
 @Component
 export struct WatchLaterPage {
   @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -122,16 +122,21 @@ export struct WatchLaterPage {
     });
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '稍后再看',
+      subtitle: this.items.length > 0 ? (this.items.length + ' 个待看视频') : '',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Column() {
-        SubPageHeader({
-          title: '稍后再看',
-          subtitle: this.items.length > 0 ? (this.items.length + ' 个待看视频') : '',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
         if (this.items.length > 0) {
           Column({ space: 8 }) {
@@ -263,8 +268,12 @@ export struct WatchLaterPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -274,6 +283,7 @@ export struct WatchLaterPage {
 @Component
 export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -352,16 +362,21 @@ export struct HistoryPage {
     Toast.ok('已清空观看历史');
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '观看历史',
+      subtitle: BiliHttp.hasLoginCookie() ? '云端与本机进度同步' : '本机游客观看记录',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Column() {
-        SubPageHeader({
-          title: '观看历史',
-          subtitle: BiliHttp.hasLoginCookie() ? '云端与本机进度同步' : '本机游客观看记录',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
         if (this.items.length > 0 || this.keyword !== '') {
           Row({ space: 8 }) {
@@ -478,8 +493,12 @@ export struct HistoryPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -496,6 +515,7 @@ const FAV_TABS: SegmentOption[] = [
 export struct FavoritesPage {
   @Consume('stack') stack: NavPathStack;
   @Prop initialTab: string = 'folder';
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -607,16 +627,21 @@ export struct FavoritesPage {
     .padding({ left: 18, right: 18, top: 8, bottom: 26 })
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '我的收藏',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
         Column() {
-          SubPageHeader({
-            title: '我的收藏',
-            onBack: () => {
-              this.stack.pop();
-            }
-          })
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
           Row({ space: 8 }) {
             SlidingSegment({
@@ -836,8 +861,12 @@ export struct FavoritesPage {
     .height('100%')
     .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -853,6 +882,7 @@ const FAV_ORDER_TABS: SegmentOption[] = [
 export struct FavDetailPage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: FavDetailRouteParam = { mediaId: 0, title: '', cover: '', mediaCount: 0 };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1091,16 +1121,21 @@ export struct FavDetailPage {
     .padding({ left: 18, right: 18, top: 10, bottom: 26 })
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: this.folderTitle,
+      subtitle: this.param.mediaCount + ' 个内容',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Column() {
-        SubPageHeader({
-          title: this.folderTitle,
-          subtitle: this.param.mediaCount + ' 个内容',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
         Row({ space: 6 }) {
           Row({ space: 6 }) {
@@ -1298,8 +1333,12 @@ export struct FavDetailPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1316,6 +1355,7 @@ const MSG_TABS: SegmentOption[] = [
 @Component
 export struct MessagesPage {
   @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1345,15 +1385,20 @@ export struct MessagesPage {
     this.loading = false;
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: '消息中心',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Column() {
-        SubPageHeader({
-          title: '消息中心',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
         Row() {
           SlidingSegment({
@@ -1516,8 +1561,12 @@ export struct MessagesPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -1533,6 +1582,7 @@ const OFFLINE_VIEW_TABS: SegmentOption[] = [
 export struct PersonalHubPage {
   @Consume('stack') stack: NavPathStack;
   @Prop mode: string = 'ai'; // 'ai' | 'notes' | 'offline'
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1744,18 +1794,22 @@ export struct PersonalHubPage {
     this.stack.pushPathByName('player', p);
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SubPageHeader({
-          title: this.pageTitle(),
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: this.pageTitle(),
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
 
+  build() {
+    NavDestination() {
+      Column() {
         if (this.mode === 'ai') {
           if (this.summaries.length === 0) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             EmptyStateView({
               symbol: $r('sys.symbol.wand_and_stars'),
               title: '还没有 AI 总结记录',
@@ -1763,6 +1817,9 @@ export struct PersonalHubPage {
             })
           } else {
             List({ space: 10 }) {
+              ListItem() {
+                Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
+              }
               ForEach(this.summaries, (item: AiSummaryItem) => {
                 ListItem() {
                   Column({ space: 8 }) {
@@ -1798,6 +1855,7 @@ export struct PersonalHubPage {
           }
         } else if (this.mode === 'notes') {
           if (this.notes.length === 0) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             EmptyStateView({
               symbol: $r('sys.symbol.square_and_pencil'),
               title: '还没有视频笔记',
@@ -1805,6 +1863,9 @@ export struct PersonalHubPage {
             })
           } else {
             List({ space: 10 }) {
+              ListItem() {
+                Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
+              }
               ForEach(this.notes, (n: VideoNoteItem) => {
                 ListItem() {
                   Column({ space: 6 }) {
@@ -1862,6 +1923,7 @@ export struct PersonalHubPage {
             .scrollBar(BarState.Off)
           }
         } else {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
           // 离线缓存管理（全部缓存 / 文件夹双视图 + 新建/移动/删除文件夹 + 连播此文件夹，对齐 PiliNara）
           Column({ space: 8 }) {
             Row({ space: 8 }) {
@@ -2114,8 +2176,12 @@ export struct PersonalHubPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
@@ -2130,6 +2196,7 @@ const REL_TABS: SegmentOption[] = [
 export struct RelationsPage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: RelationsRouteParam = { mid: 0, mode: 'following', title: '关注与粉丝' };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -2306,15 +2373,20 @@ export struct RelationsPage {
     });
   }
 
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: this.param.title !== '' ? this.param.title : '关注与粉丝',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Column() {
-        SubPageHeader({
-          title: this.param.title !== '' ? this.param.title : '关注与粉丝',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
         Row() {
           SlidingSegment({
@@ -2517,8 +2589,12 @@ export struct RelationsPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

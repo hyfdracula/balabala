@@ -2,6 +2,7 @@ import { image } from '@kit.ImageKit';
 import { Configuration } from '@kit.AbilityKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
+import { FloatingBarSpec } from '../common/Chrome';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { InAppPipOverlay } from '../common/InAppPip';
@@ -53,6 +54,7 @@ import {
 } from '../feature/settings/SettingsPlayerPages';
 import { SettingsDanmakuPage } from '../feature/settings/SettingsDanmakuPage';
 import { ShellPage } from '../feature/shell/ShellPage';
+import { ShellTopBar } from '../feature/shell/ShellTopBar';
 import { StoryPage } from '../feature/story/StoryPage';
 import { UpSpacePage } from '../feature/up/UpSpacePage';
 
@@ -71,6 +73,8 @@ struct Index {
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('shellTab') shellTab: number = 0;
+  @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
   @StorageLink('bigImg') bigImg: string = '';
   @StorageLink('bigImgGeoId') bigImgGeoId: string = '';
   @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
@@ -356,6 +360,15 @@ struct Index {
     }
   }
 
+  @Builder
+  shellTitleBar() {
+    ShellTopBar()
+  }
+
+  private isShellDoubleTopBar(): boolean {
+    return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Navigation(this.stack) {
@@ -370,8 +383,18 @@ struct Index {
       .id('balabala_nav_root')
       .navDestination(this.pageMap)
       .mode(NavigationMode.Stack)
-      .hideTitleBar(true)
+      .title(
+        {
+          builder: () => {
+            this.shellTitleBar();
+          },
+          height: FloatingBarSpec.titleH(this.topInset, this.isShellDoubleTopBar())
+        },
+        FloatingBarSpec.titleOpts()
+      )
+      .hideBackButton(true)
       .hideToolBar(true)
+      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
       .backgroundColor(this.themeBg)
       .width('100%')
       .height('100%')

@@ -1,11 +1,10 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
-import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -22,12 +21,6 @@ import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-
-const DYN_FILTER_TABS: SegmentOption[] = [
-  { id: 'all', label: '全部' },
-  { id: 'video', label: '视频' },
-  { id: 'article', label: '专栏' }
-];
 
 /**
  * 动态页主视图：
@@ -49,6 +42,9 @@ export struct DynamicTabPage {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
+  @StorageLink('dynFilterType') @Watch('onExternalFilterType') syncedFilterType: string = 'all';
+  @StorageLink('dynComposeTick') @Watch('onExternalCompose') dynComposeTick: number = 0;
+  @StorageLink('dynResetUpTick') @Watch('onExternalResetUp') dynResetUpTick: number = 0;
 
   @State private loggedIn: boolean = false;
   @State private upList: DynamicUpItem[] = [];
@@ -89,9 +85,41 @@ export struct DynamicTabPage {
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    this.syncTopBarState();
     void this.initLoad();
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
+    }
+  }
+
+  private syncTopBarState(): void {
+    AppStorage.setOrCreate('dynLoggedIn', this.loggedIn);
+    AppStorage.setOrCreate('dynSelectedMid', this.selectedMid);
+    const upName: string = this.selectedUpIdx > 0 && (this.selectedUpIdx - 1) < this.upList.length
+      ? PrefsStore.formatUpName(this.upList[this.selectedUpIdx - 1].mid, this.upList[this.selectedUpIdx - 1].uname)
+      : '';
+    AppStorage.setOrCreate('dynSelectedUpName', upName);
+    this.syncedFilterType = this.filterType;
+  }
+
+  private onExternalFilterType(): void {
+    if (this.syncedFilterType !== '' && this.syncedFilterType !== this.filterType) {
+      this.filterType = this.syncedFilterType;
+      this.items = [];
+      this.feedPaneKey = 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now();
+      void this.loadFeed(true);
+    }
+  }
+
+  private onExternalCompose(): void {
+    if (this.dynComposeTick > 0 && this.loggedIn) {
+      this.openComposeSheet(null);
+    }
+  }
+
+  private onExternalResetUp(): void {
+    if (this.dynResetUpTick > 0 && this.selectedMid > 0) {
+      this.selectUpIndex(0);
     }
   }
 
@@ -140,6 +168,7 @@ export struct DynamicTabPage {
 
   private async initLoad(): Promise<void> {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    this.syncTopBarState();
     if (!this.loggedIn) {
       this.upList = [];
       this.items = [];
@@ -231,6 +260,7 @@ export struct DynamicTabPage {
       this.items = [];
       this.feedPaneKey = 'dyn_' + nextMid + '_' + this.filterType + '_' + Date.now();
     });
+    this.syncTopBarState();
     this.scroller.scrollEdge(Edge.Top);
     void this.loadFeed(true);
   }
@@ -961,7 +991,7 @@ export struct DynamicTabPage {
     Stack({ alignContent: Alignment.Top }) {
       if (!this.loggedIn) {
         Column() {
-          Blank().height(this.topInset + 72)
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false) + 12)
           EmptyStateView({
             symbol: $r('sys.symbol.bolt_fill'),
             title: '登录后查看关注 UP 主动态',
@@ -978,7 +1008,7 @@ export struct DynamicTabPage {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll(this.scroller) {
             Column({ space: 12 }) {
-              Blank().height(this.topInset + 58)
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
               // 顶部关注 UP 主横滑栏（受「动态评论 / 显示 UP 列表」控制）
               if (this.dynShowUpBar && this.upList.length > 0) {
@@ -1143,83 +1173,6 @@ export struct DynamicTabPage {
         .width('100%')
         .height('100%')
       }
-
-      // 顶部标题与过滤栏（灵动档右 -> 左错峰横扫，零文本装饰箭头）
-      Row() {
-        Text('动态')
-          .fontSize(Tokens.fsHero)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-
-        Blank()
-
-        if (this.selectedMid === 0 && this.loggedIn) {
-          Row({ space: 8 }) {
-            SlidingSegment({
-              options: DYN_FILTER_TABS,
-              selected: this.filterType,
-              compact: true,
-              onSelect: (id: string) => {
-                this.filterType = id;
-                this.items = [];
-                this.feedPaneKey = 'dyn_0_' + id + '_' + Date.now();
-                void this.loadFeed(true);
-              }
-            })
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.plus'),
-              label: '发动态',
-              btnSize: 34,
-              iconSize: 17,
-              onTap: () => {
-                this.openComposeSheet(null);
-              }
-            })
-          }
-          .alignItems(VerticalAlign.Center)
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-        } else if (this.selectedMid > 0) {
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(12)
-              .fontColor([Tokens.accent])
-            Text('全部动态')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
-          }
-          .padding({ left: 10, right: 12, top: 6, bottom: 6 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .alignItems(VerticalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            this.selectUpIndex(0);
-          })
-        }
-      }
-      .width('100%')
-      .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
-        top: this.topInset + 8,
-        bottom: 10
-      })
-      .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
-      .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
-      .border({
-        width: { bottom: this.scrolled ? 0.5 : 0 },
-        color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
-      })
-      .animation(Motion.fadeOpts())
-      .alignItems(VerticalAlign.Center)
 
       // 独立 0x0 锚点挂载动态评论半模态
       Row()

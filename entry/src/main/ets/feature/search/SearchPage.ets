@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -57,6 +56,7 @@ export struct SearchPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
@@ -359,85 +359,99 @@ export struct SearchPage {
     this.stack.pushPathByName('up_space', p);
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        // 顶部搜索输入栏
-        Row({ space: 10 }) {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.chevron_left'),
-            label: '返回',
-            btnSize: 38,
-            iconSize: 20,
-            onTap: () => {
-              this.stack.pop();
+  @Builder
+  pageTopBar() {
+    Row({ space: 8 }) {
+      GlassSymbolButton({
+        symbol: $r('sys.symbol.chevron_left'),
+        label: '返回',
+        btnSize: 40,
+        iconSize: 20,
+        onTap: () => {
+          this.stack.pop();
+        }
+      })
+
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(16)
+          .fontColor([Tokens.dim2])
+
+        TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(Tokens.fsBody)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Color.Transparent)
+          .enterKeyType(EnterKeyType.Search)
+          .defaultFocus(this.autoFocusInput)
+          .onChange((v: string) => {
+            this.query = v;
+            if (v.trim() === '') {
+              this.searched = false;
+              this.suggestions = [];
+            } else if (!this.searched) {
+              this.scheduleSuggest(v);
             }
           })
+          .onSubmit(() => {
+            Haptics.tap();
+            void this.doSearch(this.query, true);
+          })
 
-          Row({ space: 8 }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(16)
-              .fontColor([Tokens.dim2])
-
-            TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
-              .layoutWeight(1)
-              .height(38)
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Color.Transparent)
-              .enterKeyType(EnterKeyType.Search)
-              .defaultFocus(this.autoFocusInput)
-              .onChange((v: string) => {
-                this.query = v;
-                if (v.trim() === '') {
-                  this.searched = false;
-                  this.suggestions = [];
-                } else if (!this.searched) {
-                  this.scheduleSuggest(v);
-                }
-              })
-              .onSubmit(() => {
-                Haptics.tap();
-                void this.doSearch(this.query, true);
-              })
-
-            if (this.query !== '') {
-              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
-                .fontSize(16)
-                .fontColor([Tokens.dim2])
-                .onClick(() => {
-                  Haptics.tap();
-                  this.query = '';
-                  this.searched = false;
-                  this.suggestions = [];
-                })
-            }
-          }
-          .layoutWeight(1)
-          .height(40)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
-
-          Text('搜索')
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .padding({ left: 6, right: 4, top: 8, bottom: 8 })
+        if (this.query !== '') {
+          SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+            .fontSize(16)
+            .fontColor([Tokens.dim2])
             .onClick(() => {
               Haptics.tap();
-              void this.doSearch(this.query, true);
+              this.query = '';
+              this.searched = false;
+              this.suggestions = [];
             })
         }
-        .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.topInset + 8, bottom: 10 })
-        .alignItems(VerticalAlign.Center)
+      }
+      .layoutWeight(1)
+      .height(40)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
+      .border(Mat.floatingBorder(this.hdsOn, true))
+      .shadow(Mat.floatingShadow(this.hdsOn, true))
+      .systemMaterial(Mat.capsule(this.hdsOn, true))
+      .alignItems(VerticalAlign.Center)
 
+      FloatingTextPill({
+        label: '搜索',
+        accentText: true,
+        onTap: () => {
+          void this.doSearch(this.query, true);
+        }
+      })
+    }
+    .width('100%')
+    .padding({
+      left: Tokens.pagePad,
+      right: Tokens.pagePad,
+      top: FloatingBarSpec.titleTopPad(this.topInset),
+      bottom: 8
+    })
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
         if (!this.searched) {
           if (this.suggestions.length > 0) {
             List({ space: 2 }) {
+              ListItem() {
+                Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
+              }
               ForEach(this.suggestions, (sg: string) => {
                 ListItem() {
                   Row({ space: 10 }) {
@@ -467,6 +481,7 @@ export struct SearchPage {
           } else {
             Scroll() {
               Column({ space: 18 }) {
+                Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
                 if (this.history.length > 0) {
                   Column({ space: 10 }) {
                     Row() {
@@ -599,6 +614,7 @@ export struct SearchPage {
             .scrollBar(BarState.Off)
           }
         } else {
+          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
           Row() {
             SlidingSegment({
               options: SEARCH_TABS,
@@ -932,8 +948,12 @@ export struct SearchPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

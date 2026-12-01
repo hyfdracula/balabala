@@ -1,4 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -284,19 +284,23 @@ export struct SettingsDanmakuPage {
     }
   }
 
-  build() {
-    HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SettingsHeader({
-            title: '弹幕与字幕',
-            topInset: this.topInset,
-            onBack: () => { this.stack.pop(); }
-          })
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '弹幕与字幕',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
-          Scroll() {
-            Column({ space: 10 }) {
-              SettingsGroupTitle({ label: '弹幕显示与排版（对齐 PiliNara）' })
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 10 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            SettingsGroupTitle({ label: '弹幕显示与排版（对齐 PiliNara）' })
               Column() {
                 SettingsToggleRow({
                   title: '默认开启弹幕',
@@ -561,14 +565,11 @@ export struct SettingsDanmakuPage {
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
           }
-          .layoutWeight(1)
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-        }
         .width('100%')
         .height('100%')
-        .backgroundColor(Tokens.bg)
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
 
         Row()
           .width(0)
@@ -579,9 +580,14 @@ export struct SettingsDanmakuPage {
       }
       .width('100%')
       .height('100%')
+      .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

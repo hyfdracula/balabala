@@ -1,4 +1,5 @@
 import { Haptics } from './Haptics';
+import { Mat } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
@@ -15,7 +16,8 @@ interface SegBox {
 
 /**
  * 旗舰实体分段弹性滑块（移植自 Agent Mobile）：
- * 实测每项宽高与横坐标，通过 springSnappy 弹性滑移并自适应伸展收缩，快速连点继承瞬时速度。
+ * - 实测每项宽高与横坐标，通过 springSnappy 弹性滑移并自适应伸展收缩，快速连点继承瞬时速度；
+ * - floatingGlass=true 时作为顶栏悬浮液态玻璃胶囊呈现（Navigation 标题栏内自动激活 API 26 原生 ImmersiveMaterial）。
  */
 @Component
 export struct SlidingSegment {
@@ -23,8 +25,12 @@ export struct SlidingSegment {
   @Prop @Watch('onSelectedChange') selected: string = '';
   @Prop disabled: boolean = false;
   @Prop compact: boolean = false;
+  @Prop floatingGlass: boolean = false;
+  @Prop inMaterialScope: boolean = true;
   onSelect: (id: string) => void = () => {};
 
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -65,7 +71,28 @@ export struct SlidingSegment {
   }
 
   private vPad(): number {
+    if (this.floatingGlass) {
+      return this.compact ? 6.5 : 7.5;
+    }
     return this.compact ? 5.5 : 6.5;
+  }
+
+  private trackBg(): ResourceColor {
+    if (this.floatingGlass) {
+      return Mat.floatingBg(this.hdsOn, this.inMaterialScope);
+    }
+    return this.themeDark ? '#20FFFFFF' : '#100F172A';
+  }
+
+  private trackBorder(): BorderOptions {
+    if (this.floatingGlass) {
+      return Mat.floatingBorder(this.hdsOn, this.inMaterialScope);
+    }
+    const b: BorderOptions = {
+      width: 0.5,
+      color: this.themeDark ? '#24FFFFFF' : '#120F172A'
+    };
+    return b;
   }
 
   build() {
@@ -93,7 +120,7 @@ export struct SlidingSegment {
             Text(opt.label)
               .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
               .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.dim)
+              .fontColor(this.selected === opt.id ? Tokens.accentInk : (this.floatingGlass ? Tokens.fg : Tokens.dim))
               .padding({
                 left: this.hPad(),
                 right: this.hPad(),
@@ -149,14 +176,48 @@ export struct SlidingSegment {
         }
         .alignItems(VerticalAlign.Center)
       }
-      .padding(3)
+      .padding(4)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(this.themeDark ? '#20FFFFFF' : '#100F172A')
-      .border({
-        width: 0.5,
-        color: this.themeDark ? '#24FFFFFF' : '#120F172A'
-      })
+      .backgroundColor(this.trackBg())
+      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false) : undefined)
+      .border(this.trackBorder())
+      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope) : undefined)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope) : Mat.empty())
       .opacity(this.disabled ? 0.6 : 1)
+    } else if (this.floatingGlass) {
+      Row({ space: 2 }) {
+        ForEach(this.options, (opt: SegmentOption) => {
+          Text(opt.label)
+            .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
+            .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.fg)
+            .backgroundColor(this.selected === opt.id ? Tokens.accent : Color.Transparent)
+            .borderRadius(Tokens.rPill)
+            .padding({
+              left: this.hPad(),
+              right: this.hPad(),
+              top: this.vPad(),
+              bottom: this.vPad()
+            })
+            .opacity(this.disabled ? 0.65 : 1)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              if (this.disabled || this.selected === opt.id) {
+                return;
+              }
+              Haptics.tick();
+              this.onSelect(opt.id);
+            })
+        }, (opt: SegmentOption) => opt.id)
+      }
+      .padding(4)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
+      .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
+      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
+      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
+      .alignItems(VerticalAlign.Center)
     } else {
       Row({ space: 6 }) {
         ForEach(this.options, (opt: SegmentOption) => {

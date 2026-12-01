@@ -1,4 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -351,7 +351,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.13（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.14（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -409,100 +409,78 @@ export struct SettingsPage {
     .padding({ left: 20, right: 20, top: 8, bottom: 28 })
   }
 
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '设置',
+      topInset: this.topInset,
+      showSearch: !this.searchOpen,
+      searchOpen: this.searchOpen,
+      searchQuery: this.searchQuery,
+      searchGeoId: 'settings_search_bar',
+      onBack: () => {
+        if (this.searchOpen) {
+          this.toggleSearchBar();
+        } else {
+          this.stack.pop();
+        }
+      },
+      onSearchTap: () => {
+        this.toggleSearchBar();
+      },
+      onSearchChange: (v: string) => {
+        this.searchQuery = v;
+      },
+      onSearchClose: () => {
+        if (this.searchQuery !== '') {
+          this.searchQuery = '';
+        } else {
+          this.toggleSearchBar();
+        }
+      }
+    })
+  }
+
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SettingsHeader({
-            title: '设置',
-            topInset: this.topInset,
-            showSearch: !this.searchOpen,
-            searchGeoId: 'settings_search_bar',
-            onBack: () => {
-              this.stack.pop();
-            },
-            onSearchTap: () => {
-              this.toggleSearchBar();
-            }
-          })
+        Scroll() {
+          if (this.searchOpen && this.searchQuery.trim() !== '') {
+            Column({ space: 8 }) {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-          // 搜索圆钮 <-> 液态玻璃胶囊搜索条 geometryTransition 一镜到底展开
-          if (this.searchOpen) {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                .fontSize(15)
-                .fontColor([Tokens.accent])
-              TextInput({ text: this.searchQuery, placeholder: '搜索设置项，如 动效、4K、空降、带货、AI、底栏...' })
-                .layoutWeight(1)
-                .height(36)
-                .fontSize(Tokens.fsBody)
-                .fontColor(Tokens.fg)
-                .placeholderColor(Tokens.dim2)
-                .backgroundColor(Color.Transparent)
-                .onChange((v: string) => {
-                  this.searchQuery = v;
-                })
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(14)
-                  .fontColor([Tokens.dim2])
-              }
-              .width(26)
-              .height(26)
-              .borderRadius(13)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-              .onClick(() => {
-                Haptics.soft();
-                if (this.searchQuery !== '') {
-                  this.searchQuery = '';
-                } else {
-                  this.toggleSearchBar();
-                }
-              })
-            }
-            .width('100%')
-            .padding({ left: 14, right: 10, top: 2, bottom: 2 })
-            .margin({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-            .backgroundEffect(Mat.glassEffect(this.hdsOn, false))
-            .border(Mat.glassRimBorder(this.hdsOn))
-            .geometryTransition(Motion.geoId('settings_search_bar'), { follow: false })
-          }
-
-          Scroll() {
-            if (this.searchOpen && this.searchQuery.trim() !== '') {
-              Column({ space: 8 }) {
-                Column() {
-                  ForEach(this.filteredSearchItems(), (it: SearchableSettingItem, idx: number) => {
-                    if (idx > 0) {
-                      SettingsDivider()
+              Column() {
+                ForEach(this.filteredSearchItems(), (it: SearchableSettingItem, idx: number) => {
+                  if (idx > 0) {
+                    SettingsDivider()
+                  }
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.magnifyingglass'),
+                    title: it.title,
+                    subtitle: '分组：' + it.group,
+                    onTap: () => {
+                      this.searchOpen = false;
+                      this.searchQuery = '';
+                      this.stack.pushPathByName(it.route, null);
                     }
-                    SettingsLinkRow({
-                      icon: $r('sys.symbol.magnifyingglass'),
-                      title: it.title,
-                      subtitle: '分组：' + it.group,
-                      onTap: () => {
-                        this.searchOpen = false;
-                        this.searchQuery = '';
-                        this.stack.pushPathByName(it.route, null);
-                      }
-                    })
-                  }, (it: SearchableSettingItem) => it.route)
-                }
-                .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .clip(true)
-
-                Blank().height(this.bottomInset + 24)
+                  })
+                }, (it: SearchableSettingItem) => it.route)
               }
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
-            } else {
-              Column({ space: 9 }) {
-                // 1. 外观与动效
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+
+              Blank().height(this.bottomInset + 24)
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+          } else {
+            Column({ space: 9 }) {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              // 1. 外观与动效
                 SettingsGroupTitle({
                   label: '外观',
                   entered: this.entered,
@@ -1078,7 +1056,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.13',
+                    valueText: 'v1.2.14',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
@@ -1142,13 +1120,11 @@ export struct SettingsPage {
               .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
             }
           }
-          .layoutWeight(1)
-          .align(Alignment.Top)
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-        }
         .width('100%')
         .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点隔离挂载多个 bindSheet，杜绝同节点互相覆盖
         Row()
@@ -1183,8 +1159,12 @@ export struct SettingsPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }

@@ -10,8 +10,11 @@ import { Tokens } from './Tokens';
 export class Mat {
   private static barCache: uiMaterial.Material | undefined = undefined;
   private static capsuleCache: uiMaterial.Material | undefined = undefined;
+  private static titlePillCache: uiMaterial.Material | undefined = undefined;
+  private static dockCapsuleCache: uiMaterial.Material | undefined = undefined;
   private static overlayCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
+  private static cachedQuality: string = '';
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
@@ -19,8 +22,25 @@ export class Mat {
   static invalidate(): void {
     Mat.barCache = undefined;
     Mat.capsuleCache = undefined;
+    Mat.titlePillCache = undefined;
+    Mat.dockCapsuleCache = undefined;
     Mat.overlayCache = undefined;
     Mat.thickCache = undefined;
+    Mat.cachedQuality = '';
+  }
+
+  private static syncQualityCache(): string {
+    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    if (q !== Mat.cachedQuality) {
+      Mat.barCache = undefined;
+      Mat.capsuleCache = undefined;
+      Mat.titlePillCache = undefined;
+      Mat.dockCapsuleCache = undefined;
+      Mat.overlayCache = undefined;
+      Mat.thickCache = undefined;
+      Mat.cachedQuality = q;
+    }
+    return q;
   }
 
   private static checkHwImmersive(): boolean {
@@ -44,6 +64,15 @@ export class Mat {
       }
     }
     return Mat.hwMaterial === true;
+  }
+
+  /** 当前是否应走 API 26 原生硬件沉浸光感（沉浸光感开 + 设备支持 + 非流畅纯简档） */
+  static useNativeGlass(on: boolean, inScope: boolean = true): boolean {
+    if (!on || !inScope || !Mat.isNativeSupported()) {
+      return false;
+    }
+    const q: string = Mat.syncQualityCache();
+    return q !== 'smooth';
   }
 
   static isImmersiveReady(): boolean {
@@ -83,6 +112,7 @@ export class Mat {
   }
 
   static bar(): uiMaterial.Material {
+    Mat.syncQualityCache();
     if (Mat.barCache === undefined) {
       Mat.barCache = Mat.make(
         uiMaterial.ImmersiveStyle.REGULAR,
@@ -95,14 +125,19 @@ export class Mat {
     return Mat.barCache as uiMaterial.Material;
   }
 
-  static capsule(on: boolean): uiMaterial.Material {
-    if (!on || !Mat.isNativeSupported()) {
+  /** 顶部/底部可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感） */
+  static capsule(on: boolean, inScope: boolean = true): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope)) {
       return uiMaterial.Material.empty;
     }
+    const q: string = Mat.syncQualityCache();
     if (Mat.capsuleCache === undefined) {
+      const isSoft: boolean = q === 'soft';
       Mat.capsuleCache = Mat.make(
-        uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        Tokens.isDark ? '#24161B26' : '#26FFFFFF',
+        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        Tokens.isDark
+          ? (isSoft ? '#3D161B26' : '#29161B26')
+          : (isSoft ? '#45FFFFFF' : '#29FFFFFF'),
         true,
         true,
         Tokens.isDark ? '#99FFFFFF' : '#FFFFFFFF'
@@ -111,10 +146,56 @@ export class Mat {
     return Mat.capsuleCache as uiMaterial.Material;
   }
 
-  static overlay(glass: boolean): uiMaterial.Material {
-    if (!glass || !Mat.isNativeSupported()) {
+  /** 顶部非交互/展示型悬浮标题胶囊（轻盈通透折射，不压暗底部文字） */
+  static titlePill(on: boolean, interactive: boolean = false, inScope: boolean = true): uiMaterial.Material {
+    if (interactive) {
+      return Mat.capsule(on, inScope);
+    }
+    if (!Mat.useNativeGlass(on, inScope)) {
       return uiMaterial.Material.empty;
     }
+    const q: string = Mat.syncQualityCache();
+    if (Mat.titlePillCache === undefined) {
+      const isSoft: boolean = q === 'soft';
+      Mat.titlePillCache = Mat.make(
+        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        Tokens.isDark
+          ? (isSoft ? '#40161B26' : '#2B161B26')
+          : (isSoft ? '#4AFFFFFF' : '#2EFFFFFF'),
+        false,
+        true,
+        Tokens.isDark ? '#8CFFFFFF' : '#FFFFFFFF'
+      );
+    }
+    return Mat.titlePillCache as uiMaterial.Material;
+  }
+
+  /** 底部悬浮主导航胶囊（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感） */
+  static dockCapsule(on: boolean, inScope: boolean = true): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope)) {
+      return uiMaterial.Material.empty;
+    }
+    const q: string = Mat.syncQualityCache();
+    if (Mat.dockCapsuleCache === undefined) {
+      const isSoft: boolean = q === 'soft';
+      Mat.dockCapsuleCache = Mat.make(
+        isSoft ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
+        Tokens.isDark
+          ? (isSoft ? '#4D141A26' : '#33141A26')
+          : (isSoft ? '#52FFFFFF' : '#33FFFFFF'),
+        true,
+        true,
+        Tokens.isDark ? '#99FFFFFF' : '#FFFFFFFF'
+      );
+    }
+    return Mat.dockCapsuleCache as uiMaterial.Material;
+  }
+
+  static overlay(glass: boolean): uiMaterial.Material {
+    if (!Mat.useNativeGlass(glass, true)) {
+      return uiMaterial.Material.empty;
+    }
+    Mat.syncQualityCache();
     if (Mat.overlayCache === undefined) {
       Mat.overlayCache = Mat.make(
         uiMaterial.ImmersiveStyle.THIN,
@@ -128,9 +209,10 @@ export class Mat {
   }
 
   static thick(glass: boolean): uiMaterial.Material {
-    if (!glass || !Mat.isNativeSupported()) {
+    if (!Mat.useNativeGlass(glass, true)) {
       return uiMaterial.Material.empty;
     }
+    Mat.syncQualityCache();
     if (Mat.thickCache === undefined) {
       Mat.thickCache = Mat.make(
         uiMaterial.ImmersiveStyle.ULTRA_THICK,
@@ -141,6 +223,60 @@ export class Mat {
       );
     }
     return Mat.thickCache as uiMaterial.Material;
+  }
+
+  /** 悬浮胶囊/圆钮底色：原生沉浸光感开启时必须完全透明，避免遮挡材质层 */
+  static floatingBg(glass: boolean, inScope: boolean = true): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope)) {
+      return Color.Transparent;
+    }
+    if (!glass) {
+      return Tokens.surface;
+    }
+    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    if (q === 'smooth') {
+      return Tokens.isDark ? '#D9161B26' : '#EBFFFFFF';
+    }
+    return Color.Transparent;
+  }
+
+  /** 悬浮胶囊/圆钮模糊回退：原生沉浸光感开启时返回 undefined，严格杜绝重复叠加模糊 */
+  static floatingEffect(glass: boolean, inScope: boolean = true, dense: boolean = false): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(glass, inScope)) {
+      return undefined;
+    }
+    if (!glass) {
+      return undefined;
+    }
+    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    if (q === 'smooth') {
+      return undefined;
+    }
+    return Mat.glassEffect(true, dense);
+  }
+
+  /** 悬浮胶囊/圆钮描边：原生沉浸光感自带光学折射高光环，不再叠加硬边框 */
+  static floatingBorder(glass: boolean, inScope: boolean = true): BorderOptions {
+    if (Mat.useNativeGlass(glass, inScope)) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    return Mat.glassRimBorder(glass);
+  }
+
+  /** 悬浮胶囊/圆钮阴影：原生沉浸光感开启 applyShadow 时返回 undefined，杜绝双重阴影 */
+  static floatingShadow(glass: boolean, inScope: boolean = true): ShadowOptions | undefined {
+    if (Mat.useNativeGlass(glass, inScope)) {
+      return undefined;
+    }
+    if (!glass) {
+      return Mat.floatShadow(false);
+    }
+    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    if (q === 'smooth') {
+      return Mat.floatShadow(false);
+    }
+    return Mat.glassFloatShadow(true);
   }
 
   /** 页面内悬浮玻璃材质（支持 精美/轻柔/流畅 三档实时切换） */
@@ -164,50 +300,30 @@ export class Mat {
     return opts;
   }
 
-  /** 与当前页面底色同 RGB 的零透明底色（杜绝 Color.Transparent 黑底插值导致滚动顶栏发灰变色） */
+  /** 完全零遮罩透明底色（顶部不再绘制任何全宽吸顶遮罩条） */
   static headerIdleBg(): string {
-    return Tokens.isDark ? '#000B0D12' : '#00F4F6F9';
+    return '#00000000';
   }
 
-  /** 顶部滚动吸顶栏背景色（与页面底色同源同 RGB，上下滑动绝不发灰或串色） */
-  static headerBarBg(glass: boolean, scrolled: boolean): string {
-    if (!scrolled) {
-      return Mat.headerIdleBg();
-    }
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
-    if (!glass || q === 'smooth') {
-      return Tokens.bg;
-    }
-    return Tokens.isDark ? '#F20B0D12' : '#F2F4F6F9';
+  /** 顶部完全悬浮零遮罩：始终返回全透明 */
+  static headerBarBg(_glass: boolean, _scrolled: boolean): string {
+    return '#00000000';
   }
 
-  /** 顶部滚动吸顶栏中性磨砂（饱和度/亮度严格 1.0，杜绝封面滑过顶栏时顶栏变色） */
-  static headerBarEffect(glass: boolean, scrolled: boolean): BackgroundEffectOptions {
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
-    if (!scrolled || !glass || q === 'smooth') {
-      const off: BackgroundEffectOptions = {
-        radius: 0,
-        saturation: 1.0,
-        brightness: 1.0,
-        color: Mat.headerIdleBg()
-      };
-      return off;
-    }
-    const isSoft: boolean = q === 'soft';
-    const opts: BackgroundEffectOptions = {
-      radius: isSoft ? 16 : 22,
+  /** 顶部完全悬浮零遮罩：始终关闭顶栏整条模糊 */
+  static headerBarEffect(_glass: boolean, _scrolled: boolean): BackgroundEffectOptions {
+    const off: BackgroundEffectOptions = {
+      radius: 0,
       saturation: 1.0,
       brightness: 1.0,
-      color: Mat.headerIdleBg(),
-      adaptiveColor: AdaptiveColor.DEFAULT,
-      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+      color: '#00000000'
     };
-    return opts;
+    return off;
   }
 
-  /** 顶部滚动吸顶栏专用中性磨砂（兼容旧调用） */
-  static headerScrollGlass(glass: boolean): BackgroundEffectOptions {
-    return Mat.headerBarEffect(glass, true);
+  /** 兼容旧调用：零遮罩透明 */
+  static headerScrollGlass(_glass: boolean): BackgroundEffectOptions {
+    return Mat.headerBarEffect(false, false);
   }
 
   static glassRimBorder(glass: boolean): BorderOptions {

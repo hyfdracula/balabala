@@ -1,4 +1,4 @@
-import { GlassSymbolButton } from '../../common/Chrome';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -46,6 +46,7 @@ export struct MineTabPage {
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
   @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
@@ -155,6 +156,24 @@ export struct MineTabPage {
     this.watchLaterCount = wl.length;
   }
 
+  private onMineProfileTap(): void {
+    if (this.mineProfileTapTick <= 0) {
+      return;
+    }
+    if (!this.profile.isLogin) {
+      this.stack.pushPathByName('login', null);
+    } else {
+      this.profileSheetOpen = true;
+    }
+  }
+
+  private syncTopBarState(): void {
+    AppStorage.setOrCreate('mineLoggedIn', this.profile.isLogin);
+    AppStorage.setOrCreate('mineStatusSub',
+      this.profile.isLogin ? ('LV' + this.profile.level + ' · ' + this.profile.uname) : '点击登录账号');
+    AppStorage.setOrCreate('mineUnreadMsg', this.unreadMsgCount);
+  }
+
   private async reloadAll(): Promise<void> {
     this.refreshing = true;
     this.reloadLocalCounts();
@@ -192,6 +211,7 @@ export struct MineTabPage {
       this.unreadMsgCount = 0;
       this.todayCoinExp = 0;
     }
+    this.syncTopBarState();
     this.refreshing = false;
   }
 
@@ -503,7 +523,7 @@ export struct MineTabPage {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroller) {
           Column({ space: 12 }) {
-            Blank().height(this.topInset + 58)
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
             // 1. 紧凑型个人抬头卡（释放首屏高度）
             Row({ space: 12 }) {
@@ -1047,70 +1067,6 @@ export struct MineTabPage {
       })
       .width('100%')
       .height('100%')
-
-      // 顶部栏：仅保留「我的」+ 统一「消息中心」+「设置」，灵动档右 -> 左错峰横扫
-      Row({ space: 10 }) {
-        Text('我的')
-          .fontSize(Tokens.fsHero)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-
-        Blank()
-
-        if (!this.hideMessageEntry) {
-          Row() {
-            GlassSymbolButton({
-              symbol: $r('sys.symbol.bell'),
-              label: '消息中心',
-              btnSize: 38,
-              iconSize: 19,
-              badgeCount: this.unreadMsgCount,
-              onTap: () => {
-                this.stack.pushPathByName('messages', null);
-              }
-            })
-          }
-          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
-          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
-        }
-
-        Row() {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.gearshape'),
-            label: '设置',
-            btnSize: 38,
-            iconSize: 19,
-            onTap: () => {
-              this.stack.pushPathByName('settings', null);
-            }
-          })
-        }
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-      }
-      .width('100%')
-      .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
-        top: this.topInset + 8,
-        bottom: 10
-      })
-      .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
-      .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
-      .border({
-        width: { bottom: this.scrolled ? 0.5 : 0 },
-        color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
-      })
-      .animation(Motion.fadeOpts())
-      .alignItems(VerticalAlign.Center)
 
       // 独立 0x0 锚点挂载个人详情半模态
       Row()

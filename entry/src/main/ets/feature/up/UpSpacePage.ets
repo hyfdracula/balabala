@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -38,6 +37,7 @@ const UP_SORT_TABS: SegmentOption[] = [
 export struct UpSpacePage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: UpSpaceRouteParam = { mid: 0, name: '', face: '' };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -322,21 +322,25 @@ export struct UpSpacePage {
     this.stack.pushPathByName('relations', p);
   }
 
-  build() {
-    HdsNavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
-        Column() {
-          SubPageHeader({
-            title: this.displayUpName(),
-            subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
-            onBack: () => {
-              this.stack.pop();
-            }
-          })
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: this.displayUpName(),
+      subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
 
-          Scroll() {
-            Column({ space: 12 }) {
-              // 资料卡片
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 12 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            // 资料卡片
               Column({ space: 10 }) {
                 Row({ space: 12 }) {
                   Image(this.info !== null && this.info.face !== '' ? this.info.face : this.param.face)
@@ -702,26 +706,29 @@ export struct UpSpacePage {
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
         }
-        .layoutWeight(1)
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.remarkSheetOpen, this.remarkSheetBuilder(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.remarkSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
-
-      Row()
-        .width(0)
-        .height(0)
-        .bindSheet($$this.remarkSheetOpen, this.remarkSheetBuilder(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-          this.remarkSheetOpen = false;
-        }))
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(Tokens.bg)
-    }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
     .onShown(() => {
       SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);

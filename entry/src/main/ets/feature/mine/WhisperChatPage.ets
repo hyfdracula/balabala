@@ -1,5 +1,4 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
-import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -23,6 +22,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 export struct WhisperChatPage {
   @Consume('stack') stack: NavPathStack;
   @Prop param: WhisperChatRouteParam = { talkerId: 0, uname: '', face: '' };
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -88,34 +88,42 @@ export struct WhisperChatPage {
     });
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        Row({ space: 8 }) {
-          SubPageHeader({
-            title: this.param.uname !== '' ? this.param.uname : ('用户 ' + this.param.talkerId),
-            subtitle: 'B 站私信',
-            onBack: () => { this.stack.pop(); }
-          })
-            .layoutWeight(1)
-        }
-        .width('100%')
+  @Builder
+  pageTopBar() {
+    SubPageHeader({
+      title: this.param.uname !== '' ? this.param.uname : ('用户 ' + this.param.talkerId),
+      subtitle: 'B 站私信',
+      onBack: () => { this.stack.pop(); }
+    })
+  }
 
+  build() {
+    NavDestination() {
+      Column() {
         if (this.loading && this.messages.length === 0) {
           Column() {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             LoadingProgress().width(30).height(30).color(Tokens.accent)
           }
           .layoutWeight(1)
           .width('100%')
           .justifyContent(FlexAlign.Center)
         } else if (this.messages.length === 0) {
-          EmptyStateView({
-            symbol: $r('sys.symbol.message'),
-            title: '暂无私信聊天记录',
-            desc: '在下方输入内容或选择表情开始对话'
-          })
+          Column() {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+            EmptyStateView({
+              symbol: $r('sys.symbol.message'),
+              title: '暂无私信聊天记录',
+              desc: '在下方输入内容或选择表情开始对话'
+            })
+          }
+          .layoutWeight(1)
+          .width('100%')
         } else {
           List({ space: 10, scroller: this.scroller }) {
+            ListItem() {
+              Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
+            }
             ForEach(this.messages, (msg: WhisperMessageItem) => {
               ListItem() {
                 if (msg.recalled) {
@@ -257,8 +265,12 @@ export struct WhisperChatPage {
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
-    .hideTitleBar(true)
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }
 }
