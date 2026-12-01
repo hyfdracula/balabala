@@ -1,5 +1,6 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -67,6 +68,8 @@ export struct DynamicTabPage {
   @State private commentsLoading: boolean = false;
   @State private commentSortMode: number = 3; // 3=热度 2=时间
   @State private commentDraft: string = '';
+  @State private commentPics: UploadedDynPic[] = [];
+  @State private commentUploading: boolean = false;
 
   // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
   @State private composeSheetOpen: boolean = false;
@@ -456,20 +459,43 @@ export struct DynamicTabPage {
     });
   }
 
+  private async pickDynCommentPics(): Promise<void> {
+    if (this.commentUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.commentPics,
+      9,
+      (u: boolean) => { this.commentUploading = u; }
+    );
+    if (next !== null) {
+      this.commentPics = next;
+    }
+  }
+
   private submitDynComment(): void {
-    if (this.commentTarget === null || this.commentDraft.trim() === '') {
+    if (this.commentTarget === null) {
+      return;
+    }
+    const msg: string = this.commentDraft.trim();
+    if (msg === '' && this.commentPics.length === 0) {
+      return;
+    }
+    if (this.commentUploading) {
+      Toast.info('图片正在上传，请稍候...');
       return;
     }
     const target: DynamicFeedItem = this.commentTarget;
-    const msg: string = this.commentDraft.trim();
+    const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(target.commentOid, target.commentType, msg).then((ok: boolean) => {
+    void BiliVideoApi.postComment(target.commentOid, target.commentType, msg, '', '', pics).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
-        Toast.ok('评论已发送');
+        this.commentPics = [];
+        Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
         this.reloadDynComments(target);
       } else {
-        Toast.err('发送评论失败');
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送评论失败');
       }
     });
   }
@@ -691,10 +717,28 @@ export struct DynamicTabPage {
                       .fontSize(11)
                       .fontColor(Tokens.dim2)
                   }
-                  Text(c.content)
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.fg)
-                    .lineHeight(20)
+                  RichEmoteText({
+                    content: c.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
+                  if (c.images !== undefined && c.images.length > 0) {
+                    Row({ space: 6 }) {
+                      ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
+                        Image(imgUrl)
+                          .width(72)
+                          .height(72)
+                          .borderRadius(8)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                          .onClick(() => {
+                            this.openBigImage(imgUrl, '');
+                          })
+                      }, (imgUrl: string, imgIdx: number) => c.rpid + '_dimg_' + imgIdx)
+                    }
+                    .padding({ top: 4 })
+                  }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -710,33 +754,62 @@ export struct DynamicTabPage {
         .scrollBar(BarState.Off)
       }
 
-      Row({ space: 8 }) {
-        TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => {
-            this.commentDraft = v;
-          })
-          .onSubmit(() => {
-            this.submitDynComment();
+      Column({ space: 8 }) {
+        CommentPicStrip({
+          pics: this.commentPics,
+          uploading: this.commentUploading,
+          onRemove: (idx: number) => {
+            const next: UploadedDynPic[] = this.commentPics.slice();
+            next.splice(idx, 1);
+            this.commentPics = next;
+          },
+          onAddMore: () => {
+            void this.pickDynCommentPics();
+          }
+        })
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(17)
+              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => {
+            Haptics.tap();
+            void this.pickDynCommentPics();
           })
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
-          .onClick(() => {
-            this.submitDynComment();
-          })
+          TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => {
+              this.commentDraft = v;
+            })
+            .onSubmit(() => {
+              this.submitDynComment();
+            })
+
+          Text('发送')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => {
+              this.submitDynComment();
+            })
+        }
+        .width('100%')
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 6, bottom: 16 })

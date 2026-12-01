@@ -1,3 +1,4 @@
+import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -13,6 +14,7 @@ import {
   PlayerRouteParam,
   StoryRouteParam,
   UpSpaceRouteParam,
+  UploadedDynPic,
   VideoCardItem,
   VideoDetailModel
 } from '../../common/Types';
@@ -86,6 +88,8 @@ export struct StoryPage {
   @State private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = false;
   @State private commentDraft: string = '';
+  @State private commentPics: UploadedDynPic[] = [];
+  @State private commentUploading: boolean = false;
 
   private avCtrl: AvPlayerController | null = null;
   private xController: XComponentController = new XComponentController();
@@ -444,6 +448,20 @@ export struct StoryPage {
     });
   }
 
+  private async pickStoryCommentPics(): Promise<void> {
+    if (this.commentUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.commentPics,
+      9,
+      (u: boolean) => { this.commentUploading = u; }
+    );
+    if (next !== null) {
+      this.commentPics = next;
+    }
+  }
+
   private openCommentsCurrent(): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
@@ -452,6 +470,8 @@ export struct StoryPage {
     Haptics.tap();
     this.comments = [];
     this.commentDraft = '';
+    this.commentPics = [];
+    this.commentUploading = false;
     this.commentsLoading = true;
     this.commentSheetOpen = true;
     const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
@@ -464,24 +484,30 @@ export struct StoryPage {
   private submitStoryComment(): void {
     const it: VideoCardItem | null = this.currentItem();
     const msg: string = this.commentDraft.trim();
-    if (it === null || msg === '') {
+    if (it === null || (msg === '' && this.commentPics.length === 0)) {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可发表评论');
       return;
     }
+    if (this.commentUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
     const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
+    const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(oid, 1, msg).then((ok: boolean) => {
+    void BiliVideoApi.postComment(oid, 1, msg, '', '', pics).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
-        Toast.ok('评论已发送');
+        this.commentPics = [];
+        Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
         void BiliVideoApi.fetchComments(oid, 1, 1, 3).then((list: CommentItem[]) => {
           this.comments = list;
         });
       } else {
-        Toast.err('评论发送失败');
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '评论发送失败');
       }
     });
   }
@@ -670,6 +696,24 @@ export struct StoryPage {
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 20
                   })
+                  if (c.images !== undefined && c.images.length > 0) {
+                    Row({ space: 6 }) {
+                      ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
+                        Image(imgUrl)
+                          .width(72)
+                          .height(72)
+                          .borderRadius(8)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                          .onClick(() => {
+                            Haptics.tap();
+                            AppStorage.setOrCreate('bigImgGeoId', '');
+                            AppStorage.setOrCreate('bigImg', imgUrl);
+                          })
+                      }, (imgUrl: string, imgIdx: number) => c.rpid + '_simg_' + imgIdx)
+                    }
+                    .padding({ top: 4 })
+                  }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -685,26 +729,55 @@ export struct StoryPage {
         .scrollBar(BarState.Off)
       }
 
-      Row({ space: 8 }) {
-        TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => { this.commentDraft = v; })
-          .onSubmit(() => { this.submitStoryComment(); })
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
-          .onClick(() => { this.submitStoryComment(); })
+      Column({ space: 8 }) {
+        CommentPicStrip({
+          pics: this.commentPics,
+          uploading: this.commentUploading,
+          onRemove: (idx: number) => {
+            const next: UploadedDynPic[] = this.commentPics.slice();
+            next.splice(idx, 1);
+            this.commentPics = next;
+          },
+          onAddMore: () => {
+            void this.pickStoryCommentPics();
+          }
+        })
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(17)
+              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => {
+            Haptics.tap();
+            void this.pickStoryCommentPics();
+          })
+
+          TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => { this.commentDraft = v; })
+            .onSubmit(() => { this.submitStoryComment(); })
+          Text('发送')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => { this.submitStoryComment(); })
+        }
+        .width('100%')
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 6, bottom: 18 })

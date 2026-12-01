@@ -6,6 +6,7 @@ import {
   PlayStreamBundle,
   SubtitleCue,
   SubtitleTrackMeta,
+  UploadedDynPic,
   VideoCardItem,
   VideoDetailModel,
   VideoHighEnergy,
@@ -25,6 +26,13 @@ import { PrefsStore } from '../storage/PrefsStore';
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
   viewPoints: VideoViewPoint[];
+}
+
+interface ReplyPicturePayload {
+  img_src: string;
+  img_width: number;
+  img_height: number;
+  img_size: number;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -860,21 +868,28 @@ export class BiliVideoApi {
     return res.ok;
   }
 
+  static lastCommentError: string = '';
+
   static async postComment(
     oid: string,
     type: number,
     message: string,
     root: string = '',
-    parent: string = ''
+    parent: string = '',
+    pictures?: UploadedDynPic[]
   ): Promise<boolean> {
+    BiliVideoApi.lastCommentError = '';
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || message.trim() === '') {
+    const clean: string = message.trim();
+    const hasPics: boolean = pictures !== undefined && pictures.length > 0;
+    if (csrf === '' || (clean === '' && !hasPics)) {
+      BiliVideoApi.lastCommentError = csrf === '' ? '请先登录 B 站账号' : '请输入评论内容或选择图片';
       return false;
     }
     const form: Record<string, string> = {
       'type': String(type),
       'oid': oid,
-      'message': message.trim(),
+      'message': clean !== '' ? clean : '[图片]',
       'plat': '1',
       'csrf': csrf
     };
@@ -882,7 +897,27 @@ export class BiliVideoApi {
       form['root'] = root;
       form['parent'] = parent !== '' ? parent : root;
     }
+    if (hasPics && pictures !== undefined) {
+      const picArr: ReplyPicturePayload[] = [];
+      for (let i = 0; i < pictures.length; i++) {
+        const p: UploadedDynPic = pictures[i];
+        if (p.imgSrc !== '') {
+          picArr.push({
+            img_src: p.imgSrc,
+            img_width: p.imgWidth > 0 ? p.imgWidth : 1080,
+            img_height: p.imgHeight > 0 ? p.imgHeight : 1080,
+            img_size: p.imgSize > 0 ? Number(p.imgSize.toFixed(2)) : 100
+          });
+        }
+      }
+      if (picArr.length > 0) {
+        form['pictures'] = JSON.stringify(picArr);
+      }
+    }
     const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_API_BASE + '/x/v2/reply/add', form);
+    if (!res.ok) {
+      BiliVideoApi.lastCommentError = res.message !== '' ? res.message : '发表评论失败';
+    }
     return res.ok;
   }
 

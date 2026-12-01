@@ -1,4 +1,5 @@
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -9,7 +10,8 @@ import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  UploadedDynPic
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
@@ -90,6 +92,8 @@ export struct ArticleDetailPage {
   @State private commentType: number = 12; // 12=专栏 11=图文 17=动态
   @State private comments: CommentItem[] = [];
   @State private commentDraft: string = '';
+  @State private commentPics: UploadedDynPic[] = [];
+  @State private commentUploading: boolean = false;
   @State private emoteOpen: boolean = false;
 
   aboutToAppear(): void {
@@ -313,27 +317,47 @@ export struct ArticleDetailPage {
     return this.title !== '';
   }
 
+  private async pickArticleCommentPics(): Promise<void> {
+    if (this.commentUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.commentPics,
+      9,
+      (u: boolean) => { this.commentUploading = u; }
+    );
+    if (next !== null) {
+      this.commentPics = next;
+    }
+  }
+
   private submitComment(): void {
     const txt: string = this.commentDraft.trim();
-    if (txt === '' || this.commentOid === '') {
+    if ((txt === '' && this.commentPics.length === 0) || this.commentOid === '') {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号后再评论');
       return;
     }
+    if (this.commentUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
+    const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(this.commentOid, this.commentType, txt).then((ok: boolean) => {
+    void BiliVideoApi.postComment(this.commentOid, this.commentType, txt, '', '', pics).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
+        this.commentPics = [];
         this.emoteOpen = false;
         Haptics.success();
-        Toast.ok('评论已发表');
+        Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
         void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2).then((list: CommentItem[]) => {
           this.comments = list;
         });
       } else {
-        Toast.err('发表评论失败');
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发表评论失败');
       }
     });
   }
@@ -528,6 +552,18 @@ export struct ArticleDetailPage {
 
           if (this.commentOid !== '') {
             Column({ space: 8 }) {
+              CommentPicStrip({
+                pics: this.commentPics,
+                uploading: this.commentUploading,
+                onRemove: (idx: number) => {
+                  const next: UploadedDynPic[] = this.commentPics.slice();
+                  next.splice(idx, 1);
+                  this.commentPics = next;
+                },
+                onAddMore: () => {
+                  void this.pickArticleCommentPics();
+                }
+              })
               if (this.emoteOpen) {
                 EmotePickerBar({
                   onPick: (tok: string) => {
@@ -548,6 +584,20 @@ export struct ArticleDetailPage {
                 .onClick(() => {
                   Haptics.tick();
                   this.emoteOpen = !this.emoteOpen;
+                })
+
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.picture_on_square'))
+                    .fontSize(17)
+                    .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tap();
+                  void this.pickArticleCommentPics();
                 })
 
                 TextInput({ text: this.commentDraft, placeholder: '发表友善专栏评论...' })

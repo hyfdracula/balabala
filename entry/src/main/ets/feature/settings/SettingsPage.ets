@@ -342,7 +342,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.15（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.16（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -1059,7 +1059,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.15',
+                    valueText: 'v1.2.16',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

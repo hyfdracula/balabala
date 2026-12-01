@@ -1,4 +1,5 @@
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -13,7 +14,8 @@ import {
   DynamicDetailRouteParam,
   DynamicFeedItem,
   PlayerRouteParam,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  UploadedDynPic
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
@@ -51,6 +53,8 @@ export struct DynamicDetailPage {
   @State private commentsLoading: boolean = true;
   @State private commentSortMode: number = 3; // 3=按热度 2=按时间
   @State private commentDraft: string = '';
+  @State private commentPics: UploadedDynPic[] = [];
+  @State private commentUploading: boolean = false;
   @State private replyToTarget: CommentItem | null = null;
   @State private commentComposeOpen: boolean = false;
   @State private commentEmoteOpen: boolean = false;
@@ -64,6 +68,8 @@ export struct DynamicDetailPage {
   @State private subHasMore: boolean = true;
   @State private subReplyTarget: CommentItem | null = null;
   @State private subReplyDraft: string = '';
+  @State private subReplyPics: UploadedDynPic[] = [];
+  @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private expandedCommentIds: string[] = [];
   private subPage: number = 1;
@@ -239,29 +245,63 @@ export struct DynamicDetailPage {
     });
   }
 
+  private async pickMainCommentPics(): Promise<void> {
+    if (this.commentUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.commentPics,
+      9,
+      (u: boolean) => { this.commentUploading = u; }
+    );
+    if (next !== null) {
+      this.commentPics = next;
+    }
+  }
+
+  private async pickSubCommentPics(): Promise<void> {
+    if (this.subReplyUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.subReplyPics,
+      9,
+      (u: boolean) => { this.subReplyUploading = u; }
+    );
+    if (next !== null) {
+      this.subReplyPics = next;
+    }
+  }
+
   private submitComment(): void {
     const msg: string = this.commentDraft.trim();
-    if (msg === '') {
+    if (msg === '' && this.commentPics.length === 0) {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号后再评论');
       return;
     }
+    if (this.commentUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
     const oid: string = this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id;
     const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
     const rootId: string = this.replyToTarget !== null ? this.replyToTarget.rpid : '';
+    const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(oid, ctype, msg, rootId).then((ok: boolean) => {
+    void BiliVideoApi.postComment(oid, ctype, msg, rootId, '', pics).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
+        this.commentPics = [];
         this.replyToTarget = null;
         this.commentComposeOpen = false;
         Haptics.success();
-        Toast.ok('评论已发送');
+        Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
         void this.loadComments();
       } else {
-        Toast.err('发送评论失败');
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送评论失败');
       }
     });
   }
@@ -354,32 +394,39 @@ export struct DynamicDetailPage {
 
   private submitSubReplyNow(): void {
     const raw: string = this.subReplyDraft.trim();
-    if (raw === '' || this.subTarget === null) {
+    if ((raw === '' && this.subReplyPics.length === 0) || this.subTarget === null) {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可回复评论');
       return;
     }
+    if (this.subReplyUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
     const root: CommentItem = this.subTarget;
     const childTarget: CommentItem | null = this.subReplyTarget;
-    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + raw) : raw;
+    const textPart: string = raw !== '' ? raw : '[图片]';
+    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
     const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
+    const pics: UploadedDynPic[] = this.subReplyPics.slice();
     Haptics.confirm();
-    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId).then((ok: boolean) => {
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics).then((ok: boolean) => {
       if (ok) {
         this.subReplyDraft = '';
+        this.subReplyPics = [];
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
         Haptics.success();
-        Toast.ok('回复已发送');
+        Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
           if (list.length > 0) {
             this.subReplies = list;
           }
         });
       } else {
-        Toast.err('发送回复失败');
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送回复失败');
       }
     });
   }
@@ -389,6 +436,8 @@ export struct DynamicDetailPage {
     this.subTarget = c;
     this.subReplyTarget = null;
     this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
     this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
     this.subPage = 1;
@@ -630,6 +679,18 @@ export struct DynamicDetailPage {
           }
           .width('100%')
         }
+        CommentPicStrip({
+          pics: this.subReplyPics,
+          uploading: this.subReplyUploading,
+          onRemove: (idx: number) => {
+            const next: UploadedDynPic[] = this.subReplyPics.slice();
+            next.splice(idx, 1);
+            this.subReplyPics = next;
+          },
+          onAddMore: () => {
+            void this.pickSubCommentPics();
+          }
+        })
         if (this.subEmoteOpen) {
           EmotePickerBar({
             onPick: (tok: string) => {
@@ -650,6 +711,20 @@ export struct DynamicDetailPage {
           .onClick(() => {
             Haptics.tick();
             this.subEmoteOpen = !this.subEmoteOpen;
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(17)
+              .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => {
+            Haptics.tap();
+            void this.pickSubCommentPics();
           })
 
           TextInput({
@@ -713,6 +788,19 @@ export struct DynamicDetailPage {
       }
       .width('100%')
 
+      CommentPicStrip({
+        pics: this.commentPics,
+        uploading: this.commentUploading,
+        onRemove: (idx: number) => {
+          const next: UploadedDynPic[] = this.commentPics.slice();
+          next.splice(idx, 1);
+          this.commentPics = next;
+        },
+        onAddMore: () => {
+          void this.pickMainCommentPics();
+        }
+      })
+
       if (this.commentEmoteOpen) {
         EmotePickerBar({
           onPick: (tok: string) => {
@@ -734,6 +822,20 @@ export struct DynamicDetailPage {
         .onClick(() => {
           Haptics.tick();
           this.commentEmoteOpen = !this.commentEmoteOpen;
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square'))
+            .fontSize(18)
+            .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+        }
+        .width(38)
+        .height(38)
+        .borderRadius(19)
+        .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+        .onClick(() => {
+          Haptics.tap();
+          void this.pickMainCommentPics();
         })
 
         TextInput({

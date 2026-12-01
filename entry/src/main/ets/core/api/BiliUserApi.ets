@@ -1529,11 +1529,15 @@ export class BiliUserApi {
       const bytes: Uint8Array = new Uint8Array(buf, 0, readLen);
       const lower: string = fileUri.toLowerCase();
       const isPng: boolean = lower.endsWith('.png');
+      const isWebp: boolean = lower.endsWith('.webp');
+      const isGif: boolean = lower.endsWith('.gif');
+      const fileName: string = isPng ? 'upload.png' : (isWebp ? 'upload.webp' : (isGif ? 'upload.gif' : 'upload.jpg'));
+      const mimeType: string = isPng ? 'image/png' : (isWebp ? 'image/webp' : (isGif ? 'image/gif' : 'image/jpeg'));
       const res: HttpJsonResult = await BiliHttp.postMultipartBytes(
         BILI_API_BASE + '/x/dynamic/feed/draw/upload_bfs',
         'file_up',
-        isPng ? 'upload.png' : 'upload.jpg',
-        isPng ? 'image/png' : 'image/jpeg',
+        fileName,
+        mimeType,
         bytes,
         { 'biz': 'new_dyn', 'category': 'daily', 'csrf': csrf },
         { 'referer': 'https://t.bilibili.com/' }
@@ -1549,11 +1553,13 @@ export class BiliUserApi {
       if (imgUrl === '') {
         return null;
       }
+      const fallbackKb: number = Number((readLen / 1024).toFixed(2));
+      const srvSize: number = asNum(d['img_size'], asNum(d['image_size'], fallbackKb));
       return {
         imgSrc: imgUrl,
         imgWidth: asNum(d['image_width'], 1080),
         imgHeight: asNum(d['image_height'], 1080),
-        imgSize: readLen / 1024,
+        imgSize: srvSize > 0 ? srvSize : fallbackKb,
         localUri: fileUri
       };
     } catch (_e) {
