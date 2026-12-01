@@ -141,6 +141,7 @@ export struct HomeTabPage {
   private horizontalSwiping: boolean = false;
   private lastHorizontalSwipeAt: number = 0;
   private panStartFromEdge: boolean = false;
+  private swipeCueFiredDir: number = 0;
   private heroTouchActive: boolean = false;
   private lastHeroTouchAt: number = 0;
   private lastHeroSwipeAt: number = 0;
@@ -537,6 +538,24 @@ export struct HomeTabPage {
       return 'live_' + String(this.liveAreaId);
     }
     return this.activeTab;
+  }
+
+  private hasAdjacentTab(delta: number): boolean {
+    let curIdx: number = 0;
+    for (let i = 0; i < HOME_TABS.length; i++) {
+      if (HOME_TABS[i].id === this.activeTab) {
+        curIdx = i;
+        break;
+      }
+    }
+    const nextIdx: number = curIdx + delta;
+    return nextIdx >= 0 && nextIdx < HOME_TABS.length;
+  }
+
+  private resolveSwipeMinDist(swipeMode: string): number {
+    const ratio: number = swipeMode === 'normal' ? 0.19 : (swipeMode === 'strong' ? 0.34 : 0.25);
+    const floorVp: number = swipeMode === 'normal' ? 68 : (swipeMode === 'strong' ? 128 : 92);
+    return Math.max(floorVp, Math.round(this.winWidthVp * ratio));
   }
 
   private switchTabByDelta(delta: number): void {
@@ -1133,9 +1152,10 @@ export struct HomeTabPage {
           }
         })
         .parallelGesture(
-          PanGesture({ direction: PanDirection.Horizontal, distance: 32 })
+          PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
             .onActionStart((event: GestureEvent) => {
               this.panStartFromEdge = false;
+              this.swipeCueFiredDir = 0;
               if (event.fingerList !== undefined && event.fingerList.length > 0) {
                 const startX: number = event.fingerList[0].globalX;
                 if (startX < 28 || startX > (this.winWidthVp - 28)) {
@@ -1156,9 +1176,24 @@ export struct HomeTabPage {
               }
               const absX: number = Math.abs(event.offsetX);
               const absY: number = Math.abs(event.offsetY);
-              if (absX >= 36 && absX > absY * 1.6) {
+              if (absX >= 32 && absX > absY * 1.55) {
                 this.horizontalSwiping = true;
                 this.lastHorizontalSwipeAt = Date.now();
+              }
+              const swipeMode: string = PrefsStore.settings().homeSwipeMode;
+              if (swipeMode === 'off') {
+                return;
+              }
+              const minDist: number = this.resolveSwipeMinDist(swipeMode);
+              const cueDist: number = Math.max(44, Math.round(minDist * 0.58));
+              const dir: number = event.offsetX < 0 ? 1 : (event.offsetX > 0 ? -1 : 0);
+              if (dir !== 0 && absX >= cueDist && absX > absY * 1.65 && this.hasAdjacentTab(dir)) {
+                if (this.swipeCueFiredDir !== dir) {
+                  this.swipeCueFiredDir = dir;
+                  Haptics.tap();
+                }
+              } else if (this.swipeCueFiredDir !== 0 && absX < cueDist * 0.72) {
+                this.swipeCueFiredDir = 0;
               }
             })
             .onActionEnd((event: GestureEvent) => {
@@ -1166,26 +1201,25 @@ export struct HomeTabPage {
               const wasHero: boolean = this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480;
               this.panStartFromEdge = false;
               this.horizontalSwiping = false;
+              this.swipeCueFiredDir = 0;
               if (wasEdge || wasHero) {
                 return;
               }
               const absX: number = Math.abs(event.offsetX);
               const absY: number = Math.abs(event.offsetY);
               const absVx: number = Math.abs(event.velocityX);
-              if (absX >= 36 && absX > absY * 1.6) {
+              if (absX >= 32 && absX > absY * 1.55) {
                 this.lastHorizontalSwipeAt = Date.now();
               }
-              // 读取「首页横滑防误触阈值」设置（关闭 / 标准 / 防误触 / 强防误触），对齐 PiliNara 横向滑动阈值
+              // 读取「首页横滑防误触阈值」设置（关闭 / 标准 / 防误触 / 强防误触），划过一大半触发提示振动后继续划动即翻页
               const swipeMode: string = PrefsStore.settings().homeSwipeMode;
               if (swipeMode === 'off') {
                 return;
               }
-              const ratio: number = swipeMode === 'normal' ? 0.24 : (swipeMode === 'strong' ? 0.44 : 0.34);
-              const floorVp: number = swipeMode === 'normal' ? 92 : (swipeMode === 'strong' ? 175 : 130);
-              const flingFloorVp: number = swipeMode === 'normal' ? 70 : (swipeMode === 'strong' ? 135 : 100);
-              const minDist: number = Math.max(floorVp, Math.round(this.winWidthVp * ratio));
-              const passedDist: boolean = absX >= minDist && absX > absY * 2.0;
-              const passedFastFling: boolean = absX >= flingFloorVp && absX > absY * 2.4 && absVx >= 1100;
+              const flingFloorVp: number = swipeMode === 'normal' ? 54 : (swipeMode === 'strong' ? 98 : 72);
+              const minDist: number = this.resolveSwipeMinDist(swipeMode);
+              const passedDist: boolean = absX >= minDist && absX > absY * 1.85;
+              const passedFastFling: boolean = absX >= flingFloorVp && absX > absY * 2.2 && absVx >= 1000;
               if (passedDist || passedFastFling) {
                 if (event.offsetX < 0) {
                   this.switchTabByDelta(1);
@@ -1197,6 +1231,7 @@ export struct HomeTabPage {
             .onActionCancel(() => {
               this.panStartFromEdge = false;
               this.horizontalSwiping = false;
+              this.swipeCueFiredDir = 0;
             })
         )
       }

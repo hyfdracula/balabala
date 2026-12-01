@@ -17,6 +17,35 @@ export class SafeArea {
   private static barApplied: boolean = false;
   private static appliedBarDark: boolean = false;
   private static appliedBarBg: string = '';
+  private static darkTokenSeq: number = 0;
+  private static activeDarkTokens: Set<string> = new Set<string>();
+
+  static newDarkToken(prefix: string): string {
+    SafeArea.darkTokenSeq += 1;
+    return prefix + '_' + SafeArea.darkTokenSeq;
+  }
+
+  static isInDarkSurface(): boolean {
+    return SafeArea.activeDarkTokens.size > 0;
+  }
+
+  static enterDarkSurface(token: string): void {
+    if (token !== '') {
+      SafeArea.activeDarkTokens.add(token);
+    }
+    SafeArea.syncSystemBar(true, '#000000', true);
+  }
+
+  static leaveDarkSurface(token: string, fallbackDark: boolean, fallbackBg: string): void {
+    if (token !== '') {
+      SafeArea.activeDarkTokens.delete(token);
+    }
+    if (SafeArea.activeDarkTokens.size > 0) {
+      SafeArea.syncSystemBar(true, '#000000', true);
+    } else {
+      SafeArea.syncSystemBar(fallbackDark, fallbackBg, true);
+    }
+  }
 
   static preloadSavedInsets(ctx: common.UIAbilityContext): void {
     try {
@@ -157,33 +186,35 @@ export class SafeArea {
     SafeArea.mainWin = null;
   }
 
-  static syncSystemBar(dark: boolean, bg: string = ''): void {
-    void SafeArea.syncSystemBarAsync(dark, bg);
+  static syncSystemBar(dark: boolean, bg: string = '', force: boolean = false): void {
+    void SafeArea.syncSystemBarAsync(dark, bg, force);
   }
 
-  static async syncSystemBarAsync(dark: boolean, bg: string = ''): Promise<void> {
-    SafeArea.lastDark = dark;
-    if (bg !== '') {
-      SafeArea.lastBg = bg;
+  static async syncSystemBarAsync(dark: boolean, bg: string = '', force: boolean = false): Promise<void> {
+    const effectiveDark: boolean = SafeArea.activeDarkTokens.size > 0 ? true : dark;
+    const effectiveBg: string = SafeArea.activeDarkTokens.size > 0 ? '#000000' : bg;
+    SafeArea.lastDark = effectiveDark;
+    if (effectiveBg !== '') {
+      SafeArea.lastBg = effectiveBg;
     }
     SafeArea.hasPendingBar = true;
     if (SafeArea.mainWin === null) {
       return;
     }
-    if (SafeArea.barApplied && SafeArea.appliedBarDark === dark && SafeArea.appliedBarBg === SafeArea.lastBg) {
+    if (!force && SafeArea.barApplied && SafeArea.appliedBarDark === effectiveDark && SafeArea.appliedBarBg === SafeArea.lastBg) {
       return;
     }
     SafeArea.barApplied = true;
-    SafeArea.appliedBarDark = dark;
+    SafeArea.appliedBarDark = effectiveDark;
     SafeArea.appliedBarBg = SafeArea.lastBg;
-    const contentColor: string = dark ? '#F2F4F8' : '#18191C';
+    const contentColor: string = effectiveDark ? '#FFFFFF' : '#18191C';
     const props: window.SystemBarProperties = {
       statusBarColor: '#00000000',
       statusBarContentColor: contentColor,
-      isStatusBarLightIcon: dark,
+      isStatusBarLightIcon: effectiveDark,
       navigationBarColor: '#00000000',
       navigationBarContentColor: contentColor,
-      isNavigationBarLightIcon: dark
+      isNavigationBarLightIcon: effectiveDark
     };
     try {
       await SafeArea.mainWin.setWindowSystemBarProperties(props);
@@ -204,6 +235,9 @@ export class SafeArea {
       await SafeArea.mainWin.setPreferredOrientation(targetOrient);
       await SafeArea.mainWin.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
       await SafeArea.mainWin.setWindowKeepScreenOn(fullscreen);
+      if (!fullscreen) {
+        await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      }
     } catch (_e) {
     }
   }

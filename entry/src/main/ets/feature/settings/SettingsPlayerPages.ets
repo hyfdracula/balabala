@@ -6,9 +6,11 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
 import {
+  DEFAULT_SPONSOR_SERVER,
   SPONSOR_CATEGORIES,
   SponsorBlockApi,
   SponsorCategoryMeta,
+  normalizeSponsorServer,
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
 import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil } from '../../core/net/NetUtil';
@@ -1498,6 +1500,7 @@ export struct SettingsSponsorPage {
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
+  @State private serverDraft: string = PrefsStore.settings().sponsorBlockServer;
   @State private editingCatId: string = '';
   @State private editingCatTitle: string = '';
   @State private sheetOpen: boolean = false;
@@ -1505,6 +1508,7 @@ export struct SettingsSponsorPage {
   @State private serverStatus: SponsorServerStatus | null = null;
 
   aboutToAppear(): void {
+    this.serverDraft = this.cfg.sponsorBlockServer !== '' ? this.cfg.sponsorBlockServer : DEFAULT_SPONSOR_SERVER;
     void this.probeServer();
   }
 
@@ -1513,8 +1517,17 @@ export struct SettingsSponsorPage {
       return;
     }
     this.probing = true;
-    this.serverStatus = await SponsorBlockApi.fetchServerStatus();
+    this.serverStatus = await SponsorBlockApi.fetchServerStatus(this.cfg.sponsorBlockServer);
     this.probing = false;
+  }
+
+  private applyServerUrl(raw: string): void {
+    const normalized: string = normalizeSponsorServer(raw);
+    this.serverDraft = normalized;
+    this.save((c: AppSettings) => { c.sponsorBlockServer = normalized; });
+    Haptics.success();
+    Toast.ok('已更新服务器：' + normalized);
+    void this.probeServer();
   }
 
   private save(mutator: (c: AppSettings) => void): void {
@@ -1595,6 +1608,71 @@ export struct SettingsSponsorPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
+            SettingsGroupTitle({ label: '服务器地址' })
+            Column({ space: 10 }) {
+              Text('支持填写自建或镜像空降助手地址（自动拼接 /api/skipSegments）')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .width('100%')
+
+              Row({ space: 8 }) {
+                TextInput({ text: this.serverDraft, placeholder: DEFAULT_SPONSOR_SERVER })
+                  .layoutWeight(1)
+                  .height(40)
+                  .fontSize(13)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rMd)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => { this.serverDraft = v; })
+                  .onSubmit(() => { this.applyServerUrl(this.serverDraft); })
+
+                Text('保存')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => { this.applyServerUrl(this.serverDraft); })
+              }
+              .width('100%')
+
+              Row({ space: 8 }) {
+                Text('默认 bsbsb.top')
+                  .fontSize(11.5)
+                  .fontColor(this.cfg.sponsorBlockServer === 'https://bsbsb.top' ? Tokens.accent : Tokens.dim)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.cfg.sponsorBlockServer === 'https://bsbsb.top' ? Tokens.accentSoft : Tokens.surface2)
+                  .onClick(() => { this.applyServerUrl('https://bsbsb.top'); })
+
+                Text('www.bsbsb.top')
+                  .fontSize(11.5)
+                  .fontColor(this.cfg.sponsorBlockServer === 'https://www.bsbsb.top' ? Tokens.accent : Tokens.dim)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.cfg.sponsorBlockServer === 'https://www.bsbsb.top' ? Tokens.accentSoft : Tokens.surface2)
+                  .onClick(() => { this.applyServerUrl('https://www.bsbsb.top'); })
+
+                Text('恢复默认')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => { this.applyServerUrl(DEFAULT_SPONSOR_SERVER); })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .alignItems(HorizontalAlign.Start)
+
             SettingsGroupTitle({ label: '服务器状态' })
             Column() {
               Row() {
@@ -1618,7 +1696,7 @@ export struct SettingsSponsorPage {
 
               Column({ space: 5 }) {
                 Row() {
-                  Text(this.serverStatus !== null ? this.serverStatus.hostname : 'bsbsb.top')
+                  Text(this.serverStatus !== null ? this.serverStatus.hostname : this.cfg.sponsorBlockServer)
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.fg)
@@ -1635,21 +1713,27 @@ export struct SettingsSponsorPage {
                 .width('100%')
 
                 if (this.serverStatus !== null && this.serverStatus.ok) {
-                  Text('主站 · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
-                    .fontSize(12)
-                    .fontColor(Tokens.dim)
-                  Text('API 正常 (' + this.serverStatus.processTimeMs + 'ms) · 数据库 正常 (' + this.serverStatus.dbAvgReadMs + 'ms) · Redis 正常 (' + this.serverStatus.redisTimeMs + 'ms)')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                  Text('负载 ' + this.serverStatus.loadAvg + ' · 连续在线 ' + this.serverStatus.uptimeHours + ' 小时')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
+                  if (this.serverStatus.role === 'custom') {
+                    Text('自定义服务器 · 延迟 ' + this.serverStatus.rttMs + ' ms · 接口连通正常')
+                      .fontSize(12)
+                      .fontColor(Tokens.dim)
+                  } else {
+                    Text('主站 · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
+                      .fontSize(12)
+                      .fontColor(Tokens.dim)
+                    Text('API 正常 (' + this.serverStatus.processTimeMs + 'ms) · 数据库 正常 (' + this.serverStatus.dbAvgReadMs + 'ms) · Redis 正常 (' + this.serverStatus.redisTimeMs + 'ms)')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                    Text('负载 ' + this.serverStatus.loadAvg + ' · 连续在线 ' + this.serverStatus.uptimeHours + ' 小时')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
                 } else if (this.serverStatus !== null && !this.serverStatus.ok) {
                   Text(this.serverStatus.errorMsg)
                     .fontSize(12)
                     .fontColor(Tokens.err)
                 } else {
-                  Text('主站 · 正在探测 bsbsb.top 实时健康状态...')
+                  Text('正在探测 ' + this.cfg.sponsorBlockServer + ' 实时健康状态...')
                     .fontSize(12)
                     .fontColor(Tokens.dim2)
                 }

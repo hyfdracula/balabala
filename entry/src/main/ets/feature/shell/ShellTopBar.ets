@@ -153,43 +153,19 @@ export struct ShellTopBar {
   }
 
   @Builder
-  subPillItem(label: string, active: boolean, onClickCb: () => void) {
-    Text(label)
-      .fontSize(Tokens.fsCaption)
-      .fontWeight(active ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(active ? Tokens.accentInk : Tokens.fg)
-      .padding({ left: 11, right: 11, top: 4.5, bottom: 4.5 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(active ? Tokens.accent : Color.Transparent)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-      .onClick(() => {
-        if (!active) {
-          Haptics.tick();
-          onClickCb();
-        }
-      })
-  }
-
-  @Builder
   homeTopBar() {
     Column({ space: 8 }) {
       Row({ space: 10 }) {
-        // 左侧悬浮液态玻璃频道分段胶囊
-        Row() {
-          SlidingSegment({
-            options: HOME_TABS,
-            selected: this.homeActiveTab,
-            compact: true,
-            floatingGlass: true,
-            onSelect: (id: string) => {
-              this.homeActiveTab = id;
-            }
-          })
-        }
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_LEFT_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_LEFT_DELAY, this.motionMode) : null)
+        // 左侧悬浮液态玻璃频道分段胶囊（直接由气泡平滑跳转，无冗余飞入动画）
+        SlidingSegment({
+          options: HOME_TABS,
+          selected: this.homeActiveTab,
+          compact: true,
+          floatingGlass: true,
+          onSelect: (id: string) => {
+            this.homeActiveTab = id;
+          }
+        })
 
         Blank()
           .hitTestBehavior(HitTestMode.None)
@@ -213,45 +189,46 @@ export struct ShellTopBar {
           })
         }
         .visibility(this.homeActiveTab === 'bangumi' ? Visibility.Hidden : Visibility.Visible)
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
       }
       .width('100%')
       .hitTestBehavior(HitTestMode.Transparent)
       .alignItems(VerticalAlign.Center)
 
-      // 二级子分区独立悬浮玻璃条（单块低功耗 ImmersiveMaterial 胶囊包裹，无全宽遮罩）
+      // 二级子分区独立悬浮玻璃条（全内联响应式渲染，杜绝按值传递 @Builder 导致点击无反应，且无多余飞入动画）
       if (this.homeActiveTab === 'hot') {
         Row() {
-          Row({ space: 2 }) {
-            ForEach(HOT_SUB_TABS, (opt: SegmentOption) => {
-              this.subPillItem(opt.label, this.homeHotSub === opt.id, () => {
-                this.homeHotSub = opt.id;
-              })
-            }, (opt: SegmentOption) => opt.id)
-          }
-          .padding(3)
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-          .border(Mat.floatingBorder(this.hdsOn, true))
-          .shadow(Mat.floatingShadow(this.hdsOn, true))
-          .systemMaterial(Mat.capsule(this.hdsOn, true))
+          SlidingSegment({
+            options: HOT_SUB_TABS,
+            selected: this.homeHotSub,
+            compact: true,
+            floatingGlass: true,
+            onSelect: (id: string) => {
+              this.homeHotSub = id;
+            }
+          })
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
-        .transition(Motion.panelTransition(this.motionMode))
       } else if (this.homeActiveTab === 'bangumi') {
         Row() {
           Scroll() {
             Row({ space: 2 }) {
               ForEach(BANGUMI_SUB_TABS, (opt: IntOption) => {
-                this.subPillItem(opt.label, this.homeBangumiType === opt.id, () => {
-                  this.homeBangumiType = opt.id;
-                })
-              }, (opt: IntOption) => 'bsub_' + opt.id)
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.homeBangumiType === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.homeBangumiType === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.homeBangumiType === opt.id ? Tokens.accent : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.homeBangumiType !== opt.id) {
+                      Haptics.tick();
+                      this.homeBangumiType = opt.id;
+                    }
+                  })
+              }, (opt: IntOption) => 'bsub_' + opt.id + '_' + (this.homeBangumiType === opt.id ? '1' : '0'))
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -266,16 +243,26 @@ export struct ShellTopBar {
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
-        .transition(Motion.panelTransition(this.motionMode))
       } else if (this.homeActiveTab === 'rank') {
         Row() {
           Scroll() {
             Row({ space: 2 }) {
               ForEach(RANK_PARTITIONS, (opt: IntOption) => {
-                this.subPillItem(opt.label, this.homeRankRid === opt.id, () => {
-                  this.homeRankRid = opt.id;
-                })
-              }, (opt: IntOption) => 'rid_' + opt.id)
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.homeRankRid === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.homeRankRid === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.homeRankRid === opt.id ? Tokens.accent : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.homeRankRid !== opt.id) {
+                      Haptics.tick();
+                      this.homeRankRid = opt.id;
+                    }
+                  })
+              }, (opt: IntOption) => 'rid_' + opt.id + '_' + (this.homeRankRid === opt.id ? '1' : '0'))
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -291,16 +278,26 @@ export struct ShellTopBar {
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
-        .transition(Motion.panelTransition(this.motionMode))
       } else if (this.homeActiveTab === 'live') {
         Row() {
           Scroll() {
             Row({ space: 2 }) {
               ForEach(LIVE_AREAS, (opt: IntOption) => {
-                this.subPillItem(opt.label, this.homeLiveAreaId === opt.id, () => {
-                  this.homeLiveAreaId = opt.id;
-                })
-              }, (opt: IntOption) => 'larea_' + opt.id)
+                Text(opt.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.homeLiveAreaId === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.homeLiveAreaId === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.homeLiveAreaId === opt.id ? Tokens.accent : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.homeLiveAreaId !== opt.id) {
+                      Haptics.tick();
+                      this.homeLiveAreaId = opt.id;
+                    }
+                  })
+              }, (opt: IntOption) => 'larea_' + opt.id + '_' + (this.homeLiveAreaId === opt.id ? '1' : '0'))
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -316,7 +313,6 @@ export struct ShellTopBar {
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
-        .transition(Motion.panelTransition(this.motionMode))
       }
     }
     .width('100%')

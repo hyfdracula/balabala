@@ -1,6 +1,6 @@
 import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
-import { fileIo } from '@kit.CoreFileKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppCtx } from '../../common/AppCtx';
 import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -27,6 +27,7 @@ import {
   InAppPipPayload,
   LiveDanmakuMsg,
   LiveSuperChatMsg,
+  OfflineCacheFolder,
   PlayerRouteParam,
   PlayStreamBundle,
   SearchRouteParam,
@@ -278,7 +279,13 @@ export struct PlayerPage {
   @State private noteDraft: string = '';
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
+  @State private downloadSheetOpen: boolean = false;
+  @State private downloadQn: number = 80;
+  @State private cacheFolders: OfflineCacheFolder[] = [];
+  @State private newCacheFolderDraft: string = '';
   @State private introScrolled: boolean = false;
+
+  private readonly darkBarToken: string = SafeArea.newDarkToken('player');
 
   private introScroller: Scroller = new Scroller();
   private xController: XComponentController = new XComponentController();
@@ -514,7 +521,7 @@ export struct PlayerPage {
     void this.avCtrl.ensureCreated();
 
     void SafeArea.setKeepScreenOn(true);
-    SafeArea.syncSystemBar(true, '#000000');
+    SafeArea.enterDarkSurface(this.darkBarToken);
     this.initSystemVolume();
     if (PrefsStore.settings().bgPlay) {
       void this.avCtrl.enableBackgroundAudio(true);
@@ -635,7 +642,7 @@ export struct PlayerPage {
     }
     void SafeArea.setKeepScreenOn(false);
     void SafeArea.setScreenBrightness(-1);
-    SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     if (this.avCtrl !== null) {
       void this.avCtrl.release();
       this.avCtrl = null;
@@ -2281,7 +2288,88 @@ export struct PlayerPage {
     }
   }
 
-  private async handleOfflineCache(): Promise<void> {
+  private openDownloadSheet(): void {
+    if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.wifiOnlyDownload && NetUtil.isCellular()) {
+      Haptics.warn();
+      Toast.err('当前已开启「仅 Wi-Fi 下载」，请连接 Wi-Fi 后缓存');
+      return;
+    }
+    Haptics.tap();
+    this.cacheFolders = PrefsStore.loadCacheFolders();
+    this.newCacheFolderDraft = '';
+    this.downloadQn = cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
+    if (this.downloadQn !== 80 && this.downloadQn !== 64 && this.downloadQn !== 32 && this.downloadQn !== 16) {
+      this.downloadQn = 80;
+    }
+    this.downloadSheetOpen = true;
+  }
+
+  private sanitizeMp4FileName(): string {
+    const rawTitle: string = (this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title).trim();
+    const cleaned: string = rawTitle.replace(/[\\/:*?"<>|\r\n\t]/g, '_').replace(/\s+/g, ' ').trim();
+    const base: string = cleaned !== '' ? cleaned.slice(0, 56) : this.currentBvid;
+    return base + '_' + this.currentBvid + '.mp4';
+  }
+
+  private async downloadToSystemFolder(): Promise<void> {
+    if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
+      return;
+    }
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return;
+    }
+    this.downloadSheetOpen = false;
+    const qn: number = this.downloadQn;
+    const fileName: string = this.sanitizeMp4FileName();
+    let targetUri: string = '';
+    try {
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = [fileName];
+      saveOpts.fileSuffixChoices = ['MP4 视频|.mp4'];
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const uris: Array<string> = await docPicker.save(saveOpts);
+      if (uris.length === 0 || uris[0] === '') {
+        return;
+      }
+      targetUri = uris[0];
+    } catch (_e) {
+      Toast.err('打开系统文件夹选择器失败');
+      return;
+    }
+
+    this.cachingOffline = true;
+    Haptics.tap();
+    Toast.info('开始下载 ' + qualityLabelOf(qn).split(' ')[0] + ' 至所选文件夹...');
+    try {
+      const mp4Url: string = await BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, qn);
+      if (mp4Url === '') {
+        Toast.err('未能获取可下载的视频流');
+        this.cachingOffline = false;
+        return;
+      }
+      const bytesRes = await BiliHttp.getBytes(mp4Url);
+      if (!bytesRes.ok || bytesRes.data === null || bytesRes.data.byteLength <= 0) {
+        Toast.err('视频流下载失败');
+        this.cachingOffline = false;
+        return;
+      }
+      const fd = fileIo.openSync(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(fd.fd, bytesRes.data);
+      fileIo.closeSync(fd.fd);
+      Haptics.success();
+      Toast.ok('已保存至所选文件夹（' + Format.bytes(bytesRes.data.byteLength) + '）');
+    } catch (_e) {
+      Toast.err('写入所选文件夹失败');
+    }
+    this.cachingOffline = false;
+  }
+
+  private async handleOfflineCache(folderId: string = '', folderName: string = '默认未归档'): Promise<void> {
     if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
       return;
     }
@@ -2295,10 +2383,11 @@ export struct PlayerPage {
     if (ctx === null) {
       return;
     }
+    this.downloadSheetOpen = false;
     this.cachingOffline = true;
     Haptics.tap();
-    const qn: number = cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
-    Toast.info('开始缓存 ' + qualityLabelOf(qn).split(' ')[0] + ' 至本机...');
+    const qn: number = this.downloadQn > 0 ? this.downloadQn : (cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality));
+    Toast.info('开始缓存 ' + qualityLabelOf(qn).split(' ')[0] + ' 至「' + folderName + '」...');
     try {
       const mp4Url: string = await BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, qn);
       if (mp4Url === '') {
@@ -2312,12 +2401,19 @@ export struct PlayerPage {
         this.cachingOffline = false;
         return;
       }
-      const dir: string = ctx.filesDir + '/offline';
+      const rootDir: string = ctx.filesDir + '/offline';
       try {
-        fileIo.mkdirSync(dir);
+        fileIo.mkdirSync(rootDir);
       } catch (_e) {
       }
-      const outPath: string = dir + '/' + this.currentBvid + '_' + this.currentCid + '.mp4';
+      const targetDir: string = folderId !== '' ? (rootDir + '/' + folderId) : rootDir;
+      if (folderId !== '') {
+        try {
+          fileIo.mkdirSync(targetDir);
+        } catch (_e) {
+        }
+      }
+      const outPath: string = targetDir + '/' + this.currentBvid + '_' + this.currentCid + '.mp4';
       const fd = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
       fileIo.writeSync(fd.fd, bytesRes.data);
       fileIo.closeSync(fd.fd);
@@ -2334,15 +2430,184 @@ export struct PlayerPage {
         sizeBytes: bytesRes.data.byteLength,
         durationSec: Math.floor(this.durationMs / 1000),
         createdAt: Date.now(),
+        folderId: folderId,
         subtitleCuesJson: this.subtitleCues.length > 0 ? JSON.stringify(this.subtitleCues) : ''
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       Haptics.success();
-      Toast.ok('已缓存至「我的 / 离线缓存」（' + Format.bytes(bytesRes.data.byteLength) + '）');
+      Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(bytesRes.data.byteLength) + '）');
     } catch (_e) {
       Toast.err('写入本机缓存失败');
     }
     this.cachingOffline = false;
+  }
+
+  @Builder
+  downloadSheet() {
+    Column({ space: 12 }) {
+      Text('选择下载位置与文件夹')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      // 清晰度快速切换
+      Row({ space: 6 }) {
+        Text('清晰度')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+        ForEach([80, 64, 32, 16], (qn: number) => {
+          Text(qn === 80 ? '1080P' : (qn === 64 ? '720P' : (qn === 32 ? '480P' : '360P')))
+            .fontSize(11.5)
+            .fontWeight(this.downloadQn === qn ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.downloadQn === qn ? Tokens.accentInk : Tokens.dim)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.downloadQn === qn ? Tokens.accent : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.downloadQn = qn;
+            })
+        }, (qn: number) => 'dqn_' + qn + '_' + (this.downloadQn === qn ? '1' : '0'))
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 1. 系统文件管理自由选择目录保存 MP4
+      Row({ space: 12 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.folder_fill'))
+            .fontSize(20)
+            .fontColor([Tokens.accentInk])
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(12)
+        .backgroundColor(Tokens.accent)
+
+        Column({ space: 2 }) {
+          Text('选择系统文件夹保存 (.mp4)')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Text('打开系统文件管理器，自由选择保存目录与文件名')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(14)
+          .fontColor([Tokens.accent])
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.accentSoft)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        void this.downloadToSystemFolder();
+      })
+
+      // 2. 应用内离线缓存文件夹（支持离线断网播放 & 当场新建文件夹）
+      Text('缓存至应用内离线文件夹（支持离线播放）')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .width('100%')
+        .padding({ top: 2 })
+
+      Scroll() {
+        Column({ space: 8 }) {
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.folder'))
+              .fontSize(17)
+              .fontColor([Tokens.dim])
+            Text('默认离线文件夹（未归档）')
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .layoutWeight(1)
+            Text('缓存到此')
+              .fontSize(11.5)
+              .fontColor(Tokens.accent)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            void this.handleOfflineCache('', '默认未归档');
+          })
+
+          ForEach(this.cacheFolders, (f: OfflineCacheFolder) => {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.folder_fill'))
+                .fontSize(17)
+                .fontColor([Tokens.accent])
+              Text(f.name)
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('缓存到此')
+                .fontSize(11.5)
+                .fontColor(Tokens.accent)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .onClick(() => {
+              void this.handleOfflineCache(f.id, f.name);
+            })
+          }, (f: OfflineCacheFolder) => 'dlf_' + f.id)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 220 })
+      .scrollBar(BarState.Off)
+
+      // 快捷新建应用内文件夹
+      Row({ space: 8 }) {
+        TextInput({ text: this.newCacheFolderDraft, placeholder: '新建离线文件夹名称...' })
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(13)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rMd)
+          .padding({ left: 12, right: 12 })
+          .onChange((v: string) => { this.newCacheFolderDraft = v; })
+        Text('+ 新建')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => {
+            const name: string = this.newCacheFolderDraft.trim();
+            if (name === '') {
+              Toast.info('请输入文件夹名称');
+              return;
+            }
+            this.cacheFolders = PrefsStore.createCacheFolder(name);
+            this.newCacheFolderDraft = '';
+            Haptics.success();
+            Toast.ok('已新建文件夹「' + name + '」');
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 14, bottom: 26 })
+    .backgroundColor(Tokens.bg)
   }
 
   private handleLike(): void {
@@ -5993,7 +6258,7 @@ export struct PlayerPage {
                   .borderRadius(14)
                   .backgroundColor(Tokens.accentSoft)
                   .onClick(() => {
-                    void this.handleOfflineCache();
+                    this.openDownloadSheet();
                   })
 
                   Row({ space: 4 }) {
@@ -7232,6 +7497,10 @@ export struct PlayerPage {
           .bindSheet($$this.castSheetOpen, this.castSheet(), Mat.sheetOpts(this.hdsOn, '66%', () => {
             this.castSheetOpen = false;
           }))
+        Row().width(0).height(0)
+          .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.downloadSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
@@ -7243,10 +7512,11 @@ export struct PlayerPage {
     .onShown(() => {
       this.pageActive = true;
       this.enteringPip = false;
-      SafeArea.syncSystemBar(true, '#000000');
+      SafeArea.enterDarkSurface(this.darkBarToken);
     })
     .onHidden(() => {
       this.pageActive = false;
+      SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       if (!this.enteringPip && this.avCtrl !== null) {
         this.avCtrl.silenceAndPauseNow(false);
       }

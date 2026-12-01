@@ -84,12 +84,15 @@ export struct SearchPage {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   private pageNum: number = 1;
   private suggestTimer: number = -1;
+  private focusTimer: number = -1;
+  private focusFallbackTimer: number = -1;
 
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
     this.hideDiscover = cfg.hideSearchDiscover;
     this.hideHot = cfg.hideSearchHot;
-    this.autoFocusInput = cfg.searchBtnDirect && this.initialKeyword === '';
+    // 点击搜索默认自动聚焦输入框并拉起系统输入法（带初始关键词直搜时除外）
+    this.autoFocusInput = this.initialKeyword === '';
     this.history = PrefsStore.loadSearchHistory();
     if (!this.hideDiscover) {
       void this.loadDiscoverWords();
@@ -108,6 +111,39 @@ export struct SearchPage {
       clearTimeout(this.suggestTimer);
       this.suggestTimer = -1;
     }
+    this.clearFocusTimers();
+  }
+
+  private clearFocusTimers(): void {
+    if (this.focusTimer >= 0) {
+      clearTimeout(this.focusTimer);
+      this.focusTimer = -1;
+    }
+    if (this.focusFallbackTimer >= 0) {
+      clearTimeout(this.focusFallbackTimer);
+      this.focusFallbackTimer = -1;
+    }
+  }
+
+  private scheduleInputFocus(): void {
+    this.clearFocusTimers();
+    const requestOnce = (): void => {
+      if (this.searched || this.initialKeyword !== '') {
+        return;
+      }
+      try {
+        this.getUIContext().getFocusController().requestFocus('balabala_search_input');
+      } catch (_e) {
+      }
+    };
+    this.focusTimer = setTimeout(() => {
+      this.focusTimer = -1;
+      requestOnce();
+    }, 60);
+    this.focusFallbackTimer = setTimeout(() => {
+      this.focusFallbackTimer = -1;
+      requestOnce();
+    }, 240);
   }
 
   private async loadDiscoverWords(): Promise<void> {
@@ -378,6 +414,7 @@ export struct SearchPage {
           .fontColor([Tokens.dim2])
 
         TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
+          .id('balabala_search_input')
           .layoutWeight(1)
           .height(38)
           .fontSize(Tokens.fsBody)
@@ -955,5 +992,10 @@ export struct SearchPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      if (this.initialKeyword === '' && !this.searched && this.query === '') {
+        this.scheduleInputFocus();
+      }
+    })
   }
 }

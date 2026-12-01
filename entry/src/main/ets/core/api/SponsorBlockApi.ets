@@ -1,8 +1,41 @@
 import { SponsorSegment, SponsorServerStatus } from '../../common/Types';
 import { BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 
-const SPONSOR_BASE: string = 'https://www.bsbsb.top/api/skipSegments';
-const SPONSOR_STATUS_URL: string = 'https://bsbsb.top/api/status';
+export const DEFAULT_SPONSOR_SERVER: string = 'https://bsbsb.top';
+
+export function normalizeSponsorServer(raw: string): string {
+  let clean: string = raw.trim();
+  if (clean === '') {
+    return DEFAULT_SPONSOR_SERVER;
+  }
+  while (clean.endsWith('/')) {
+    clean = clean.slice(0, clean.length - 1);
+  }
+  const lower: string = clean.toLowerCase();
+  if (lower.endsWith('/api/skipsegments')) {
+    clean = clean.slice(0, clean.length - '/api/skipsegments'.length);
+  } else if (lower.endsWith('/api/status')) {
+    clean = clean.slice(0, clean.length - '/api/status'.length);
+  } else if (lower.endsWith('/api')) {
+    clean = clean.slice(0, clean.length - '/api'.length);
+  }
+  while (clean.endsWith('/')) {
+    clean = clean.slice(0, clean.length - 1);
+  }
+  if (clean === '') {
+    return DEFAULT_SPONSOR_SERVER;
+  }
+  if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+    clean = 'https://' + clean;
+  }
+  return clean;
+}
+
+function extractHostLabel(baseUrl: string): string {
+  const noProto: string = baseUrl.replace(/^https?:\/\//i, '');
+  const slashIdx: number = noProto.indexOf('/');
+  return slashIdx >= 0 ? noProto.slice(0, slashIdx) : noProto;
+}
 
 export interface SponsorCategoryMeta {
   id: string;
@@ -73,12 +106,27 @@ function asObj(v: Object | undefined | null): Record<string, Object> | null {
 }
 
 /**
- * 小电视空降助手（bsbsb.top）客户端：
+ * 空降助手客户端（默认 bsbsb.top，支持用户自定义服务器地址）：
  * - 完整支持 9 大类别独立策略（自动跳过 / 手动跳过 / 进度条展示 / 不启用）；
- * - 实时探测 bsbsb.top 节点健康状态、延迟、数据库与 Redis 指标。
+ * - 实时探测所选节点健康状态、延迟、数据库与 Redis 指标（非标准状态端点自动回退接口连通性探测）。
  */
 export class SponsorBlockApi {
-  static async fetchSegments(bvid: string, cid: number, actions?: Record<string, string>): Promise<SponsorSegment[]> {
+  private static customServerUrl: string = DEFAULT_SPONSOR_SERVER;
+
+  static setServerUrl(raw: string): void {
+    SponsorBlockApi.customServerUrl = normalizeSponsorServer(raw);
+  }
+
+  static getServerUrl(): string {
+    return SponsorBlockApi.customServerUrl;
+  }
+
+  static async fetchSegments(
+    bvid: string,
+    cid: number,
+    actions?: Record<string, string>,
+    serverOverride?: string
+  ): Promise<SponsorSegment[]> {
     if (bvid === '') {
       return [];
     }
@@ -95,7 +143,8 @@ export class SponsorBlockApi {
     if (cats.length === 0) {
       return [];
     }
-    const url: string = SPONSOR_BASE + '?videoID=' + encodeURIComponent(bvid) +
+    const base: string = normalizeSponsorServer(serverOverride !== undefined ? serverOverride : SponsorBlockApi.customServerUrl);
+    const url: string = base + '/api/skipSegments?videoID=' + encodeURIComponent(bvid) +
       (cid > 0 ? '&cid=' + encodeURIComponent(String(cid)) : '') +
       '&categories=' + encodeURIComponent(JSON.stringify(cats));
     const res: HttpBytesResult = await BiliHttp.getBytes(url, {
@@ -148,15 +197,43 @@ export class SponsorBlockApi {
     }
   }
 
-  /** 实时检测 bsbsb.top 主站延迟与服务健康指标 */
-  static async fetchServerStatus(): Promise<SponsorServerStatus> {
+  /** 实时检测当前空降助手服务器延迟与服务健康指标（兼容自定义镜像站） */
+  static async fetchServerStatus(serverOverride?: string): Promise<SponsorServerStatus> {
+    const base: string = normalizeSponsorServer(serverOverride !== undefined ? serverOverride : SponsorBlockApi.customServerUrl);
+    const hostLabel: string = extractHostLabel(base);
     const t0: number = Date.now();
-    const res: HttpJsonResult = await BiliHttp.getJson(SPONSOR_STATUS_URL);
+    const res: HttpJsonResult = await BiliHttp.getJson(base + '/api/status');
     const rtt: number = Date.now() - t0;
     if (res.raw === null) {
+      // 部分自建/第三方空降镜像未开放 /api/status，回退探测 /api/skipSegments 连通性（200 或 404 均代表服务在线）
+      const t1: number = Date.now();
+      const probe: HttpBytesResult = await BiliHttp.getBytes(
+        base + '/api/skipSegments?videoID=BV1xx411c7mD&categories=' + encodeURIComponent('["sponsor"]'),
+        {
+          'origin': 'BalaBala',
+          'x-ext-version': '1.0.0'
+        }
+      );
+      const probeRtt: number = Date.now() - t1;
+      if (probe.statusCode === 200 || probe.statusCode === 404) {
+        return {
+          ok: true,
+          hostname: hostLabel,
+          role: 'custom',
+          rttMs: probeRtt,
+          processTimeMs: 0,
+          redisTimeMs: 0,
+          dbAvgReadMs: 0,
+          connections: 0,
+          loadAvg: '--',
+          uptimeHours: 0,
+          checkedAt: Date.now(),
+          errorMsg: ''
+        };
+      }
       return {
         ok: false,
-        hostname: 'bsbsb.top',
+        hostname: hostLabel,
         role: 'primary',
         rttMs: rtt,
         processTimeMs: 0,
@@ -166,7 +243,7 @@ export class SponsorBlockApi {
         loadAvg: '--',
         uptimeHours: 0,
         checkedAt: Date.now(),
-        errorMsg: res.message !== '' ? res.message : '无法连接到空降助手服务器'
+        errorMsg: res.message !== '' ? res.message : ('无法连接到空降助手服务器：' + hostLabel)
       };
     }
     const raw: Record<string, Object> = res.raw;
@@ -178,7 +255,7 @@ export class SponsorBlockApi {
     }
     return {
       ok: true,
-      hostname: String(raw['hostname'] ?? 'bsbsb.top'),
+      hostname: String(raw['hostname'] ?? hostLabel),
       role: String(raw['role'] ?? 'primary'),
       rttMs: rtt,
       processTimeMs: Math.round(Number(raw['processTime'] ?? 0)),

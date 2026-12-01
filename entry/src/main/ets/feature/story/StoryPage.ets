@@ -2,7 +2,7 @@ import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentP
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { RichEmoteText } from '../../common/RichEmoteText';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
@@ -10,6 +10,7 @@ import { Tokens } from '../../common/Tokens';
 import {
   CommentItem,
   DanmakuItem,
+  FavFolderItem,
   PlayStreamBundle,
   PlayerRouteParam,
   StoryRouteParam,
@@ -19,6 +20,7 @@ import {
   VideoDetailModel
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
@@ -67,6 +69,10 @@ export struct StoryPage {
   @State private panSeekCancelArmed: boolean = false;
   @State private seekPreviewMs: number = 0;
   @State private likedIds: string[] = [];
+  @State private favedIds: string[] = [];
+  @State private favSheetOpen: boolean = false;
+  @State private favFolders: FavFolderItem[] = [];
+  @State private favLoading: boolean = false;
   @State private stageW: number = 390;
   @State private stageH: number = 844;
   @State private videoW: number = 9;
@@ -85,16 +91,38 @@ export struct StoryPage {
   @State private danmakuSeekRev: number = 0;
   @State private heartBursts: StoryHeartBurst[] = [];
 
-  // Story 评论抽屉 & 底部弹幕输入抽屉
+  // Story 评论抽屉（支持无限分页、热度/时间切换、点赞与楼中楼全部回复）& 底部弹幕输入抽屉
   @State private commentSheetOpen: boolean = false;
   @State private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = false;
+  @State private commentsLoadingMore: boolean = false;
+  @State private commentsHasMore: boolean = true;
+  @State private commentSortMode: number = 3;
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
+  @State private commentEmoteOpen: boolean = false;
+  @State private expandedCommentIds: string[] = [];
+  @State private subRoot: CommentItem | null = null;
+  @State private subReplies: CommentItem[] = [];
+  @State private subLoading: boolean = false;
+  @State private subLoadingMore: boolean = false;
+  @State private subHasMore: boolean = true;
+  @State private subReplyTarget: CommentItem | null = null;
+  @State private subReplyDraft: string = '';
+  @State private subReplyPics: UploadedDynPic[] = [];
+  @State private subReplyUploading: boolean = false;
+  @State private subEmoteOpen: boolean = false;
   @State private dmComposeOpen: boolean = false;
   @State private dmDraft: string = '';
   @State private firstFrameReady: boolean = false;
+
+  private readonly darkBarToken: string = SafeArea.newDarkToken('story');
+  private commentPage: number = 1;
+  private commentOid: string = '';
+  private subPage: number = 1;
+  private favTargetAid: number = 0;
+  private favTargetKey: string = '';
 
   private avCtrl: AvPlayerController | null = null;
   private xController: XComponentController = new XComponentController();
@@ -255,9 +283,10 @@ export struct StoryPage {
   }
 
   aboutToAppear(): void {
-    SafeArea.syncSystemBar(true, '#000000');
+    SafeArea.enterDarkSurface(this.darkBarToken);
     void SafeArea.setKeepScreenOn(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
+    this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
 
     this.avCtrl = new AvPlayerController({
       onStateChange: (st: string) => {
@@ -332,7 +361,7 @@ export struct StoryPage {
     this.clearStallWatchdog();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
-    SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+    SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(true);
       void this.avCtrl.release();
@@ -508,6 +537,114 @@ export struct StoryPage {
     return this.likedIds.indexOf(key) >= 0;
   }
 
+  private isFaved(item: VideoCardItem): boolean {
+    const key: string = item.bvid !== '' ? item.bvid : String(item.aid);
+    return this.favedIds.indexOf(key) >= 0;
+  }
+
+  private async openFavCurrent(): Promise<void> {
+    const it: VideoCardItem | null = this.currentItem();
+    if (it === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可收藏到收藏夹');
+      return;
+    }
+    Haptics.tap();
+    const key: string = it.bvid !== '' ? it.bvid : String(it.aid);
+    let aid: number = it.aid;
+    if (aid <= 0 && it.bvid !== '') {
+      const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(it.bvid);
+      if (detail !== null && detail.aid > 0) {
+        aid = detail.aid;
+      }
+    }
+    if (aid <= 0) {
+      Toast.err('未能解析视频 ID，暂无法收藏');
+      return;
+    }
+    this.favTargetAid = aid;
+    this.favTargetKey = key;
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      Toast.err('登录态缺少用户 ID，请重新登录');
+      return;
+    }
+    this.favLoading = true;
+    const folders: FavFolderItem[] = await BiliUserApi.fetchFavFoldersWithFirstCovers(mid);
+    this.favFolders = folders;
+    this.favLoading = false;
+    if (PrefsStore.settings().quickFavDefault && folders.length > 0) {
+      const ok: boolean = await BiliVideoApi.favoriteVideo(aid, folders[0].id, false);
+      if (ok) {
+        if (this.favedIds.indexOf(key) < 0) {
+          this.favedIds = this.favedIds.concat([key]);
+        }
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.success();
+        Toast.ok('已收藏至「' + folders[0].title + '」');
+      } else {
+        Toast.err('收藏失败，请稍后重试');
+      }
+      return;
+    }
+    this.favSheetOpen = true;
+  }
+
+  private applyFavToFolder(folder: FavFolderItem): void {
+    if (this.favTargetAid <= 0) {
+      return;
+    }
+    const key: string = this.favTargetKey;
+    Haptics.confirm();
+    void BiliVideoApi.favoriteVideo(this.favTargetAid, folder.id, false).then((ok: boolean) => {
+      if (ok) {
+        if (key !== '' && this.favedIds.indexOf(key) < 0) {
+          this.favedIds = this.favedIds.concat([key]);
+        }
+        this.favSheetOpen = false;
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.success();
+        Toast.ok('已收藏至「' + folder.title + '」');
+      } else {
+        Toast.err('收藏失败，请稍后重试');
+      }
+    });
+  }
+
+  private isLongCommentText(content: string): boolean {
+    if (content.length >= 160) {
+      return true;
+    }
+    let breaks: number = 0;
+    for (let i = 0; i < content.length; i++) {
+      if (content.charAt(i) === '\n') {
+        breaks += 1;
+        if (breaks >= 5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isCommentExpanded(key: string): boolean {
+    return this.expandedCommentIds.indexOf(key) >= 0;
+  }
+
+  private toggleCommentExpanded(key: string): void {
+    Haptics.tick();
+    const idx: number = this.expandedCommentIds.indexOf(key);
+    const next: string[] = this.expandedCommentIds.slice();
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(key);
+    }
+    this.expandedCommentIds = next;
+  }
+
   private toggleLikeCurrent(forceLike: boolean = false): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null || it.bvid === '') {
@@ -553,22 +690,264 @@ export struct StoryPage {
     }
   }
 
+  private async pickStorySubPics(): Promise<void> {
+    if (this.subReplyUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.subReplyPics,
+      9,
+      (u: boolean) => { this.subReplyUploading = u; }
+    );
+    if (next !== null) {
+      this.subReplyPics = next;
+    }
+  }
+
   private openCommentsCurrent(): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
       return;
     }
     Haptics.tap();
+    const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
+    this.commentOid = oid;
     this.comments = [];
+    this.commentPage = 1;
+    this.commentsHasMore = true;
+    this.commentsLoadingMore = false;
     this.commentDraft = '';
     this.commentPics = [];
     this.commentUploading = false;
+    this.commentEmoteOpen = false;
+    this.expandedCommentIds = [];
+    this.subRoot = null;
+    this.subReplies = [];
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subEmoteOpen = false;
     this.commentsLoading = true;
     this.commentSheetOpen = true;
-    const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
-    void BiliVideoApi.fetchComments(oid, 1, 1, 3).then((list: CommentItem[]) => {
-      this.comments = list;
+    void this.loadStoryComments(true);
+  }
+
+  private async loadStoryComments(reset: boolean): Promise<void> {
+    const oid: string = this.commentOid;
+    if (oid === '') {
       this.commentsLoading = false;
+      this.commentsLoadingMore = false;
+      return;
+    }
+    if (reset) {
+      this.commentPage = 1;
+      this.commentsLoading = true;
+      this.commentsHasMore = true;
+    } else {
+      if (this.commentsLoading || this.commentsLoadingMore || !this.commentsHasMore) {
+        return;
+      }
+      this.commentsLoadingMore = true;
+    }
+    const reqPage: number = reset ? 1 : (this.commentPage + 1);
+    const reqSort: number = this.commentSortMode;
+    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, 1, reqPage, reqSort);
+    if (this.commentOid !== oid || this.commentSortMode !== reqSort) {
+      return;
+    }
+    if (reset) {
+      this.comments = list;
+      this.commentPage = 1;
+      this.commentsHasMore = list.length >= 10;
+      this.commentsLoading = false;
+    } else {
+      if (list.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.comments.length; i++) {
+          seen.add(this.comments[i].rpid);
+        }
+        const merged: CommentItem[] = this.comments.slice();
+        let added: number = 0;
+        for (let i = 0; i < list.length; i++) {
+          if (!seen.has(list[i].rpid)) {
+            seen.add(list[i].rpid);
+            merged.push(list[i]);
+            added += 1;
+          }
+        }
+        this.comments = merged;
+        this.commentPage = reqPage;
+        this.commentsHasMore = added > 0 && list.length >= 10;
+      } else {
+        this.commentsHasMore = false;
+      }
+      this.commentsLoadingMore = false;
+    }
+  }
+
+  private switchStoryCommentSort(mode: number): void {
+    if (this.commentSortMode === mode) {
+      return;
+    }
+    Haptics.tick();
+    this.commentSortMode = mode;
+    this.comments = [];
+    void this.loadStoryComments(true);
+  }
+
+  private toggleStoryCommentLike(c: CommentItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点赞评论');
+      return;
+    }
+    const nextLike: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+      if (ok) {
+        const arr: CommentItem[] = this.comments.slice();
+        if (idx >= 0 && idx < arr.length) {
+          const cur: CommentItem = arr[idx];
+          arr[idx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
+            location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+          };
+          this.comments = arr;
+        }
+      } else {
+        Toast.err('点赞失败');
+      }
+    });
+  }
+
+  private openStorySubReplies(c: CommentItem): void {
+    Haptics.tap();
+    this.subRoot = c;
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    this.subReplies = c.subReplies.slice();
+    this.subPage = 1;
+    this.subHasMore = true;
+    this.subLoadingMore = false;
+    this.subLoading = true;
+    const targetRpid: string = c.rpid;
+    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1).then((list: CommentItem[]) => {
+      if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
+        if (list.length > 0) {
+          this.subReplies = list;
+        }
+        this.subHasMore = list.length >= 10;
+        this.subLoading = false;
+      }
+    });
+  }
+
+  private async loadMoreStorySubReplies(): Promise<void> {
+    if (this.subRoot === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
+      return;
+    }
+    const root: CommentItem = this.subRoot;
+    this.subLoadingMore = true;
+    const nextPage: number = this.subPage + 1;
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
+      if (more.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.subReplies.length; i++) {
+          seen.add(this.subReplies[i].rpid);
+        }
+        const merged: CommentItem[] = this.subReplies.slice();
+        let added: number = 0;
+        for (let i = 0; i < more.length; i++) {
+          if (!seen.has(more[i].rpid)) {
+            seen.add(more[i].rpid);
+            merged.push(more[i]);
+            added += 1;
+          }
+        }
+        this.subReplies = merged;
+        this.subPage = nextPage;
+        this.subHasMore = added > 0 && more.length >= 10;
+      } else {
+        this.subHasMore = false;
+      }
+    }
+    this.subLoadingMore = false;
+  }
+
+  private toggleStorySubReplyLike(c: CommentItem, sIdx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点赞评论');
+      return;
+    }
+    const nextLike: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+      if (ok) {
+        const arr: CommentItem[] = this.subReplies.slice();
+        if (sIdx >= 0 && sIdx < arr.length) {
+          const cur: CommentItem = arr[sIdx];
+          arr[sIdx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
+            location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+          };
+          this.subReplies = arr;
+        }
+      } else {
+        Toast.err('点赞失败');
+      }
+    });
+  }
+
+  private submitStorySubReply(): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    const raw: string = this.subReplyDraft.trim();
+    if (raw === '' && this.subReplyPics.length === 0) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可回复评论');
+      return;
+    }
+    if (this.subReplyUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
+    const root: CommentItem = this.subRoot;
+    const target: CommentItem | null = this.subReplyTarget;
+    const finalMsg: string = target !== null ? ('回复 @' + target.uname + ' :' + raw) : raw;
+    const parentRpid: string = target !== null ? target.rpid : root.rpid;
+    const pics: UploadedDynPic[] = this.subReplyPics.slice();
+    Haptics.confirm();
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentRpid, pics).then((ok: boolean) => {
+      if (ok) {
+        this.subReplyDraft = '';
+        this.subReplyPics = [];
+        this.subReplyTarget = null;
+        this.subEmoteOpen = false;
+        Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+          if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
+            this.subReplies = list;
+            this.subPage = 1;
+            this.subHasMore = list.length >= 10;
+          }
+        });
+      } else {
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '回复发送失败');
+      }
     });
   }
 
@@ -586,17 +965,16 @@ export struct StoryPage {
       Toast.info('图片正在上传，请稍候...');
       return;
     }
-    const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
+    const oid: string = this.commentOid !== '' ? this.commentOid : (it.aid > 0 ? String(it.aid) : it.bvid);
     const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
     void BiliVideoApi.postComment(oid, 1, msg, '', '', pics).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
         this.commentPics = [];
+        this.commentEmoteOpen = false;
         Toast.ok(pics.length > 0 ? '带图评论已发送' : '评论已发送');
-        void BiliVideoApi.fetchComments(oid, 1, 1, 3).then((list: CommentItem[]) => {
-          this.comments = list;
-        });
+        void this.loadStoryComments(true);
       } else {
         Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '评论发送失败');
       }
@@ -712,17 +1090,91 @@ export struct StoryPage {
   }
 
   @Builder
+  storyFavSheet() {
+    Column({ space: 10 }) {
+      Text('收藏到收藏夹')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+        .padding({ bottom: 2 })
+
+      if (this.favLoading) {
+        Row() {
+          LoadingProgress().width(24).height(24).color(Tokens.accent)
+        }
+        .width('100%')
+        .height(72)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.favFolders.length === 0) {
+        Text('暂未拉取到收藏夹，请确认账号登录状态')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim2)
+          .padding({ top: 14, bottom: 14 })
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.favFolders, (f: FavFolderItem) => {
+              Row({ space: 10 }) {
+                SymbolGlyph($r('sys.symbol.star_fill'))
+                  .fontSize(17)
+                  .fontColor([Tokens.accent])
+                Column({ space: 2 }) {
+                  Text(f.title)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(f.mediaCount + ' 个内容')
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim2)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                Text('收藏')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .onClick(() => {
+                this.applyFavToFolder(f);
+              })
+            }, (f: FavFolderItem) => String(f.id))
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 340 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 14, bottom: 26 })
+    .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
   storyActionRail(item: VideoCardItem) {
-    Column({ space: 11 }) {
-      Column({ space: 3 }) {
+    Column({ space: 10 }) {
+      Column({ space: 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
-            .fontSize(21)
+            .fontSize(20)
             .fontColor([this.isLiked(item) ? Tokens.accent : '#FFFFFF'])
         }
-        .width(42)
-        .height(42)
-        .borderRadius(21)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor('#59000000')
         Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
           .fontSize(11)
@@ -730,54 +1182,43 @@ export struct StoryPage {
       }
       .onClick(() => { this.toggleLikeCurrent(false); })
 
-      Column({ space: 3 }) {
+      Column({ space: 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.message_fill'))
-            .fontSize(19)
+            .fontSize(18.5)
             .fontColor(['#FFFFFF'])
         }
-        .width(42)
-        .height(42)
-        .borderRadius(21)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor('#59000000')
         Text('评论').fontSize(11).fontColor('#FFFFFF')
       }
       .onClick(() => { this.openCommentsCurrent(); })
 
-      Column({ space: 3 }) {
+      Column({ space: 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.clock'))
+          SymbolGlyph($r('sys.symbol.star_fill'))
             .fontSize(20)
-            .fontColor(['#FFFFFF'])
+            .fontColor([this.isFaved(item) ? Tokens.accent : '#FFFFFF'])
         }
-        .width(42)
-        .height(42)
-        .borderRadius(21)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor('#59000000')
-        Text('稍后再看').fontSize(10.5).fontColor('#FFFFFF')
+        Text('收藏').fontSize(11).fontColor('#FFFFFF')
       }
-      .onClick(() => {
-        if (!BiliHttp.hasLoginCookie()) {
-          Toast.info('登录后即可加入稍后再看');
-          return;
-        }
-        void BiliVideoApi.addWatchLater(item.bvid).then((ok: boolean) => {
-          if (ok) {
-            Haptics.success();
-            Toast.ok('已加入稍后再看');
-          }
-        });
-      })
+      .onClick(() => { void this.openFavCurrent(); })
 
-      Column({ space: 3 }) {
+      Column({ space: 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
-            .fontSize(20)
+            .fontSize(19.5)
             .fontColor(['#FFFFFF'])
         }
-        .width(42)
-        .height(42)
-        .borderRadius(21)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor('#59000000')
         Text('详情').fontSize(11).fontColor('#FFFFFF')
       }
@@ -789,148 +1230,652 @@ export struct StoryPage {
 
   @Builder
   storyCommentSheet() {
-    Column({ space: 10 }) {
-      Row() {
-        Text('评论 ' + (this.comments.length > 0 ? String(this.comments.length) : ''))
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-        Blank()
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.xmark'))
-            .fontSize(15)
-            .fontColor([Tokens.dim])
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(16)
-        .backgroundColor(Tokens.surface2)
-        .onClick(() => {
-          this.commentSheetOpen = false;
-        })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 20, bottom: 4 })
-
-      if (this.commentsLoading) {
-        Column() {
-          LoadingProgress().width(28).height(28).color(Tokens.accent)
-        }
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else if (this.comments.length === 0) {
-        Column() {
-          Text('暂无评论，来抢个沙发').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
-        }
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        List({ space: 12 }) {
-          ForEach(this.comments, (c: CommentItem) => {
-            ListItem() {
-              Row({ space: 10 }) {
-                Image(c.avatar)
-                  .width(32)
-                  .height(32)
-                  .borderRadius(16)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                Column({ space: 4 }) {
-                  Row({ space: 6 }) {
-                    Text(c.uname).fontSize(Tokens.fsCaption).fontWeight(FontWeight.Medium).fontColor(Tokens.dim)
-                    Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
-                  }
-                  RichEmoteText({
-                    content: c.content,
-                    fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
-                  })
-                  if (c.images !== undefined && c.images.length > 0) {
-                    Row({ space: 6 }) {
-                      ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
-                        Image(imgUrl)
-                          .width(72)
-                          .height(72)
-                          .borderRadius(8)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
-                          .onClick(() => {
-                            Haptics.tap();
-                            AppStorage.setOrCreate('bigImgGeoId', '');
-                            AppStorage.setOrCreate('bigImg', imgUrl);
-                          })
-                      }, (imgUrl: string, imgIdx: number) => c.rpid + '_simg_' + imgIdx)
-                    }
-                    .padding({ top: 4 })
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 2, bottom: 2 })
-              .alignItems(VerticalAlign.Top)
-            }
-          }, (c: CommentItem) => c.rpid)
-        }
-        .layoutWeight(1)
-        .width('100%')
-        .scrollBar(BarState.Off)
-      }
-
-      Column({ space: 8 }) {
-        CommentPicStrip({
-          pics: this.commentPics,
-          uploading: this.commentUploading,
-          onRemove: (idx: number) => {
-            const next: UploadedDynPic[] = this.commentPics.slice();
-            next.splice(idx, 1);
-            this.commentPics = next;
-          },
-          onAddMore: () => {
-            void this.pickStoryCommentPics();
-          }
-        })
+    Column({ space: 0 }) {
+      if (this.subRoot !== null) {
+        // 楼中楼全部回复视图（支持无限加载、按设置隐藏楼主原消息、点赞、带图/表情回复）
         Row({ space: 8 }) {
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.picture_on_square'))
-              .fontSize(17)
-              .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(16)
+              .fontColor([Tokens.fg])
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(Tokens.surface2)
           .onClick(() => {
-            Haptics.tap();
-            void this.pickStoryCommentPics();
+            Haptics.tick();
+            this.subRoot = null;
+            this.subReplyTarget = null;
+            this.subEmoteOpen = false;
           })
 
-          TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-            .layoutWeight(1)
-            .height(38)
-            .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
-            .backgroundColor(Tokens.surface2)
-            .borderRadius(Tokens.rPill)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => { this.commentDraft = v; })
-            .onSubmit(() => { this.submitStoryComment(); })
-          Text('发送')
-            .fontSize(Tokens.fsFoot)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accentInk)
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .onClick(() => { this.submitStoryComment(); })
+          Column({ space: 2 }) {
+            Text('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(15)
+              .fontColor([Tokens.dim])
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.subRoot = null;
+            this.commentSheetOpen = false;
+          })
         }
         .width('100%')
+        .padding({ left: 16, right: 16, top: 18, bottom: 10 })
+        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+        if (this.subLoading && this.subReplies.length === 0) {
+          Column() {
+            LoadingProgress().width(28).height(28).color(Tokens.accent)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.subReplies.length === 0) {
+          Column() {
+            Text('暂无回复，来抢个沙发吧').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else {
+          List({ space: 12 }) {
+            if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Image(this.subRoot.avatar)
+                    .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                  Column({ space: 4 }) {
+                    Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
+                      .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                    RichEmoteText({
+                      content: this.subRoot.content,
+                      fontSizeVal: Tokens.fsBody,
+                      fontColorVal: Tokens.fg,
+                      lineHeightVal: 20
+                    })
+                  }
+                  .layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+                .backgroundColor(Tokens.surface2)
+                .alignItems(VerticalAlign.Top)
+              }
+            }
+
+            ForEach(this.subReplies, (sc: CommentItem, sIdx: number) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Image(sc.avatar)
+                    .width(30)
+                    .height(30)
+                    .borderRadius(15)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      if (sc.mid > 0) {
+                        Haptics.tap();
+                        this.commentSheetOpen = false;
+                        const up: UpSpaceRouteParam = { mid: sc.mid, name: sc.uname, face: sc.avatar };
+                        this.stack.pushPathByName('up_space', up);
+                      }
+                    })
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(PrefsStore.formatUpName(sc.mid, sc.uname))
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (sc.level > 0) {
+                        Text('LV' + sc.level)
+                          .fontSize(9.5)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.levelBg)
+                      }
+                      Blank()
+                      Text(Format.relativeTime(sc.ctime))
+                        .fontSize(10.5)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .width('100%')
+
+                    RichEmoteText({
+                      content: sc.content,
+                      fontSizeVal: Tokens.fsBody,
+                      fontColorVal: Tokens.fg,
+                      lineHeightVal: 20,
+                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content) && !this.isCommentExpanded('ssub_' + sc.rpid)
+                        ? PrefsStore.settings().commentFoldLines : 0
+                    })
+
+                    if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content)) {
+                      Text(this.isCommentExpanded('ssub_' + sc.rpid) ? '收起' : '展开全文')
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .onClick(() => { this.toggleCommentExpanded('ssub_' + sc.rpid); })
+                    }
+
+                    if (sc.images !== undefined && sc.images.length > 0) {
+                      Row({ space: 6 }) {
+                        ForEach(sc.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
+                          Image(imgUrl)
+                            .width(70)
+                            .height(70)
+                            .borderRadius(8)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                            .onClick(() => {
+                              Haptics.tap();
+                              AppStorage.setOrCreate('bigImgGeoId', '');
+                              AppStorage.setOrCreate('bigImg', imgUrl);
+                            })
+                        }, (imgUrl: string, imgIdx: number) => sc.rpid + '_ssimg_' + imgIdx)
+                      }
+                      .padding({ top: 3 })
+                    }
+
+                    Row({ space: 14 }) {
+                      Row({ space: 4 }) {
+                        SymbolGlyph(sc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                          .fontSize(13)
+                          .fontColor([sc.isLiked ? Tokens.accent : Tokens.dim2])
+                        Text(sc.likeCount > 0 ? Format.count(sc.likeCount) : '赞')
+                          .fontSize(11)
+                          .fontColor(sc.isLiked ? Tokens.accent : Tokens.dim2)
+                      }
+                      .padding({ top: 3, bottom: 3, right: 6 })
+                      .onClick(() => { this.toggleStorySubReplyLike(sc, sIdx); })
+
+                      Text('回复')
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                        .padding({ top: 3, bottom: 3, left: 2, right: 6 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.subReplyTarget = sc;
+                        })
+
+                      if (sc.location !== '') {
+                        Text(sc.location.replace('IP属地：', ''))
+                          .fontSize(10.5)
+                          .fontColor(Tokens.dim2)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+                .alignItems(VerticalAlign.Top)
+              }
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c'))
+
+            ListItem() {
+              Row() {
+                if (this.subLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                } else if (!this.subHasMore) {
+                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                } else {
+                  Text('上滑加载更多回复').fontSize(11).fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ top: 10, bottom: 6 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST
+          })
+          .onReachEnd(() => {
+            void this.loadMoreStorySubReplies();
+          })
+        }
+
+        Column({ space: 6 }) {
+          if (this.subReplyTarget !== null) {
+            Row({ space: 6 }) {
+              Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
+                .fontSize(11.5)
+                .fontColor(Tokens.accent)
+              Blank()
+              Text('取消')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .onClick(() => { this.subReplyTarget = null; })
+            }
+            .width('100%')
+          }
+          CommentPicStrip({
+            pics: this.subReplyPics,
+            uploading: this.subReplyUploading,
+            onRemove: (idx: number) => {
+              const next: UploadedDynPic[] = this.subReplyPics.slice();
+              next.splice(idx, 1);
+              this.subReplyPics = next;
+            },
+            onAddMore: () => { void this.pickStorySubPics(); }
+          })
+          if (this.subEmoteOpen) {
+            EmotePickerBar({
+              onPick: (token: string) => {
+                this.subReplyDraft = this.subReplyDraft + token;
+              }
+            })
+          }
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.picture_on_square'))
+                .fontSize(17)
+                .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tap();
+              void this.pickStorySubPics();
+            })
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.face'))
+                .fontSize(17)
+                .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.subEmoteOpen = !this.subEmoteOpen;
+            })
+
+            TextInput({
+              text: this.subReplyDraft,
+              placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...'
+            })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.subReplyDraft = v; })
+              .onSubmit(() => { this.submitStorySubReply(); })
+            Text('发送')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => { this.submitStorySubReply(); })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 6, bottom: 18 })
+        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+      } else {
+        // 主评论列表（支持无限分页上滑加载、按热度/按时间排序、点赞、内联热评预览与点击进入楼中楼）
+        Row({ space: 8 }) {
+          Text('评论 ' + (this.comments.length > 0 ? String(this.comments.length) : ''))
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+
+          Row({ space: 4 }) {
+            Text('按热度')
+              .fontSize(11.5)
+              .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Color.Transparent)
+              .onClick(() => { this.switchStoryCommentSort(3); })
+            Text('按时间')
+              .fontSize(11.5)
+              .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Color.Transparent)
+              .onClick(() => { this.switchStoryCommentSort(2); })
+          }
+
+          Blank()
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(15)
+              .fontColor([Tokens.dim])
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            this.commentSheetOpen = false;
+          })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 18, bottom: 10 })
+        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+        if (this.commentsLoading) {
+          Column() {
+            LoadingProgress().width(28).height(28).color(Tokens.accent)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.comments.length === 0) {
+          Column() {
+            Text('暂无评论，来抢个沙发').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else {
+          List({ space: 14 }) {
+            ForEach(this.comments, (c: CommentItem, cIdx: number) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Image(c.avatar)
+                    .width(32)
+                    .height(32)
+                    .borderRadius(16)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      if (c.mid > 0) {
+                        Haptics.tap();
+                        this.commentSheetOpen = false;
+                        const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+                        this.stack.pushPathByName('up_space', up);
+                      }
+                    })
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (c.isUpOwner) {
+                        Text('UP')
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                      }
+                      if (c.level > 0) {
+                        Text('LV' + c.level)
+                          .fontSize(9.5)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.levelBg)
+                      }
+                      Blank()
+                      Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
+                    }
+                    .width('100%')
+
+                    RichEmoteText({
+                      content: c.content,
+                      fontSizeVal: Tokens.fsBody,
+                      fontColorVal: Tokens.fg,
+                      lineHeightVal: 20,
+                      maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('sm_' + c.rpid)
+                        ? PrefsStore.settings().commentFoldLines : 0
+                    })
+
+                    if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
+                      Text(this.isCommentExpanded('sm_' + c.rpid) ? '收起' : '展开全文')
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .onClick(() => { this.toggleCommentExpanded('sm_' + c.rpid); })
+                    }
+
+                    if (c.images !== undefined && c.images.length > 0) {
+                      Row({ space: 6 }) {
+                        ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
+                          Image(imgUrl)
+                            .width(72)
+                            .height(72)
+                            .borderRadius(8)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                            .onClick(() => {
+                              Haptics.tap();
+                              AppStorage.setOrCreate('bigImgGeoId', '');
+                              AppStorage.setOrCreate('bigImg', imgUrl);
+                            })
+                        }, (imgUrl: string, imgIdx: number) => c.rpid + '_simg_' + imgIdx)
+                      }
+                      .padding({ top: 4 })
+                    }
+
+                    Row({ space: 14 }) {
+                      Row({ space: 4 }) {
+                        SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                          .fontSize(13.5)
+                          .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                        Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                          .fontSize(11)
+                          .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                      }
+                      .padding({ top: 3, bottom: 3, right: 6 })
+                      .onClick(() => { this.toggleStoryCommentLike(c, cIdx); })
+
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(13)
+                          .fontColor([Tokens.dim2])
+                        Text(c.replyCount > 0 ? String(c.replyCount) : '回复')
+                          .fontSize(11)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .padding({ top: 3, bottom: 3, left: 2, right: 6 })
+                      .onClick(() => { this.openStorySubReplies(c); })
+
+                      if (c.location !== '') {
+                        Text(c.location.replace('IP属地：', ''))
+                          .fontSize(10.5)
+                          .fontColor(Tokens.dim2)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    // 楼中楼预览卡片（点击直接展开全部楼中楼回复）
+                    if (c.subReplies.length > 0 || c.replyCount > 0) {
+                      Column({ space: 4 }) {
+                        ForEach(c.subReplies.slice(0, 2), (sr: CommentItem) => {
+                          RichEmoteText({
+                            content: PrefsStore.formatUpName(sr.mid, sr.uname) + '：' + sr.content,
+                            fontSizeVal: 12,
+                            fontColorVal: Tokens.dim,
+                            lineHeightVal: 17,
+                            maxLinesVal: 2
+                          })
+                        }, (sr: CommentItem) => 'sprv_' + sr.rpid)
+
+                        Row({ space: 2 }) {
+                          Text('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                          SymbolGlyph($r('sys.symbol.chevron_right'))
+                            .fontSize(11)
+                            .fontColor([Tokens.accent])
+                        }
+                        .padding({ top: 1 })
+                      }
+                      .width('100%')
+                      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                      .margin({ top: 2 })
+                      .borderRadius(Tokens.rMd)
+                      .backgroundColor(Tokens.surface2)
+                      .alignItems(HorizontalAlign.Start)
+                      .onClick(() => { this.openStorySubReplies(c); })
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+                .alignItems(VerticalAlign.Top)
+              }
+            }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c'))
+
+            ListItem() {
+              Row() {
+                if (this.commentsLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                } else if (!this.commentsHasMore) {
+                  Text('已加载全部评论').fontSize(11).fontColor(Tokens.dim2)
+                } else {
+                  Text('上滑加载更多评论').fontSize(11).fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .height(40)
+              .justifyContent(FlexAlign.Center)
+            }
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ top: 10, bottom: 6 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST
+          })
+          .onReachEnd(() => {
+            void this.loadStoryComments(false);
+          })
+        }
+
+        Column({ space: 6 }) {
+          CommentPicStrip({
+            pics: this.commentPics,
+            uploading: this.commentUploading,
+            onRemove: (idx: number) => {
+              const next: UploadedDynPic[] = this.commentPics.slice();
+              next.splice(idx, 1);
+              this.commentPics = next;
+            },
+            onAddMore: () => {
+              void this.pickStoryCommentPics();
+            }
+          })
+          if (this.commentEmoteOpen) {
+            EmotePickerBar({
+              onPick: (token: string) => {
+                this.commentDraft = this.commentDraft + token;
+              }
+            })
+          }
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.picture_on_square'))
+                .fontSize(17)
+                .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tap();
+              void this.pickStoryCommentPics();
+            })
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.face'))
+                .fontSize(17)
+                .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.commentEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.commentEmoteOpen = !this.commentEmoteOpen;
+            })
+
+            TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.commentDraft = v; })
+              .onSubmit(() => { this.submitStoryComment(); })
+            Text('发送')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => { this.submitStoryComment(); })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 6, bottom: 18 })
+        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
       }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 6, bottom: 18 })
     }
     .width('100%')
     .height('100%')
@@ -1511,10 +2456,15 @@ export struct StoryPage {
           this.stack.pop();
         })
 
-        // 独立 0x0 锚点挂载 Story 评论与发弹幕抽屉
+        // 独立 0x0 锚点挂载 Story 评论、收藏与发弹幕抽屉
         Row().width(0).height(0)
-          .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), Mat.sheetOpts(this.hdsOn, '68%', () => {
+          .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.commentSheetOpen = false;
+            this.subRoot = null;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.favSheetOpen, this.storyFavSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.favSheetOpen = false;
           }))
         Row().width(0).height(0)
           .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
@@ -1540,10 +2490,11 @@ export struct StoryPage {
     .backgroundColor('#000000')
     .onShown(() => {
       this.pageActive = true;
-      SafeArea.syncSystemBar(true, '#000000');
+      SafeArea.enterDarkSurface(this.darkBarToken);
     })
     .onHidden(() => {
       this.pageActive = false;
+      SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       if (this.avCtrl !== null) {
         this.avCtrl.silenceAndPauseNow(false);
       }
@@ -1552,6 +2503,10 @@ export struct StoryPage {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
       if (openImg !== undefined && openImg !== '') {
         AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      if (this.commentSheetOpen && this.subRoot !== null) {
+        this.subRoot = null;
         return true;
       }
       this.pageActive = false;

@@ -7,6 +7,7 @@ import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { InAppPipOverlay } from '../common/InAppPip';
 import { Motion, MOTION_VIVID } from '../common/Motion';
+import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { Tokens } from '../common/Tokens';
@@ -107,6 +108,11 @@ struct Index {
   onPageShow(): void {
     this.reconcileSystemTheme();
     this.consumeIncomingBvid();
+    if (SafeArea.isInDarkSurface()) {
+      SafeArea.syncSystemBar(true, '#000000', true);
+    } else {
+      SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+    }
   }
 
   onBackPress(): boolean {
@@ -366,7 +372,8 @@ struct Index {
   }
 
   private isShellDoubleTopBar(): boolean {
-    return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
+    // 首页顶栏在 Navigation.title 中始终预留双行透传高度，确保切换至热门/番剧/排行/直播时二级子分区胶囊完整落在可点击热区内
+    return this.shellTab === 0;
   }
 
   build() {

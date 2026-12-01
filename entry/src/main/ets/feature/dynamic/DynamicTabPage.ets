@@ -16,12 +16,14 @@ import {
   DynamicUpItem,
   PlayerRouteParam,
   UploadedDynPic,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  VideoCardItem
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCoverMoreButton } from '../home/VideoCardView';
 
 /**
  * 动态页主视图：
@@ -93,6 +95,30 @@ export struct DynamicTabPage {
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
     }
+  }
+
+  private toDynVideoCard(item: DynamicFeedItem): VideoCardItem {
+    return {
+      id: 'dyn_' + item.id + '_' + item.videoBvid,
+      bvid: item.videoBvid,
+      aid: item.videoAid,
+      cid: 0,
+      title: item.videoTitle,
+      cover: item.videoCover,
+      ownerName: item.authorName,
+      ownerMid: item.authorMid,
+      ownerFace: item.authorFace,
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 0,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
   }
 
   private syncTopBarState(): void {
@@ -862,7 +888,7 @@ export struct DynamicTabPage {
         })
       }
 
-      // 视频动态卡片（支持右上角一键加入稍后再看）
+      // 视频动态卡片（统一右上角三点操作钮，点击展开稍后再看 / 竖屏连刷 / 复制链接等菜单）
       if (item.videoBvid !== '' && item.videoCover !== '') {
         Column({ space: 6 }) {
           Stack({ alignContent: Alignment.TopStart }) {
@@ -877,33 +903,9 @@ export struct DynamicTabPage {
             Column() {
               Row() {
                 Blank()
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.clock'))
-                    .fontSize(12)
-                    .fontColor(['#FFFFFF'])
-                  Text('稍后再看')
-                    .fontSize(10.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
-                }
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#8C000000')
-                .onClick(() => {
-                  Haptics.tap();
-                  if (!BiliHttp.hasLoginCookie()) {
-                    Toast.info('请先登录 B 站账号后再加入稍后再看');
-                    return;
-                  }
-                  void BiliVideoApi.addWatchLater(item.videoBvid).then((ok: boolean) => {
-                    if (ok) {
-                      Haptics.success();
-                      Toast.ok('已加入稍后再看');
-                      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                    } else {
-                      Toast.err('加入稍后再看失败');
-                    }
-                  });
+                VideoCoverMoreButton({
+                  item: this.toDynVideoCard(item),
+                  compact: false
                 })
               }
               .width('100%')

@@ -15,12 +15,14 @@ import {
   DynamicFeedItem,
   PlayerRouteParam,
   UpSpaceRouteParam,
-  UploadedDynPic
+  UploadedDynPic,
+  VideoCardItem
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCoverMoreButton } from '../home/VideoCardView';
 
 /**
  * 动态详情页（完整对齐 PiliPlus 动态详情）：
@@ -77,6 +79,30 @@ export struct DynamicDetailPage {
   // 转发动态半模态
   @State private repostSheetOpen: boolean = false;
   @State private repostDraft: string = '';
+
+  private dynVideoCard(): VideoCardItem {
+    return {
+      id: 'dyndet_' + this.dyn.id + '_' + this.dyn.videoBvid,
+      bvid: this.dyn.videoBvid,
+      aid: this.dyn.videoAid,
+      cid: 0,
+      title: this.dyn.videoTitle,
+      cover: this.dyn.videoCover,
+      ownerName: this.dyn.authorName,
+      ownerMid: this.dyn.authorMid,
+      ownerFace: this.dyn.authorFace,
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 0,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+  }
 
   aboutToAppear(): void {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
@@ -990,33 +1016,9 @@ export struct DynamicDetailPage {
                       Column() {
                         Row() {
                           Blank()
-                          Row({ space: 4 }) {
-                            SymbolGlyph($r('sys.symbol.clock'))
-                              .fontSize(12)
-                              .fontColor(['#FFFFFF'])
-                            Text('稍后再看')
-                              .fontSize(10.5)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor('#FFFFFF')
-                          }
-                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor('#8C000000')
-                          .onClick(() => {
-                            Haptics.tap();
-                            if (!BiliHttp.hasLoginCookie()) {
-                              Toast.info('请先登录 B 站账号后再加入稍后再看');
-                              return;
-                            }
-                            void BiliVideoApi.addWatchLater(this.dyn.videoBvid).then((ok: boolean) => {
-                              if (ok) {
-                                Haptics.success();
-                                Toast.ok('已加入稍后再看');
-                                AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                              } else {
-                                Toast.err('加入稍后再看失败');
-                              }
-                            });
+                          VideoCoverMoreButton({
+                            item: this.dynVideoCard(),
+                            compact: false
                           })
                         }
                         .width('100%')

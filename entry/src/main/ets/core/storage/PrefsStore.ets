@@ -12,7 +12,7 @@ import {
 import { Haptics } from '../../common/Haptics';
 import { MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
-import { defaultSponsorActions } from '../api/SponsorBlockApi';
+import { DEFAULT_SPONSOR_SERVER, SponsorBlockApi, defaultSponsorActions, normalizeSponsorServer } from '../api/SponsorBlockApi';
 
 const STORE_NAME: string = 'balabala_cfg';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
@@ -199,6 +199,7 @@ export interface AppSettings {
   // 空降助手
   sponsorBlockOn: boolean;
   sponsorAutoSkip: boolean;
+  sponsorBlockServer: string;
   sponsorActions: Record<string, string>;
 
   // 首页与筛选
@@ -418,6 +419,7 @@ export function defaultAppSettings(): AppSettings {
 
     sponsorBlockOn: true,
     sponsorAutoSkip: true,
+    sponsorBlockServer: DEFAULT_SPONSOR_SERVER,
     sponsorActions: defaultSponsorActions(),
 
     useAppRcmd: false,
@@ -774,6 +776,7 @@ export class PrefsStore {
     try {
       PrefsStore.pref = preferences.getPreferencesSync(ctx, { name: STORE_NAME });
       PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
+      SponsorBlockApi.setServerUrl(PrefsStore.cachedSettings.sponsorBlockServer);
     } catch (_e) {
       PrefsStore.pref = null;
     }
@@ -981,6 +984,7 @@ export class PrefsStore {
 
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
+        out.sponsorBlockServer = normalizeSponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
         const rawSb = parsed['sponsorActions'];
         if (rawSb !== undefined && rawSb !== null && typeof rawSb === 'object') {
           const sbObj = rawSb as Record<string, string>;
@@ -1240,6 +1244,8 @@ export class PrefsStore {
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
     next.motionMode = next.reduceMotion ? MOTION_CLASSIC : next.motionMode;
+    next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
+    SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     PrefsStore.cachedSettings = next;
     PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(next));
     PrefsStore.syncRuntimeAppStorage(next);

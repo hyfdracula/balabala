@@ -22,6 +22,7 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCoverMoreButton } from '../home/VideoCardView';
 
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
@@ -754,6 +755,15 @@ export struct MineTabPage {
                             .borderRadius(Tokens.rMd)
                             .objectFit(ImageFit.Cover)
                             .backgroundColor(Tokens.surface2)
+
+                          Row() {
+                            VideoCoverMoreButton({
+                              item: item,
+                              hideWatchLater: true,
+                              compact: true
+                            })
+                          }
+                          .position({ right: 5, top: 5 })
 
                           if (item.duration > 0) {
                             Text(Format.duration(item.duration))

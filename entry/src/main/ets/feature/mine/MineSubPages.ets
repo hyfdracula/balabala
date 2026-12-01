@@ -1,3 +1,5 @@
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { AppCtx } from '../../common/AppCtx';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -1741,6 +1743,36 @@ export struct PersonalHubPage {
     return '离线文件夹';
   }
 
+  private async exportCacheToSystemFolder(c: OfflineCacheItem): Promise<void> {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null || c.filePath === '') {
+      Toast.err('未找到本地缓存文件');
+      return;
+    }
+    Haptics.tap();
+    const cleaned: string = c.title.replace(/[\\/:*?"<>|\r\n\t]/g, '_').replace(/\s+/g, ' ').trim();
+    const fileName: string = (cleaned !== '' ? cleaned.slice(0, 56) : c.bvid) + '_' + c.bvid + '.mp4';
+    try {
+      const saveOpts: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+      saveOpts.newFileNames = [fileName];
+      saveOpts.fileSuffixChoices = ['MP4 视频|.mp4'];
+      const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+      const uris: Array<string> = await docPicker.save(saveOpts);
+      if (uris.length === 0 || uris[0] === '') {
+        return;
+      }
+      const srcFd = fileIo.openSync(c.filePath, fileIo.OpenMode.READ_ONLY);
+      const dstFd = fileIo.openSync(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.copyFileSync(srcFd.fd, dstFd.fd);
+      fileIo.closeSync(srcFd.fd);
+      fileIo.closeSync(dstFd.fd);
+      Haptics.success();
+      Toast.ok('已导出至所选系统文件夹');
+    } catch (_e) {
+      Toast.err('导出至系统文件夹失败');
+    }
+  }
+
   private playCacheList(list: OfflineCacheItem[], startIdx: number): void {
     if (list.length === 0) {
       return;
@@ -2224,6 +2256,14 @@ export struct PersonalHubPage {
                         }
                         .layoutWeight(1)
                         .alignItems(HorizontalAlign.Start)
+
+                        SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                          .fontSize(16)
+                          .fontColor([Tokens.dim])
+                          .padding(6)
+                          .onClick(() => {
+                            void this.exportCacheToSystemFolder(c);
+                          })
 
                         SymbolGlyph($r('sys.symbol.folder'))
                           .fontSize(16)

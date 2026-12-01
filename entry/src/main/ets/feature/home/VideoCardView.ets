@@ -119,6 +119,182 @@ export class HomeLayoutCalc {
 }
 
 /**
+ * 全站统一的视频封面右上角三点操作钮（供动态视频卡、动态详情、我的稍后再看预览等直接挂载）：
+ * - 半透深色圆钮 + 白色竖三点图标，视觉统一且零遮挡封面主体；
+ * - 点击弹出统一液态玻璃菜单：加入稍后再看 / 竖屏沉浸连刷 / 复制视频链接 / UP 主空间 / 白名单 / 屏蔽 UP 主。
+ */
+@Component
+export struct VideoCoverMoreButton {
+  @Prop item: VideoCardItem = {
+    id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
+    ownerName: '', ownerMid: 0, ownerFace: '', viewCount: 0,
+    danmakuCount: 0, likeCount: 0, duration: 0, pubdate: 0,
+    tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
+  };
+  @Prop hideWatchLater: boolean = false;
+  @Prop compact: boolean = false;
+  onWatchLater: ((item: VideoCardItem) => void) | null = null;
+  onOpenUp: ((item: VideoCardItem) => void) | null = null;
+  onBlockUp: ((item: VideoCardItem) => void) | null = null;
+
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  @State private menuOpen: boolean = false;
+
+  private triggerWatchLater(): void {
+    if (this.onWatchLater !== null) {
+      this.onWatchLater(this.item);
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再加入稍后再看');
+      return;
+    }
+    void BiliVideoApi.addWatchLater(this.item.bvid).then((ok: boolean) => {
+      if (ok) {
+        Haptics.success();
+        Toast.ok('已加入稍后再看');
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        Toast.err('加入稍后再看失败');
+      }
+    });
+  }
+
+  private triggerOpenUp(): void {
+    if (this.onOpenUp !== null) {
+      this.onOpenUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      const up: UpSpaceRouteParam = {
+        mid: this.item.ownerMid,
+        name: this.item.ownerName,
+        face: this.item.ownerFace
+      };
+      this.stack.pushPathByName('up_space', up);
+    }
+  }
+
+  private triggerBlockUp(): void {
+    if (this.onBlockUp !== null) {
+      this.onBlockUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      PrefsStore.addLocalBlockedUp(this.item.ownerMid, this.item.ownerName);
+      Toast.ok('已加入本地无限黑名单：「' + this.item.ownerName + '」');
+    }
+  }
+
+  @Builder
+  menuRow(sym: Resource, label: string, ink: string, action: () => void) {
+    Row({ space: 10 }) {
+      SymbolGlyph(sym)
+        .fontSize(16)
+        .fontColor([ink])
+      Text(label)
+        .fontSize(Tokens.fsFoot)
+        .fontColor(ink)
+        .fontWeight(FontWeight.Medium)
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rMd)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .onClick(() => {
+      Haptics.tap();
+      action();
+    })
+  }
+
+  @Builder
+  popupContent() {
+    Column({ space: 2 }) {
+      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+        this.menuRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+          this.menuOpen = false;
+          this.triggerWatchLater();
+        })
+      }
+      if (!this.item.isLive && this.item.bvid !== '') {
+        this.menuRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+          this.menuOpen = false;
+          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+          this.stack.pushPathByName('story', sp);
+        })
+        this.menuRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+          this.menuOpen = false;
+          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+            Haptics.success();
+            Toast.ok('已复制视频链接');
+          }
+        })
+      }
+      if (this.item.ownerMid > 0) {
+        this.menuRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+          this.menuOpen = false;
+          this.triggerOpenUp();
+        })
+        this.menuRow(
+          $r('sys.symbol.star_fill'),
+          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+          Tokens.accent,
+          () => {
+            this.menuOpen = false;
+            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+          }
+        )
+        this.menuRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+          this.menuOpen = false;
+          this.triggerBlockUp();
+        })
+      }
+    }
+    .width(176)
+    .padding(6)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+        .fontSize(this.compact ? 12 : 14)
+        .fontColor(['#F2FFFFFF'])
+    }
+    .width(this.compact ? 24 : 28)
+    .height(this.compact ? 24 : 28)
+    .borderRadius(this.compact ? 12 : 14)
+    .backgroundColor('#73000000')
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+    .onClick(() => {
+      Haptics.tap();
+      this.menuOpen = true;
+    })
+    .bindPopup(
+      this.menuOpen,
+      Mat.popupOpts(
+        this.hdsOn,
+        () => {
+          this.popupContent();
+        },
+        Placement.BottomRight,
+        { x: 0, y: 4 },
+        (visible: boolean) => {
+          this.menuOpen = visible;
+        },
+        16,
+        Motion.popupMenuTransition(this.motionMode, true)
+      )
+    )
+  }
+}
+
+/**
  * 主页专用单树一镜到底变形视频卡：
  * - 外壳、封面、头像、标题与作者行全程保持同一棵 ArkUI 组件树，绝不在切列时卸载重建；
  * - 通过 @Consume 实时响应主页布局模式（list / grid2 / grid3 / large），
@@ -446,6 +622,39 @@ export struct MorphVideoCard {
               .animation(Motion.fadeOpts())
               .hitTestBehavior(HitTestMode.None)
           }
+
+          // 统一视频封面右上角三点操作钮（全布局一致：含稍后再看 / 竖屏连刷 / 复制链接 / 屏蔽 UP）
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+              .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
+              .fontColor(['#F2FFFFFF'])
+          }
+          .width(this.layoutMode === 'grid3' ? 22 : 26)
+          .height(this.layoutMode === 'grid3' ? 22 : 26)
+          .borderRadius(this.layoutMode === 'grid3' ? 11 : 13)
+          .backgroundColor('#73000000')
+          .position({ right: this.layoutMode === 'grid3' ? 4 : 6, top: this.layoutMode === 'grid3' ? 4 : 6 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            Haptics.tap();
+            this.menuOpen = true;
+          })
+          .bindPopup(
+            this.menuOpen,
+            Mat.popupOpts(
+              this.hdsOn,
+              () => {
+                this.moreMenuBuilder();
+              },
+              Placement.BottomRight,
+              { x: 0, y: 4 },
+              (visible: boolean) => {
+                this.menuOpen = visible;
+              },
+              16,
+              Motion.popupMenuTransition(this.motionMode, true)
+            )
+          )
         }
         .position({
           x: this.layoutMode === 'list' ? 10 : 0,
@@ -511,38 +720,6 @@ export struct MorphVideoCard {
                     .fontColor(Tokens.dim2)
                 }
               }
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                  .fontSize(13)
-                  .fontColor([Tokens.dim2])
-              }
-              .width(this.layoutMode === 'grid3' ? 0 : 22)
-              .height(22)
-              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-              .animation(Motion.fadeOpts())
-              .borderRadius(Tokens.rPill)
-              .enabled(this.layoutMode !== 'grid3')
-              .onClick(() => {
-                Haptics.tap();
-                this.menuOpen = true;
-              })
-              .bindPopup(
-                this.menuOpen,
-                Mat.popupOpts(
-                  this.hdsOn,
-                  () => {
-                    this.moreMenuBuilder();
-                  },
-                  Placement.BottomRight,
-                  { x: 0, y: 4 },
-                  (visible: boolean) => {
-                    this.menuOpen = visible;
-                  },
-                  16,
-                  Motion.popupMenuTransition(this.motionMode, true)
-                )
-              )
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -866,6 +1043,39 @@ export struct VideoCardView {
           .position({ x: 6, y: 6 })
           .hitTestBehavior(HitTestMode.None)
       }
+
+      // 统一视频封面右上角三点操作钮（点击打开稍后再看 / 竖屏连刷 / 复制链接等菜单）
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+          .fontSize(this.columns >= 3 ? 11.5 : 13.5)
+          .fontColor(['#F2FFFFFF'])
+      }
+      .width(this.columns >= 3 ? 22 : 26)
+      .height(this.columns >= 3 ? 22 : 26)
+      .borderRadius(this.columns >= 3 ? 11 : 13)
+      .backgroundColor('#73000000')
+      .position({ right: this.columns >= 3 ? 4 : 6, top: this.columns >= 3 ? 4 : 6 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .onClick(() => {
+        Haptics.tap();
+        this.menuOpen = true;
+      })
+      .bindPopup(
+        this.menuOpen,
+        Mat.popupOpts(
+          this.hdsOn,
+          () => {
+            this.moreMenuBuilder();
+          },
+          Placement.BottomRight,
+          { x: 0, y: 4 },
+          (visible: boolean) => {
+            this.menuOpen = visible;
+          },
+          16,
+          Motion.popupMenuTransition(this.motionMode, true)
+        )
+      )
     }
     .width('100%')
   }
@@ -925,31 +1135,6 @@ export struct VideoCardView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                  .fontSize(15)
-                  .fontColor([Tokens.dim2])
-              }
-              .width(28)
-              .height(28)
-              .borderRadius(Tokens.rPill)
-              .onClick(() => {
-                Haptics.tap();
-                this.menuOpen = true;
-              })
-              .bindPopup(
-                this.menuOpen,
-                Mat.popupOpts(
-                  this.hdsOn,
-                  () => { this.moreMenuBuilder(); },
-                  Placement.BottomRight,
-                  { x: 0, y: 4 },
-                  (visible: boolean) => { this.menuOpen = visible; },
-                  16,
-                  Motion.popupMenuTransition(this.motionMode, true)
-                )
-              )
             }
             .width('100%')
           }
@@ -1025,37 +1210,6 @@ export struct VideoCardView {
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
             }
-
-            Blank()
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                .fontSize(15)
-                .fontColor([Tokens.dim2])
-            }
-            .width(28)
-            .height(28)
-            .borderRadius(Tokens.rPill)
-            .onClick(() => {
-              Haptics.tap();
-              this.menuOpen = true;
-            })
-            .bindPopup(
-              this.menuOpen,
-              Mat.popupOpts(
-                this.hdsOn,
-                () => {
-                  this.moreMenuBuilder();
-                },
-                Placement.BottomRight,
-                { x: 0, y: 4 },
-                (visible: boolean) => {
-                  this.menuOpen = visible;
-                },
-                16,
-                Motion.popupMenuTransition(this.motionMode, true)
-              )
-            )
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -1112,35 +1266,6 @@ export struct VideoCardView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                .fontSize(this.columns >= 3 ? 11.5 : 14)
-                .fontColor([Tokens.dim2])
-            }
-            .width(this.columns >= 3 ? 18 : 26)
-            .height(this.columns >= 3 ? 18 : 26)
-            .borderRadius(Tokens.rPill)
-            .onClick(() => {
-              Haptics.tap();
-              this.menuOpen = true;
-            })
-            .bindPopup(
-              this.menuOpen,
-              Mat.popupOpts(
-                this.hdsOn,
-                () => {
-                  this.moreMenuBuilder();
-                },
-                Placement.BottomRight,
-                { x: 0, y: 4 },
-                (visible: boolean) => {
-                  this.menuOpen = visible;
-                },
-                16,
-                Motion.popupMenuTransition(this.motionMode, true)
-              )
-            )
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
