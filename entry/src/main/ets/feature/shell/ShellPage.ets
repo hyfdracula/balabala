@@ -4,6 +4,7 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
@@ -34,6 +35,8 @@ export struct ShellPage {
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
 
+  @StorageLink('shellTab') @Watch('onExternalShellTab') externalShellTab: number = -1;
+
   @State private tabIdx: number = 0;
   @State private tabSwitchTick: number = -1;
 
@@ -41,6 +44,16 @@ export struct ShellPage {
     const saved: number | undefined = AppStorage.get<number>('shellTab');
     if (saved !== undefined && saved >= 0 && saved <= 2) {
       this.tabIdx = saved;
+    } else {
+      const defTab: number = Math.max(0, Math.min(2, PrefsStore.settings().defaultStartTab));
+      this.tabIdx = defTab;
+      AppStorage.setOrCreate('shellTab', defTab);
+    }
+  }
+
+  private onExternalShellTab(): void {
+    if (this.externalShellTab >= 0 && this.externalShellTab <= 2 && this.externalShellTab !== this.tabIdx) {
+      this.tabIdx = this.externalShellTab;
     }
   }
 

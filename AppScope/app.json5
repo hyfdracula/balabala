@@ -1,15 +1,20 @@
 {
   "app": {
     "bundleName": "com.balabala.harmony",
+    "bundleType": "app",
     "vendor": "balabala",
-    "versionCode": 1021200,
-    "versionName": "1.2.12",
+    "versionCode": 1021300,
+    "versionName": "1.2.13",
     "icon": "$media:layered_image",
     "label": "$string:app_name",
     "alternateIcons": [
       {
+        "name": "dark_bala",
+        "icon": "$media:layered_dark_bala"
+      },
+      {
         "name": "tv_pink",
-        "icon": "$media:icon_tv_pink"
+        "icon": "$media:layered_tv_pink"
       }
     ]
   }

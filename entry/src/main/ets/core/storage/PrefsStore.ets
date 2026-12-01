@@ -96,6 +96,7 @@ export function defaultHomeFilterConfig(): HomeFilterConfig {
 export interface AppSettings {
   // 外观
   themeMode: string; // 'auto' | 'light' | 'dark'
+  pureBlackDark: boolean; // AMOLED 纯黑深色模式（对齐 PiliNara）
   accentId: string;
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
@@ -106,6 +107,14 @@ export interface AppSettings {
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
+  defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
+  defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live'
+  upSpaceDefaultTab: string; // 'videos' | 'dynamics'
+  backExitDirect: boolean; // 主页任意 tab 按返回直接退出（关闭则先回首页）
+  homeSwipeMode: string; // 'off' | 'normal' | 'anti' | 'strong'（首页横滑防误触阈值）
+  keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
+  tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
+  darkCoverDim: boolean; // 深色模式封面压暗护眼
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -114,13 +123,24 @@ export interface AppSettings {
   // 播放行为与窗口接续
   bgPlay: boolean;
   autoPlayOnEnter: boolean;
+  autoPlayWifiOnly: boolean; // 仅 Wi-Fi 自动播放（对齐 PiliNara）
   storyAutoVertical: boolean;
   cellularWarn: boolean;
   dataSaverReadMode: boolean;
   defaultVideoTab: string; // 'intro' | 'comments' | 'related' | 'ai'
   infoPanelTabs: string[]; // subset & order of ['comments', 'related', 'ai']
   autoRotatePlayer: boolean;
+  autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
+  fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
   exitFullscreenOnComplete: boolean;
+  defaultExpandDesc: boolean; // 默认展开视频简介
+  showRelatedVideos: boolean; // 视频页显示相关推荐
+  showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
+  showOnlineWatching: boolean; // 显示同时在看人数
+  extendControlsDuration: boolean; // 延长播放控件显示时间（12s）
+  defaultPlaybackSpeed: number; // 0.5 | 0.75 | 1.0 | 1.25 | 1.5 | 2.0
+  doubleTapSeekSec: number; // 5 | 10 | 15 | 30
+  inAppPipEnabled: boolean; // 启用应用内悬浮小窗入口
   lockAspectRatio: boolean;
   savedAspectRatio: string; // 'fit' | 'fill' | 'stretch'
   autoPlayNext: boolean;
@@ -128,12 +148,18 @@ export interface AppSettings {
   reduceMotion: boolean;
   appContinueOn: boolean;
 
-  // 画质、引擎与线路
+  // 画质、音质、引擎与线路
   defaultQuality: number; // 兼容旧字段（同步 wifiQuality）
   wifiQuality: number; // 120 | 116 | 112 | 80 | 64 | 32
   fullscreenQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32（竖屏/全屏独立默认画质）
   cellularQuality: number; // 116 | 80 | 64 | 32 | 16
   storyQuality: number; // 80 | 64 | 32 | 16
+  wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
+  cellularAudioQuality: number; // 30280 | 30232 | 30216
+  liveQuality: number; // 10000 原画 | 400 蓝光 | 250 超清 | 150 高清 | 80 流畅
+  preferVideoCodec: string; // 'avc' | 'hevc' | 'av1'
+  bufferDurationSec: number; // 3 | 5 | 8 | 15
+  smartFastStart: boolean; // 低清秒开→无缝自动升清（DASH 多码率自适应起播）
   guest1080p: boolean;
   autoDowngradeStutter: boolean;
   smoothPriority: string; // 'auto' | 'on' | 'off'
@@ -193,6 +219,14 @@ export interface AppSettings {
   exemptUpOwnerComment: boolean;
   exemptUpLikedComment: boolean;
   exemptUpRepliedComment: boolean;
+  exemptTopComment: boolean; // 保留 UP 主置顶评论
+  blockAtOnlyComment: boolean; // 屏蔽仅包含 @ 人的水评
+  commentFoldLines: number; // 评论默认折叠行数（0 不折叠 | 4 | 6 | 8 | 10）
+  subReplyShowRoot: boolean; // 楼中楼弹窗是否显示楼主原消息（默认关闭）
+  defaultCommentSort: number; // 3 按热度 | 2 按时间
+  hideVideoComments: boolean; // 隐藏视频评论区
+  hideBangumiComments: boolean; // 隐藏番剧评论区
+  swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
   subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
 
   // UP 本地备注（对齐 PiliNara UpRemarks）
@@ -214,6 +248,10 @@ export interface AppSettings {
   hideSearchDiscover: boolean;
   hideSearchHot: boolean;
   searchBtnDirect: boolean;
+  recordSearchHistory: boolean; // 记录搜索历史
+  showSearchSuggest: boolean; // 显示搜索建议
+  quickFavDefault: boolean; // 点按收藏直接快速收藏至默认收藏夹
+  hideMessageEntry: boolean; // 隐藏我的页消息中心入口（降低社交干扰）
 
   // AI 总结与转写模型
   aiSummaryOn: boolean;
@@ -239,6 +277,10 @@ export interface AppSettings {
   danmakuFontScale: number;
   danmakuArea: number;
   danmakuSpeed: number;
+  danmakuLineHeight: number; // 弹幕行高倍率（1.2–2.2，默认 1.5）
+  danmakuClickEnabled: boolean; // 点击画面弹幕弹出复制/屏蔽操作条
+  danmakuHighEnergyMode: string; // 'off' | 'official' | 'auto' | 'gaussian'
+  pipHideDanmaku: boolean; // 小窗播放不加载弹幕
   danmakuBlockScroll: boolean;
   danmakuBlockTop: boolean;
   danmakuBlockBottom: boolean;
@@ -253,6 +295,7 @@ export interface AppSettings {
 
   // 字幕、双语样式、播放循环与 AI 问答（对齐 PiliNara）
   subtitleOn: boolean;
+  subtitlePref: string; // 'zh' | 'first' | 'manual'
   subtitleFontSize: number;
   secondarySubFontSize: number;
   secondarySubOpacity: number;
@@ -268,6 +311,7 @@ export interface AppSettings {
 export function defaultAppSettings(): AppSettings {
   const s: AppSettings = {
     themeMode: THEME_AUTO,
+    pureBlackDark: false,
     accentId: 'pink',
     hdsOn: true,
     materialQuality: 'exquisite',
@@ -278,6 +322,14 @@ export function defaultAppSettings(): AppSettings {
     dockWidth: 'auto',
     dockLayout: 'center',
     dockAutoHide: false,
+    defaultStartTab: 0,
+    defaultHomeTab: 'rcmd',
+    upSpaceDefaultTab: 'videos',
+    backExitDirect: false,
+    homeSwipeMode: 'anti',
+    keepOldRcmdOnRefresh: false,
+    tapCurrentTabRefresh: false,
+    darkCoverDim: false,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -285,13 +337,24 @@ export function defaultAppSettings(): AppSettings {
 
     bgPlay: true,
     autoPlayOnEnter: true,
+    autoPlayWifiOnly: false,
     storyAutoVertical: true,
     cellularWarn: false,
     dataSaverReadMode: false,
     defaultVideoTab: 'intro',
     infoPanelTabs: ['comments', 'ai'],
     autoRotatePlayer: false,
+    autoFullscreenOnEnter: false,
+    fullscreenOrientation: 'auto',
     exitFullscreenOnComplete: false,
+    defaultExpandDesc: false,
+    showRelatedVideos: true,
+    showFullscreenLockBtn: true,
+    showOnlineWatching: true,
+    extendControlsDuration: false,
+    defaultPlaybackSpeed: 1.0,
+    doubleTapSeekSec: 10,
+    inAppPipEnabled: true,
     lockAspectRatio: false,
     savedAspectRatio: 'fit',
     autoPlayNext: true,
@@ -304,6 +367,12 @@ export function defaultAppSettings(): AppSettings {
     fullscreenQuality: 0,
     cellularQuality: 80,
     storyQuality: 32,
+    wifiAudioQuality: 30280,
+    cellularAudioQuality: 30232,
+    liveQuality: 150,
+    preferVideoCodec: 'avc',
+    bufferDurationSec: 5,
+    smartFastStart: true,
     guest1080p: true,
     autoDowngradeStutter: true,
     smoothPriority: 'auto',
@@ -359,6 +428,14 @@ export function defaultAppSettings(): AppSettings {
     exemptUpOwnerComment: true,
     exemptUpLikedComment: true,
     exemptUpRepliedComment: false,
+    exemptTopComment: true,
+    blockAtOnlyComment: false,
+    commentFoldLines: 6,
+    subReplyShowRoot: false,
+    defaultCommentSort: 3,
+    hideVideoComments: false,
+    hideBangumiComments: false,
+    swapCommentLikeDislike: false,
     subReplySortMode: 0,
 
     upRemarks: {},
@@ -376,6 +453,10 @@ export function defaultAppSettings(): AppSettings {
     hideSearchDiscover: false,
     hideSearchHot: false,
     searchBtnDirect: false,
+    recordSearchHistory: true,
+    showSearchSuggest: true,
+    quickFavDefault: false,
+    hideMessageEntry: false,
 
     aiSummaryOn: true,
     aiProvider: 'deepseek',
@@ -398,6 +479,10 @@ export function defaultAppSettings(): AppSettings {
     danmakuFontScale: 1.0,
     danmakuArea: 0.5,
     danmakuSpeed: 1.0,
+    danmakuLineHeight: 1.5,
+    danmakuClickEnabled: true,
+    danmakuHighEnergyMode: 'auto',
+    pipHideDanmaku: true,
     danmakuBlockScroll: false,
     danmakuBlockTop: false,
     danmakuBlockBottom: false,
@@ -411,6 +496,7 @@ export function defaultAppSettings(): AppSettings {
     danmakuBlockedHashes: [],
 
     subtitleOn: true,
+    subtitlePref: 'zh',
     subtitleFontSize: 14,
     secondarySubFontSize: 12,
     secondarySubOpacity: 0.85,
@@ -583,6 +669,7 @@ export class PrefsStore {
         };
 
         out.themeMode = mergeStr('themeMode', def.themeMode);
+        out.pureBlackDark = mergeBool('pureBlackDark', def.pureBlackDark);
         out.accentId = mergeStr('accentId', def.accentId);
         out.materialQuality = mergeStr('materialQuality', def.materialQuality);
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
@@ -594,6 +681,14 @@ export class PrefsStore {
         out.dockWidth = mergeStr('dockWidth', def.dockWidth);
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
+        out.defaultStartTab = Math.max(0, Math.min(2, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
+        out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
+        out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
+        out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
+        out.homeSwipeMode = mergeStr('homeSwipeMode', def.homeSwipeMode);
+        out.keepOldRcmdOnRefresh = mergeBool('keepOldRcmdOnRefresh', def.keepOldRcmdOnRefresh);
+        out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
+        out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -601,6 +696,7 @@ export class PrefsStore {
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
         out.autoPlayOnEnter = mergeBool('autoPlayOnEnter', def.autoPlayOnEnter);
+        out.autoPlayWifiOnly = mergeBool('autoPlayWifiOnly', def.autoPlayWifiOnly);
         out.storyAutoVertical = mergeBool('storyAutoVertical', def.storyAutoVertical);
         out.cellularWarn = mergeBool('cellularWarn', def.cellularWarn);
         out.dataSaverReadMode = mergeBool('dataSaverReadMode', def.dataSaverReadMode);
@@ -617,7 +713,17 @@ export class PrefsStore {
           out.infoPanelTabs = cleanTabs;
         }
         out.autoRotatePlayer = mergeBool('autoRotatePlayer', def.autoRotatePlayer);
+        out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
+        out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
+        out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
+        out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
+        out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
+        out.showOnlineWatching = mergeBool('showOnlineWatching', def.showOnlineWatching);
+        out.extendControlsDuration = mergeBool('extendControlsDuration', def.extendControlsDuration);
+        out.defaultPlaybackSpeed = mergeNum('defaultPlaybackSpeed', def.defaultPlaybackSpeed);
+        out.doubleTapSeekSec = Math.max(5, Math.min(60, Math.floor(mergeNum('doubleTapSeekSec', def.doubleTapSeekSec))));
+        out.inAppPipEnabled = mergeBool('inAppPipEnabled', def.inAppPipEnabled);
         out.lockAspectRatio = mergeBool('lockAspectRatio', def.lockAspectRatio);
         out.savedAspectRatio = mergeStr('savedAspectRatio', def.savedAspectRatio);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
@@ -629,6 +735,12 @@ export class PrefsStore {
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
         out.cellularQuality = mergeNum('cellularQuality', def.cellularQuality);
         out.storyQuality = mergeNum('storyQuality', def.storyQuality);
+        out.wifiAudioQuality = mergeNum('wifiAudioQuality', def.wifiAudioQuality);
+        out.cellularAudioQuality = mergeNum('cellularAudioQuality', def.cellularAudioQuality);
+        out.liveQuality = mergeNum('liveQuality', def.liveQuality);
+        out.preferVideoCodec = mergeStr('preferVideoCodec', def.preferVideoCodec);
+        out.bufferDurationSec = Math.max(2, Math.min(20, Math.floor(mergeNum('bufferDurationSec', def.bufferDurationSec))));
+        out.smartFastStart = mergeBool('smartFastStart', def.smartFastStart);
         out.guest1080p = mergeBool('guest1080p', def.guest1080p);
         out.autoDowngradeStutter = mergeBool('autoDowngradeStutter', def.autoDowngradeStutter);
         out.smoothPriority = mergeStr('smoothPriority', def.smoothPriority);
@@ -751,6 +863,14 @@ export class PrefsStore {
         out.exemptUpOwnerComment = mergeBool('exemptUpOwnerComment', def.exemptUpOwnerComment);
         out.exemptUpLikedComment = mergeBool('exemptUpLikedComment', def.exemptUpLikedComment);
         out.exemptUpRepliedComment = mergeBool('exemptUpRepliedComment', def.exemptUpRepliedComment);
+        out.exemptTopComment = mergeBool('exemptTopComment', def.exemptTopComment);
+        out.blockAtOnlyComment = mergeBool('blockAtOnlyComment', def.blockAtOnlyComment);
+        out.commentFoldLines = Math.max(0, Math.min(20, Math.floor(mergeNum('commentFoldLines', def.commentFoldLines))));
+        out.subReplyShowRoot = mergeBool('subReplyShowRoot', def.subReplyShowRoot);
+        out.defaultCommentSort = mergeNum('defaultCommentSort', def.defaultCommentSort);
+        out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
+        out.hideBangumiComments = mergeBool('hideBangumiComments', def.hideBangumiComments);
+        out.swapCommentLikeDislike = mergeBool('swapCommentLikeDislike', def.swapCommentLikeDislike);
         out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
 
         const rawRemarks = parsed['upRemarks'];
@@ -796,6 +916,10 @@ export class PrefsStore {
         out.hideSearchDiscover = mergeBool('hideSearchDiscover', def.hideSearchDiscover);
         out.hideSearchHot = mergeBool('hideSearchHot', def.hideSearchHot);
         out.searchBtnDirect = mergeBool('searchBtnDirect', def.searchBtnDirect);
+        out.recordSearchHistory = mergeBool('recordSearchHistory', def.recordSearchHistory);
+        out.showSearchSuggest = mergeBool('showSearchSuggest', def.showSearchSuggest);
+        out.quickFavDefault = mergeBool('quickFavDefault', def.quickFavDefault);
+        out.hideMessageEntry = mergeBool('hideMessageEntry', def.hideMessageEntry);
 
         out.aiSummaryOn = mergeBool('aiSummaryOn', def.aiSummaryOn);
         out.aiProvider = mergeStr('aiProvider', def.aiProvider);
@@ -818,6 +942,10 @@ export class PrefsStore {
         out.danmakuFontScale = mergeNum('danmakuFontScale', def.danmakuFontScale);
         out.danmakuArea = mergeNum('danmakuArea', def.danmakuArea);
         out.danmakuSpeed = mergeNum('danmakuSpeed', def.danmakuSpeed);
+        out.danmakuLineHeight = Math.max(1.1, Math.min(2.4, mergeNum('danmakuLineHeight', def.danmakuLineHeight)));
+        out.danmakuClickEnabled = mergeBool('danmakuClickEnabled', def.danmakuClickEnabled);
+        out.danmakuHighEnergyMode = mergeStr('danmakuHighEnergyMode', def.danmakuHighEnergyMode);
+        out.pipHideDanmaku = mergeBool('pipHideDanmaku', def.pipHideDanmaku);
         out.danmakuBlockScroll = mergeBool('danmakuBlockScroll', def.danmakuBlockScroll);
         out.danmakuBlockTop = mergeBool('danmakuBlockTop', def.danmakuBlockTop);
         out.danmakuBlockBottom = mergeBool('danmakuBlockBottom', def.danmakuBlockBottom);
@@ -851,6 +979,7 @@ export class PrefsStore {
         }
 
         out.subtitleOn = mergeBool('subtitleOn', def.subtitleOn);
+        out.subtitlePref = mergeStr('subtitlePref', def.subtitlePref);
         out.subtitleFontSize = mergeNum('subtitleFontSize', def.subtitleFontSize);
         out.secondarySubFontSize = mergeNum('secondarySubFontSize', def.secondarySubFontSize);
         out.secondarySubOpacity = mergeNum('secondarySubOpacity', def.secondarySubOpacity);
@@ -924,6 +1053,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
+    AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
+    AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('upRemarkRev', Date.now());
     AppStorage.setOrCreate('settingsRev', Date.now());
   }

@@ -65,19 +65,24 @@ export interface PlayerCallbacks {
   onError: (msg: string) => void;
   onStutterDowngrade?: () => void;
   onVideoSize?: (width: number, height: number) => void;
+  onQualityChanged?: (qn: number, label: string) => void;
 }
 
 /**
  * 鸿蒙原生播放引擎控制器（PlayerEngine 实现）：
- * - 优先使用 AVPlayer + MediaSourceLoader 硬件直解 B 站 DASH 音画分离流（1080P/4K/60帧）；
- * - 遇到不支持编码或源异常时，无缝回退至带 Referer/Cookie 的 MP4 durl 或直播 HLS 流；
- * - 集成 AVSession 系统播控中心、AUDIO_PLAYBACK 后台保活与 PiPWindow 系统画中画。
+ * 1. 直连多码率 MPEG-DASH：MPD 内同时写入低清秒开轨 + 目标高清轨（同编码），由 HiStreamer 原生 C++ 线程
+ *    直接携带 Referer/UA/Cookie 连接 B 站 CDN，彻底消除 JS 反代卡顿与 127.0.0.1 errorCode 52；
+ * 2. 低清秒开→自动升清：开启智能起播时优先以 480P/360P 低起播水位线（0.25s）极速出首帧，
+ *    稳定播放 1.1s 后自动通过 selectTrack(SwitchMode.SMOOTH) 无缝升至目标 1080P/60帧/4K，零重置零黑屏；
+ * 3. 三级自愈兜底：直连 DASH -> 容错短连接本机反代 DASH（带 backupUrls 故障转移）-> 同源 MP4 直链；
+ * 4. 集成 AVSession 系统播控中心、AUDIO_PLAYBACK 后台保活与 PiPWindow 系统画中画。
  */
 export class AvPlayerController {
   // 全局单活音视频播放互斥锁：任意新视频起播时瞬间静音并暂停旧实例，彻底杜绝双视频同时发声
   private static activeOwner: AvPlayerController | null = null;
 
   private player: media.AVPlayer | null = null;
+  private createPromise: Promise<void> | null = null;
   private session: avSession.AVSession | null = null;
   private pipCtrl: PiPWindow.PiPController | null = null;
   private bgRunning: boolean = false;
@@ -92,11 +97,21 @@ export class AvPlayerController {
   private videoHeight: number = 0;
   private autoPlayNextPrepare: boolean = true;
   private stallTimestamps: number[] = [];
+
+  // 多轨道平滑升清/无缝切清晰度状态
+  private activeVideoLadder: VideoStreamTrack[] = [];
+  private activeQualityId: number = 0;
+  private pendingUpgradeTarget: VideoStreamTrack | null = null;
+  private upgradeTimer: number = -1;
+
+  // 三级自愈兜底链：Direct-DASH -> Proxy-DASH -> Direct-MP4
   private fallbackDirectUrl: string = '';
-  private fallbackDashBundle: PlayStreamBundle | null = null;
-  private fallbackDashVideo: VideoStreamTrack | null = null;
-  private fallbackDashAudio: VideoStreamTrack | null = null;
-  private triedFallback: boolean = false;
+  private fallbackProxyBundle: PlayStreamBundle | null = null;
+  private fallbackProxyLadder: VideoStreamTrack[] = [];
+  private fallbackProxyAudio: VideoStreamTrack | null = null;
+  private fallbackProxyQuickTrack: VideoStreamTrack | null = null;
+  private fallbackStage: number = 0; // 0=主链路, 1=已试二级兜底, 2=已试三级兜底
+
   private loadGen: number = 0;
   private opChain: Promise<void> = Promise.resolve();
   private currentTitle: string = '';
@@ -107,6 +122,13 @@ export class AvPlayerController {
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private clearUpgradeTimer(): void {
+    if (this.upgradeTimer >= 0) {
+      clearTimeout(this.upgradeTimer);
+      this.upgradeTimer = -1;
+    }
   }
 
   private claimAudioFocus(): void {
@@ -123,6 +145,8 @@ export class AvPlayerController {
    * - 不等待任何异步 IPC / 退场动画，彻底消除退出视频后的 1 秒声音残留与双音轨叠加。
    */
   silenceAndPauseNow(stopping: boolean = false): void {
+    this.clearUpgradeTimer();
+    this.pendingUpgradeTarget = null;
     this.autoPlayNextPrepare = false;
     if (stopping) {
       this.disposed = true;
@@ -202,21 +226,168 @@ export class AvPlayerController {
     return h;
   }
 
-  async init(surfaceId: string): Promise<void> {
-    this.surfaceId = surfaceId;
-    if (this.player !== null) {
-      if (this.currentState === 'initialized' && surfaceId !== '') {
-        this.player.surfaceId = surfaceId;
-      }
+  /** 在 aboutToAppear 阶段即预创建原生 AVPlayer，与网络请求完全并行，省去 Surface 就绪后的冷创建耗时 */
+  async ensureCreated(): Promise<void> {
+    if (this.player !== null || this.disposed) {
       return;
     }
-    try {
-      const av: media.AVPlayer = await media.createAVPlayer();
-      this.player = av;
-      this.bindEvents(av);
-    } catch (e) {
-      this.callbacks.onError('初始化原生播放器失败: ' + String(e));
+    if (this.createPromise !== null) {
+      await this.createPromise;
+      return;
     }
+    this.createPromise = (async () => {
+      try {
+        const av: media.AVPlayer = await media.createAVPlayer();
+        if (this.disposed) {
+          try {
+            await av.release();
+          } catch (_re) {
+          }
+          return;
+        }
+        this.player = av;
+        this.bindEvents(av);
+        if (this.surfaceId !== '' && this.currentState === 'initialized') {
+          try {
+            av.surfaceId = this.surfaceId;
+          } catch (_se) {
+          }
+        }
+      } catch (e) {
+        this.callbacks.onError('初始化原生播放器失败: ' + String(e));
+      } finally {
+        this.createPromise = null;
+      }
+    })();
+    await this.createPromise;
+  }
+
+  async init(surfaceId: string): Promise<void> {
+    this.surfaceId = surfaceId;
+    await this.ensureCreated();
+    if (this.player !== null && this.currentState === 'initialized' && surfaceId !== '') {
+      try {
+        this.player.surfaceId = surfaceId;
+      } catch (_se) {
+      }
+    }
+  }
+
+  private notifyMatchedQualityBySize(width: number, height: number): void {
+    if (this.activeVideoLadder.length === 0 || this.callbacks.onQualityChanged === undefined) {
+      return;
+    }
+    let best: VideoStreamTrack | null = null;
+    let bestDiff: number = 999999;
+    for (let i = 0; i < this.activeVideoLadder.length; i++) {
+      const t: VideoStreamTrack = this.activeVideoLadder[i];
+      if (t.width > 0 && t.height > 0) {
+        const diff: number = Math.abs(t.width - width) + Math.abs(t.height - height);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = t;
+        }
+      }
+    }
+    if (best !== null && bestDiff <= 32 && best.id !== this.activeQualityId) {
+      this.activeQualityId = best.id;
+      this.callbacks.onQualityChanged(best.id, best.label);
+    }
+  }
+
+  private scheduleSmoothUpgrade(gen: number, delayMs: number): void {
+    this.clearUpgradeTimer();
+    if (this.pendingUpgradeTarget === null || this.disposed || gen !== this.loadGen) {
+      return;
+    }
+    this.upgradeTimer = setTimeout(() => {
+      this.upgradeTimer = -1;
+      void this.performSmoothUpgrade(gen);
+    }, delayMs);
+  }
+
+  private async performSmoothUpgrade(gen: number): Promise<void> {
+    if (this.disposed || gen !== this.loadGen || this.player === null || this.pendingUpgradeTarget === null) {
+      return;
+    }
+    if (this.currentState !== 'playing') {
+      return;
+    }
+    // 若刚刚发生缓冲抖动，延后 2.5 秒再升清，优先保流畅
+    const now: number = Date.now();
+    if (this.stallTimestamps.length > 0 && (now - this.stallTimestamps[this.stallTimestamps.length - 1]) < 2500) {
+      this.scheduleSmoothUpgrade(gen, 2500);
+      return;
+    }
+    const target: VideoStreamTrack = this.pendingUpgradeTarget;
+    this.pendingUpgradeTarget = null;
+    await this.selectTrackBySpec(target, media.SwitchMode.SMOOTH);
+  }
+
+  /** 通过鸿蒙原生 AVPlayer.selectTrack(SwitchMode.SMOOTH) 无缝切换 DASH 轨道，零重置零黑屏 */
+  private async selectTrackBySpec(target: VideoStreamTrack, mode: media.SwitchMode): Promise<boolean> {
+    if (this.disposed || this.player === null) {
+      return false;
+    }
+    if (this.currentState !== 'prepared' && this.currentState !== 'playing' && this.currentState !== 'paused') {
+      return false;
+    }
+    try {
+      const tracks: Array<media.MediaDescription> = await this.player.getTrackDescription();
+      let bestIdx: number = -1;
+      let bestScore: number = 999999999;
+      for (let i = 0; i < tracks.length; i++) {
+        const desc: media.MediaDescription = tracks[i];
+        const tType: number = Number(desc[media.MediaDescriptionKey.MD_KEY_TRACK_TYPE] ?? -1);
+        if (tType !== media.MediaType.MEDIA_TYPE_VID) {
+          continue;
+        }
+        const tIdx: number = Number(desc[media.MediaDescriptionKey.MD_KEY_TRACK_INDEX] ?? -1);
+        if (tIdx < 0) {
+          continue;
+        }
+        const w: number = Number(desc[media.MediaDescriptionKey.MD_KEY_WIDTH] ?? 0);
+        const h: number = Number(desc[media.MediaDescriptionKey.MD_KEY_HEIGHT] ?? 0);
+        const br: number = Number(desc[media.MediaDescriptionKey.MD_KEY_BITRATE] ?? 0);
+        const sizeDiff: number = Math.abs(w - target.width) + Math.abs(h - target.height);
+        const brDiff: number = target.bandwidth > 0 && br > 0 ? Math.abs(br - target.bandwidth) / 10000 : 0;
+        const score: number = sizeDiff * 1000 + brDiff;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = tIdx;
+        }
+      }
+      if (bestIdx >= 0) {
+        await this.player.selectTrack(bestIdx, mode);
+        this.activeQualityId = target.id;
+        if (this.callbacks.onQualityChanged !== undefined) {
+          this.callbacks.onQualityChanged(target.id, target.label);
+        }
+        return true;
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  /** 若目标清晰度已在当前 DASH 轨道阶梯中，直接平滑原位切换，无需重新加载播放器 */
+  async selectQualityInPlace(qn: number): Promise<boolean> {
+    this.clearUpgradeTimer();
+    this.pendingUpgradeTarget = null;
+    if (this.activeVideoLadder.length <= 1) {
+      return false;
+    }
+    let found: VideoStreamTrack | null = null;
+    for (let i = 0; i < this.activeVideoLadder.length; i++) {
+      if (this.activeVideoLadder[i].id === qn) {
+        found = this.activeVideoLadder[i];
+        break;
+      }
+    }
+    if (found === null) {
+      return false;
+    }
+    return this.selectTrackBySpec(found, media.SwitchMode.SMOOTH);
   }
 
   private bindEvents(av: media.AVPlayer): void {
@@ -288,6 +459,10 @@ export class AvPlayerController {
         }
         this.callbacks.onBuffering(false);
         void this.syncAvSessionState(true, av.currentTime);
+        // 首帧流畅起播后，延迟 1.1s 无缝升至目标高画质
+        if (this.pendingUpgradeTarget !== null) {
+          this.scheduleSmoothUpgrade(gen, 1100);
+        }
       } else if (state === 'paused') {
         void this.syncAvSessionState(false, av.currentTime);
       } else if (state === 'completed') {
@@ -312,6 +487,13 @@ export class AvPlayerController {
         if (this.callbacks.onVideoSize !== undefined) {
           this.callbacks.onVideoSize(width, height);
         }
+        this.notifyMatchedQualityBySize(width, height);
+      }
+    });
+
+    av.on('trackChange', (_index: number, isSelected: boolean) => {
+      if (isSelected && this.videoWidth > 0 && this.videoHeight > 0) {
+        this.notifyMatchedQualityBySize(this.videoWidth, this.videoHeight);
       }
     });
 
@@ -351,22 +533,29 @@ export class AvPlayerController {
     if (gen !== this.loadGen) {
       return;
     }
-    if (!this.triedFallback && this.fallbackDirectUrl !== '') {
-      this.triedFallback = true;
-      const url: string = this.fallbackDirectUrl;
-      this.fallbackDirectUrl = '';
-      void this.loadDirectUrlInternal(gen, url, this.pendingSeekMs);
+    this.clearUpgradeTimer();
+    // Stage 1 兜底：若直连 DASH 异常，无缝切至容错短连接本机反代 DASH（自动 backupUrls 切换）
+    if (this.fallbackStage < 1 && this.fallbackProxyBundle !== null && this.fallbackProxyLadder.length > 0) {
+      this.fallbackStage = 1;
+      const b: PlayStreamBundle = this.fallbackProxyBundle;
+      const ladder: VideoStreamTrack[] = this.fallbackProxyLadder;
+      const a: VideoStreamTrack | null = this.fallbackProxyAudio;
+      const qt: VideoStreamTrack | null = this.fallbackProxyQuickTrack;
+      this.fallbackProxyBundle = null;
+      this.fallbackProxyLadder = [];
+      this.fallbackProxyAudio = null;
+      this.fallbackProxyQuickTrack = null;
+      void this.loadDashSession(gen, b, ladder, a, qt, true);
       return;
     }
-    if (!this.triedFallback && this.fallbackDashBundle !== null && this.fallbackDashVideo !== null) {
-      this.triedFallback = true;
-      const b: PlayStreamBundle = this.fallbackDashBundle;
-      const v: VideoStreamTrack = this.fallbackDashVideo;
-      const a: VideoStreamTrack | null = this.fallbackDashAudio;
-      this.fallbackDashBundle = null;
-      this.fallbackDashVideo = null;
-      this.fallbackDashAudio = null;
-      void this.loadDashSession(gen, b, v, a);
+    // Stage 2 兜底：回退同源 MP4 直链
+    if (this.fallbackStage < 2 && this.fallbackDirectUrl !== '') {
+      this.fallbackStage = 2;
+      const url: string = this.fallbackDirectUrl;
+      this.fallbackDirectUrl = '';
+      this.activeVideoLadder = [];
+      this.pendingUpgradeTarget = null;
+      void this.loadDirectUrlInternal(gen, url, this.pendingSeekMs);
       return;
     }
     this.callbacks.onError(msg);
@@ -380,7 +569,108 @@ export class AvPlayerController {
     void this.ensureAvSession();
   }
 
-  /** 智能选择最佳清晰度轨道与 CDN 线路，并通过本机反代 DASH / 纯音频 / 直链起播 */
+  private cloneTrackWithCdn(t: VideoStreamTrack, cfg: AppSettings, isAudio: boolean): VideoStreamTrack {
+    const primaryUrl: string = (isAudio && cfg.audioIgnoreCdn)
+      ? t.baseUrl
+      : NetUtil.pickCdnUrl(t.baseUrl, t.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+    return {
+      id: t.id,
+      label: t.label,
+      baseUrl: primaryUrl,
+      backupUrls: t.backupUrls,
+      bandwidth: t.bandwidth,
+      mimeType: t.mimeType,
+      codecs: t.codecs,
+      width: t.width,
+      height: t.height,
+      frameRate: t.frameRate,
+      initRange: t.initRange,
+      indexRange: t.indexRange
+    };
+  }
+
+  private codecFamilyOf(codecs: string): string {
+    const low: string = codecs.toLowerCase();
+    if (low.startsWith('hev') || low.startsWith('hvc')) {
+      return 'hevc';
+    }
+    if (low.startsWith('av01') || low.startsWith('av1')) {
+      return 'av1';
+    }
+    return 'avc';
+  }
+
+  /**
+   * 构造同编码清晰度阶梯（按 id / bandwidth 升序）：
+   * - 包含 <= effectiveTarget 且与目标轨同编码族的所有档位，用于低清极速出首帧 + 无缝升清 + 原位切画质。
+   */
+  private buildVideoLadder(
+    rawTracks: VideoStreamTrack[],
+    targetTrack: VideoStreamTrack,
+    cfg: AppSettings
+  ): VideoStreamTrack[] {
+    const targetFamily: string = this.codecFamilyOf(targetTrack.codecs);
+    const byQn: Map<number, VideoStreamTrack> = new Map<number, VideoStreamTrack>();
+    for (let i = 0; i < rawTracks.length; i++) {
+      const t: VideoStreamTrack = rawTracks[i];
+      if (t.id > targetTrack.id) {
+        continue;
+      }
+      if (this.codecFamilyOf(t.codecs) !== targetFamily) {
+        continue;
+      }
+      const existing: VideoStreamTrack | undefined = byQn.get(t.id);
+      if (existing === undefined || t.bandwidth < existing.bandwidth) {
+        byQn.set(t.id, this.cloneTrackWithCdn(t, cfg, false));
+      }
+    }
+    // 确保目标轨一定在阶梯顶端
+    byQn.set(targetTrack.id, this.cloneTrackWithCdn(targetTrack, cfg, false));
+    const list: VideoStreamTrack[] = [];
+    byQn.forEach((v: VideoStreamTrack) => {
+      list.push(v);
+    });
+    list.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
+      if (a.id !== b.id) {
+        return a.id - b.id;
+      }
+      return a.bandwidth - b.bandwidth;
+    });
+    return list;
+  }
+
+  /** 选择低清秒开起播轨：优先 480P (32)，其次 360P (16)，再次低于目标轨的最低档位 */
+  private pickQuickStartTrack(ladder: VideoStreamTrack[], targetTrack: VideoStreamTrack): VideoStreamTrack | null {
+    if (ladder.length <= 1) {
+      return null;
+    }
+    let pick480: VideoStreamTrack | null = null;
+    let pick360: VideoStreamTrack | null = null;
+    let lowestBelow: VideoStreamTrack | null = null;
+    for (let i = 0; i < ladder.length; i++) {
+      const t: VideoStreamTrack = ladder[i];
+      if (t.id >= targetTrack.id) {
+        continue;
+      }
+      if (lowestBelow === null) {
+        lowestBelow = t;
+      }
+      if (t.id === 32) {
+        pick480 = t;
+      } else if (t.id === 16) {
+        pick360 = t;
+      }
+    }
+    if (pick480 !== null) {
+      return pick480;
+    }
+    if (pick360 !== null) {
+      return pick360;
+    }
+    return lowestBelow;
+  }
+
+  /** 智能选择最佳清晰度阶梯与 CDN 线路，直连多码率 DASH（低清秒开→自动升清）/ 纯音频 / 直链起播 */
   async playBundle(
     bundle: PlayStreamBundle,
     targetQuality: number,
@@ -388,28 +678,38 @@ export class AvPlayerController {
     startMs: number = 0,
     autoPlay: boolean = true,
     audioOnly: boolean = false,
-    preferDirect: boolean = false
+    preferDirect: boolean = false,
+    allowFastStart: boolean = true
   ): Promise<VideoStreamTrack | null> {
+    if (this.disposed) {
+      return null;
+    }
+    await this.ensureCreated();
     if (this.disposed) {
       return null;
     }
     const gen: number = ++this.loadGen;
     const cfg: AppSettings = PrefsStore.settings();
-    this.triedFallback = false;
+    this.clearUpgradeTimer();
+    this.pendingUpgradeTarget = null;
+    this.activeVideoLadder = [];
+    this.fallbackStage = 0;
     this.stallTimestamps = [];
     this.autoPlayNextPrepare = autoPlay;
     if (autoPlay) {
       this.claimAudioFocus();
     }
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
-    this.fallbackDashBundle = null;
-    this.fallbackDashVideo = null;
-    this.fallbackDashAudio = null;
+    this.fallbackProxyBundle = null;
+    this.fallbackProxyLadder = [];
+    this.fallbackProxyAudio = null;
+    this.fallbackProxyQuickTrack = null;
     this.pendingSeekMs = startMs;
 
     // 仅音频模式（听视频）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
     if (audioOnly && bundle.dashAudios.length > 0) {
-      const pickedAudioOnly: VideoStreamTrack = bundle.dashAudios[0];
+      const targetAudioQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
+      const pickedAudioOnly: VideoStreamTrack = this.pickBestAudioTrack(bundle.dashAudios, targetAudioQn);
       const audioUrl: string = cfg.audioIgnoreCdn
         ? pickedAudioOnly.baseUrl
         : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
@@ -423,49 +723,38 @@ export class AvPlayerController {
       effectiveTarget = 64;
     }
 
-    let videoTrack: VideoStreamTrack | null = null;
+    let videoLadder: VideoStreamTrack[] = [];
+    let targetTrack: VideoStreamTrack | null = null;
+    let quickStartTrack: VideoStreamTrack | null = null;
     let audioTrack: VideoStreamTrack | null = null;
+
     if (bundle.dashVideos.length > 0) {
-      const pickedVideo: VideoStreamTrack = this.pickBestVideoTrack(bundle.dashVideos, effectiveTarget);
-      if (pickedVideo.width > 0 && pickedVideo.height > 0) {
-        this.videoWidth = pickedVideo.width;
-        this.videoHeight = pickedVideo.height;
+      const rawBest: VideoStreamTrack = this.pickBestVideoTrack(bundle.dashVideos, effectiveTarget, cfg.preferVideoCodec);
+      videoLadder = this.buildVideoLadder(bundle.dashVideos, rawBest, cfg);
+      targetTrack = videoLadder[videoLadder.length - 1];
+      if (allowFastStart && cfg.smartFastStart && videoLadder.length > 1) {
+        quickStartTrack = this.pickQuickStartTrack(videoLadder, targetTrack);
+      }
+      const initialTrack: VideoStreamTrack = quickStartTrack !== null ? quickStartTrack : targetTrack;
+      this.activeVideoLadder = videoLadder;
+      this.activeQualityId = initialTrack.id;
+      if (quickStartTrack !== null && targetTrack.id > quickStartTrack.id) {
+        this.pendingUpgradeTarget = targetTrack;
+      }
+
+      if (targetTrack.width > 0 && targetTrack.height > 0) {
+        this.videoWidth = targetTrack.width;
+        this.videoHeight = targetTrack.height;
         if (this.callbacks.onVideoSize !== undefined) {
-          this.callbacks.onVideoSize(pickedVideo.width, pickedVideo.height);
+          this.callbacks.onVideoSize(targetTrack.width, targetTrack.height);
         }
       }
-      const pickedAudio: VideoStreamTrack | null = bundle.dashAudios.length > 0 ? bundle.dashAudios[0] : null;
-      videoTrack = {
-        id: pickedVideo.id,
-        label: pickedVideo.label,
-        baseUrl: NetUtil.pickCdnUrl(pickedVideo.baseUrl, pickedVideo.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost),
-        backupUrls: pickedVideo.backupUrls,
-        bandwidth: pickedVideo.bandwidth,
-        mimeType: pickedVideo.mimeType,
-        codecs: pickedVideo.codecs,
-        width: pickedVideo.width,
-        height: pickedVideo.height,
-        frameRate: pickedVideo.frameRate,
-        initRange: pickedVideo.initRange,
-        indexRange: pickedVideo.indexRange
-      };
+      const targetAudioQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
+      const pickedAudio: VideoStreamTrack | null = bundle.dashAudios.length > 0
+        ? this.pickBestAudioTrack(bundle.dashAudios, targetAudioQn)
+        : null;
       if (pickedAudio !== null) {
-        audioTrack = {
-          id: pickedAudio.id,
-          label: pickedAudio.label,
-          baseUrl: cfg.audioIgnoreCdn
-            ? pickedAudio.baseUrl
-            : NetUtil.pickCdnUrl(pickedAudio.baseUrl, pickedAudio.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost),
-          backupUrls: pickedAudio.backupUrls,
-          bandwidth: pickedAudio.bandwidth,
-          mimeType: pickedAudio.mimeType,
-          codecs: pickedAudio.codecs,
-          width: pickedAudio.width,
-          height: pickedAudio.height,
-          frameRate: pickedAudio.frameRate,
-          initRange: pickedAudio.initRange,
-          indexRange: pickedAudio.indexRange
-        };
+        audioTrack = this.cloneTrackWithCdn(pickedAudio, cfg, true);
       }
     }
 
@@ -473,24 +762,30 @@ export class AvPlayerController {
     if ((preferDirect || cfg.playerEngine === 'direct_mp4') && this.fallbackDirectUrl !== '') {
       const directUrl: string = this.fallbackDirectUrl;
       this.fallbackDirectUrl = '';
-      if (videoTrack !== null) {
-        this.fallbackDashBundle = bundle;
-        this.fallbackDashVideo = videoTrack;
-        this.fallbackDashAudio = audioTrack;
+      if (videoLadder.length > 0) {
+        this.fallbackProxyBundle = bundle;
+        this.fallbackProxyLadder = videoLadder;
+        this.fallbackProxyAudio = audioTrack;
+        this.fallbackProxyQuickTrack = quickStartTrack;
       } else {
-        this.triedFallback = true;
+        this.fallbackStage = 2;
       }
       await this.loadDirectUrlInternal(gen, directUrl, startMs);
-      return videoTrack;
+      return quickStartTrack !== null ? quickStartTrack : targetTrack;
     }
 
-    if (videoTrack !== null) {
-      await this.loadDashSession(gen, bundle, videoTrack, audioTrack);
-      return videoTrack;
+    if (videoLadder.length > 0 && targetTrack !== null) {
+      // 准备二级容错代理兜底（仅在直连 DASH 异常时才启动，正常零开销）
+      this.fallbackProxyBundle = bundle;
+      this.fallbackProxyLadder = videoLadder;
+      this.fallbackProxyAudio = audioTrack;
+      this.fallbackProxyQuickTrack = quickStartTrack;
+      await this.loadDashSession(gen, bundle, videoLadder, audioTrack, quickStartTrack, false);
+      return quickStartTrack !== null ? quickStartTrack : targetTrack;
     }
 
     if (this.fallbackDirectUrl !== '') {
-      this.triedFallback = true;
+      this.fallbackStage = 2;
       const directUrl: string = this.fallbackDirectUrl;
       this.fallbackDirectUrl = '';
       await this.loadDirectUrlInternal(gen, directUrl, startMs);
@@ -500,13 +795,40 @@ export class AvPlayerController {
     return null;
   }
 
-  private pickBestVideoTrack(tracks: VideoStreamTrack[], targetQn: number): VideoStreamTrack {
-    // 优先寻找匹配目标清晰度且为 H.264 (avc1) 的轨道（鸿蒙硬解兼容性与功耗最佳）
+  private matchesPreferredCodec(codecs: string, prefer: string): boolean {
+    const low: string = codecs.toLowerCase();
+    if (prefer === 'hevc') {
+      return low.startsWith('hev') || low.startsWith('hvc');
+    }
+    if (prefer === 'av1') {
+      return low.startsWith('av01') || low.startsWith('av1');
+    }
+    return low.startsWith('avc');
+  }
+
+  private pickBestAudioTrack(tracks: VideoStreamTrack[], targetAudioQn: number): VideoStreamTrack {
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].id === targetAudioQn) {
+        return tracks[i];
+      }
+    }
+    let best: VideoStreamTrack = tracks[0];
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (t.id <= targetAudioQn && t.id > best.id) {
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  private pickBestVideoTrack(tracks: VideoStreamTrack[], targetQn: number, preferCodec: string = 'avc'): VideoStreamTrack {
+    // 优先寻找匹配目标清晰度且匹配首选编码（AVC / HEVC / AV1）的轨道
     let exactAny: VideoStreamTrack | null = null;
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
       if (t.id === targetQn) {
-        if (t.codecs.startsWith('avc')) {
+        if (this.matchesPreferredCodec(t.codecs, preferCodec)) {
           return t;
         }
         if (exactAny === null) {
@@ -517,11 +839,11 @@ export class AvPlayerController {
     if (exactAny !== null) {
       return exactAny;
     }
-    // 否则找不超过 targetQn 的最高清 AVC 轨道
+    // 否则找不超过 targetQn 的最高清且首选编码的轨道
     let best: VideoStreamTrack = tracks[0];
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      if (t.id <= targetQn && (t.id > best.id || (t.id === best.id && t.codecs.startsWith('avc')))) {
+      if (t.id <= targetQn && (t.id > best.id || (t.id === best.id && this.matchesPreferredCodec(t.codecs, preferCodec)))) {
         best = t;
       }
     }
@@ -531,8 +853,10 @@ export class AvPlayerController {
   private async loadDashSession(
     gen: number,
     bundle: PlayStreamBundle,
-    videoTrack: VideoStreamTrack,
-    audioTrack: VideoStreamTrack | null
+    videoLadder: VideoStreamTrack[],
+    audioTrack: VideoStreamTrack | null,
+    quickStartTrack: VideoStreamTrack | null,
+    useProxy: boolean
   ): Promise<void> {
     await this.enqueueOp(async () => {
       if (gen !== this.loadGen || this.player === null) {
@@ -545,7 +869,9 @@ export class AvPlayerController {
         if (gen !== this.loadGen || this.player === null) {
           return;
         }
-        const mpdUrl: string = await LocalMpdServer.shared().publishDashSession(bundle, videoTrack, audioTrack);
+        const mpdUrl: string = useProxy
+          ? await LocalMpdServer.shared().publishProxyDashSession(bundle, videoLadder, audioTrack)
+          : await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
         if (gen !== this.loadGen || this.player === null) {
           return;
         }
@@ -553,13 +879,24 @@ export class AvPlayerController {
           this.handlePlaybackError(gen, '本机 MPD 服务启动失败');
           return;
         }
-        const bufDur: number = PrefsStore.settings().smoothPriority === 'on' ? 3 : 5;
+        const cfgNow: AppSettings = PrefsStore.settings();
+        const bufDur: number = cfgNow.smoothPriority === 'on'
+          ? Math.min(3, cfgNow.bufferDurationSec)
+          : Math.max(2, cfgNow.bufferDurationSec);
+        const startTrack: VideoStreamTrack = quickStartTrack !== null
+          ? quickStartTrack
+          : videoLadder[videoLadder.length - 1];
         const src: media.MediaSource = media.createMediaSourceWithUrl(mpdUrl, this.buildHeaders());
-        await this.player.setMediaSource(src, {
+        const strategy: media.PlaybackStrategy = {
           preferredBufferDuration: bufDur,
-          preferredBufferDurationForPlaying: 0.5,
+          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.25 : 0.35,
           showFirstFrameOnPrepare: true
-        });
+        };
+        if (startTrack.width > 0 && startTrack.height > 0) {
+          strategy.preferredWidth = startTrack.width;
+          strategy.preferredHeight = startTrack.height;
+        }
+        await this.player.setMediaSource(src, strategy);
       } catch (e) {
         if (gen !== this.loadGen) {
           return;
@@ -585,10 +922,11 @@ export class AvPlayerController {
         if (gen !== this.loadGen || this.player === null) {
           return;
         }
+        const directBuf: number = Math.max(2, PrefsStore.settings().bufferDurationSec);
         const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
         await this.player.setMediaSource(src, {
-          preferredBufferDuration: 4,
-          preferredBufferDurationForPlaying: 0.5,
+          preferredBufferDuration: directBuf,
+          preferredBufferDurationForPlaying: 0.3,
           showFirstFrameOnPrepare: true
         });
       } catch (e) {
@@ -601,19 +939,27 @@ export class AvPlayerController {
   }
 
   async loadDirectUrl(url: string, startMs: number = 0, autoPlay: boolean = true): Promise<void> {
-    if (this.disposed || this.player === null || url === '') {
+    if (this.disposed || url === '') {
+      return;
+    }
+    await this.ensureCreated();
+    if (this.disposed || this.player === null) {
       return;
     }
     const gen: number = ++this.loadGen;
-    this.triedFallback = true;
+    this.clearUpgradeTimer();
+    this.pendingUpgradeTarget = null;
+    this.activeVideoLadder = [];
+    this.fallbackStage = 2;
     this.autoPlayNextPrepare = autoPlay;
     if (autoPlay) {
       this.claimAudioFocus();
     }
     this.fallbackDirectUrl = '';
-    this.fallbackDashBundle = null;
-    this.fallbackDashVideo = null;
-    this.fallbackDashAudio = null;
+    this.fallbackProxyBundle = null;
+    this.fallbackProxyLadder = [];
+    this.fallbackProxyAudio = null;
+    this.fallbackProxyQuickTrack = null;
     await this.loadDirectUrlInternal(gen, url, startMs);
   }
 
@@ -818,9 +1164,11 @@ export class AvPlayerController {
   async release(): Promise<void> {
     this.silenceAndPauseNow(true);
     this.fallbackDirectUrl = '';
-    this.fallbackDashBundle = null;
-    this.fallbackDashVideo = null;
-    this.fallbackDashAudio = null;
+    this.fallbackProxyBundle = null;
+    this.fallbackProxyLadder = [];
+    this.fallbackProxyAudio = null;
+    this.fallbackProxyQuickTrack = null;
+    this.activeVideoLadder = [];
     await this.stopPiP();
     this.pipCtrl = null;
     await this.enableBackgroundAudio(false);

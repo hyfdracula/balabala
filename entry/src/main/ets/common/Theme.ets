@@ -54,6 +54,25 @@ export function applyAccentColor(accentId: string): void {
   AppStorage.setOrCreate('accentRev', rev + 1);
 }
 
+export function applyPureBlackDark(enable: boolean): void {
+  Tokens.pureBlackDark = enable;
+  AppStorage.setOrCreate('pureBlackDark', enable);
+  if (Tokens.isDark) {
+    Tokens.applyDark(true);
+    Mat.invalidate();
+    SafeArea.syncSystemBar(true, Tokens.bg);
+    AppStorage.setOrCreate('themeBg', Tokens.bg);
+    try {
+      const win: window.Window | null = AppCtx.windowOrNull();
+      if (win !== null) {
+        win.setWindowBackgroundColor(Tokens.bg);
+      }
+    } catch (_e) {
+    }
+    bumpThemeRevNow();
+  }
+}
+
 export function applyTheme(
   modeIn: string,
   systemDarkIn: boolean,
@@ -107,6 +126,10 @@ export function applyTheme(
   lastAppliedMode = mode;
   lastAppliedDark = dark;
 
+  const pureCfg: boolean | undefined = AppStorage.get<boolean>('pureBlackDark');
+  if (pureCfg !== undefined) {
+    Tokens.pureBlackDark = pureCfg;
+  }
   Tokens.applyDark(dark);
   Mat.invalidate();
   SafeArea.syncSystemBar(dark, Tokens.bg);

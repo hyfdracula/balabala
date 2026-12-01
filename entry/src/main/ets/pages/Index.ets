@@ -51,6 +51,7 @@ import {
   SettingsPlayerPage,
   SettingsSponsorPage
 } from '../feature/settings/SettingsPlayerPages';
+import { SettingsDanmakuPage } from '../feature/settings/SettingsDanmakuPage';
 import { ShellPage } from '../feature/shell/ShellPage';
 import { StoryPage } from '../feature/story/StoryPage';
 import { UpSpacePage } from '../feature/up/UpSpacePage';
@@ -108,6 +109,15 @@ struct Index {
     if (this.bigImg !== '') {
       this.closeBigImg();
       return true;
+    }
+    // 对齐 PiliNara「返回时直接退出」：关闭时在动态/我的页按返回先回到首页
+    if (!PrefsStore.settings().backExitDirect) {
+      const curTab: number = AppStorage.get<number>('shellTab') ?? 0;
+      if (curTab !== 0) {
+        Haptics.soft();
+        AppStorage.setOrCreate('shellTab', 0);
+        return true;
+      }
     }
     return false;
   }
@@ -295,6 +305,8 @@ struct Index {
       SettingsAppIconPage()
     } else if (name === 'settings_player') {
       SettingsPlayerPage()
+    } else if (name === 'settings_danmaku') {
+      SettingsDanmakuPage()
     } else if (name === 'settings_gesture') {
       SettingsGesturePage()
     } else if (name === 'settings_sponsor') {

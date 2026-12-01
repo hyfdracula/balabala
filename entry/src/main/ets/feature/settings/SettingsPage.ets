@@ -29,17 +29,18 @@ interface SearchableSettingItem {
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/交互动效/皮肤/列数/底栏/震动）', keywords: '外观 主题 主题色 动效 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 震动 三连', group: '外观', route: 'settings_appearance' },
+  { title: '外观设置（主题/AMOLED纯黑/启动页/防误触/列数/底栏/震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance' },
   { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon' },
-  { title: '播放设置（分辨率/画面比例/循环/字幕/线路/引擎）', keywords: '播放 分辨率 4K 1080P 画质 CDN 线路 引擎 接续 省流 流量 自动播放 旋转 画面比例 拉伸 循环 字幕 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
-  { title: '手势操控（双击/滑动/倍速/双指缩放/智能握感）', keywords: '手势 双击 亮度 音量 长按 倍速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
+  { title: '播放设置（分辨率/音质/直播画质/解码/缓冲/倍速/全屏/线路）', keywords: '播放 分辨率 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
+  { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku' },
+  { title: '手势操控（双击/快进秒数/滑动/长按倍速/双指缩放/智能握感）', keywords: '手势 双击 快进 快退 秒数 亮度 音量 长按 倍速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
-  { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐', group: '首页', route: 'settings_home_filter' },
-  { title: '动态与评论过滤（带货/充电/低等级/正则/UP豁免/楼中楼排序）', keywords: '动态 评论 带货 充电 屏蔽 等级 LV 正则 豁免 楼中楼 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
-  { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/自定义）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕', group: '搜索与过滤', route: 'settings_ai' },
+  { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter' },
+  { title: '动态与评论（默认排序/折叠行数/楼中楼楼主/隐藏评论/过滤规则）', keywords: '动态 评论 折叠 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
+  { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist' },
-  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON', group: '通用', route: 'settings_webdav' }
+  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav' }
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
@@ -350,7 +351,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.12（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.13（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -549,7 +550,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.paintbrush'),
                     title: '应用图标',
-                    valueText: this.cfg.appIcon === 'tv_pink' ? '小电视' : '默认',
+                    valueText: this.cfg.appIcon === 'dark_bala' ? '暗黑 Bala' : (this.cfg.appIcon === 'tv_pink' ? '萌粉电视' : '默认'),
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('sc_appear', 36),
                     onTap: () => {
@@ -604,6 +605,18 @@ export struct SettingsPage {
                     cardDelay: this.cardDelayOf('sc_play', 240),
                     onTap: () => {
                       this.stack.pushPathByName('settings_player', null);
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.message_fill'),
+                    title: '弹幕与字幕',
+                    subtitle: '弹幕行高/Pakku/高能曲线/正则屏蔽词与双语字幕样式',
+                    valueText: this.cfg.danmakuOn ? '弹幕开' : '弹幕关',
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_play', 240),
+                    onTap: () => {
+                      this.stack.pushPathByName('settings_danmaku', null);
                     }
                   })
                   SettingsDivider()
@@ -762,6 +775,30 @@ export struct SettingsPage {
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.rectangle_stack'),
+                    title: '下拉刷新保留上次推荐',
+                    subtitle: '刷新时新推荐插在顶部，保留旧卡片方便回翻',
+                    isOn: this.cfg.keepOldRcmdOnRefresh,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_home', 600),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.keepOldRcmdOnRefresh = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.house'),
+                    title: '重复点击底栏回顶并刷新',
+                    subtitle: '再次点击当前选中的首页底栏时自动回到顶部并刷新列表',
+                    isOn: this.cfg.tapCurrentTabRefresh,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_home', 600),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.tapCurrentTabRefresh = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_stack'),
                     title: '首页沉浸封面推荐',
                     isOn: this.cfg.immersiveCoverOn,
                     entered: this.entered,
@@ -890,6 +927,26 @@ export struct SettingsPage {
                       this.save((c: AppSettings) => { c.searchBtnDirect = v; });
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.clock'),
+                    title: '记录搜索历史',
+                    subtitle: '关闭后执行搜索不再将关键词写入本机搜索记录',
+                    isOn: this.cfg.recordSearchHistory,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.recordSearchHistory = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.magnifyingglass'),
+                    title: '显示搜索建议',
+                    subtitle: '输入关键词时实时展示 B 站联想词补全列表',
+                    isOn: this.cfg.showSearchSuggest,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.showSearchSuggest = v; });
+                    }
+                  })
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
@@ -980,6 +1037,26 @@ export struct SettingsPage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    icon: $r('sys.symbol.star_fill'),
+                    title: '点按快速收藏至默认收藏夹',
+                    subtitle: '视频页轻点收藏图标直接加入/移出默认收藏夹（长按可选夹）',
+                    isOn: this.cfg.quickFavDefault,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.quickFavDefault = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.eye_slash'),
+                    title: '隐藏消息中心入口',
+                    subtitle: '隐藏「我的」页顶部的通知消息中心按钮，减少社交干扰',
+                    isOn: this.cfg.hideMessageEntry,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.hideMessageEntry = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
                     icon: $r('sys.symbol.crown'),
                     title: '显示年度大会员徽标',
                     isOn: this.cfg.showVipBadge,
@@ -1001,7 +1078,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.12',
+                    valueText: 'v1.2.13',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

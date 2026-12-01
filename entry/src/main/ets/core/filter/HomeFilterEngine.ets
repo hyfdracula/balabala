@@ -498,6 +498,7 @@ export class HomeFilterEngine {
       const isAuthor: boolean = (upMid > 0 && c.mid === upMid);
       const isExempt: boolean =
         (c.mid > 0 && wlMidSet.has(c.mid)) ||
+        (appCfg.exemptTopComment && c.isTop === true) ||
         (appCfg.exemptUpOwnerComment && isAuthor) ||
         (appCfg.exemptUpLikedComment && c.upLiked === true) ||
         (appCfg.exemptUpRepliedComment && c.upReplied === true);
@@ -505,6 +506,12 @@ export class HomeFilterEngine {
       if (!isExempt) {
         if (appCfg.replyMinLevel > 0 && c.level > 0 && c.level < appCfg.replyMinLevel) {
           continue;
+        }
+        if (appCfg.blockAtOnlyComment) {
+          const stripped: string = c.content.replace(/@[^\s@:：]+/g, '').replace(/[\s,，.。!！?？~～]/g, '');
+          if (stripped === '' && c.content.indexOf('@') >= 0) {
+            continue;
+          }
         }
         if (appCfg.replyBlockedKeywords.length > 0 && matchAnyPattern(c.content, appCfg.replyBlockedKeywords)) {
           continue;

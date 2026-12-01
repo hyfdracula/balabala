@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:tv_pink_bg",
+    "foreground": "$media:tv_pink_fg"
+  }
+}

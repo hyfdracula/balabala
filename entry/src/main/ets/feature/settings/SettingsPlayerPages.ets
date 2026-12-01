@@ -135,6 +135,55 @@ const LONG_SPEED_OPTS: PickOption[] = [
   { id: '3', label: '3x' }
 ];
 
+const DEFAULT_SPEED_OPTS: PickOption[] = [
+  { id: '0.5', label: '0.5x' },
+  { id: '0.75', label: '0.75x' },
+  { id: '1', label: '1.0x（默认）' },
+  { id: '1.25', label: '1.25x' },
+  { id: '1.5', label: '1.5x' },
+  { id: '2', label: '2.0x' }
+];
+
+const DBL_SEEK_SEC_OPTS: PickOption[] = [
+  { id: '5', label: '5 秒' },
+  { id: '10', label: '10 秒（默认）' },
+  { id: '15', label: '15 秒' },
+  { id: '30', label: '30 秒' }
+];
+
+const FS_ORIENT_OPTS: PickOption[] = [
+  { id: 'auto', label: '按视频比例自动（默认）', desc: '横屏视频自动横置，竖屏视频保持竖屏铺满' },
+  { id: 'landscape', label: '始终横屏全屏', desc: '进入全屏一律旋转为横屏' },
+  { id: 'portrait', label: '保持竖屏全屏', desc: '进入全屏不强制横屏旋转' }
+];
+
+const AUDIO_QN_OPTS: PickOption[] = [
+  { id: '30280', label: '192K / 最高音质（推荐）', desc: '优先匹配高码率音轨（含 Hi-Res/杜比回退）' },
+  { id: '30232', label: '132K 均衡音质', desc: '清晰与省流兼顾' },
+  { id: '30216', label: '64K 省流音质', desc: '流量环境极省流' }
+];
+
+const LIVE_QN_OPTS: PickOption[] = [
+  { id: '10000', label: '原画', desc: '最高码率直播源' },
+  { id: '400', label: '蓝光', desc: '高清蓝光直播源' },
+  { id: '250', label: '超清', desc: '超清直播画质' },
+  { id: '150', label: '高清（默认）', desc: '起播最快、稳定流畅' },
+  { id: '80', label: '流畅', desc: '弱网省流优先' }
+];
+
+const CODEC_OPTS: PickOption[] = [
+  { id: 'avc', label: 'H.264 / AVC（推荐）', desc: '鸿蒙硬解兼容性与功耗最佳' },
+  { id: 'hevc', label: 'H.265 / HEVC', desc: '同等画质更省带宽与流量' },
+  { id: 'av1', label: 'AV1', desc: '新一代高压缩编码（需设备硬解支持）' }
+];
+
+const BUFFER_DUR_OPTS: PickOption[] = [
+  { id: '3', label: '3 秒（秒开省流）' },
+  { id: '5', label: '5 秒（默认均衡）' },
+  { id: '8', label: '8 秒（弱网抗抖）' },
+  { id: '15', label: '15 秒（超长缓冲）' }
+];
+
 const LONG_DELAY_OPTS: PickOption[] = [
   { id: '300', label: '0.3 秒' },
   { id: '500', label: '0.5 秒' },
@@ -406,6 +455,78 @@ export struct SettingsPlayerPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'defSpeed') {
+      OptionSheetContent({
+        title: '默认播放倍速',
+        options: DEFAULT_SPEED_OPTS,
+        selectedId: String(this.cfg.defaultPlaybackSpeed),
+        onPick: (id: string) => {
+          const sp: number = Number(id);
+          this.save((c: AppSettings) => { c.defaultPlaybackSpeed = Number.isFinite(sp) && sp > 0 ? sp : 1.0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'fsOrient') {
+      OptionSheetContent({
+        title: '默认全屏方向',
+        options: FS_ORIENT_OPTS,
+        selectedId: this.cfg.fullscreenOrientation,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.fullscreenOrientation = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'wifiAudio') {
+      OptionSheetContent({
+        title: 'Wi-Fi 默认音质',
+        options: AUDIO_QN_OPTS,
+        selectedId: String(this.cfg.wifiAudioQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.wifiAudioQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'cellAudio') {
+      OptionSheetContent({
+        title: '流量默认音质',
+        options: AUDIO_QN_OPTS,
+        selectedId: String(this.cfg.cellularAudioQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.cellularAudioQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'liveQn') {
+      OptionSheetContent({
+        title: '直播默认画质',
+        options: LIVE_QN_OPTS,
+        selectedId: String(this.cfg.liveQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.liveQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'codec') {
+      OptionSheetContent({
+        title: '首选视频编码格式',
+        options: CODEC_OPTS,
+        selectedId: this.cfg.preferVideoCodec,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.preferVideoCodec = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'bufDur') {
+      OptionSheetContent({
+        title: '播放器预缓冲时长',
+        options: BUFFER_DUR_OPTS,
+        selectedId: String(this.cfg.bufferDurationSec),
+        onPick: (id: string) => {
+          const sec: number = Number(id);
+          this.save((c: AppSettings) => { c.bufferDurationSec = Number.isFinite(sec) ? sec : 5; });
+          this.sheetOpen = false;
+        }
+      })
     } else {
       // PiliNara CDN 线路选择 + 实时节点测速 + 自定义域名输入面板
       Scroll() {
@@ -521,6 +642,61 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '仅 Wi-Fi 自动播放',
+                subtitle: '开启后蜂窝移动网络下进入视频页仅展示封面，手动点击再起播',
+                isOn: this.cfg.autoPlayWifiOnly,
+                disabled: !this.cfg.autoPlayOnEnter,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayWifiOnly = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '默认播放倍速',
+                subtitle: '进入视频页时默认应用的初始播放倍速',
+                valueText: this.cfg.defaultPlaybackSpeed + 'x',
+                showArrow: false,
+                onTap: () => { this.openSheet('defSpeed'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '进入视频页自动全屏',
+                isOn: this.cfg.autoFullscreenOnEnter,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoFullscreenOnEnter = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '默认全屏方向',
+                valueText: optLabel(FS_ORIENT_OPTS, this.cfg.fullscreenOrientation),
+                showArrow: false,
+                onTap: () => { this.openSheet('fsOrient'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '默认展开视频简介',
+                isOn: this.cfg.defaultExpandDesc,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '视频页显示相关推荐',
+                subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
+                isOn: this.cfg.showRelatedVideos,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showRelatedVideos = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '显示同时在看人数',
+                isOn: this.cfg.showOnlineWatching,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showOnlineWatching = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '延长播放控件显示时间',
+                subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
+                isOn: this.cfg.extendControlsDuration,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
                 title: 'Story 视频自动竖屏连刷',
                 subtitle: '打开 B 站竖屏视频自动进入上下滑连刷，关闭后保持详情页版式',
                 isOn: this.cfg.storyAutoVertical,
@@ -628,9 +804,17 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '全屏显示锁屏按钮',
+                subtitle: '全屏状态下显示防误触锁定按钮',
+                isOn: this.cfg.showFullscreenLockBtn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
                 title: '全屏右侧也显示锁屏按钮',
                 subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
                 isOn: this.cfg.fullscreenRightLock,
+                disabled: !this.cfg.showFullscreenLockBtn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
               })
               SettingsDivider()
@@ -657,6 +841,13 @@ export struct SettingsPlayerPage {
             // 2. 窗口与接续
             SettingsGroupTitle({ label: '窗口与接续' })
             Column() {
+              SettingsToggleRow({
+                title: '启用应用内悬浮小窗',
+                subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
+                isOn: this.cfg.inAppPipEnabled,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
+              })
+              SettingsDivider()
               SettingsToggleRow({
                 title: '返回自动小窗',
                 isOn: this.cfg.autoPip,
@@ -685,6 +876,13 @@ export struct SettingsPlayerPage {
             // 3. 画质
             SettingsGroupTitle({ label: '画质' })
             Column() {
+              SettingsToggleRow({
+                title: '低清秒开→自动升清（推荐）',
+                subtitle: '开播优先以 480P/360P 极速出首帧，起播稳定后无缝切至目标高画质',
+                isOn: this.cfg.smartFastStart,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
+              })
+              SettingsDivider()
               SettingsLinkRow({
                 title: 'Wi-Fi 默认分辨率',
                 valueText: qualityShortName(this.cfg.wifiQuality),
@@ -713,6 +911,43 @@ export struct SettingsPlayerPage {
                 valueText: qualityShortName(this.cfg.storyQuality),
                 showArrow: false,
                 onTap: () => { this.openSheet('storyQn'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: 'Wi-Fi 默认音质',
+                valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.wifiAudioQuality)),
+                showArrow: false,
+                onTap: () => { this.openSheet('wifiAudio'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '流量默认音质',
+                valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.cellularAudioQuality)),
+                showArrow: false,
+                onTap: () => { this.openSheet('cellAudio'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '直播默认画质',
+                valueText: optLabel(LIVE_QN_OPTS, String(this.cfg.liveQuality)),
+                showArrow: false,
+                onTap: () => { this.openSheet('liveQn'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '首选视频编码格式',
+                subtitle: 'DASH 播放优先挑选的编码轨（H.264 / HEVC / AV1）',
+                valueText: optLabel(CODEC_OPTS, this.cfg.preferVideoCodec),
+                showArrow: false,
+                onTap: () => { this.openSheet('codec'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '播放器预缓冲时长',
+                subtitle: '对齐 PiliNara 缓冲时长控制，弱网可适当调大至 8–15 秒',
+                valueText: this.cfg.bufferDurationSec + ' 秒',
+                showArrow: false,
+                onTap: () => { this.openSheet('bufDur'); }
               })
               SettingsDivider()
               SettingsToggleRow({
@@ -871,6 +1106,17 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'dblSeekSec') {
+      OptionSheetContent({
+        title: '双击快进/快退时长',
+        options: DBL_SEEK_SEC_OPTS,
+        selectedId: String(this.cfg.doubleTapSeekSec),
+        onPick: (id: string) => {
+          const sec: number = Number(id);
+          this.save((c: AppSettings) => { c.doubleTapSeekSec = Number.isFinite(sec) ? sec : 10; });
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.sheetKind === 'seekRange') {
       OptionSheetContent({
         title: '滑动快进/快退时长',
@@ -950,6 +1196,15 @@ export struct SettingsGesturePage {
                 valueText: optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction),
                 showArrow: false,
                 onTap: () => { this.openSheet('dblTap'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '双击快进/快退时长',
+                subtitle: '三区双击时左右两侧快退/快进的秒数',
+                valueText: this.cfg.doubleTapSeekSec + ' 秒',
+                showArrow: false,
+                disabled: this.cfg.doubleTapAction !== 'seek_10',
+                onTap: () => { this.openSheet('dblSeekSec'); }
               })
             }
             .width('100%')

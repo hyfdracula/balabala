@@ -179,7 +179,7 @@ export struct InAppPipOverlay {
     ctrl.setMetadata(p.title, p.ownerName, p.cover, p.duration * 1000);
 
     if (p.isLive === true && (p.roomId ?? 0) > 0) {
-      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(p.roomId ?? 0, 150);
+      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(p.roomId ?? 0, PrefsStore.settings().liveQuality);
       if (liveUrl !== '' && this.avCtrl === ctrl) {
         await ctrl.loadDirectUrl(liveUrl, 0, true);
       }

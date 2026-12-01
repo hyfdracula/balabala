@@ -154,6 +154,7 @@ export struct MorphVideoCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
@@ -306,6 +307,14 @@ export struct MorphVideoCard {
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
             .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
+
+          if (this.themeDark && this.darkCoverDim) {
+            Row()
+              .width('100%')
+              .height('100%')
+              .backgroundColor('#38000000')
+              .hitTestBehavior(HitTestMode.None)
+          }
 
           // 底部微暗渐变蒙层（保障白字时长与播放量在明亮封面上清晰可读）
           Row()
@@ -567,6 +576,7 @@ export struct VideoCardView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
@@ -658,6 +668,15 @@ export struct VideoCardView {
         .backgroundColor(Tokens.surface2)
         .borderRadius(radius)
         .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
+
+      if (this.themeDark && this.darkCoverDim) {
+        Row()
+          .width('100%')
+          .aspectRatio(aspect)
+          .borderRadius(radius)
+          .backgroundColor('#38000000')
+          .hitTestBehavior(HitTestMode.None)
+      }
 
       Row()
         .width('100%')

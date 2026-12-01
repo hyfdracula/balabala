@@ -219,6 +219,9 @@ export struct HomeTabPage {
         animation: { curve: Motion.unifiedElasticScroll }
       });
       AppStorage.setOrCreate('dockHidden', false);
+      if (PrefsStore.settings().tapCurrentTabRefresh) {
+        void this.loadChannel(true, false);
+      }
     }
   }
 
@@ -227,10 +230,16 @@ export struct HomeTabPage {
     this.feedWinWidthVp = this.winWidthVp;
     this.feedWidthVp = Math.max(240, this.winWidthVp - Tokens.pagePad * 2);
 
-    const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
-    if (snap.length > 0) {
-      this.setFeedItems(snap, false);
-      this.listEntered = true;
+    const defTab: string = PrefsStore.settings().defaultHomeTab;
+    if (defTab === 'hot' || defTab === 'bangumi' || defTab === 'rank' || defTab === 'live') {
+      this.activeTab = defTab;
+    }
+    if (this.activeTab === 'rcmd') {
+      const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
+      if (snap.length > 0) {
+        this.setFeedItems(snap, false);
+        this.listEntered = true;
+      }
     }
     this.triggerHeaderSweep();
     void this.loadChannel(true, false);
@@ -457,8 +466,9 @@ export struct HomeTabPage {
 
     if (res.items.length > 0) {
       if (isRefresh) {
-        if (tabAtStart === 'rcmd' && this.items.length > 0 && !triggerBloom) {
-          // 新内容置顶刷新，旧内容顺延平滑让位不跳变
+        const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
+        if (tabAtStart === 'rcmd' && this.items.length > 0 && !triggerBloom && (keepOld || !this.firstRcmdLoaded)) {
+          // 新内容置顶刷新，保留上次推荐内容并平滑顺延让位
           const seen: Set<string> = new Set<string>();
           const merged: VideoCardItem[] = [];
           for (let i = 0; i < res.items.length; i++) {
@@ -1096,11 +1106,17 @@ export struct HomeTabPage {
               if (absX >= 36 && absX > absY * 1.6) {
                 this.lastHorizontalSwipeAt = Date.now();
               }
-              // 强防误触：常规拖拽需水平位移达到屏幕宽度的 34%（至少 130vp）且横纵比 > 2.0；
-              // 即使极速甩动也必须满足至少 100vp 清晰横向位移与 2.4x 横纵比，避免日常斜滑刷流误切频道
-              const minDist: number = Math.max(130, Math.round(this.winWidthVp * 0.34));
+              // 读取「首页横滑防误触阈值」设置（关闭 / 标准 / 防误触 / 强防误触），对齐 PiliNara 横向滑动阈值
+              const swipeMode: string = PrefsStore.settings().homeSwipeMode;
+              if (swipeMode === 'off') {
+                return;
+              }
+              const ratio: number = swipeMode === 'normal' ? 0.24 : (swipeMode === 'strong' ? 0.44 : 0.34);
+              const floorVp: number = swipeMode === 'normal' ? 92 : (swipeMode === 'strong' ? 175 : 130);
+              const flingFloorVp: number = swipeMode === 'normal' ? 70 : (swipeMode === 'strong' ? 135 : 100);
+              const minDist: number = Math.max(floorVp, Math.round(this.winWidthVp * ratio));
               const passedDist: boolean = absX >= minDist && absX > absY * 2.0;
-              const passedFastFling: boolean = absX >= 100 && absX > absY * 2.4 && absVx >= 1100;
+              const passedFastFling: boolean = absX >= flingFloorVp && absX > absY * 2.4 && absVx >= 1100;
               if (passedDist || passedFastFling) {
                 if (event.offsetX < 0) {
                   this.switchTabByDelta(1);

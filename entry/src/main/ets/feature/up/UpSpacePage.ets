@@ -69,6 +69,10 @@ export struct UpSpacePage {
     this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
     this.localRemark = PrefsStore.getUpRemark(this.param.mid);
     this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
+    if (PrefsStore.settings().upSpaceDefaultTab === 'dynamics') {
+      this.mainTab = 'dynamic';
+      void this.loadDynamics(true);
+    }
     void this.loadAll();
   }
 

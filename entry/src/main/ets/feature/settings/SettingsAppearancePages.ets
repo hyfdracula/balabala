@@ -4,7 +4,7 @@ import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
-import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor } from '../../common/Theme';
+import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark } from '../../common/Theme';
 import { Toast } from '../../common/Toast';
 import { ACCENT_PRESETS, AccentPreset, Tokens } from '../../common/Tokens';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -64,6 +64,32 @@ const DOCK_WIDTH_OPTIONS: PickOption[] = [
 const DOCK_LAYOUT_OPTIONS: PickOption[] = [
   { id: 'center', label: '居中', desc: '导航胶囊与右侧功能圆钮整体居中紧邻（默认）' },
   { id: 'split', label: '分开', desc: '导航胶囊靠左、快捷按钮靠右两端分布' }
+];
+
+const START_TAB_OPTIONS: PickOption[] = [
+  { id: '0', label: '首页（默认）', desc: '启动应用直接进入首页推荐流' },
+  { id: '1', label: '动态', desc: '启动应用直接进入关注动态流' },
+  { id: '2', label: '我的', desc: '启动应用直接进入个人中心与稍后再看' }
+];
+
+const HOME_TAB_OPTIONS: PickOption[] = [
+  { id: 'rcmd', label: '推荐（默认）' },
+  { id: 'hot', label: '热门' },
+  { id: 'bangumi', label: '番剧' },
+  { id: 'rank', label: '排行' },
+  { id: 'live', label: '直播' }
+];
+
+const UP_TAB_OPTIONS: PickOption[] = [
+  { id: 'videos', label: '投稿视频（默认）' },
+  { id: 'dynamics', label: '动态' }
+];
+
+const HOME_SWIPE_OPTIONS: PickOption[] = [
+  { id: 'off', label: '关闭横滑切频道', desc: '彻底杜绝首页滑动误切，仅通过顶部标签点击切换' },
+  { id: 'normal', label: '标准灵敏度（92vp）', desc: '较短水平拖动即可切换频道' },
+  { id: 'anti', label: '防误触（130vp · 默认）', desc: '需横向滑动超过 1/3 屏宽且严格水平才切频道' },
+  { id: 'strong', label: '强防误触（175vp）', desc: '需横向大幅拖动接近半屏才切换，刷流零误触' }
 ];
 
 /**
@@ -303,6 +329,47 @@ export struct SettingsAppearancePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.activeSheet === 'startTab') {
+      OptionSheetContent({
+        title: '默认启动页',
+        options: START_TAB_OPTIONS,
+        selectedId: String(this.cfg.defaultStartTab),
+        onPick: (id: string) => {
+          const idx: number = Number(id);
+          this.save((c: AppSettings) => { c.defaultStartTab = Number.isFinite(idx) ? idx : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.activeSheet === 'homeTab') {
+      OptionSheetContent({
+        title: '首页默认频道',
+        options: HOME_TAB_OPTIONS,
+        selectedId: this.cfg.defaultHomeTab,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.defaultHomeTab = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.activeSheet === 'upTab') {
+      OptionSheetContent({
+        title: 'UP 主空间默认标签',
+        options: UP_TAB_OPTIONS,
+        selectedId: this.cfg.upSpaceDefaultTab,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.upSpaceDefaultTab = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.activeSheet === 'homeSwipe') {
+      OptionSheetContent({
+        title: '首页横滑切频道防误触阈值',
+        options: HOME_SWIPE_OPTIONS,
+        selectedId: this.cfg.homeSwipeMode,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.homeSwipeMode = id; });
+          this.sheetOpen = false;
+        }
+      })
     } else {
       OptionSheetContent({
         title: '页签与迷你栏布局',
@@ -356,6 +423,31 @@ export struct SettingsAppearancePage {
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_theme', 40),
                   onTap: () => { this.openSheet('accent'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.moon_fill'),
+                  title: '纯黑深色主题（AMOLED）',
+                  subtitle: '深色模式下采用 #000000 纯黑背景，护眼且更省电',
+                  isOn: this.cfg.pureBlackDark,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_theme', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.pureBlackDark = v; });
+                    applyPureBlackDark(v);
+                  }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.eye_slash'),
+                  title: '深色下封面压暗护眼',
+                  subtitle: '深色模式下为明亮视频封面叠加柔和压暗滤镜（查看大图不受影响）',
+                  isOn: this.cfg.darkCoverDim,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_theme', 40),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.darkCoverDim = v; });
+                  }
                 })
               }
               .width('100%')
@@ -546,6 +638,47 @@ export struct SettingsAppearancePage {
                     }
                   }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '默认启动页',
+                  subtitle: '冷启动应用时默认进入的底栏页签',
+                  valueText: this.optionLabel(START_TAB_OPTIONS, String(this.cfg.defaultStartTab)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('startTab'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '首页默认频道',
+                  subtitle: '进入首页时默认打开的内容频道',
+                  valueText: this.optionLabel(HOME_TAB_OPTIONS, this.cfg.defaultHomeTab),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('homeTab'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '首页横滑切频道防误触',
+                  subtitle: '对齐 PiliNara 横向滑动阈值，可调距离或彻底关闭横滑切换',
+                  valueText: this.optionLabel(HOME_SWIPE_OPTIONS, this.cfg.homeSwipeMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('homeSwipe'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'UP 主空间默认标签',
+                  subtitle: '打开 UP 主个人空间时优先展示投稿视频或动态',
+                  valueText: this.optionLabel(UP_TAB_OPTIONS, this.cfg.upSpaceDefaultTab),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('upTab'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '返回时直接退出',
+                  subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」，再按退出应用',
+                  isOn: this.cfg.backExitDirect,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.backExitDirect = v; });
+                  }
+                })
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
@@ -653,7 +786,7 @@ export struct SettingsAppearancePage {
 
 /**
  * 应用图标切换页：基于 HarmonyOS API 26 bundleManager.setAlternateIcon，
- * 支持在「默认」与「小电视」桌面图标间即时切换，无需重启应用；应用 Logo 始终端正展示不旋转。
+ * 全部采用规范分层图标（不透明背景层 + 透明前景层），支持 3 款可明显区分的桌面图标即时切换并校验生效状态。
  */
 @Component
 export struct SettingsAppIconPage {
@@ -666,8 +799,13 @@ export struct SettingsAppIconPage {
 
   @State private selectedIcon: string = PrefsStore.settings().appIcon;
   @State private switching: boolean = false;
+  @State private statusNote: string = '点击下方图标即可即时切换桌面图标（分身应用与第三方自定义主题不支持）';
 
   aboutToAppear(): void {
+    this.syncSystemIconState();
+  }
+
+  private syncSystemIconState(): void {
     try {
       bundleManager.getAlternateIcons().then((list: Array<bundleManager.AlternateIconInfo>) => {
         let active: string = '';
@@ -678,26 +816,62 @@ export struct SettingsAppIconPage {
           }
         }
         this.selectedIcon = active;
-      }).catch(() => {
+        const cfg: AppSettings = PrefsStore.settings();
+        if (cfg.appIcon !== active) {
+          cfg.appIcon = active;
+          PrefsStore.saveSettings(cfg);
+        }
+        this.statusNote = '系统已就绪 · 当前启用：' + this.iconTitleOf(active) + '（已注册 ' + list.length + ' 个备用图标）';
+      }).catch((err: BusinessError) => {
+        if (err.code === 17700311) {
+          this.statusNote = '检测到应用分身环境，系统暂不支持切换分身图标';
+        } else {
+          this.statusNote = '系统查询图标状态返回（' + err.code + '）：' + err.message;
+        }
       });
     } catch (_e) {
+      this.statusNote = '当前系统版本暂不支持 API 26 本地备用图标切换';
     }
   }
 
+  private iconTitleOf(name: string): string {
+    if (name === 'dark_bala') {
+      return '暗黑 Bala';
+    }
+    if (name === 'tv_pink') {
+      return '萌粉电视';
+    }
+    return '经典默认';
+  }
+
   private async pickIcon(name: string): Promise<void> {
-    if (this.switching || this.selectedIcon === name) {
+    if (this.switching) {
       return;
     }
     this.switching = true;
     Haptics.confirm();
     try {
       await bundleManager.setAlternateIcon(name);
-      this.selectedIcon = name;
+      // 立即反查系统 BMS 确认真实生效状态，避免假成功
+      let verified: string = name;
+      try {
+        const list: Array<bundleManager.AlternateIconInfo> = await bundleManager.getAlternateIcons();
+        verified = '';
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].enabled) {
+            verified = list[i].iconName;
+            break;
+          }
+        }
+      } catch (_ve) {
+      }
+      this.selectedIcon = verified;
       const cfg: AppSettings = PrefsStore.settings();
-      cfg.appIcon = name;
+      cfg.appIcon = verified;
       PrefsStore.saveSettings(cfg);
+      this.statusNote = '切换已生效 · 当前桌面图标：' + this.iconTitleOf(verified) + '（返回桌面即可看到新图标）';
       Haptics.success();
-      Toast.ok(name === 'tv_pink' ? '已切换为「小电视」桌面图标' : '已恢复默认桌面图标');
+      Toast.ok('已切换为「' + this.iconTitleOf(verified) + '」桌面图标');
     } catch (e) {
       const err = e as BusinessError;
       if (err.code === 17700309 && name === '') {
@@ -705,14 +879,68 @@ export struct SettingsAppIconPage {
         const cfg: AppSettings = PrefsStore.settings();
         cfg.appIcon = '';
         PrefsStore.saveSettings(cfg);
+        this.statusNote = '当前已为「经典默认」桌面图标';
         Toast.ok('当前已为默认桌面图标');
       } else if (err.code === 17700310) {
-        Toast.err('切换失败：分身应用或自定义系统主题下暂不支持更换图标');
+        this.statusNote = '切换被系统拒绝（17700310）：请检查是否开启了自定义桌面主题或应用分身，切换回系统默认主题后重试';
+        Toast.err('自定义主题或分身下暂不支持更换图标（17700310）');
+      } else if (err.code === 17700308) {
+        this.statusNote = '图标名称未在安装包中注册（17700308），请重新覆盖安装最新版本';
+        Toast.err('图标资源未注册（17700308）');
       } else {
-        Toast.err('图标切换失败（' + err.code + '）');
+        const codeStr: string = err.code !== undefined ? String(err.code) : '不支持';
+        this.statusNote = '切换失败（' + codeStr + '）：' + (err.message !== undefined ? err.message : '系统未支持该接口');
+        Toast.err('图标切换失败（' + codeStr + '）');
       }
     }
     this.switching = false;
+  }
+
+  @Builder
+  iconOptionCard(name: string, label: string, sub: string, res: Resource) {
+    Column({ space: 8 }) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        Image(res)
+          .width(72)
+          .height(72)
+          .borderRadius(17)
+          .objectFit(ImageFit.Cover)
+          .border({
+            width: this.selectedIcon === name ? 2.5 : 0.5,
+            color: this.selectedIcon === name ? Tokens.accent : Tokens.line
+          })
+        if (this.selectedIcon === name) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(12)
+              .fontColor(['#FFFFFF'])
+          }
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .backgroundColor(Tokens.accent)
+          .border({ width: 1.5, color: Tokens.bg })
+        }
+      }
+      .width(76)
+      .height(76)
+
+      Text(label)
+        .fontSize(Tokens.fsFoot)
+        .fontWeight(this.selectedIcon === name ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.selectedIcon === name ? Tokens.accent : Tokens.fg)
+
+      Text(sub)
+        .fontSize(11)
+        .fontColor(Tokens.dim2)
+    }
+    .layoutWeight(1)
+    .padding({ top: 18, bottom: 16 })
+    .alignItems(HorizontalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      void this.pickIcon(name);
+    })
   }
 
   build() {
@@ -728,96 +956,30 @@ export struct SettingsAppIconPage {
 
         Scroll() {
           Column({ space: 14 }) {
-            Text('选择桌面图标，切换后立即生效。分身应用不支持更换。')
-              .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim2)
-              .width('100%')
-              .padding({ left: 4, right: 4 })
-
             Row() {
-              // 选项 1：默认
-              Column({ space: 10 }) {
-                Stack({ alignContent: Alignment.BottomEnd }) {
-                  Image($r('app.media.icon_default_dark'))
-                    .width(74)
-                    .height(74)
-                    .borderRadius(18)
-                    .objectFit(ImageFit.Cover)
-                    .border({
-                      width: this.selectedIcon === '' ? 2 : 0,
-                      color: Tokens.accent
-                    })
-                  if (this.selectedIcon === '') {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.checkmark'))
-                        .fontSize(12)
-                        .fontColor(['#FFFFFF'])
-                    }
-                    .width(22)
-                    .height(22)
-                    .borderRadius(11)
-                    .backgroundColor(Tokens.accent)
-                    .border({ width: 1.5, color: Tokens.bg })
-                  }
-                }
-                .width(78)
-                .height(78)
-
-                Text('默认')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(this.selectedIcon === '' ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.selectedIcon === '' ? Tokens.accent : Tokens.dim)
-              }
-              .layoutWeight(1)
-              .padding({ top: 18, bottom: 18 })
-              .alignItems(HorizontalAlign.Center)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                void this.pickIcon('');
-              })
-
-              // 选项 2：小电视
-              Column({ space: 10 }) {
-                Stack({ alignContent: Alignment.BottomEnd }) {
-                  Image($r('app.media.icon_tv_pink'))
-                    .width(74)
-                    .height(74)
-                    .borderRadius(18)
-                    .objectFit(ImageFit.Cover)
-                    .border({
-                      width: this.selectedIcon === 'tv_pink' ? 2 : 0,
-                      color: Tokens.accent
-                    })
-                  if (this.selectedIcon === 'tv_pink') {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.checkmark'))
-                        .fontSize(12)
-                        .fontColor(['#FFFFFF'])
-                    }
-                    .width(22)
-                    .height(22)
-                    .borderRadius(11)
-                    .backgroundColor(Tokens.accent)
-                    .border({ width: 1.5, color: Tokens.bg })
-                  }
-                }
-                .width(78)
-                .height(78)
-
-                Text('小电视')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(this.selectedIcon === 'tv_pink' ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.selectedIcon === 'tv_pink' ? Tokens.accent : Tokens.dim)
-              }
-              .layoutWeight(1)
-              .padding({ top: 18, bottom: 18 })
-              .alignItems(HorizontalAlign.Center)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                void this.pickIcon('tv_pink');
-              })
+              this.iconOptionCard('', '经典默认', '粉色播放电视', $r('app.media.icon_default_tv'))
+              this.iconOptionCard('dark_bala', '暗黑 Bala', '曜石黑双色标', $r('app.media.icon_default_dark'))
+              this.iconOptionCard('tv_pink', '萌粉电视', 'Bala 粉框', $r('app.media.icon_tv_pink'))
             }
             .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+
+            Column({ space: 6 }) {
+              Text(this.statusNote)
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim)
+                .lineHeight(18)
+                .width('100%')
+              Text('提示：若手机在「主题」中应用了包含本应用图标的第三方自定义主题，鸿蒙系统会拦截动态换标（错误码 17700310），切回系统官方主题后即可立即生效。')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(17)
+                .width('100%')
+            }
+            .width('100%')
+            .padding(14)
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))

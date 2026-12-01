@@ -17,6 +17,7 @@ import {
   HomeFilterConfig,
   HomeFilterProfile,
   PrefsStore,
+  defaultAppSettings,
   defaultHomeFilterConfig
 } from '../../core/storage/PrefsStore';
 import {
@@ -790,6 +791,26 @@ const SUB_REPLY_SORT_OPTS: PickOption[] = [
   { id: '2', label: '按时间最新', desc: '按发布时间倒序排列' }
 ];
 
+const COMMENT_SORT_OPTS: PickOption[] = [
+  { id: '3', label: '按热度排序', desc: '默认优先展示高赞与热门讨论（推荐）' },
+  { id: '2', label: '按时间排序', desc: '默认按最新发布时间倒序查看评论' }
+];
+
+const COMMENT_FOLD_OPTS: PickOption[] = [
+  { id: '0', label: '不折叠', desc: '长评论始终完整展开显示' },
+  { id: '4', label: '4 行折叠', desc: '超过 4 行显示「展开全文」' },
+  { id: '6', label: '6 行折叠（默认）', desc: '超过 6 行显示「展开全文」，防超长评论卡屏' },
+  { id: '8', label: '8 行折叠', desc: '超过 8 行显示「展开全文」' },
+  { id: '10', label: '10 行折叠', desc: '超过 10 行显示「展开全文」' }
+];
+
+const AI_EFFORT_OPTS: PickOption[] = [
+  { id: 'auto', label: '自动（默认）', desc: '不强制指定推理档位，由模型服务端自动决定' },
+  { id: 'low', label: '快速（Low）', desc: '低思考开销，响应最快、节省 Token' },
+  { id: 'medium', label: '均衡（Medium）', desc: '兼顾总结质量与推理速度' },
+  { id: 'high', label: '深度（High）', desc: '启用高深度推理（适用于 o1/R1/推理模型）' }
+];
+
 /**
  * 动态评论二级页（全面对齐 PiliNara dynamics_setting + reply_setting）：
  * - 动态：UP 列表开关 / 屏蔽带货动态 / 屏蔽充电专属动态 / 隐藏视频投稿动态 / 动态关键词与正则屏蔽；
@@ -871,6 +892,28 @@ export struct SettingsDynCommentPage {
         onPick: (id: string) => {
           const lv: number = Number(id);
           this.save((c: AppSettings) => { c.replyMinLevel = Number.isFinite(lv) ? lv : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'cmtSort') {
+      OptionSheetContent({
+        title: '评论区默认排序',
+        options: COMMENT_SORT_OPTS,
+        selectedId: String(this.cfg.defaultCommentSort),
+        onPick: (id: string) => {
+          const m: number = Number(id);
+          this.save((c: AppSettings) => { c.defaultCommentSort = m === 2 ? 2 : 3; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'foldLines') {
+      OptionSheetContent({
+        title: '评论默认折叠行数',
+        options: COMMENT_FOLD_OPTS,
+        selectedId: String(this.cfg.commentFoldLines),
+        onPick: (id: string) => {
+          const n: number = Number(id);
+          this.save((c: AppSettings) => { c.commentFoldLines = Number.isFinite(n) && n >= 0 ? n : 6; });
           this.sheetOpen = false;
         }
       })
@@ -997,13 +1040,75 @@ export struct SettingsDynCommentPage {
               .border(Mat.cardBorder(this.hdsOn))
               .clip(true)
 
-              SettingsGroupTitle({ label: '评论区过滤与排序' })
+              SettingsGroupTitle({ label: '评论区显示与交互' })
+              Column() {
+                SettingsLinkRow({
+                  title: '评论区默认排序',
+                  valueText: findOpt(COMMENT_SORT_OPTS, String(this.cfg.defaultCommentSort)),
+                  onTap: () => { this.openSheet('cmtSort'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '楼中楼默认排序',
+                  valueText: findOpt(SUB_REPLY_SORT_OPTS, String(this.cfg.subReplySortMode)),
+                  onTap: () => { this.openSheet('subSort'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论默认折叠行数',
+                  subtitle: '长评论超过指定行数自动折叠，可点击展开全文',
+                  valueText: findOpt(COMMENT_FOLD_OPTS, String(this.cfg.commentFoldLines)),
+                  onTap: () => { this.openSheet('foldLines'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '楼中楼显示楼主原消息',
+                  subtitle: '关闭后点开回复列表不再重复展示顶部楼主原评论（推荐）',
+                  isOn: this.cfg.subReplyShowRoot,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subReplyShowRoot = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '点赞与点踩按钮互换位置',
+                  subtitle: '将点踩按钮放在点赞左侧，适配不同单手习惯',
+                  isOn: this.cfg.swapCommentLikeDislike,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swapCommentLikeDislike = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏视频评论区',
+                  subtitle: '开启后播放页自动隐藏评论入口，专注看视频',
+                  isOn: this.cfg.hideVideoComments,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideVideoComments = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏番剧评论区',
+                  subtitle: '开启后番剧/影视播放页不展示评论区',
+                  isOn: this.cfg.hideBangumiComments,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideBangumiComments = v; }); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+
+              SettingsGroupTitle({ label: '评论区过滤与豁免' })
               Column() {
                 SettingsToggleRow({
                   title: '屏蔽带货评论',
                   subtitle: '隐藏评论区商品推广评论（含楼中楼）',
                   isOn: this.cfg.blockGoodsComment,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽纯 @ 人的水评',
+                  subtitle: '隐藏只包含 @好友 而无实质内容的评论',
+                  isOn: this.cfg.blockAtOnlyComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockAtOnlyComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({
@@ -1017,6 +1122,13 @@ export struct SettingsDynCommentPage {
                   title: '评论屏蔽关键词 / 正则',
                   valueText: this.cfg.replyBlockedKeywords.length > 0 ? (this.cfg.replyBlockedKeywords.length + ' 条') : '',
                   onTap: () => { this.openSheet('replyKws'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '保留 UP 主置顶评论',
+                  subtitle: '置顶评论免受关键词与低等级过滤',
+                  isOn: this.cfg.exemptTopComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptTopComment = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
@@ -1035,12 +1147,6 @@ export struct SettingsDynCommentPage {
                   title: '豁免 UP 主回复的评论',
                   isOn: this.cfg.exemptUpRepliedComment,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '楼中楼默认排序',
-                  valueText: findOpt(SUB_REPLY_SORT_OPTS, String(this.cfg.subReplySortMode)),
-                  onTap: () => { this.openSheet('subSort'); }
                 })
               }
               .width('100%')
@@ -1101,12 +1207,59 @@ export struct SettingsAiSummaryPage {
   @State private showKey: boolean = false;
   @State private testing: boolean = false;
   @State private testFeedback: string = '';
+  @State private effortSheetOpen: boolean = false;
+  @State private promptDraft: string = '';
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
     this.cfg = PrefsStore.settings();
+  }
+
+  private addPromptPreset(): void {
+    const val: string = this.promptDraft.trim();
+    if (val === '') {
+      return;
+    }
+    this.save((c: AppSettings) => {
+      if (c.aiPromptPresets.indexOf(val) < 0) {
+        c.aiPromptPresets = c.aiPromptPresets.concat([val]);
+      }
+    });
+    this.promptDraft = '';
+    Haptics.tick();
+  }
+
+  private removePromptPreset(idx: number): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = c.aiPromptPresets.slice();
+      next.splice(idx, 1);
+      c.aiPromptPresets = next;
+    });
+    Haptics.soft();
+  }
+
+  private resetPromptPresets(): void {
+    const defList: string[] = defaultAppSettings().aiPromptPresets.slice();
+    this.save((c: AppSettings) => {
+      c.aiPromptPresets = defList;
+    });
+    Haptics.success();
+    Toast.ok('已恢复默认追问预设');
+  }
+
+  @Builder
+  effortSheet() {
+    OptionSheetContent({
+      title: 'AI 思考深度（reasoning_effort）',
+      options: AI_EFFORT_OPTS,
+      selectedId: this.cfg.aiThinkingEffort,
+      onPick: (id: string) => {
+        this.save((c: AppSettings) => { c.aiThinkingEffort = id; });
+        this.effortSheetOpen = false;
+      }
+    })
   }
 
   private selectProvider(p: AiProviderPreset): void {
@@ -1304,6 +1457,89 @@ export struct SettingsAiSummaryPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
+            SettingsGroupTitle({ label: '推理与快捷追问预设' })
+            Column() {
+              SettingsLinkRow({
+                title: 'AI 思考深度',
+                subtitle: '支持 OpenAI reasoning_effort 的推理模型可调节思考深度',
+                valueText: findOpt(AI_EFFORT_OPTS, this.cfg.aiThinkingEffort),
+                onTap: () => { this.effortSheetOpen = true; }
+              })
+              SettingsDivider()
+              Column({ space: 10 }) {
+                Row() {
+                  Text('快捷追问 Prompt 预设（视频页 AI 对话栏一键发送）')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.dim)
+                    .layoutWeight(1)
+                  Text('恢复默认')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                    .onClick(() => { this.resetPromptPresets(); })
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  TextInput({ text: this.promptDraft, placeholder: '新增一条快捷追问指令...' })
+                    .layoutWeight(1)
+                    .height(38)
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.fg)
+                    .placeholderColor(Tokens.dim2)
+                    .backgroundColor(Tokens.surface2)
+                    .borderRadius(Tokens.rPill)
+                    .padding({ left: 12, right: 12 })
+                    .onChange((v: string) => { this.promptDraft = v; })
+                    .onSubmit(() => { this.addPromptPreset(); })
+                  Text('添加')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .onClick(() => { this.addPromptPreset(); })
+                }
+                .width('100%')
+
+                if (this.cfg.aiPromptPresets.length === 0) {
+                  Text('暂无预设，可添加自定义追问或点击右上角恢复默认')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                } else {
+                  Column({ space: 6 }) {
+                    ForEach(this.cfg.aiPromptPresets, (pt: string, idx: number) => {
+                      Row({ space: 8 }) {
+                        Text(pt)
+                          .fontSize(Tokens.fsFoot)
+                          .fontColor(Tokens.fg)
+                          .layoutWeight(1)
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        SymbolGlyph($r('sys.symbol.xmark'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                          .padding(6)
+                          .onClick(() => { this.removePromptPreset(idx); })
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 8, top: 7, bottom: 7 })
+                      .borderRadius(Tokens.rMd)
+                      .backgroundColor(Tokens.surface2)
+                    }, (pt: string, idx: number) => 'aip_' + idx + '_' + pt)
+                  }
+                  .width('100%')
+                }
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
@@ -1317,6 +1553,9 @@ export struct SettingsAiSummaryPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
+      .bindSheet($$this.effortSheetOpen, this.effortSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+        this.effortSheetOpen = false;
+      }))
     }
     .hideTitleBar(true)
     .hideBackButton(true)

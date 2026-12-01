@@ -56,6 +56,7 @@ export struct DanmakuOverlay {
   @Prop fontScale: number = 1.0;
   @Prop displayArea: number = 0.5;
   @Prop speedScale: number = 1.0;
+  @Prop lineHeightScale: number = 1.5;
   @Prop blockScroll: boolean = false;
   @Prop blockTop: boolean = false;
   @Prop blockBottom: boolean = false;
@@ -251,7 +252,8 @@ export struct DanmakuOverlay {
       return;
     }
     const baseFont: number = Math.round(16 * Math.max(0.7, Math.min(1.6, this.fontScale)));
-    const lineHeight: number = Math.round(baseFont * 1.48);
+    const lhScale: number = Math.max(1.1, Math.min(2.4, this.lineHeightScale));
+    const lineHeight: number = Math.round(baseFont * lhScale);
     const areaRatio: number = Math.max(0.25, Math.min(1.0, this.displayArea));
     const maxLanes: number = Math.max(2, Math.floor((this.canvasH * areaRatio - 10) / lineHeight));
 

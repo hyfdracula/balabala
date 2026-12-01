@@ -38,6 +38,7 @@ export struct MineTabPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('showVipBadge') showVipBadge: boolean = true;
+  @StorageLink('hideMessageEntry') hideMessageEntry: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
@@ -1060,22 +1061,24 @@ export struct MineTabPage {
 
         Blank()
 
-        Row() {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.bell'),
-            label: '消息中心',
-            btnSize: 38,
-            iconSize: 19,
-            badgeCount: this.unreadMsgCount,
-            onTap: () => {
-              this.stack.pushPathByName('messages', null);
-            }
-          })
+        if (!this.hideMessageEntry) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.bell'),
+              label: '消息中心',
+              btnSize: 38,
+              iconSize: 19,
+              badgeCount: this.unreadMsgCount,
+              onTap: () => {
+                this.stack.pushPathByName('messages', null);
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
         }
-        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
-        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
-        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
-        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
 
         Row() {
           GlassSymbolButton({

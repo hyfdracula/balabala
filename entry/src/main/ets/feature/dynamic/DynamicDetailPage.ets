@@ -62,6 +62,9 @@ export struct DynamicDetailPage {
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
+  @State private subReplyTarget: CommentItem | null = null;
+  @State private subReplyDraft: string = '';
+  @State private subEmoteOpen: boolean = false;
   @State private expandedCommentIds: string[] = [];
   private subPage: number = 1;
 
@@ -71,6 +74,7 @@ export struct DynamicDetailPage {
 
   aboutToAppear(): void {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
+    this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.dyn = this.param.item;
     void this.loadFullDetailAndComments();
   }
@@ -320,9 +324,72 @@ export struct DynamicDetailPage {
     }
   }
 
+  private toggleSubReplyLike(c: CommentItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok) {
+        const cloned: CommentItem[] = this.subReplies.slice();
+        if (idx >= 0 && idx < cloned.length) {
+          const cur: CommentItem = cloned[idx];
+          cloned[idx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+          };
+          this.subReplies = cloned;
+        }
+      } else {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private submitSubReplyNow(): void {
+    const raw: string = this.subReplyDraft.trim();
+    if (raw === '' || this.subTarget === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可回复评论');
+      return;
+    }
+    const root: CommentItem = this.subTarget;
+    const childTarget: CommentItem | null = this.subReplyTarget;
+    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + raw) : raw;
+    const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
+    Haptics.confirm();
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId).then((ok: boolean) => {
+      if (ok) {
+        this.subReplyDraft = '';
+        this.subReplyTarget = null;
+        this.subEmoteOpen = false;
+        Haptics.success();
+        Toast.ok('回复已发送');
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+          if (list.length > 0) {
+            this.subReplies = list;
+          }
+        });
+      } else {
+        Toast.err('发送回复失败');
+      }
+    });
+  }
+
   private openSubReplies(c: CommentItem): void {
     Haptics.tap();
     this.subTarget = c;
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
     this.subPage = 1;
     this.subHasMore = true;
@@ -428,7 +495,30 @@ export struct DynamicDetailPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 12 }) {
-          ForEach(this.subReplies, (c: CommentItem) => {
+          if (PrefsStore.settings().subReplyShowRoot && this.subTarget !== null) {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(this.subTarget.avatar)
+                  .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                Column({ space: 4 }) {
+                  Text(this.subTarget.uname + '（楼主）')
+                    .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                  RichEmoteText({
+                    content: this.subTarget.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
+                }
+                .layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Top)
+            }
+          }
+          ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
               Row({ space: 10 }) {
                 Image(c.avatar)
@@ -452,9 +542,10 @@ export struct DynamicDetailPage {
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 20,
-                    maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded('dsub_' + c.rpid) ? 6 : 0
+                    maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('dsub_' + c.rpid)
+                      ? PrefsStore.settings().commentFoldLines : 0
                   })
-                  if (this.isLongCommentText(c.content)) {
+                  if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
                     Text(this.isCommentExpanded('dsub_' + c.rpid) ? '收起' : '展开全文')
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
@@ -462,6 +553,29 @@ export struct DynamicDetailPage {
                       .padding({ top: 2, bottom: 2 })
                       .onClick(() => {
                         this.toggleCommentExpanded('dsub_' + c.rpid);
+                      })
+                  }
+                  Row({ space: 16 }) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                        .fontSize(13.5)
+                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                      Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                        .fontSize(11)
+                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                    }
+                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .onClick(() => {
+                      this.toggleSubReplyLike(c, sIdx);
+                    })
+
+                    Text('回复')
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .padding({ top: 4, bottom: 4, left: 4, right: 6 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.subReplyTarget = c;
                       })
                   }
                 }
@@ -472,7 +586,7 @@ export struct DynamicDetailPage {
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
               .alignItems(VerticalAlign.Top)
             }
-          }, (c: CommentItem) => c.rpid)
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c'))
 
           ListItem() {
             Row() {
@@ -489,7 +603,7 @@ export struct DynamicDetailPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: 10, bottom: 16 })
+        .padding({ top: 10, bottom: 8 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({
@@ -500,6 +614,75 @@ export struct DynamicDetailPage {
           void this.loadMoreSubReplies();
         })
       }
+
+      // 动态楼中楼底部快捷回复输入框（支持回复楼主或任意子评论）
+      Column({ space: 6 }) {
+        if (this.subReplyTarget !== null) {
+          Row({ space: 6 }) {
+            Text('正在回复 @' + this.subReplyTarget.uname)
+              .fontSize(11.5)
+              .fontColor(Tokens.accent)
+            Blank()
+            Text('取消')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .onClick(() => { this.subReplyTarget = null; })
+          }
+          .width('100%')
+        }
+        if (this.subEmoteOpen) {
+          EmotePickerBar({
+            onPick: (tok: string) => {
+              this.subReplyDraft = this.subReplyDraft + tok;
+            }
+          })
+        }
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.face_smiling'))
+              .fontSize(18)
+              .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            Haptics.tick();
+            this.subEmoteOpen = !this.subEmoteOpen;
+          })
+
+          TextInput({
+            text: this.subReplyDraft,
+            placeholder: this.subReplyTarget !== null
+              ? ('回复 @' + this.subReplyTarget.uname + '...')
+              : (this.subTarget !== null ? ('回复 @' + this.subTarget.uname + '...') : '发表回复...')
+          })
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string) => { this.subReplyDraft = v; })
+            .onSubmit(() => { this.submitSubReplyNow(); })
+
+          Text('发送')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => { this.submitSubReplyNow(); })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 20 })
+      .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
     }
     .width('100%')
     .height('100%')
@@ -970,10 +1153,11 @@ export struct DynamicDetailPage {
                             fontSizeVal: Tokens.fsBody,
                             fontColorVal: Tokens.fg,
                             lineHeightVal: 20,
-                            maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid) ? 6 : 0
+                            maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
+                              ? PrefsStore.settings().commentFoldLines : 0
                           })
 
-                          if (this.isLongCommentText(c.content)) {
+                          if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
                             Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
                               .fontSize(11.5)
                               .fontWeight(FontWeight.Medium)
@@ -1052,7 +1236,7 @@ export struct DynamicDetailPage {
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
-                  }, (c: CommentItem) => c.rpid)
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
                 }
                 .width('100%')
               }

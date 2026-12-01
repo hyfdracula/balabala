@@ -66,13 +66,16 @@ const AI_SUB_TABS: SegmentOption[] = [
   { id: 'chat', label: 'AI 字幕问答' }
 ];
 
-function buildPlayerPanelTabs(cfg: AppSettings): SegmentOption[] {
+function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
+  const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;
   const order: string[] = cfg.infoPanelTabs.length > 0 ? cfg.infoPanelTabs : ['comments', 'ai'];
   for (let i = 0; i < order.length; i++) {
     const id: string = order[i];
     if (id === 'comments') {
-      out.push({ id: 'comments', label: '评论' });
+      if (!hideComments) {
+        out.push({ id: 'comments', label: '评论' });
+      }
     } else if (id === 'related') {
       out.push({ id: 'related', label: '推荐' });
     } else if (id === 'ai') {
@@ -230,12 +233,14 @@ export struct PlayerPage {
   @State private commentComposeOpen: boolean = false;
   @State private subSheetOpen: boolean = false;
   @State private subRoot: CommentItem | null = null;
+  @State private subReplyTarget: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
   @State private subHasMore: boolean = true;
   @State private subReplyDraft: string = '';
   @State private episodeSheetOpen: boolean = false;
+  @State private danmakuLineHeight: number = 1.5;
   private commentPage: number = 1;
   private subPage: number = 1;
 
@@ -310,6 +315,10 @@ export struct PlayerPage {
     this.danmakuFontScale = cfg.danmakuFontScale;
     this.danmakuArea = cfg.danmakuArea;
     this.danmakuSpeed = cfg.danmakuSpeed;
+    this.danmakuLineHeight = cfg.danmakuLineHeight;
+    this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
+    this.descExpanded = cfg.defaultExpandDesc;
+    this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.dmBlockScroll = cfg.danmakuBlockScroll;
     this.dmBlockTop = cfg.danmakuBlockTop;
     this.dmBlockBottom = cfg.danmakuBlockBottom;
@@ -332,7 +341,7 @@ export struct PlayerPage {
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
     }
     this.currentEpId = this.param.epId !== undefined ? this.param.epId : 0;
-    this.panelTabs = buildPlayerPanelTabs(cfg);
+    this.panelTabs = buildPlayerPanelTabs(cfg, this.param.isBangumi === true);
     let initialTab: string = cfg.defaultVideoTab;
     let foundInitial: boolean = false;
     for (let i = 0; i < this.panelTabs.length; i++) {
@@ -342,6 +351,13 @@ export struct PlayerPage {
       }
     }
     this.activeTab = foundInitial ? initialTab : 'intro';
+    if (cfg.autoFullscreenOnEnter && !this.isFullscreen) {
+      this.isFullscreen = true;
+      const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
+        ? true
+        : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
+      void SafeArea.setFullscreenPlayer(true, isPort);
+    }
 
     // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
     this.currentBvid = this.param.bvid !== ''
@@ -416,9 +432,19 @@ export struct PlayerPage {
           this.videoW = w;
           this.videoH = h;
         }
+      },
+      onQualityChanged: (qn: number, _label: string) => {
+        if (qn > 0) {
+          this.currentQuality = qn;
+        }
       }
     });
     this.avCtrl.setLooping(this.playLoopMode === 'single');
+    if (this.playbackSpeed !== 1.0) {
+      this.avCtrl.setSpeed(this.playbackSpeed);
+    }
+    // 并行预创建原生 AVPlayer，不等 XComponent onLoad，削减首帧等待
+    void this.avCtrl.ensureCreated();
 
     void SafeArea.setKeepScreenOn(true);
     SafeArea.syncSystemBar(true, '#000000');
@@ -432,14 +458,23 @@ export struct PlayerPage {
     } else if (this.param.isLive !== true && this.currentBvid !== '') {
       this.prefetchedBvid = this.currentBvid;
       this.prefetchedCid = this.currentCid;
-      this.prefetchedDetailTask = BiliVideoApi.fetchDetail(this.currentBvid);
+      const bvNow: string = this.currentBvid;
+      const qnNow: number = this.currentQuality;
+      this.prefetchedDetailTask = BiliVideoApi.fetchDetail(bvNow);
       if (this.currentCid > 0) {
-        this.prefetchedStreamTask = BiliVideoApi.fetchPlayUrl(this.currentBvid, this.currentCid, this.currentQuality);
+        this.prefetchedStreamTask = BiliVideoApi.fetchPlayUrl(bvNow, this.currentCid, qnNow);
         this.prefetchedMp4Task = cfg.playerEngine === 'direct_mp4'
-          ? BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, Math.min(this.currentQuality, 64))
+          ? BiliVideoApi.fetchDirectMp4Url(bvNow, this.currentCid, Math.min(qnNow, 64))
           : null;
       } else {
-        this.prefetchedStreamTask = null;
+        // 即使卡片未带 cid（搜索/相关推荐/动态），detail 返回瞬间立即无缝衔接拉取 playurl，不等 Surface 回调
+        this.prefetchedStreamTask = this.prefetchedDetailTask.then((d: VideoDetailModel | null) => {
+          if (d !== null && d.cid > 0) {
+            this.prefetchedCid = d.cid;
+            return BiliVideoApi.fetchPlayUrl(bvNow, d.cid, qnNow);
+          }
+          return null;
+        });
         this.prefetchedMp4Task = null;
       }
     }
@@ -1211,12 +1246,13 @@ export struct PlayerPage {
 
   private scheduleAutoHideControls(): void {
     this.clearHideTimer();
+    const timeoutMs: number = PrefsStore.settings().extendControlsDuration ? 12000 : 3600;
     this.hideCtrlTimer = setTimeout(() => {
       this.hideCtrlTimer = -1;
       if (this.isPlaying && !this.isDraggingSlider) {
         this.controlsVisible = false;
       }
-    }, 3600);
+    }, timeoutMs);
   }
 
   private toggleControls(): void {
@@ -1281,7 +1317,8 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(detail.title, detail.ownerName, detail.cover, this.durationMs);
       if (stream !== null) {
-        const allowAutoPlay: boolean = PrefsStore.settings().autoPlayOnEnter && this.pageActive;
+        const bCfg: AppSettings = PrefsStore.settings();
+        const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.pageActive;
         const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, 0, allowAutoPlay, this.audioOnlyMode);
         if (picked !== null) {
           this.currentQuality = picked.id;
@@ -1313,19 +1350,32 @@ export struct PlayerPage {
         this.videoTags = tags;
       }
     });
-    void BiliVideoApi.fetchHighEnergy(cid).then((he: VideoHighEnergy | null) => {
-      if (cid === this.currentCid) {
-        if (he !== null && he.events.length > 0) {
-          this.highEnergy = he;
-        } else if (PrefsStore.settings().danmakuGaussianCurve && this.danmakus.length >= 6) {
+    const heMode: string = PrefsStore.settings().danmakuHighEnergyMode;
+    if (heMode !== 'off') {
+      if (heMode === 'gaussian') {
+        if (this.danmakus.length >= 6) {
           const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : (this.detail !== null ? this.detail.duration : 0);
           const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(this.danmakus, durSec);
           if (localCurve !== null) {
             this.highEnergy = localCurve;
           }
         }
+      } else {
+        void BiliVideoApi.fetchHighEnergy(cid).then((he: VideoHighEnergy | null) => {
+          if (cid === this.currentCid) {
+            if (he !== null && he.events.length > 0) {
+              this.highEnergy = he;
+            } else if (heMode === 'auto' && PrefsStore.settings().danmakuGaussianCurve && this.danmakus.length >= 6) {
+              const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : (this.detail !== null ? this.detail.duration : 0);
+              const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(this.danmakus, durSec);
+              if (localCurve !== null) {
+                this.highEnergy = localCurve;
+              }
+            }
+          }
+        });
       }
-    });
+    }
     void BiliVideoApi.fetchVideoShot(bvid, cid).then((vs: VideoShotInfo | null) => {
       if (cid === this.currentCid) {
         this.videoShot = vs;
@@ -1337,12 +1387,15 @@ export struct PlayerPage {
       }
       this.viewPoints = meta.viewPoints;
       this.subtitleTracks = meta.subtitles;
-      if (this.subtitleOn && meta.subtitles.length > 0) {
+      const subPref: string = PrefsStore.settings().subtitlePref;
+      if (this.subtitleOn && subPref !== 'manual' && meta.subtitles.length > 0) {
         let pickIdx: number = 0;
-        for (let i = 0; i < meta.subtitles.length; i++) {
-          if (meta.subtitles[i].lan.indexOf('zh') >= 0) {
-            pickIdx = i;
-            break;
+        if (subPref === 'zh') {
+          for (let i = 0; i < meta.subtitles.length; i++) {
+            if (meta.subtitles[i].lan.indexOf('zh') >= 0) {
+              pickIdx = i;
+              break;
+            }
           }
         }
         this.activeSubIdx = pickIdx;
@@ -1364,7 +1417,7 @@ export struct PlayerPage {
     this.danmakus = [];
     this.liveClockStartMs = Date.now();
     this.connectLiveWs(roomId);
-    const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(roomId, 150);
+    const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(roomId, PrefsStore.settings().liveQuality);
     if (liveUrl === '') {
       this.isBuffering = false;
       this.playError = '当前直播间未开播或流地址不可用';
@@ -1538,7 +1591,8 @@ export struct PlayerPage {
     const preferFastDirect: boolean = cfgPre.playerEngine === 'direct_mp4' && !this.audioOnlyMode;
     if (this.prefetchedBvid === bvid && this.prefetchedDetailTask !== null) {
       const dt: Promise<VideoDetailModel | null> = this.prefetchedDetailTask;
-      const cidMatched: boolean = this.prefetchedCid > 0 && (preferredCid <= 0 || preferredCid === this.prefetchedCid);
+      const cidMatched: boolean = (this.prefetchedCid > 0 && (preferredCid <= 0 || preferredCid === this.prefetchedCid)) ||
+        (preferredCid <= 0 && this.prefetchedStreamTask !== null);
       const st: Promise<PlayStreamBundle | null> | null = cidMatched ? this.prefetchedStreamTask : null;
       const mt: Promise<string> | null = cidMatched ? this.prefetchedMp4Task : null;
       this.prefetchedBvid = '';
@@ -1548,13 +1602,15 @@ export struct PlayerPage {
       this.prefetchedMp4Task = null;
       streamTask = st;
       mp4Task = mt;
-      // 若 cid 已已知且流请求已在飞，先不等待 detail，直接先拿到流起播！
+      // 若 cid 已已知且流请求已在飞，先不等待 detail，直接先拿到流起播；若 cid 未知但 streamTask 已串联在飞，同样并发应用 detail
       if (streamTask !== null || mp4Task !== null) {
         const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
-        this.currentCid = fastCid;
+        if (fastCid > 0) {
+          this.currentCid = fastCid;
+        }
         void dt.then((d: VideoDetailModel | null) => {
           if (d !== null && this.currentBvid === bvid) {
-            this.applyLoadedDetail(d, fastCid);
+            this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
           }
         });
       } else {
@@ -1579,7 +1635,7 @@ export struct PlayerPage {
 
     if (detail !== null) {
       this.applyLoadedDetail(detail, preferredCid > 0 ? preferredCid : detail.cid);
-    } else if (preferredCid <= 0 && this.currentCid <= 0) {
+    } else if (preferredCid <= 0 && this.currentCid <= 0 && streamTask === null) {
       this.isBuffering = false;
       this.playError = '获取视频详情失败，请检查网络连接';
       return;
@@ -1652,16 +1708,18 @@ export struct PlayerPage {
       }
       this.streamBundle = stream;
       directMp4 = stream !== null ? stream.durlFallbackUrl : '';
-      if (stream === null) {
-        directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, 64);
+      const fallbackCid: number = this.currentCid > 0 ? this.currentCid : activeCid;
+      if (stream === null && fallbackCid > 0) {
+        directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, fallbackCid, 64);
       }
     }
 
+    const resolvedCidNow: number = this.currentCid > 0 ? this.currentCid : activeCid;
     if (this.avCtrl !== null) {
-      const tTitle: string = detail !== null ? detail.title : this.param.title;
-      const tAuthor: string = detail !== null ? detail.ownerName : this.param.ownerName;
-      const tCover: string = detail !== null ? detail.cover : this.param.cover;
-      const allowAutoPlay: boolean = cfg.autoPlayOnEnter && this.pageActive;
+      const tTitle: string = this.detail !== null ? this.detail.title : this.param.title;
+      const tAuthor: string = this.detail !== null ? this.detail.ownerName : this.param.ownerName;
+      const tCover: string = this.detail !== null ? this.detail.cover : this.param.cover;
+      const allowAutoPlay: boolean = cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.pageActive;
       this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
 
       if (preferFastDirect && directMp4 !== '') {
@@ -1677,7 +1735,7 @@ export struct PlayerPage {
           if (cfg.storyAutoVertical && this.param.startMs === undefined && picked.height > picked.width * 1.15) {
             const dNow: VideoDetailModel | null = this.detail;
             const singleCard: VideoCardItem = {
-              id: 'story_' + bvid, bvid: bvid, aid: dNow !== null ? dNow.aid : this.param.aid, cid: activeCid,
+              id: 'story_' + bvid, bvid: bvid, aid: dNow !== null ? dNow.aid : this.param.aid, cid: resolvedCidNow,
               title: tTitle, cover: tCover, ownerName: tAuthor,
               ownerMid: dNow !== null ? dNow.ownerMid : this.param.ownerMid,
               ownerFace: dNow !== null ? dNow.ownerFace : this.param.ownerFace,
@@ -1713,7 +1771,7 @@ export struct PlayerPage {
     const cmtOid: string = this.detail !== null && this.detail.aid > 0
       ? String(this.detail.aid)
       : (this.param.aid > 0 ? String(this.param.aid) : bvid);
-    this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg);
+    this.triggerSecondaryLoads(bvid, resolvedCidNow, cmtOid, cfg);
   }
 
   private applyLoadedDetail(detail: VideoDetailModel, resolvedCid: number): void {
@@ -1922,13 +1980,33 @@ export struct PlayerPage {
       return;
     }
     Haptics.tick();
+    // 优先使用原生 DASH 平滑轨道切换（0 网络请求、0 播放器重置、0 黑屏）
+    if (this.avCtrl !== null) {
+      const switchedInPlace: boolean = await this.avCtrl.selectQualityInPlace(qn);
+      if (switchedInPlace) {
+        this.currentQuality = qn;
+        Toast.ok('已平滑切换至 ' + qualityLabelOf(qn));
+        return;
+      }
+    }
     this.currentQuality = qn;
     const pos: number = this.currentMs;
-    const stream: PlayStreamBundle | null = await BiliVideoApi.fetchPlayUrl(this.currentBvid, this.currentCid, qn);
-    const directMp4: string = await BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, Math.min(qn, 80));
-    this.streamBundle = stream;
+    let stream: PlayStreamBundle | null = this.streamBundle;
+    let hasTrack: boolean = false;
+    if (stream !== null) {
+      for (let i = 0; i < stream.dashVideos.length; i++) {
+        if (stream.dashVideos[i].id === qn) {
+          hasTrack = true;
+          break;
+        }
+      }
+    }
+    if (!hasTrack) {
+      stream = await BiliVideoApi.fetchPlayUrl(this.currentBvid, this.currentCid, qn);
+      this.streamBundle = stream;
+    }
     if (stream !== null && this.avCtrl !== null) {
-      await this.avCtrl.playBundle(stream, qn, directMp4, pos);
+      await this.avCtrl.playBundle(stream, qn, stream.durlFallbackUrl, pos, true, this.audioOnlyMode, false, false);
       Toast.ok('已切换至 ' + qualityLabelOf(qn));
     }
   }
@@ -1965,7 +2043,10 @@ export struct PlayerPage {
       }
     }
     Haptics.soft();
-    void SafeArea.setFullscreenPlayer(this.isFullscreen, this.isPortraitVideo());
+    const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
+      ? true
+      : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
+    void SafeArea.setFullscreenPlayer(this.isFullscreen, isPortFs);
     this.scheduleAutoHideControls();
   }
 
@@ -2180,8 +2261,27 @@ export struct PlayerPage {
       return;
     }
     Haptics.tap();
-    this.favSheetOpen = true;
     const mid: number = BiliHttp.cookieMid();
+    if (PrefsStore.settings().quickFavDefault && mid > 0 && this.detail !== null && this.detail.aid > 0) {
+      void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
+        this.favFolders = list;
+        if (list.length > 0 && this.detail !== null) {
+          void BiliVideoApi.favoriteVideo(this.detail.aid, list[0].id, false).then((ok: boolean) => {
+            if (ok) {
+              this.faved = true;
+              Haptics.success();
+              Toast.ok('已快速收藏至「' + list[0].title + '」');
+            } else {
+              this.favSheetOpen = true;
+            }
+          });
+        } else {
+          this.favSheetOpen = true;
+        }
+      });
+      return;
+    }
+    this.favSheetOpen = true;
     if (mid > 0) {
       void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
         this.favFolders = list;
@@ -2271,6 +2371,9 @@ export struct PlayerPage {
   private openSubReplies(c: CommentItem): void {
     Haptics.tap();
     this.subRoot = c;
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
     this.subPage = 1;
     this.subHasMore = true;
@@ -2285,6 +2388,63 @@ export struct PlayerPage {
         }
         this.subHasMore = list.length >= 10;
         this.subLoading = false;
+      }
+    });
+  }
+
+  private toggleSubReplyLike(c: CommentItem, sIdx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点赞评论');
+      return;
+    }
+    const nextLike: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+      if (ok) {
+        const arr: CommentItem[] = this.subReplies.slice();
+        if (sIdx >= 0 && sIdx < arr.length) {
+          const cur: CommentItem = arr[sIdx];
+          arr[sIdx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
+            location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+          };
+          this.subReplies = arr;
+        }
+      } else {
+        Toast.err('点赞失败，请检查登录状态');
+      }
+    });
+  }
+
+  private toggleSubReplyDislike(c: CommentItem, sIdx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可操作');
+      return;
+    }
+    const nextDis: boolean = c.isDisliked !== true;
+    Haptics.tick();
+    void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
+      if (ok) {
+        const arr: CommentItem[] = this.subReplies.slice();
+        if (sIdx >= 0 && sIdx < arr.length) {
+          const cur: CommentItem = arr[sIdx];
+          arr[sIdx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: cur.likeCount,
+            replyCount: cur.replyCount, isLiked: nextDis ? false : cur.isLiked,
+            isDisliked: nextDis, ctime: cur.ctime,
+            location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+          };
+          this.subReplies = arr;
+        }
+      } else {
+        Toast.err('操作失败，请稍后重试');
       }
     });
   }
@@ -2656,8 +2816,8 @@ export struct PlayerPage {
   }
 
   private submitSubReply(): void {
-    const msg: string = this.subReplyDraft.trim();
-    if (msg === '' || this.subRoot === null) {
+    const raw: string = this.subReplyDraft.trim();
+    if (raw === '' || this.subRoot === null) {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
@@ -2665,10 +2825,15 @@ export struct PlayerPage {
       return;
     }
     const root: CommentItem = this.subRoot;
+    const childTarget: CommentItem | null = this.subReplyTarget;
+    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + raw) : raw;
+    const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
     Haptics.confirm();
-    void BiliVideoApi.postComment(root.oid, root.type, msg, root.rpid).then((ok: boolean) => {
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId).then((ok: boolean) => {
       if (ok) {
         this.subReplyDraft = '';
+        this.subReplyTarget = null;
+        this.subEmoteOpen = false;
         Haptics.success();
         Toast.ok('回复已发送');
         void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
@@ -2851,7 +3016,30 @@ export struct PlayerPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 12 }) {
-          ForEach(this.subReplies, (c: CommentItem) => {
+          if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(this.subRoot.avatar)
+                  .width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                Column({ space: 4 }) {
+                  Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
+                    .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                  RichEmoteText({
+                    content: this.subRoot.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
+                }
+                .layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 18, right: 18, top: 8, bottom: 10 })
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Top)
+            }
+          }
+          ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
               Row({ space: 10 }) {
                 Image(c.avatar)
@@ -2860,6 +3048,14 @@ export struct PlayerPage {
                   .borderRadius(16)
                   .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    if (c.mid > 0) {
+                      Haptics.tap();
+                      this.subSheetOpen = false;
+                      const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+                      this.stack.pushPathByName('up_space', up);
+                    }
+                  })
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
                     Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -2888,10 +3084,11 @@ export struct PlayerPage {
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 20,
-                    maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded('sub_' + c.rpid) ? 6 : 0
+                    maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('sub_' + c.rpid)
+                      ? PrefsStore.settings().commentFoldLines : 0
                   })
 
-                  if (this.isLongCommentText(c.content)) {
+                  if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
                     Text(this.isCommentExpanded('sub_' + c.rpid) ? '收起' : '展开全文')
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
@@ -2902,26 +3099,61 @@ export struct PlayerPage {
                       })
                   }
 
-                  if (c.likeCount > 0 || c.location !== '') {
-                    Row({ space: 10 }) {
-                      if (c.likeCount > 0) {
-                        Row({ space: 3 }) {
-                          SymbolGlyph($r('sys.symbol.hand_thumbsup'))
-                            .fontSize(12)
-                            .fontColor([Tokens.dim2])
-                          Text(Format.count(c.likeCount))
-                            .fontSize(10.5)
-                            .fontColor(Tokens.dim2)
-                        }
+                  Row({ space: 14 }) {
+                    if (PrefsStore.settings().swapCommentLikeDislike) {
+                      Row() {
+                        SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                          .fontSize(13.5)
+                          .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
                       }
-                      if (c.location !== '') {
-                        Text(c.location)
-                          .fontSize(10.5)
-                          .fontColor(Tokens.dim2)
-                      }
+                      .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                      .onClick(() => {
+                        this.toggleSubReplyDislike(c, sIdx);
+                      })
                     }
-                    .padding({ top: 2 })
+
+                    Row({ space: 4 }) {
+                      SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                        .fontSize(13.5)
+                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                      Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                        .fontSize(11)
+                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                    }
+                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .onClick(() => {
+                      this.toggleSubReplyLike(c, sIdx);
+                    })
+
+                    if (!PrefsStore.settings().swapCommentLikeDislike) {
+                      Row() {
+                        SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                          .fontSize(13.5)
+                          .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                      }
+                      .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                      .onClick(() => {
+                        this.toggleSubReplyDislike(c, sIdx);
+                      })
+                    }
+
+                    Text('回复')
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.subReplyTarget = c;
+                      })
+
+                    if (c.location !== '') {
+                      Text(c.location.replace('IP属地：', ''))
+                        .fontSize(10.5)
+                        .fontColor(Tokens.dim2)
+                    }
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -2939,7 +3171,7 @@ export struct PlayerPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid)
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c'))
 
           ListItem() {
             Row() {
@@ -2968,8 +3200,23 @@ export struct PlayerPage {
         })
       }
 
-      // 底部快捷回复楼中楼输入框（支持 B 站表情选择）
-      Column({ space: 8 }) {
+      // 底部快捷回复楼中楼输入框（支持回复楼主或指定子评论 + B 站表情选择）
+      Column({ space: 6 }) {
+        if (this.subReplyTarget !== null) {
+          Row({ space: 6 }) {
+            Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
+              .fontSize(11.5)
+              .fontColor(Tokens.accent)
+            Blank()
+            Text('取消')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .onClick(() => {
+                this.subReplyTarget = null;
+              })
+          }
+          .width('100%')
+        }
         if (this.subEmoteOpen) {
           EmotePickerBar({
             onPick: (tok: string) => {
@@ -2994,7 +3241,9 @@ export struct PlayerPage {
 
           TextInput({
             text: this.subReplyDraft,
-            placeholder: this.subRoot !== null ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'
+            placeholder: this.subReplyTarget !== null
+              ? ('回复 @' + this.subReplyTarget.uname + '...')
+              : (this.subRoot !== null ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...')
           })
             .layoutWeight(1)
             .height(38)
@@ -3700,6 +3949,7 @@ export struct PlayerPage {
             fontScale: this.danmakuFontScale,
             displayArea: this.danmakuArea,
             speedScale: this.danmakuSpeed,
+            lineHeightScale: this.danmakuLineHeight,
             blockScroll: this.dmBlockScroll,
             blockTop: this.dmBlockTop,
             blockBottom: this.dmBlockBottom,
@@ -3787,14 +4037,15 @@ export struct PlayerPage {
                       }
                       Haptics.tap();
                       if (cfg.doubleTapAction === 'seek_10' && this.durationMs > 0) {
+                        const seekSec: number = Math.max(5, cfg.doubleTapSeekSec);
                         const tapX: number = e.fingerList.length > 0 ? e.fingerList[0].localX : (this.stageW * 0.5);
                         if (tapX < this.stageW * 0.33) {
-                          this.seekAndSync(this.currentMs - 10000, true);
-                          Toast.info('快退 10 秒');
+                          this.seekAndSync(this.currentMs - seekSec * 1000, true);
+                          Toast.info('快退 ' + seekSec + ' 秒');
                           return;
                         } else if (tapX > this.stageW * 0.67) {
-                          this.seekAndSync(this.currentMs + 10000, true);
-                          Toast.info('快进 10 秒');
+                          this.seekAndSync(this.currentMs + seekSec * 1000, true);
+                          Toast.info('快进 ' + seekSec + ' 秒');
                           return;
                         }
                       }
@@ -3806,7 +4057,7 @@ export struct PlayerPage {
                     }),
                   TapGesture({ count: 1 })
                     .onAction((e: GestureEvent) => {
-                      if (!this.screenLocked && this.danmakuOn && !this.audioOnlyMode && this.param.isLive !== true && e.fingerList.length > 0) {
+                      if (!this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode && this.param.isLive !== true && e.fingerList.length > 0) {
                         const tx: number = e.fingerList[0].localX;
                         const ty: number = e.fingerList[0].localY - (this.controlsVisible ? 42 : 4);
                         const hitDm: DanmakuItem | null = this.dmHitBridge.hitTest(tx, ty);
@@ -4318,7 +4569,7 @@ export struct PlayerPage {
           }
 
           // 全屏防误触锁屏钮（左侧居中悬浮 + 可选右侧镜像锁屏钮）
-          if (this.isFullscreen && this.controlsVisible) {
+          if (this.isFullscreen && this.controlsVisible && PrefsStore.settings().showFullscreenLockBtn) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
                 .fontSize(18)
@@ -4691,14 +4942,16 @@ export struct PlayerPage {
                 .backgroundColor(Tokens.accentSoft)
                 .onClick(() => { this.openFansMedalSheet(); })
 
-              Text('小窗')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.surface2)
-                .onClick(() => { void this.openInAppMiniWindow(); })
+              if (PrefsStore.settings().inAppPipEnabled) {
+                Text('小窗')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => { void this.openInAppMiniWindow(); })
+              }
             }
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: 8 })
@@ -4953,7 +5206,7 @@ export struct PlayerPage {
                         Text(
                           Format.count(this.detail.viewCount) + '播放 · ' +
                           Format.count(this.detail.danmakuCount) + '弹幕' +
-                          (this.onlineTotal !== '' ? (' · ' + this.onlineTotal + '人在看') : '') +
+                          (PrefsStore.settings().showOnlineWatching && this.onlineTotal !== '' ? (' · ' + this.onlineTotal + '人在看') : '') +
                           (this.detail.pubdate > 0 ? (' · ' + Format.relativeTime(this.detail.pubdate)) : '')
                         )
                           .fontSize(11.5)
@@ -5352,7 +5605,7 @@ export struct PlayerPage {
                   }
 
                   // 相关推荐
-                  if (this.related.length > 0) {
+                  if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
                     Text('相关推荐')
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
@@ -5499,10 +5752,11 @@ export struct PlayerPage {
                               fontSizeVal: Tokens.fsBody,
                               fontColorVal: Tokens.fg,
                               lineHeightVal: 20,
-                              maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid) ? 6 : 0
+                              maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
+                                ? PrefsStore.settings().commentFoldLines : 0
                             })
 
-                            if (this.isLongCommentText(c.content)) {
+                            if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
                               Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
                                 .fontSize(11.5)
                                 .fontWeight(FontWeight.Medium)
@@ -5558,70 +5812,136 @@ export struct PlayerPage {
                               .width('100%')
                             }
 
-                            Row({ space: 16 }) {
-                              Row({ space: 4 }) {
-                                SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                                  .fontSize(14)
-                                  .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
-                                Text(Format.count(c.likeCount))
-                                  .fontSize(11.5)
-                                  .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
-                                  .contentTransition(Motion.numTransitionIfPos(c.likeCount))
-                              }
-                              .onClick(() => {
-                                const nextLike: boolean = !c.isLiked;
-                                Haptics.tap();
-                                void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
-                                  if (ok) {
-                                    const arr: CommentItem[] = this.comments.slice();
-                                    arr[cIdx] = {
-                                      rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
-                                      avatar: c.avatar, level: c.level, content: c.content,
-                                      likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
-                                      replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
-                                      location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                      subReplies: c.subReplies, images: c.images
-                                    };
-                                    this.comments = arr;
-                                  }
-                                });
-                              })
-
-                              // 评论点踩（对齐 PiliPlus）
-                              SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                                .fontSize(14)
-                                .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                            Row({ space: 12 }) {
+                              if (PrefsStore.settings().swapCommentLikeDislike) {
+                                Row() {
+                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                    .fontSize(15)
+                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                }
+                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
                                 .onClick(() => {
+                                  if (!BiliHttp.hasLoginCookie()) {
+                                    Toast.info('登录后即可操作');
+                                    return;
+                                  }
                                   const nextDis: boolean = c.isDisliked !== true;
                                   Haptics.tick();
                                   void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
                                     if (ok) {
                                       const arr: CommentItem[] = this.comments.slice();
+                                      if (cIdx >= 0 && cIdx < arr.length) {
+                                        arr[cIdx] = {
+                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+                                          avatar: c.avatar, level: c.level, content: c.content,
+                                          likeCount: c.likeCount,
+                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
+                                          isDisliked: nextDis, ctime: c.ctime,
+                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
+                                        };
+                                        this.comments = arr;
+                                      }
+                                    } else {
+                                      Toast.err('操作失败，请稍后重试');
+                                    }
+                                  });
+                                })
+                              }
+
+                              Row({ space: 4 }) {
+                                SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                                  .fontSize(15)
+                                  .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                                Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                                  .fontSize(11.5)
+                                  .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                                  .contentTransition(Motion.numTransitionIfPos(c.likeCount))
+                              }
+                              .padding({ left: 2, right: 8, top: 5, bottom: 5 })
+                              .onClick(() => {
+                                if (!BiliHttp.hasLoginCookie()) {
+                                  Toast.info('登录后即可点赞评论');
+                                  return;
+                                }
+                                const nextLike: boolean = !c.isLiked;
+                                Haptics.tap();
+                                void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+                                  if (ok) {
+                                    const arr: CommentItem[] = this.comments.slice();
+                                    if (cIdx >= 0 && cIdx < arr.length) {
                                       arr[cIdx] = {
                                         rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
                                         avatar: c.avatar, level: c.level, content: c.content,
-                                        likeCount: c.likeCount,
-                                        replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
-                                        isDisliked: nextDis, ctime: c.ctime,
+                                        likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
+                                        replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
                                         location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                        subReplies: c.subReplies, images: c.images
+                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
                                       };
                                       this.comments = arr;
                                     }
+                                  } else {
+                                    Toast.err('点赞失败，请检查登录状态');
+                                  }
+                                });
+                              })
+
+                              if (!PrefsStore.settings().swapCommentLikeDislike) {
+                                Row() {
+                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                    .fontSize(15)
+                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                }
+                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
+                                .onClick(() => {
+                                  if (!BiliHttp.hasLoginCookie()) {
+                                    Toast.info('登录后即可操作');
+                                    return;
+                                  }
+                                  const nextDis: boolean = c.isDisliked !== true;
+                                  Haptics.tick();
+                                  void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
+                                    if (ok) {
+                                      const arr: CommentItem[] = this.comments.slice();
+                                      if (cIdx >= 0 && cIdx < arr.length) {
+                                        arr[cIdx] = {
+                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+                                          avatar: c.avatar, level: c.level, content: c.content,
+                                          likeCount: c.likeCount,
+                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
+                                          isDisliked: nextDis, ctime: c.ctime,
+                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
+                                        };
+                                        this.comments = arr;
+                                      }
+                                    } else {
+                                      Toast.err('操作失败，请稍后重试');
+                                    }
                                   });
+                                })
+                              }
+
+                              Text('回复')
+                                .fontSize(11.5)
+                                .fontColor(Tokens.dim2)
+                                .padding({ left: 4, right: 6, top: 5, bottom: 5 })
+                                .onClick(() => {
+                                  this.openSubReplies(c);
                                 })
 
                               if (c.replyCount > 0) {
                                 Text('共 ' + c.replyCount + ' 条回复 >')
                                   .fontSize(11.5)
                                   .fontColor(Tokens.accent)
+                                  .padding({ left: 4, right: 4, top: 5, bottom: 5 })
                                   .onClick(() => {
                                     this.openSubReplies(c);
                                   })
                               }
                             }
                             .width('100%')
-                            .padding({ top: 2 })
+                            .alignItems(VerticalAlign.Center)
                           }
                           .layoutWeight(1)
                           .alignItems(HorizontalAlign.Start)
@@ -5642,7 +5962,7 @@ export struct PlayerPage {
                             })
                         )
                       }
-                    }, (c: CommentItem) => c.rpid)
+                    }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
                     ListItem() {
                       Column({ space: 6 }) {
                         if (this.commentLoadingMore) {

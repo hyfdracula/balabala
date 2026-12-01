@@ -124,7 +124,7 @@ export struct SearchPage {
       this.suggestTimer = -1;
     }
     const clean: string = raw.trim();
-    if (clean === '') {
+    if (clean === '' || !PrefsStore.settings().showSearchSuggest) {
       this.suggestions = [];
       return;
     }
@@ -266,7 +266,9 @@ export struct SearchPage {
     }
     if (reset) {
       if (this.tryOpenDirectTarget(clean)) {
-        this.history = PrefsStore.addSearchHistory(clean);
+        if (PrefsStore.settings().recordSearchHistory) {
+          this.history = PrefsStore.addSearchHistory(clean);
+        }
         return;
       }
       // 识别 b23.tv / b22.top 短链接并自动解析重定向直达目标页（对齐 PiliNara）
@@ -277,7 +279,9 @@ export struct SearchPage {
         Toast.info('正在解析短链...');
         const resolved: string = await BiliHttp.resolveRedirectUrl(rawShort);
         if (resolved !== '' && this.tryOpenDirectTarget(resolved)) {
-          this.history = PrefsStore.addSearchHistory(clean);
+          if (PrefsStore.settings().recordSearchHistory) {
+            this.history = PrefsStore.addSearchHistory(clean);
+          }
           return;
         }
       }
@@ -289,7 +293,9 @@ export struct SearchPage {
     this.errorMsg = '';
     if (reset) {
       this.pageNum = 1;
-      this.history = PrefsStore.addSearchHistory(clean);
+      if (PrefsStore.settings().recordSearchHistory) {
+        this.history = PrefsStore.addSearchHistory(clean);
+      }
     }
     const res: SearchResultBundle = await BiliFeedApi.searchAll(clean, this.pageNum, this.videoOrder, this.videoDuration);
     this.loading = false;

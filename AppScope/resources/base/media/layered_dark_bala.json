@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:dark_bala_bg",
+    "foreground": "$media:dark_bala_fg"
+  }
+}

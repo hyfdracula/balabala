@@ -59,42 +59,51 @@ function parseHttpRangeHeader(rangeHdr: string): ParsedByteRange | null {
 }
 
 /**
- * 将 B 站 playurl 返回的音视频分离 DASH 轨道合成为标准 W3C MPEG-DASH .mpd XML，
- * 供鸿蒙原生 AVPlayer（HiStreamer）直接硬解 1080P/4K/60 帧音画同步流。
+ * 将多档同编码 B 站 DASH 视频轨 + 音频轨合成为标准 W3C MPEG-DASH .mpd XML：
+ * - 多 Representation 共用同一 AdaptationSet，支持鸿蒙 AVPlayer 低清极速出首帧 + selectTrack(SMOOTH) 无缝升清；
+ * - 直连模式下 <BaseURL> 直接指向 B 站 CDN HTTPS 地址，由 HiStreamer 原生 C++ 线程并发拉流，零 JS 主线程拷贝与零 127.0.0.1 errorCode 52。
  */
-export function buildBiliDashMpd(
+export function buildBiliDashMpdMulti(
   bundle: PlayStreamBundle,
-  selectedVideo: VideoStreamTrack,
+  videoTracks: VideoStreamTrack[],
   selectedAudio: VideoStreamTrack | null,
-  videoBaseUrlOverride: string = '',
+  videoUrlOverrides: string[] = [],
   audioBaseUrlOverride: string = ''
 ): string {
   const durSec: number = Math.max(1, bundle.durationMs / 1000);
-  const vMime: string = selectedVideo.mimeType !== '' ? selectedVideo.mimeType : 'video/mp4';
-  const vCodecs: string = selectedVideo.codecs !== '' ? selectedVideo.codecs : 'avc1.640028';
-  const vFps: string = selectedVideo.frameRate !== '' ? selectedVideo.frameRate : '30';
-  const vW: number = selectedVideo.width > 0 ? selectedVideo.width : 1920;
-  const vH: number = selectedVideo.height > 0 ? selectedVideo.height : 1080;
-  const vBase: string = videoBaseUrlOverride !== '' ? videoBaseUrlOverride : selectedVideo.baseUrl;
+  const firstV: VideoStreamTrack = videoTracks[0];
+  const vMime: string = firstV.mimeType !== '' ? firstV.mimeType : 'video/mp4';
 
   let mpd: string = '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
-    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT1.5S" ' +
+    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.8S" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
-    '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true">\n' +
-    '      <Representation id="v_' + selectedVideo.id + '" bandwidth="' + selectedVideo.bandwidth + '" ' +
-    'width="' + vW + '" height="' + vH + '" frameRate="' + xmlEscape(vFps) + '" ' +
-    'codecs="' + xmlEscape(vCodecs) + '">\n' +
-    '        <BaseURL>' + xmlEscape(vBase) + '</BaseURL>\n';
-  if (selectedVideo.indexRange !== '') {
-    mpd += '        <SegmentBase indexRange="' + xmlEscape(selectedVideo.indexRange) + '">\n';
-    if (selectedVideo.initRange !== '') {
-      mpd += '          <Initialization range="' + xmlEscape(selectedVideo.initRange) + '"/>\n';
+    '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true">\n';
+
+  for (let i = 0; i < videoTracks.length; i++) {
+    const vt: VideoStreamTrack = videoTracks[i];
+    const vCodecs: string = vt.codecs !== '' ? vt.codecs : 'avc1.640028';
+    const vFps: string = vt.frameRate !== '' ? vt.frameRate : '30';
+    const vW: number = vt.width > 0 ? vt.width : 1920;
+    const vH: number = vt.height > 0 ? vt.height : 1080;
+    const vBase: string = (i < videoUrlOverrides.length && videoUrlOverrides[i] !== '') ? videoUrlOverrides[i] : vt.baseUrl;
+    const bw: number = vt.bandwidth > 0 ? vt.bandwidth : (vt.id * 20000);
+
+    mpd += '      <Representation id="v_' + vt.id + '_' + i + '" bandwidth="' + bw + '" ' +
+      'width="' + vW + '" height="' + vH + '" frameRate="' + xmlEscape(vFps) + '" ' +
+      'codecs="' + xmlEscape(vCodecs) + '">\n' +
+      '        <BaseURL>' + xmlEscape(vBase) + '</BaseURL>\n';
+    if (vt.indexRange !== '') {
+      mpd += '        <SegmentBase indexRange="' + xmlEscape(vt.indexRange) + '">\n';
+      if (vt.initRange !== '') {
+        mpd += '          <Initialization range="' + xmlEscape(vt.initRange) + '"/>\n';
+      }
+      mpd += '        </SegmentBase>\n';
     }
-    mpd += '        </SegmentBase>\n';
+    mpd += '      </Representation>\n';
   }
-  mpd += '      </Representation>\n    </AdaptationSet>\n';
+  mpd += '    </AdaptationSet>\n';
 
   if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
     const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
@@ -118,6 +127,18 @@ export function buildBiliDashMpd(
   return mpd;
 }
 
+/** 兼容单轨道调用入口 */
+export function buildBiliDashMpd(
+  bundle: PlayStreamBundle,
+  selectedVideo: VideoStreamTrack,
+  selectedAudio: VideoStreamTrack | null,
+  videoBaseUrlOverride: string = '',
+  audioBaseUrlOverride: string = ''
+): string {
+  const overrides: string[] = videoBaseUrlOverride !== '' ? [videoBaseUrlOverride] : [];
+  return buildBiliDashMpdMulti(bundle, [selectedVideo], selectedAudio, overrides, audioBaseUrlOverride);
+}
+
 interface TrackHeadData {
   bytes: Uint8Array;
   totalSize: string;
@@ -130,24 +151,31 @@ interface TrackHeadSlot {
   pending: Promise<TrackHeadData | null> | null;
 }
 
+interface ProxyTrackTarget {
+  primaryUrl: string;
+  backupUrls: string[];
+  mimeType: string;
+  head: TrackHeadSlot | null;
+}
+
 interface DashProxySession {
   mpdXml: string;
-  videoUrl: string;
-  audioUrl: string;
-  videoHead: TrackHeadSlot | null;
-  audioHead: TrackHeadSlot | null;
+  videoTargets: ProxyTrackTarget[];
+  audioTarget: ProxyTrackTarget | null;
 }
 
 const TCP_SEND_SLICE: number = 65536;
 const MAX_HEAD_PREFETCH_END: number = 131071;
 
 /**
- * 高速连接池 + 预热头缓存 + 零缓冲流式 Keep-Alive 本机回环 MPD + DASH 反代服务器（127.0.0.1）：
- * 1. 独立 rcp.Session 连接池（HTTP/2 + TLS 会话复用）：彻底消除每个 .m4s 分片重复 TCP+TLS 握手开销；
- * 2. 并行预热 initRange + indexRange 内存缓存（仅 1-12 KB）：在 AVPlayer 解析 MPD 期间同步预热音视频双轨道
- *    TLS 连接，并将 HiStreamer 起播阶段的 4 次串行头/索引请求（v init/index + a init/index）降至 < 0.2ms 内存命中；
- * 3. HTTP/1.1 Connection: keep-alive 长连接复用：避免反复 accept 触发鸿蒙 TCPSocketServer 丢包竞态；
- * 4. 媒体分片通过 rcp.HttpEventsHandler.onDataReceive 零缓冲实时透传 Referer/UA/Cookie，断连立刻 cancel 上游。
+ * 超轻本机 MPD 分发器 + 高容错短连接反代兜底（127.0.0.1）：
+ * 1. 默认直连模式（publishDirectDashSession）：仅以 < 0.2ms 下发 2KB .mpd XML（Connection: close），
+ *    所有 .m4s 音视频分片直接由鸿蒙 HiStreamer 原生 C++ HTTP/2 引擎携带 Referer/UA/Cookie 直连 B 站 CDN，
+ *    彻底释放 ArkTS UI 线程并根治 127.0.0.1 errorCode 52（CURLE_GOT_NOTHING）！
+ * 2. 兜底反代模式（publishProxyDashSession）：
+ *    - 全部采用 Connection: close 杜绝本机回环 Keep-Alive 复用竞态导致的空回复 52 错误；
+ *    - 移除 45 秒 transferMs 强制断流，改为 inactivityMs: 25000，支持 1~3 小时超长播客视频稳定流式传输；
+ *    - 支持多清晰度轨道（v_0.m4s / v_1.m4s ...）与上游 backupUrls 自动故障切换，绝不静默关连接。
  */
 export class LocalMpdServer {
   private static instance: LocalMpdServer | null = null;
@@ -170,15 +198,15 @@ export class LocalMpdServer {
     if (this.mediaSession === null) {
       this.mediaSession = rcp.createSession({
         connectionConfiguration: {
-          maxConnectionsPerHost: 12,
-          maxTotalConnections: 24
+          maxConnectionsPerHost: 16,
+          maxTotalConnections: 32
         },
         requestConfiguration: {
           transfer: {
             autoRedirect: true,
             timeout: {
-              connectMs: 8000,
-              transferMs: 45000
+              connectMs: 7000,
+              inactivityMs: 25000
             }
           }
         }
@@ -276,44 +304,95 @@ export class LocalMpdServer {
     }
   }
 
-  async publishDashSession(
+  /**
+   * 极速直连模式：MPD 中 <BaseURL> 直接写入 B 站 CDN HTTPS 地址，
+   * HiStreamer 原生 C++ 线程携带 MediaSource Headers 直连 CDN 拉流，零 JS 反代开销与零 52 错误。
+   */
+  async publishDirectDashSession(
     bundle: PlayStreamBundle,
-    selectedVideo: VideoStreamTrack,
+    videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null
   ): Promise<string> {
+    if (videoTracks.length === 0) {
+      return '';
+    }
     await this.ensureStarted();
     if (this.port <= 0) {
       return '';
     }
     const sid: number = ++this.seq;
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
-    const vProxy: string = prefix + '/seg/' + String(sid) + '/v.m4s';
-    const aProxy: string = (selectedAudio !== null && selectedAudio.baseUrl !== '')
-      ? (prefix + '/seg/' + String(sid) + '/a.m4s')
-      : '';
-    const mpdXml: string = buildBiliDashMpd(bundle, selectedVideo, selectedAudio, vProxy, aProxy);
-    const vHead: TrackHeadSlot | null = this.createPrewarmSlot(
-      selectedVideo.baseUrl,
-      selectedVideo.initRange,
-      selectedVideo.indexRange,
-      selectedVideo.mimeType !== '' ? selectedVideo.mimeType : 'video/mp4'
-    );
-    const aHead: TrackHeadSlot | null = selectedAudio !== null
-      ? this.createPrewarmSlot(
-        selectedAudio.baseUrl,
-        selectedAudio.initRange,
-        selectedAudio.indexRange,
-        selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4'
-      )
-      : null;
+    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio);
     this.registerSession(sid, {
       mpdXml: mpdXml,
-      videoUrl: selectedVideo.baseUrl,
-      audioUrl: selectedAudio !== null ? selectedAudio.baseUrl : '',
-      videoHead: vHead,
-      audioHead: aHead
+      videoTargets: [],
+      audioTarget: null
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
+  }
+
+  /**
+   * 高容错反代模式（仅作直连兜底）：所有分片走无 45s 限时、Connection: close、带 backupUrls 故障转移的本机反代。
+   */
+  async publishProxyDashSession(
+    bundle: PlayStreamBundle,
+    videoTracks: VideoStreamTrack[],
+    selectedAudio: VideoStreamTrack | null
+  ): Promise<string> {
+    if (videoTracks.length === 0) {
+      return '';
+    }
+    await this.ensureStarted();
+    if (this.port <= 0) {
+      return '';
+    }
+    const sid: number = ++this.seq;
+    const prefix: string = 'http://127.0.0.1:' + String(this.port);
+    const vOverrides: string[] = [];
+    const vTargets: ProxyTrackTarget[] = [];
+    for (let i = 0; i < videoTracks.length; i++) {
+      const vt: VideoStreamTrack = videoTracks[i];
+      vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
+      const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
+      // 仅预热起播首轨（最低码率轨），避免多轨并发浪费起播带宽
+      const head: TrackHeadSlot | null = i === 0
+        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime)
+        : null;
+      vTargets.push({
+        primaryUrl: vt.baseUrl,
+        backupUrls: vt.backupUrls,
+        mimeType: mime,
+        head: head
+      });
+    }
+    let aProxy: string = '';
+    let aTarget: ProxyTrackTarget | null = null;
+    if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
+      aProxy = prefix + '/seg/' + String(sid) + '/a.m4s';
+      const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
+      aTarget = {
+        primaryUrl: selectedAudio.baseUrl,
+        backupUrls: selectedAudio.backupUrls,
+        mimeType: aMime,
+        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime)
+      };
+    }
+    const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
+    this.registerSession(sid, {
+      mpdXml: mpdXml,
+      videoTargets: vTargets,
+      audioTarget: aTarget
+    });
+    return prefix + '/stream_' + String(sid) + '.mpd';
+  }
+
+  /** 兼容旧单轨接口 */
+  async publishDashSession(
+    bundle: PlayStreamBundle,
+    selectedVideo: VideoStreamTrack,
+    selectedAudio: VideoStreamTrack | null
+  ): Promise<string> {
+    return this.publishDirectDashSession(bundle, [selectedVideo], selectedAudio);
   }
 
   async publishMpd(mpdXml: string): Promise<string> {
@@ -324,10 +403,8 @@ export class LocalMpdServer {
     const sid: number = ++this.seq;
     this.registerSession(sid, {
       mpdXml: mpdXml,
-      videoUrl: '',
-      audioUrl: '',
-      videoHead: null,
-      audioHead: null
+      videoTargets: [],
+      audioTarget: null
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
   }
@@ -335,7 +412,7 @@ export class LocalMpdServer {
   private registerSession(sid: number, sess: DashProxySession): void {
     this.sessions.set(sid, sess);
     this.sessionOrder.push(sid);
-    while (this.sessionOrder.length > 6) {
+    while (this.sessionOrder.length > 8) {
       const oldId: number | undefined = this.sessionOrder.shift();
       if (oldId !== undefined) {
         this.sessions.delete(oldId);
@@ -358,54 +435,46 @@ export class LocalMpdServer {
     conn: socket.TCPSocketConnection,
     statusLine: string,
     contentType: string,
-    bodyText: string,
-    keepAlive: boolean
-  ): Promise<boolean> {
+    bodyText: string
+  ): Promise<void> {
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
     const bodyBytes: Uint8Array = enc.encodeInto(bodyText);
-    const connHdr: string = keepAlive ? 'Connection: keep-alive\r\nKeep-Alive: timeout=30, max=200\r\n' : 'Connection: close\r\n';
     const headerStr: string =
       'HTTP/1.1 ' + statusLine + '\r\n' +
       'Content-Type: ' + contentType + '\r\n' +
       'Content-Length: ' + String(bodyBytes.byteLength) + '\r\n' +
       'Access-Control-Allow-Origin: *\r\n' +
-      connHdr + '\r\n';
+      'Connection: close\r\n\r\n';
     const hdrBytes: Uint8Array = enc.encodeInto(headerStr);
     await this.sendBytesChunked(conn, hdrBytes);
     if (bodyBytes.byteLength > 0) {
       await this.sendBytesChunked(conn, bodyBytes);
     }
-    return keepAlive;
   }
 
   private async tryServeFromHeadCache(
     conn: socket.TCPSocketConnection,
     slot: TrackHeadSlot | null,
     rangeHdr: string,
-    wantKeepAlive: boolean,
     isConnDead: () => boolean
-  ): Promise<number> {
-    // 返回值：1=命中且保持长连接，0=命中但关闭连接，-1=未命中（继续走实时流代理）
+  ): Promise<boolean> {
     if (slot === null) {
-      return -1;
+      return false;
     }
     const parsed: ParsedByteRange | null = parseHttpRangeHeader(rangeHdr);
     if (parsed === null || parsed.end < 0 || parsed.end > slot.maxEnd) {
-      return -1;
+      return false;
     }
     let headData: TrackHeadData | null = slot.data;
     if (headData === null && slot.pending !== null) {
       headData = await slot.pending;
     }
     if (isConnDead() || headData === null || parsed.end >= headData.bytes.byteLength) {
-      return -1;
+      return false;
     }
     const sliceLen: number = parsed.end - parsed.start + 1;
     const totalStr: string = headData.totalSize !== '' ? headData.totalSize : '*';
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    const connHdr: string = wantKeepAlive
-      ? 'Connection: keep-alive\r\nKeep-Alive: timeout=30, max=200\r\n'
-      : 'Connection: close\r\n';
     const respHdr: string =
       'HTTP/1.1 206 Partial Content\r\n' +
       'Content-Type: ' + headData.contentType + '\r\n' +
@@ -413,26 +482,60 @@ export class LocalMpdServer {
       'Access-Control-Allow-Origin: *\r\n' +
       'Content-Range: bytes ' + String(parsed.start) + '-' + String(parsed.end) + '/' + totalStr + '\r\n' +
       'Content-Length: ' + String(sliceLen) + '\r\n' +
-      connHdr + '\r\n';
+      'Connection: close\r\n\r\n';
     await this.sendBytesChunked(conn, enc.encodeInto(respHdr));
     const sliceView: Uint8Array = headData.bytes.subarray(parsed.start, parsed.end + 1);
     await this.sendBytesChunked(conn, sliceView);
-    return wantKeepAlive ? 1 : 0;
+    return true;
   }
 
-  private async proxySegmentStream(
+  private async proxySegmentWithFailover(
+    conn: socket.TCPSocketConnection,
+    target: ProxyTrackTarget,
+    rangeHdr: string,
+    isConnDead: () => boolean,
+    setActiveCancel: (fn: (() => void) | null) => void
+  ): Promise<void> {
+    const urls: string[] = [target.primaryUrl];
+    for (let i = 0; i < target.backupUrls.length && urls.length < 3; i++) {
+      const bu: string = target.backupUrls[i];
+      if (bu !== '' && urls.indexOf(bu) < 0) {
+        urls.push(bu);
+      }
+    }
+    for (let ui = 0; ui < urls.length; ui++) {
+      const wroteHeaders: boolean = await this.proxySingleUpstream(
+        conn,
+        urls[ui],
+        rangeHdr,
+        target.mimeType,
+        isConnDead,
+        setActiveCancel
+      );
+      if (wroteHeaders || isConnDead()) {
+        return;
+      }
+    }
+    if (!isConnDead()) {
+      try {
+        await this.sendSimpleText(conn, '502 Bad Gateway', 'text/plain', 'Upstream failed');
+      } catch (_e) {
+      }
+    }
+  }
+
+  /** 返回 true 表示已向客户端写出 HTTP 响应头（无需再尝试备用 URL） */
+  private async proxySingleUpstream(
     conn: socket.TCPSocketConnection,
     targetUrl: string,
     rangeHdr: string,
     defaultMime: string,
-    wantKeepAlive: boolean,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<boolean> {
     const sess: rcp.Session = this.getMediaSession();
     let aborted: boolean = false;
     let headersSent: boolean = false;
-    let canKeepAlive: boolean = false;
     let sendChain: Promise<void> = Promise.resolve();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
@@ -455,14 +558,14 @@ export class LocalMpdServer {
       if (aborted || isConnDead() || buf.byteLength === 0) {
         return;
       }
+      const bytes: Uint8Array = new Uint8Array(buf);
       sendChain = sendChain.then(async () => {
         if (aborted || isConnDead()) {
           return;
         }
         try {
-          await conn.send({ data: buf });
+          await this.sendBytesChunked(conn, bytes);
         } catch (_se) {
-          canKeepAlive = false;
           cancelUpstream();
         }
       });
@@ -482,7 +585,6 @@ export class LocalMpdServer {
         const contentLength: string = hm['content-length'] ?? '';
         const contentType: string = hm['content-type'] ?? defaultMime;
         const statusLine: string = contentRange !== '' ? '206 Partial Content' : '200 OK';
-        canKeepAlive = wantKeepAlive && contentLength !== '';
         let respHdr: string =
           'HTTP/1.1 ' + statusLine + '\r\n' +
           'Content-Type: ' + contentType + '\r\n' +
@@ -494,9 +596,7 @@ export class LocalMpdServer {
         if (contentLength !== '') {
           respHdr += 'Content-Length: ' + contentLength + '\r\n';
         }
-        respHdr += canKeepAlive
-          ? 'Connection: keep-alive\r\nKeep-Alive: timeout=30, max=200\r\n\r\n'
-          : 'Connection: close\r\n\r\n';
+        respHdr += 'Connection: close\r\n\r\n';
         const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
         queueSend(hdrBytes.buffer.slice(hdrBytes.byteOffset, hdrBytes.byteOffset + hdrBytes.byteLength));
       },
@@ -507,7 +607,6 @@ export class LocalMpdServer {
         }
         if (!headersSent) {
           headersSent = true;
-          canKeepAlive = false;
           const fallbackHdr: string =
             'HTTP/1.1 200 OK\r\n' +
             'Content-Type: ' + defaultMime + '\r\n' +
@@ -516,7 +615,6 @@ export class LocalMpdServer {
           const fbBytes: Uint8Array = enc.encodeInto(fallbackHdr);
           queueSend(fbBytes.buffer.slice(fbBytes.byteOffset, fbBytes.byteOffset + fbBytes.byteLength));
         }
-        // 复制数据切片防止底层缓冲区被 RCP 立即复用
         queueSend(incomingData.slice(0));
         return len;
       }
@@ -529,22 +627,12 @@ export class LocalMpdServer {
     };
 
     try {
-      const resp: rcp.Response = await sess.fetch(req);
-      if (!aborted && !isConnDead() && !headersSent) {
-        const st: number = resp.statusCode > 0 ? resp.statusCode : 502;
-        await this.sendSimpleText(conn, String(st) + ' Upstream Error', 'text/plain', '', false);
-        return false;
-      }
+      await sess.fetch(req);
       await sendChain;
-      return canKeepAlive && !aborted && !isConnDead();
+      return headersSent;
     } catch (_re) {
-      if (!aborted && !isConnDead() && !headersSent) {
-        try {
-          await this.sendSimpleText(conn, '502 Bad Gateway', 'text/plain', '', false);
-        } catch (_e2) {
-        }
-      }
-      return false;
+      await sendChain;
+      return headersSent;
     } finally {
       setActiveCancel(null);
     }
@@ -552,42 +640,35 @@ export class LocalMpdServer {
 
   private async handleHeadRequest(
     conn: socket.TCPSocketConnection,
-    targetUrl: string,
-    headSlot: TrackHeadSlot | null,
-    rangeHdr: string,
-    defaultMime: string,
-    wantKeepAlive: boolean
-  ): Promise<boolean> {
+    target: ProxyTrackTarget,
+    rangeHdr: string
+  ): Promise<void> {
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    // 优先复用预热头缓存中的总长度，0ms 响应 HEAD
-    if (headSlot !== null) {
-      let headData: TrackHeadData | null = headSlot.data;
-      if (headData === null && headSlot.pending !== null) {
-        headData = await headSlot.pending;
+    if (target.head !== null) {
+      let headData: TrackHeadData | null = target.head.data;
+      if (headData === null && target.head.pending !== null) {
+        headData = await target.head.pending;
       }
       if (headData !== null && headData.totalSize !== '') {
-        const ka: boolean = wantKeepAlive;
-        let hdr: string =
+        const hdr: string =
           'HTTP/1.1 200 OK\r\n' +
           'Content-Type: ' + headData.contentType + '\r\n' +
           'Accept-Ranges: bytes\r\n' +
           'Access-Control-Allow-Origin: *\r\n' +
-          'Content-Length: ' + headData.totalSize + '\r\n';
-        hdr += ka
-          ? 'Connection: keep-alive\r\nKeep-Alive: timeout=30, max=200\r\n\r\n'
-          : 'Connection: close\r\n\r\n';
+          'Content-Length: ' + headData.totalSize + '\r\n' +
+          'Connection: close\r\n\r\n';
         await this.sendBytesChunked(conn, enc.encodeInto(hdr));
-        return ka;
+        return;
       }
     }
     try {
       const sess: rcp.Session = this.getMediaSession();
-      let req: rcp.Request = new rcp.Request(targetUrl, 'HEAD', this.buildUpstreamHeaders(rangeHdr));
+      let req: rcp.Request = new rcp.Request(target.primaryUrl, 'HEAD', this.buildUpstreamHeaders(rangeHdr));
       let resp: rcp.Response = await sess.fetch(req);
       let hm: Record<string, string> = this.normalizeHeaderMap(resp.headers);
       let uLen: string = hm['content-length'] ?? '';
       if (resp.statusCode < 200 || resp.statusCode >= 300 || uLen === '') {
-        req = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders('bytes=0-0'));
+        req = new rcp.Request(target.primaryUrl, 'GET', this.buildUpstreamHeaders('bytes=0-0'));
         resp = await sess.fetch(req);
         hm = this.normalizeHeaderMap(resp.headers);
         const cr: string = hm['content-range'] ?? '';
@@ -597,24 +678,21 @@ export class LocalMpdServer {
         }
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        return await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '', false);
+        await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');
+        return;
       }
-      const ka: boolean = wantKeepAlive && uLen !== '';
       let hdr: string =
         'HTTP/1.1 200 OK\r\n' +
-        'Content-Type: ' + (hm['content-type'] ?? defaultMime) + '\r\n' +
+        'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +
         'Accept-Ranges: bytes\r\n' +
         'Access-Control-Allow-Origin: *\r\n';
       if (uLen !== '') {
         hdr += 'Content-Length: ' + uLen + '\r\n';
       }
-      hdr += ka
-        ? 'Connection: keep-alive\r\nKeep-Alive: timeout=30, max=200\r\n\r\n'
-        : 'Connection: close\r\n\r\n';
+      hdr += 'Connection: close\r\n\r\n';
       await this.sendBytesChunked(conn, enc.encodeInto(hdr));
-      return ka;
     } catch (_he) {
-      return await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '', false);
+      await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');
     }
   }
 
@@ -623,15 +701,17 @@ export class LocalMpdServer {
     reqText: string,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
-  ): Promise<boolean> {
+  ): Promise<void> {
     try {
       const lines: string[] = reqText.split('\r\n');
       if (lines.length === 0) {
-        return false;
+        await this.sendSimpleText(conn, '400 Bad Request', 'text/plain', '');
+        return;
       }
       const reqParts: string[] = lines[0].trim().split(' ');
       if (reqParts.length < 2) {
-        return false;
+        await this.sendSimpleText(conn, '400 Bad Request', 'text/plain', '');
+        return;
       }
       const method: string = reqParts[0].toUpperCase();
       let path: string = reqParts[1];
@@ -641,21 +721,16 @@ export class LocalMpdServer {
       }
 
       let rangeHdr: string = '';
-      let clientClose: boolean = false;
       for (let i = 1; i < lines.length; i++) {
         const ln: string = lines[i];
         const col: number = ln.indexOf(':');
         if (col > 0) {
           const hk: string = ln.substring(0, col).trim().toLowerCase();
-          const hv: string = ln.substring(col + 1).trim();
           if (hk === 'range') {
-            rangeHdr = hv;
-          } else if (hk === 'connection' && hv.toLowerCase().indexOf('close') >= 0) {
-            clientClose = true;
+            rangeHdr = ln.substring(col + 1).trim();
           }
         }
       }
-      const wantKeepAlive: boolean = !clientClose;
 
       if (path.startsWith('/stream_') && path.endsWith('.mpd')) {
         const idStr: string = path.substring(8, path.length - 4);
@@ -665,9 +740,11 @@ export class LocalMpdServer {
           sess = this.sessions.get(this.sessionOrder[this.sessionOrder.length - 1]);
         }
         if (sess !== undefined && sess.mpdXml !== '') {
-          return await this.sendSimpleText(conn, '200 OK', 'application/dash+xml; charset=utf-8', sess.mpdXml, wantKeepAlive);
+          await this.sendSimpleText(conn, '200 OK', 'application/dash+xml; charset=utf-8', sess.mpdXml);
+          return;
         }
-        return await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'MPD not found', false);
+        await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'MPD not found');
+        return;
       }
 
       if (path.startsWith('/seg/')) {
@@ -676,36 +753,49 @@ export class LocalMpdServer {
           const sid: number = Number(segParts[0]);
           const kind: string = segParts[1];
           const sess: DashProxySession | undefined = Number.isFinite(sid) ? this.sessions.get(sid) : undefined;
-          const isAudio: boolean = kind === 'a.m4s';
-          const targetUrl: string = sess !== undefined
-            ? (isAudio ? sess.audioUrl : sess.videoUrl)
-            : '';
-          if (targetUrl === '') {
-            return await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'Stream expired', false);
+          let target: ProxyTrackTarget | null = null;
+          if (sess !== undefined) {
+            if (kind === 'a.m4s') {
+              target = sess.audioTarget;
+            } else if (kind === 'v.m4s') {
+              target = sess.videoTargets.length > 0 ? sess.videoTargets[0] : null;
+            } else if (kind.startsWith('v_') && kind.endsWith('.m4s')) {
+              const vIdx: number = Number(kind.substring(2, kind.length - 4));
+              if (Number.isFinite(vIdx) && vIdx >= 0 && vIdx < sess.videoTargets.length) {
+                target = sess.videoTargets[vIdx];
+              }
+            }
           }
-          const defaultMime: string = isAudio ? 'audio/mp4' : 'video/mp4';
-          const headSlot: TrackHeadSlot | null = sess !== undefined
-            ? (isAudio ? sess.audioHead : sess.videoHead)
-            : null;
+          if (target === null || target.primaryUrl === '') {
+            await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'Stream expired');
+            return;
+          }
 
           if (method === 'HEAD') {
-            return await this.handleHeadRequest(conn, targetUrl, headSlot, rangeHdr, defaultMime, wantKeepAlive);
+            await this.handleHeadRequest(conn, target, rangeHdr);
+            return;
           }
 
           if (rangeHdr !== '') {
-            const hit: number = await this.tryServeFromHeadCache(conn, headSlot, rangeHdr, wantKeepAlive, isConnDead);
-            if (hit >= 0) {
-              return hit === 1;
+            const hit: boolean = await this.tryServeFromHeadCache(conn, target.head, rangeHdr, isConnDead);
+            if (hit) {
+              return;
             }
           }
 
-          return await this.proxySegmentStream(conn, targetUrl, rangeHdr, defaultMime, wantKeepAlive, isConnDead, setActiveCancel);
+          await this.proxySegmentWithFailover(conn, target, rangeHdr, isConnDead, setActiveCancel);
+          return;
         }
       }
 
-      return await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'Not Found', false);
+      await this.sendSimpleText(conn, '404 Not Found', 'text/plain', 'Not Found');
     } catch (_e) {
-      return false;
+      if (!isConnDead()) {
+        try {
+          await this.sendSimpleText(conn, '500 Internal Server Error', 'text/plain', '');
+        } catch (_e2) {
+        }
+      }
     }
   }
 
@@ -723,8 +813,8 @@ export class LocalMpdServer {
 
       srv.on('connect', (conn: socket.TCPSocketConnection) => {
         let connDead: boolean = false;
+        let handled: boolean = false;
         let reqBuf: string = '';
-        let reqChain: Promise<void> = Promise.resolve();
         let activeCancel: (() => void) | null = null;
         const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
 
@@ -748,7 +838,7 @@ export class LocalMpdServer {
         });
 
         conn.on('message', (info: socket.SocketMessageInfo) => {
-          if (connDead) {
+          if (connDead || handled) {
             return;
           }
           try {
@@ -756,34 +846,34 @@ export class LocalMpdServer {
           } catch (_de) {
             return;
           }
-          let sepIdx: number = reqBuf.indexOf('\r\n\r\n');
-          while (sepIdx >= 0) {
+          const sepIdx: number = reqBuf.indexOf('\r\n\r\n');
+          if (sepIdx >= 0) {
+            handled = true;
             const oneReq: string = reqBuf.substring(0, sepIdx);
-            reqBuf = reqBuf.substring(sepIdx + 4);
-            sepIdx = reqBuf.indexOf('\r\n\r\n');
-            reqChain = reqChain.then(async () => {
-              if (connDead) {
-                return;
+            reqBuf = '';
+            void this.handleSingleRequest(
+              conn,
+              oneReq,
+              () => connDead,
+              (fn: (() => void) | null) => {
+                activeCancel = fn;
               }
-              const keep: boolean = await this.handleSingleRequest(
-                conn,
-                oneReq,
-                () => connDead,
-                (fn: (() => void) | null) => {
-                  activeCancel = fn;
-                }
-              );
-              if (!keep && !connDead) {
+            ).finally(() => {
+              if (!connDead) {
                 markDead();
                 try {
-                  await conn.close();
+                  void conn.close().catch(() => {});
                 } catch (_ce) {
                 }
               }
             });
-          }
-          if (reqBuf.length > 16384) {
-            reqBuf = '';
+          } else if (reqBuf.length > 32768) {
+            handled = true;
+            markDead();
+            try {
+              void conn.close().catch(() => {});
+            } catch (_ce) {
+            }
           }
         });
       });

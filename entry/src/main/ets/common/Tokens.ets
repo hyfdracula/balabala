@@ -222,6 +222,7 @@ const LIGHT: Palette = {
 
 export class Tokens {
   static isDark: boolean = false;
+  static pureBlackDark: boolean = false;
   static accentId: string = 'pink';
 
   // 颜色令牌
@@ -294,13 +295,14 @@ export class Tokens {
   static applyDark(dark: boolean): void {
     Tokens.isDark = dark;
     const p: Palette = dark ? DARK : LIGHT;
-    Tokens.bg = p.bg;
-    Tokens.bgEl = p.bgEl;
-    Tokens.surface = p.surface;
-    Tokens.surface2 = p.surface2;
-    Tokens.surface3 = p.surface3;
+    const pure: boolean = dark && Tokens.pureBlackDark;
+    Tokens.bg = pure ? '#000000' : p.bg;
+    Tokens.bgEl = pure ? '#06070A' : p.bgEl;
+    Tokens.surface = pure ? '#0E1016' : p.surface;
+    Tokens.surface2 = pure ? '#161A22' : p.surface2;
+    Tokens.surface3 = pure ? '#1E2430' : p.surface3;
     Tokens.line = p.line;
-    Tokens.lineSoft = p.lineSoft;
+    Tokens.lineSoft = pure ? '#151922' : p.lineSoft;
     Tokens.fg = p.fg;
     Tokens.dim = p.dim;
     Tokens.dim2 = p.dim2;

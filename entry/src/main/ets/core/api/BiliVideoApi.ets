@@ -860,7 +860,13 @@ export class BiliVideoApi {
     return res.ok;
   }
 
-  static async postComment(oid: string, type: number, message: string, root: string = ''): Promise<boolean> {
+  static async postComment(
+    oid: string,
+    type: number,
+    message: string,
+    root: string = '',
+    parent: string = ''
+  ): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || message.trim() === '') {
       return false;
@@ -874,7 +880,7 @@ export class BiliVideoApi {
     };
     if (root !== '') {
       form['root'] = root;
-      form['parent'] = root;
+      form['parent'] = parent !== '' ? parent : root;
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_API_BASE + '/x/v2/reply/add', form);
     return res.ok;
