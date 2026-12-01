@@ -84,7 +84,7 @@ export struct HomeTabPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
-  @StorageLink('immersiveCoverOn') immersiveCoverOn: boolean = false;
+  @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
@@ -251,9 +251,34 @@ export struct HomeTabPage {
     this.indexMapRev += 1;
   }
 
+  private onImmersiveCoverChange(): void {
+    this.indexMapRev += 1;
+  }
+
+  private heroCount(): number {
+    if (this.activeTab !== 'rcmd' || !this.immersiveCoverOn || this.items.length < 4) {
+      return 0;
+    }
+    return this.items.length >= 7 ? 5 : 3;
+  }
+
+  private heroItems(): VideoCardItem[] {
+    const n: number = this.heroCount();
+    return n > 0 ? this.items.slice(0, n) : [];
+  }
+
+  private gridItems(): VideoCardItem[] {
+    const n: number = this.heroCount();
+    return n > 0 ? this.items.slice(n) : this.items;
+  }
+
   private lookupCardIndex(id: string): number {
     const idx: number | undefined = this.indexMap.get(id);
-    return idx !== undefined ? idx : 0;
+    if (idx === undefined) {
+      return 0;
+    }
+    const off: number = this.heroCount();
+    return idx >= off ? (idx - off) : 0;
   }
 
   private armMorphWindow(): void {
@@ -541,15 +566,16 @@ export struct HomeTabPage {
   private applyLayoutTransition(nextLayout: string, showToast: boolean): void {
     const oldLayout: string = this.layoutMode;
     const scrollY: number = this.scroller.currentOffset().yOffset;
+    const gridCount: number = this.gridItems().length;
     const anchorIdx: number = HomeLayoutCalc.anchorIndexAt(
       scrollY,
-      this.items.length,
+      gridCount,
       oldLayout,
       this.feedWidthVp,
       this.feedWinWidthVp
     );
     let targetScrollY: number = 0;
-    if (scrollY > 24 && this.items.length > 0) {
+    if (scrollY > 24 && gridCount > 0) {
       const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp);
       const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp);
       const relOffset: number = oldRect.y - scrollY;
@@ -777,11 +803,11 @@ export struct HomeTabPage {
               .width('100%')
               .padding({ left: Tokens.pagePad - 4, right: Tokens.pagePad - 4 })
             } else {
-              // 可选：首页沉浸封面推荐大横幅轮播（显式固定 210vp 高度 + 防外层横滑切频道误触）
-              if (this.activeTab === 'rcmd' && this.immersiveCoverOn && this.items.length >= 3) {
+              // 可选：首页沉浸封面推荐大横幅轮播（显式固定 210vp 高度 + 防外层横滑切频道误触 + 下方列表自动去重）
+              if (this.heroCount() > 0) {
                 Column() {
                   Swiper() {
-                    ForEach(this.items.slice(0, 5), (hero: VideoCardItem) => {
+                    ForEach(this.heroItems(), (hero: VideoCardItem) => {
                       Stack({ alignContent: Alignment.BottomStart }) {
                         Image(hero.cover)
                           .width('100%')
@@ -852,10 +878,10 @@ export struct HomeTabPage {
                 })
               }
 
-              // 一镜到底确定性布局画布（ForEach 恒定使用 item.id，绝不销毁重建视频卡）
+              // 一镜到底确定性布局画布（ForEach 恒定使用 item.id，绝不销毁重建视频卡；开启沉浸封面时自动剔除已进横幅的视频）
               Column() {
                 Stack({ alignContent: Alignment.TopStart }) {
-                  ForEach(this.items, (item: VideoCardItem) => {
+                  ForEach(this.gridItems(), (item: VideoCardItem) => {
                     MorphVideoCard({
                       item: item,
                       lookupIndex: (id: string) => this.lookupCardIndex(id),
@@ -881,7 +907,7 @@ export struct HomeTabPage {
                   }, (item: VideoCardItem) => item.id)
                 }
                 .width('100%')
-                .height(HomeLayoutCalc.totalHeight(this.items.length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp))
+                .height(HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp))
                 .animation(this.morphActive ? Motion.baseElastic() : null)
                 .onAreaChange((_o: Area, n: Area) => {
                   const w: number = Number(n.width);
