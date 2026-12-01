@@ -436,93 +436,6 @@ export struct MineTabPage {
     .padding({ left: 20, right: 20, top: 8, bottom: 24 })
   }
 
-  @Builder
-  watchLaterPreviewSection() {
-    if (this.showWatchLaterPreview && this.profile.isLogin && this.watchLaterItems.length > 0) {
-      Column({ space: 8 }) {
-        Row() {
-          Text('稍后再看预览')
-            .fontSize(Tokens.fsSection)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Blank()
-          Row({ space: 2 }) {
-            Text('全部 ' + this.watchLaterCount)
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(13)
-              .fontColor([Tokens.dim2])
-          }
-          .onClick(() => {
-            Haptics.tap();
-            this.stack.pushPathByName('watch_later', null);
-          })
-        }
-        .width('100%')
-
-        Scroll() {
-          Row({ space: 10 }) {
-            ForEach(this.watchLaterItems.slice(0, 10), (item: VideoCardItem, idx: number) => {
-              Column({ space: 5 }) {
-                Stack({ alignContent: Alignment.BottomEnd }) {
-                  Image(item.cover)
-                    .width(156)
-                    .height(90)
-                    .borderRadius(Tokens.rMd)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                  if (item.duration > 0) {
-                    Text(Format.duration(item.duration))
-                      .fontSize(10)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                      .borderRadius(5)
-                      .backgroundColor('#99000000')
-                      .margin({ right: 6, bottom: 6 })
-                  }
-                }
-                .width(156)
-                .height(90)
-
-                Text(item.title)
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(156)
-
-                Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(156)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-              .onClick(() => {
-                Haptics.tap();
-                const p: PlayerRouteParam = {
-                  bvid: item.bvid, aid: item.aid, cid: item.cid, title: item.title, cover: item.cover,
-                  ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
-                  duration: item.duration, playlist: this.watchLaterItems, playlistIndex: idx
-                };
-                this.stack.pushPathByName('player', p);
-              })
-            }, (item: VideoCardItem) => 'wlp_' + item.id)
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .align(Alignment.Start)
-        .scrollBar(BarState.Off)
-        .width('100%')
-      }
-      .width('100%')
-    }
-  }
-
   build() {
     Stack({ alignContent: Alignment.Top }) {
       Refresh({ refreshing: $$this.refreshing }) {
@@ -617,7 +530,7 @@ export struct MineTabPage {
 
             // 2. 首屏上半区 2+2 统一高频快捷区（统一无底块大气图标 + 磨砂胶囊风格）
             Column({ space: 9 }) {
-              // Row 1：稍后再看 + 离线缓存（与下方 AI 总结 / 视频笔记完全统一风格，大气 25vp 图标）
+              // Row 1：历史记录 + 离线缓存（与下方 AI 总结 / 视频笔记完全统一风格，大气 25vp 图标）
               Row({ space: 9 }) {
                 Row({ space: 8 }) {
                   VividSpinIcon({
@@ -627,23 +540,17 @@ export struct MineTabPage {
                     glyphSize: 25,
                     slotSize: 27
                   })
-                  Text('稍后再看')
+                  Text('历史记录')
                     .fontSize(Tokens.fsBody)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                   Blank()
-                  if (this.profile.isLogin) {
-                    Row({ space: 2 }) {
-                      Text(String(this.watchLaterCount))
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim2)
-                        .contentTransition(Motion.numTransitionIfPos(this.watchLaterCount))
-                      Text('个')
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim2)
-                    }
-                  } else {
-                    Text('登录')
+                  Row({ space: 2 }) {
+                    Text(String(this.historyItems.length))
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .contentTransition(Motion.numTransitionIfPos(this.historyItems.length))
+                    Text('条')
                       .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.dim2)
                   }
@@ -657,7 +564,7 @@ export struct MineTabPage {
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tap();
-                  this.stack.pushPathByName('watch_later', null);
+                  this.stack.pushPathByName('history', null);
                 })
 
                 Row({ space: 8 }) {
@@ -775,16 +682,16 @@ export struct MineTabPage {
             }
             .width('100%')
 
-            // 3. 继续观看（紧凑横向轨道，首屏露出 2+ 张）
+            // 3. 稍后再看（与历史记录互换位置，紧凑横向轨道直接预览播放队列）
             Column({ space: 8 }) {
               Row() {
-                Text('继续观看')
+                Text('稍后再看')
                   .fontSize(Tokens.fsSection)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Tokens.fg)
                 Blank()
                 Row({ space: 2 }) {
-                  Text('历史记录')
+                  Text(this.profile.isLogin && this.watchLaterCount > 0 ? ('全部 ' + this.watchLaterCount) : '全部')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                   SymbolGlyph($r('sys.symbol.chevron_right'))
@@ -793,17 +700,40 @@ export struct MineTabPage {
                 }
                 .onClick(() => {
                   Haptics.tap();
-                  this.stack.pushPathByName('history', null);
+                  this.stack.pushPathByName('watch_later', null);
                 })
               }
               .width('100%')
 
-              if (this.historyItems.length === 0) {
+              if (!this.profile.isLogin) {
+                Row({ space: 10 }) {
+                  SymbolGlyph($r('sys.symbol.clock_fill'))
+                    .fontSize(18)
+                    .fontColor([Tokens.accent])
+                  Text('登录后即可同步稍后再看队列')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                    .layoutWeight(1)
+                  Text('去登录')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                }
+                .width('100%')
+                .padding(14)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .onClick(() => {
+                  Haptics.tap();
+                  this.stack.pushPathByName('login', null);
+                })
+              } else if (this.watchLaterItems.length === 0) {
                 Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.play_circle'))
+                  SymbolGlyph($r('sys.symbol.clock'))
                     .fontSize(18)
                     .fontColor([Tokens.dim2])
-                  Text('暂无观看记录')
+                  Text('暂无稍后再看视频')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                 }
@@ -812,10 +742,10 @@ export struct MineTabPage {
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
-              } else {
+              } else if (this.showWatchLaterPreview) {
                 Scroll() {
                   Row({ space: 10 }) {
-                    ForEach(this.historyItems.slice(0, 10), (item: VideoCardItem) => {
+                    ForEach(this.watchLaterItems.slice(0, 10), (item: VideoCardItem, idx: number) => {
                       Column({ space: 5 }) {
                         Stack({ alignContent: Alignment.BottomStart }) {
                           Image(item.cover)
@@ -835,37 +765,6 @@ export struct MineTabPage {
                               .position({ x: 112, y: 66 })
                           }
 
-                          // 快捷加入稍后再看角标（一键入队）
-                          if (!item.isLive && item.bvid !== '') {
-                            Stack({ alignContent: Alignment.Center }) {
-                              SymbolGlyph($r('sys.symbol.clock'))
-                                .fontSize(12)
-                                .fontColor(['#FFFFFF'])
-                            }
-                            .width(24)
-                            .height(24)
-                            .borderRadius(12)
-                            .backgroundColor('#80000000')
-                            .position({ x: 126, y: 6 })
-                            .onClick(() => {
-                              Haptics.tap();
-                              if (!BiliHttp.hasLoginCookie()) {
-                                Toast.info('请先登录 B 站账号后再加入稍后再看');
-                                return;
-                              }
-                              void BiliVideoApi.addWatchLater(item.bvid).then((ok: boolean) => {
-                                if (ok) {
-                                  Haptics.success();
-                                  Toast.ok('已加入稍后再看');
-                                  AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                                } else {
-                                  Toast.err('加入稍后再看失败');
-                                }
-                              });
-                            })
-                          }
-
-                          // 高对比度进度条（深色半透明底槽 + 主题色进度）
                           if (item.progressSec > 0 && item.duration > 0) {
                             Stack({ alignContent: Alignment.Start }) {
                               Row()
@@ -905,9 +804,17 @@ export struct MineTabPage {
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                       .onClick(() => {
                         Haptics.tap();
-                        this.openVideo(item);
+                        if (!item.isLive && item.bvid !== '') {
+                          PlayPreloadCache.warmVideo(item.bvid, item.cid);
+                        }
+                        const p: PlayerRouteParam = {
+                          bvid: item.bvid, aid: item.aid, cid: item.cid, title: item.title, cover: item.cover,
+                          ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
+                          duration: item.duration, playlist: this.watchLaterItems, playlistIndex: idx
+                        };
+                        this.stack.pushPathByName('player', p);
                       })
-                    }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
+                    }, (item: VideoCardItem) => 'wl_' + item.id + '_' + item.progressSec)
                   }
                 }
                 .scrollable(ScrollDirection.Horizontal)
@@ -917,9 +824,6 @@ export struct MineTabPage {
               }
             }
             .width('100%')
-
-            // 3.5 稍后再看横向预览条（对齐 PiliNara 我的页预览卡片）
-            this.watchLaterPreviewSection()
 
             // 4. 我的收藏（真实首个视频封面 + 文件夹叠层边线 + 整合「追番 · 影视 | 全部 >」）
             Column({ space: 8 }) {

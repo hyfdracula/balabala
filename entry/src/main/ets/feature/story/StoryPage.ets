@@ -71,6 +71,7 @@ export struct StoryPage {
   @State private stageH: number = 844;
   @State private videoW: number = 9;
   @State private videoH: number = 16;
+  @State private storyFillMode: boolean = false;
 
   // 竖屏长按倍速 / 上滑锁定 / 左右调速
   @State private playbackSpeed: number = 1.0;
@@ -627,21 +628,9 @@ export struct StoryPage {
     this.stack.pushPathByName('player', p);
   }
 
-  private shouldLetterbox(vW: number, vH: number): boolean {
-    if (vW <= 0 || vH <= 0 || this.stageW <= 0 || this.stageH <= 0) {
-      return false;
-    }
-    if (vH <= vW) {
-      return true;
-    }
-    // 华为 Pura X 16:10 阔折叠 / 折叠屏展开 / 平板等更宽视口：严格按视频原始比例完整展示（左右留黑边，绝不裁切上下画面）
-    const stageRatio: number = this.stageW / this.stageH;
-    const videoRatio: number = vW / vH;
-    return stageRatio > videoRatio * 1.03;
-  }
-
   private storyRenderBox(): VideoRenderBox {
-    const mode: string = this.shouldLetterbox(this.videoW, this.videoH) ? 'fit' : 'fill';
+    // 默认严格使用 'fit' 原比例完整显示（普通 20:9 手机与 Pura X 16:10 阔折叠均零裁切，绝不丢失左右或上下画面内容）；双指捏合可按需切换铺满
+    const mode: string = this.storyFillMode ? 'fill' : 'fit';
     return computeVideoRenderBox(this.stageW, this.stageH, this.videoW, this.videoH, mode);
   }
 
@@ -1000,14 +989,12 @@ export struct StoryPage {
           Swiper(this.swiperCtrl) {
             ForEach(this.items, (item: VideoCardItem, idx: number) => {
               Stack({ alignContent: Alignment.BottomStart }) {
-                // 非当前或首帧前显示清晰封面（阔屏/横屏严格 Contain 留黑边不裁切）
+                // 非当前或首帧前显示清晰封面（默认严格 Contain 完整显示，与播放舞台一致零裁切零跳变）
                 if (idx !== this.currentIndex || !this.firstFrameReady || this.playError !== '') {
                   Image(item.cover)
                     .width('100%')
                     .height('100%')
-                    .objectFit(this.shouldLetterbox(item.width ?? 9, item.height ?? 16)
-                      ? ImageFit.Contain
-                      : ImageFit.Cover)
+                    .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
                     .backgroundColor('#000000')
                 }
 
@@ -1150,6 +1137,18 @@ export struct StoryPage {
                         .onActionCancel(() => {
                           this.isPanSeeking = false;
                           this.panSeekCancelArmed = false;
+                        }),
+                      PinchGesture({ fingers: 2, distance: 12 })
+                        .onActionEnd((e: GestureEvent) => {
+                          if (e.scale > 1.15 && !this.storyFillMode) {
+                            this.storyFillMode = true;
+                            Haptics.tick();
+                            Toast.info('已切换为全屏铺满');
+                          } else if (e.scale < 0.88 && this.storyFillMode) {
+                            this.storyFillMode = false;
+                            Haptics.tick();
+                            Toast.info('已恢复完整画面');
+                          }
                         })
                     )
                   )
@@ -1256,7 +1255,7 @@ export struct StoryPage {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .lineHeight(20)
 
-                      Text(Format.count(item.viewCount) + '播放 · ' + Format.duration(item.duration))
+                      Text((item.viewCount > 0 ? (Format.count(item.viewCount) + '播放 · ') : '') + Format.duration(item.duration))
                         .fontSize(11.5)
                         .fontColor('#B3FFFFFF')
                     }
