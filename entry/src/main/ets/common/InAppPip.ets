@@ -130,6 +130,7 @@ export struct InAppPipOverlay {
     if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
+      old.silenceAndPauseNow(true);
       await old.release();
     }
     this.isPlaying = false;

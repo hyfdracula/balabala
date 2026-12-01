@@ -133,6 +133,7 @@ export struct HomeTabPage {
   private lastScrollY: number = 0;
   private horizontalSwiping: boolean = false;
   private lastHorizontalSwipeAt: number = 0;
+  private panStartFromEdge: boolean = false;
   private heroTouchActive: boolean = false;
   private lastHeroTouchAt: number = 0;
   private lastHeroSwipeAt: number = 0;
@@ -1053,37 +1054,64 @@ export struct HomeTabPage {
           }
         })
         .parallelGesture(
-          PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
-            .onActionStart(() => {
-              if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320) {
-                return;
+          PanGesture({ direction: PanDirection.Horizontal, distance: 32 })
+            .onActionStart((event: GestureEvent) => {
+              this.panStartFromEdge = false;
+              if (event.fingerList !== undefined && event.fingerList.length > 0) {
+                const startX: number = event.fingerList[0].globalX;
+                if (startX < 28 || startX > (this.winWidthVp - 28)) {
+                  this.panStartFromEdge = true;
+                  this.horizontalSwiping = false;
+                  return;
+                }
               }
-              this.horizontalSwiping = true;
-              this.lastHorizontalSwipeAt = Date.now();
-            })
-            .onActionUpdate(() => {
-              if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320) {
+              if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480) {
                 this.horizontalSwiping = false;
                 return;
               }
-              this.lastHorizontalSwipeAt = Date.now();
             })
-            .onActionEnd((event: GestureEvent) => {
-              const wasHero: boolean = this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320;
-              this.horizontalSwiping = false;
-              if (wasHero) {
+            .onActionUpdate((event: GestureEvent) => {
+              if (this.panStartFromEdge || this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480) {
+                this.horizontalSwiping = false;
                 return;
               }
-              this.lastHorizontalSwipeAt = Date.now();
-              if (event.offsetX <= -48 || event.velocityX <= -360) {
-                this.switchTabByDelta(1);
-              } else if (event.offsetX >= 48 || event.velocityX >= 360) {
-                this.switchTabByDelta(-1);
+              const absX: number = Math.abs(event.offsetX);
+              const absY: number = Math.abs(event.offsetY);
+              if (absX >= 36 && absX > absY * 1.6) {
+                this.horizontalSwiping = true;
+                this.lastHorizontalSwipeAt = Date.now();
+              }
+            })
+            .onActionEnd((event: GestureEvent) => {
+              const wasEdge: boolean = this.panStartFromEdge;
+              const wasHero: boolean = this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480;
+              this.panStartFromEdge = false;
+              this.horizontalSwiping = false;
+              if (wasEdge || wasHero) {
+                return;
+              }
+              const absX: number = Math.abs(event.offsetX);
+              const absY: number = Math.abs(event.offsetY);
+              const absVx: number = Math.abs(event.velocityX);
+              if (absX >= 36 && absX > absY * 1.6) {
+                this.lastHorizontalSwipeAt = Date.now();
+              }
+              // 强防误触：常规拖拽需水平位移达到屏幕宽度的 34%（至少 130vp）且横纵比 > 2.0；
+              // 即使极速甩动也必须满足至少 100vp 清晰横向位移与 2.4x 横纵比，避免日常斜滑刷流误切频道
+              const minDist: number = Math.max(130, Math.round(this.winWidthVp * 0.34));
+              const passedDist: boolean = absX >= minDist && absX > absY * 2.0;
+              const passedFastFling: boolean = absX >= 100 && absX > absY * 2.4 && absVx >= 1100;
+              if (passedDist || passedFastFling) {
+                if (event.offsetX < 0) {
+                  this.switchTabByDelta(1);
+                } else if (event.offsetX > 0) {
+                  this.switchTabByDelta(-1);
+                }
               }
             })
             .onActionCancel(() => {
+              this.panStartFromEdge = false;
               this.horizontalSwiping = false;
-              this.lastHorizontalSwipeAt = Date.now();
             })
         )
       }

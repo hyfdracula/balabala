@@ -69,8 +69,10 @@ struct Index {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bigImg') bigImg: string = '';
   @StorageLink('bigImgGeoId') bigImgGeoId: string = '';
+  @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingBvidReq') @Watch('onIncomingBvid') incomingBvidReq: string = '';
@@ -100,6 +102,20 @@ struct Index {
   onPageShow(): void {
     this.reconcileSystemTheme();
     this.consumeIncomingBvid();
+  }
+
+  onBackPress(): boolean {
+    if (this.bigImg !== '') {
+      this.closeBigImg();
+      return true;
+    }
+    return false;
+  }
+
+  private onBigImgCloseReq(): void {
+    if (this.bigImg !== '') {
+      this.closeBigImg();
+    }
   }
 
   private systemDark(): boolean {
@@ -385,7 +401,7 @@ struct Index {
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
 
-      // 全屏一镜到底大图查看器
+      // 全屏一镜到底大图查看器（侧滑返回 / 单击 / 右上角关闭钮均仅关闭图片，不退出当前页与应用）
       if (this.bigImg !== '') {
         Stack({ alignContent: Alignment.Center }) {
           Row()
@@ -397,6 +413,20 @@ struct Index {
             .width('100%')
             .objectFit(ImageFit.Contain)
             .geometryTransition(Motion.geoId(this.bigImgGeoId), { follow: false })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(17)
+              .fontColor(['#FFFFFF'])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor('#73000000')
+          .position({ right: 16, top: this.topInset + 10 })
+          .onClick(() => {
+            this.closeBigImg();
+          })
         }
         .width('100%')
         .height('100%')

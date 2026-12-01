@@ -74,10 +74,14 @@ export interface PlayerCallbacks {
  * - 集成 AVSession 系统播控中心、AUDIO_PLAYBACK 后台保活与 PiPWindow 系统画中画。
  */
 export class AvPlayerController {
+  // 全局单活音视频播放互斥锁：任意新视频起播时瞬间静音并暂停旧实例，彻底杜绝双视频同时发声
+  private static activeOwner: AvPlayerController | null = null;
+
   private player: media.AVPlayer | null = null;
   private session: avSession.AVSession | null = null;
   private pipCtrl: PiPWindow.PiPController | null = null;
   private bgRunning: boolean = false;
+  private disposed: boolean = false;
   private surfaceId: string = '';
   private currentState: string = 'idle';
   private pendingSeekMs: number = 0;
@@ -103,6 +107,53 @@ export class AvPlayerController {
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private claimAudioFocus(): void {
+    const prev: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (prev !== null && prev !== this) {
+      prev.silenceAndPauseNow(false);
+    }
+    AvPlayerController.activeOwner = this;
+  }
+
+  /**
+   * 同步 0ms 立即静音并中断播放：
+   * - 供返回键/侧滑、页面 onHidden、全局音频互斥以及 release() 首行同步调用；
+   * - 不等待任何异步 IPC / 退场动画，彻底消除退出视频后的 1 秒声音残留与双音轨叠加。
+   */
+  silenceAndPauseNow(stopping: boolean = false): void {
+    this.autoPlayNextPrepare = false;
+    if (stopping) {
+      this.disposed = true;
+      this.loadGen += 1;
+    }
+    if (AvPlayerController.activeOwner === this) {
+      AvPlayerController.activeOwner = null;
+    }
+    if (this.player !== null) {
+      const canControl: boolean = this.currentState === 'prepared' || this.currentState === 'playing' ||
+        this.currentState === 'paused' || this.currentState === 'completed';
+      if (canControl) {
+        try {
+          this.player.setVolume(0);
+        } catch (_ve) {
+        }
+      }
+      if (stopping) {
+        if (canControl) {
+          try {
+            void this.player.stop().catch(() => {});
+          } catch (_se) {
+          }
+        }
+      } else if (this.currentState === 'playing') {
+        try {
+          void this.player.pause().catch(() => {});
+        } catch (_pe) {
+        }
+      }
+    }
   }
 
   private enqueueOp(task: () => Promise<void>): Promise<void> {
@@ -174,6 +225,9 @@ export class AvPlayerController {
       this.currentState = state;
       this.callbacks.onStateChange(state);
       if (state === 'initialized') {
+        if (this.disposed || gen !== this.loadGen) {
+          return;
+        }
         if (this.surfaceId !== '') {
           try {
             av.surfaceId = this.surfaceId;
@@ -181,12 +235,20 @@ export class AvPlayerController {
           }
         }
         av.prepare().catch((err: BusinessError) => {
-          if (gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
+          if (this.disposed || gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
             return;
           }
           this.handlePlaybackError(gen, '准备播放失败: ' + err.message);
         });
       } else if (state === 'prepared') {
+        if (this.disposed || gen !== this.loadGen) {
+          try {
+            av.setVolume(0);
+            void av.stop().catch(() => {});
+          } catch (_de) {
+          }
+          return;
+        }
         try {
           av.loop = this.loopSingle;
           if (this.pendingSeekMs > 1500) {
@@ -196,17 +258,16 @@ export class AvPlayerController {
           if (this.currentSpeed !== 1.0) {
             av.setSpeed(this.mapSpeed(this.currentSpeed));
           }
-          if (this.currentVolume < 0.99) {
-            av.setVolume(this.currentVolume);
-          }
+          av.setVolume(this.currentVolume);
         } catch (_pe) {
         }
         if (this.autoPlayNextPrepare) {
-          if (gen !== this.loadGen || this.currentState !== 'prepared') {
+          if (this.disposed || gen !== this.loadGen || this.currentState !== 'prepared') {
             return;
           }
+          this.claimAudioFocus();
           av.play().catch((err: BusinessError) => {
-            if (gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
+            if (this.disposed || gen !== this.loadGen || this.currentState === 'idle' || this.currentState === 'released') {
               return;
             }
             this.handlePlaybackError(gen, '启动播放失败: ' + err.message);
@@ -217,6 +278,14 @@ export class AvPlayerController {
           void this.syncAvSessionState(false, 0);
         }
       } else if (state === 'playing') {
+        if (this.disposed || AvPlayerController.activeOwner !== this) {
+          try {
+            av.setVolume(0);
+            void av.pause().catch(() => {});
+          } catch (_ge) {
+          }
+          return;
+        }
         this.callbacks.onBuffering(false);
         void this.syncAvSessionState(true, av.currentTime);
       } else if (state === 'paused') {
@@ -321,11 +390,17 @@ export class AvPlayerController {
     audioOnly: boolean = false,
     preferDirect: boolean = false
   ): Promise<VideoStreamTrack | null> {
+    if (this.disposed) {
+      return null;
+    }
     const gen: number = ++this.loadGen;
     const cfg: AppSettings = PrefsStore.settings();
     this.triedFallback = false;
     this.stallTimestamps = [];
     this.autoPlayNextPrepare = autoPlay;
+    if (autoPlay) {
+      this.claimAudioFocus();
+    }
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
     this.fallbackDashBundle = null;
     this.fallbackDashVideo = null;
@@ -526,12 +601,15 @@ export class AvPlayerController {
   }
 
   async loadDirectUrl(url: string, startMs: number = 0, autoPlay: boolean = true): Promise<void> {
-    if (this.player === null || url === '') {
+    if (this.disposed || this.player === null || url === '') {
       return;
     }
     const gen: number = ++this.loadGen;
     this.triedFallback = true;
     this.autoPlayNextPrepare = autoPlay;
+    if (autoPlay) {
+      this.claimAudioFocus();
+    }
     this.fallbackDirectUrl = '';
     this.fallbackDashBundle = null;
     this.fallbackDashVideo = null;
@@ -540,25 +618,35 @@ export class AvPlayerController {
   }
 
   togglePlayPause(): void {
-    if (this.player === null) {
+    if (this.disposed || this.player === null) {
       return;
     }
     if (this.currentState === 'playing') {
-      void this.player.pause();
+      void this.player.pause().catch(() => {});
     } else if (this.currentState === 'paused' || this.currentState === 'prepared' || this.currentState === 'completed') {
-      void this.player.play();
+      this.claimAudioFocus();
+      try {
+        this.player.setVolume(this.currentVolume);
+      } catch (_ve) {
+      }
+      void this.player.play().catch(() => {});
     }
   }
 
   pause(): void {
     if (this.player !== null && this.currentState === 'playing') {
-      void this.player.pause();
+      void this.player.pause().catch(() => {});
     }
   }
 
   play(): void {
-    if (this.player !== null && (this.currentState === 'paused' || this.currentState === 'prepared')) {
-      void this.player.play();
+    if (!this.disposed && this.player !== null && (this.currentState === 'paused' || this.currentState === 'prepared' || this.currentState === 'completed')) {
+      this.claimAudioFocus();
+      try {
+        this.player.setVolume(this.currentVolume);
+      } catch (_ve) {
+      }
+      void this.player.play().catch(() => {});
     }
   }
 
@@ -728,7 +816,7 @@ export class AvPlayerController {
   }
 
   async release(): Promise<void> {
-    this.loadGen += 1;
+    this.silenceAndPauseNow(true);
     this.fallbackDirectUrl = '';
     this.fallbackDashBundle = null;
     this.fallbackDashVideo = null;

@@ -268,7 +268,8 @@ export class BiliDanmakuApi {
     }
     const events: number[] = [];
     for (let i = 0; i < smoothed.length; i++) {
-      events.push(Math.round((smoothed[i] / maxVal) * 100));
+      const norm: number = Math.max(0, Math.min(1, smoothed[i] / maxVal));
+      events.push(Math.round(norm * 1000) / 1000);
     }
     return { stepSec: stepSec, events: events };
   }

@@ -1042,5 +1042,13 @@ export struct DynamicDetailPage {
     .hideTitleBar(true)
     .hideBackButton(true)
     .backgroundColor(Tokens.bg)
+    .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      return false;
+    })
   }
 }

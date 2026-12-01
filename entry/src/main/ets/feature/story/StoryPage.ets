@@ -68,6 +68,7 @@ export struct StoryPage {
   private sessionSeq: number = 0;
   private loadingFeed: boolean = false;
   private singleTapTimer: number = -1;
+  private pageActive: boolean = true;
 
   private clearSingleTapTimer(): void {
     if (this.singleTapTimer >= 0) {
@@ -158,11 +159,13 @@ export struct StoryPage {
   }
 
   aboutToDisappear(): void {
+    this.pageActive = false;
     this.clearSingleTapTimer();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     if (this.avCtrl !== null) {
+      this.avCtrl.silenceAndPauseNow(true);
       void this.avCtrl.release();
       this.avCtrl = null;
     }
@@ -254,14 +257,14 @@ export struct StoryPage {
     const directMp4: string = stream !== null ? stream.durlFallbackUrl : '';
     this.avCtrl.setMetadata(item.title, item.ownerName, item.cover, this.durationMs);
     if (stream !== null && (stream.dashVideos.length > 0 || directMp4 !== '')) {
-      await this.avCtrl.playBundle(stream, storyQn, directMp4, 0, true, false, false);
+      await this.avCtrl.playBundle(stream, storyQn, directMp4, 0, this.pageActive, false, false);
     } else {
       const fbMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, storyQn);
       if (seq !== this.sessionSeq || this.avCtrl === null) {
         return;
       }
       if (fbMp4 !== '') {
-        await this.avCtrl.loadDirectUrl(fbMp4, 0, true);
+        await this.avCtrl.loadDirectUrl(fbMp4, 0, this.pageActive);
       } else {
         this.isBuffering = false;
         this.playError = '未能解析到可播放地址';
@@ -363,8 +366,9 @@ export struct StoryPage {
       return;
     }
     Haptics.tap();
+    this.pageActive = false;
     if (this.avCtrl !== null) {
-      this.avCtrl.pause();
+      this.avCtrl.silenceAndPauseNow(false);
     }
     const p: PlayerRouteParam = {
       bvid: it.bvid,
@@ -797,6 +801,10 @@ export struct StoryPage {
           .backgroundColor('#66000000')
           .onClick(() => {
             Haptics.tap();
+            this.pageActive = false;
+            if (this.avCtrl !== null) {
+              this.avCtrl.silenceAndPauseNow(true);
+            }
             this.stack.pop();
           })
 
@@ -830,5 +838,27 @@ export struct StoryPage {
     .hideTitleBar(true)
     .hideBackButton(true)
     .backgroundColor('#000000')
+    .onShown(() => {
+      this.pageActive = true;
+      SafeArea.syncSystemBar(true, '#000000');
+    })
+    .onHidden(() => {
+      this.pageActive = false;
+      if (this.avCtrl !== null) {
+        this.avCtrl.silenceAndPauseNow(false);
+      }
+    })
+    .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      this.pageActive = false;
+      if (this.avCtrl !== null) {
+        this.avCtrl.silenceAndPauseNow(true);
+      }
+      return false;
+    })
   }
 }

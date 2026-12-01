@@ -287,8 +287,12 @@ export struct PlayerPage {
   private portraitQualityBeforeFs: number = 0;
   private liveWs: LiveWsClient | null = null;
   private liveClockStartMs: number = 0;
+  private pageActive: boolean = true;
+  private enteringPip: boolean = false;
 
   aboutToAppear(): void {
+    this.pageActive = true;
+    this.enteringPip = false;
     // 进入完整播放页时先关闭已有应用内悬浮小窗，避免双路音频叠加
     InAppPipManager.close();
     const cfg: AppSettings = PrefsStore.settings();
@@ -482,6 +486,7 @@ export struct PlayerPage {
   }
 
   aboutToDisappear(): void {
+    this.pageActive = false;
     this.clearHideTimer();
     this.clearSleepTimer();
     if (this.liveWs !== null) {
@@ -1058,6 +1063,37 @@ export struct PlayerPage {
     });
   }
 
+  private sampleHighEnergyBars(events: number[], barCount: number = 48): number[] {
+    if (events.length === 0 || barCount <= 0) {
+      return [];
+    }
+    let maxVal: number = 0;
+    for (let i = 0; i < events.length; i++) {
+      const v: number = events[i];
+      if (Number.isFinite(v) && v > maxVal) {
+        maxVal = v;
+      }
+    }
+    // 兼容任意来源量纲（0..1 或 0..100 原始密度），强制安全归一化至 [0, 1]，杜绝白条溢出遮挡视频画面
+    const denom: number = maxVal > 1.0 ? maxVal : 1.0;
+    const count: number = Math.min(barCount, events.length);
+    const out: number[] = [];
+    for (let b = 0; b < count; b++) {
+      const startIdx: number = Math.floor((b * events.length) / count);
+      const endIdx: number = Math.max(startIdx + 1, Math.floor(((b + 1) * events.length) / count));
+      let peak: number = 0;
+      for (let j = startIdx; j < endIdx && j < events.length; j++) {
+        const raw: number = Number.isFinite(events[j]) ? events[j] : 0;
+        const norm: number = Math.max(0, Math.min(1, raw / denom));
+        if (norm > peak) {
+          peak = norm;
+        }
+      }
+      out.push(peak);
+    }
+    return out;
+  }
+
   private viewPointTitleAt(ms: number): string {
     const sec: number = ms / 1000;
     for (let i = 0; i < this.viewPoints.length; i++) {
@@ -1166,7 +1202,8 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(detail.title, detail.ownerName, detail.cover, this.durationMs);
       if (stream !== null) {
-        const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, 0, PrefsStore.settings().autoPlayOnEnter, this.audioOnlyMode);
+        const allowAutoPlay: boolean = PrefsStore.settings().autoPlayOnEnter && this.pageActive;
+        const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, 0, allowAutoPlay, this.audioOnlyMode);
         if (picked !== null) {
           this.currentQuality = picked.id;
         }
@@ -1256,7 +1293,7 @@ export struct PlayerPage {
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
-      await this.avCtrl.loadDirectUrl(liveUrl, 0);
+      await this.avCtrl.loadDirectUrl(liveUrl, 0, this.pageActive);
     }
   }
 
@@ -1372,8 +1409,10 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
+      old.silenceAndPauseNow(true);
       await old.release();
     }
+    this.pageActive = false;
     InAppPipManager.open(payload);
     Toast.ok('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
     this.stack.pop();
@@ -1543,15 +1582,16 @@ export struct PlayerPage {
       const tTitle: string = detail !== null ? detail.title : this.param.title;
       const tAuthor: string = detail !== null ? detail.ownerName : this.param.ownerName;
       const tCover: string = detail !== null ? detail.cover : this.param.cover;
+      const allowAutoPlay: boolean = cfg.autoPlayOnEnter && this.pageActive;
       this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
 
       if (preferFastDirect && directMp4 !== '') {
         if (this.currentQuality > 64) {
           this.currentQuality = 64;
         }
-        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, cfg.autoPlayOnEnter);
+        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
       } else if (stream !== null) {
-        const picked = await this.avCtrl.playBundle(stream, this.currentQuality, directMp4, resumeMs, cfg.autoPlayOnEnter, this.audioOnlyMode);
+        const picked = await this.avCtrl.playBundle(stream, this.currentQuality, directMp4, resumeMs, allowAutoPlay, this.audioOnlyMode);
         if (picked !== null) {
           this.currentQuality = picked.id;
           // 若开启「Story 视频自动竖屏连刷」且检测到原生竖屏视频，先释放当前播放器再平滑切入竖屏连刷页
@@ -1574,6 +1614,7 @@ export struct PlayerPage {
             if (this.avCtrl !== null) {
               const oldCtrl: AvPlayerController = this.avCtrl;
               this.avCtrl = null;
+              oldCtrl.silenceAndPauseNow(true);
               await oldCtrl.release();
             }
             const sp: StoryRouteParam = { initialItems: [singleCard], startIndex: 0 };
@@ -1582,7 +1623,7 @@ export struct PlayerPage {
           }
         }
       } else if (directMp4 !== '') {
-        await this.avCtrl.loadDirectUrl(directMp4, resumeMs);
+        await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
       } else {
         this.isBuffering = false;
         this.playError = '未能解析到可播放地址';
@@ -1846,12 +1887,22 @@ export struct PlayerPage {
 
   private handleBackAction(): void {
     Haptics.soft();
+    const openImg: string | undefined = AppStorage.get<string>('bigImg');
+    if (openImg !== undefined && openImg !== '') {
+      AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+      return;
+    }
     if (this.isFullscreen) {
       this.toggleFullscreen();
       return;
     }
     if (PrefsStore.settings().autoPip && this.isPlaying) {
       this.triggerPiP();
+    } else {
+      this.pageActive = false;
+      if (this.avCtrl !== null) {
+        this.avCtrl.silenceAndPauseNow(true);
+      }
     }
     this.stack.pop();
   }
@@ -1861,8 +1912,10 @@ export struct PlayerPage {
     if (this.avCtrl === null) {
       return;
     }
+    this.enteringPip = true;
     void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
       if (!ok) {
+        this.enteringPip = false;
         Toast.info('当前设备暂不支持系统画中画');
       }
     });
@@ -4358,19 +4411,20 @@ export struct PlayerPage {
 
               Blank()
 
-              // 高能进度条折线（PBP 看点热度预览）
+              // 高能进度条折线（PBP 看点热度预览，严格 [0,1] 归一 + 16vp 硬裁切，杜绝白条溢出画面）
               if (this.highEnergy !== null && this.highEnergy.events.length > 0 && this.param.isLive !== true) {
                 Row({ space: 1.5 }) {
-                  ForEach(this.highEnergy.events.slice(0, 48), (val: number, hiIdx: number) => {
+                  ForEach(this.sampleHighEnergyBars(this.highEnergy.events, 48), (val: number, hiIdx: number) => {
                     Row()
                       .layoutWeight(1)
-                      .height(Math.max(2, Math.round(val * 14)))
+                      .height(Math.max(2, Math.min(14, Math.round(Math.max(0, Math.min(1, val)) * 14))))
                       .borderRadius(1)
                       .backgroundColor('#73FFFFFF')
                   }, (_v: number, hiIdx: number) => 'he_' + hiIdx)
                 }
                 .width('100%')
                 .height(16)
+                .clip(true)
                 .padding({ left: 52, right: 52 })
                 .alignItems(VerticalAlign.Bottom)
                 .hitTestBehavior(HitTestMode.None)
@@ -5816,9 +5870,22 @@ export struct PlayerPage {
     .hideBackButton(true)
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
     .onShown(() => {
+      this.pageActive = true;
+      this.enteringPip = false;
       SafeArea.syncSystemBar(true, '#000000');
     })
+    .onHidden(() => {
+      this.pageActive = false;
+      if (!this.enteringPip && this.avCtrl !== null) {
+        this.avCtrl.silenceAndPauseNow(false);
+      }
+    })
     .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
       if (this.screenLocked) {
         Toast.info('请先点击左侧锁屏图标解锁');
         return true;
@@ -5829,6 +5896,11 @@ export struct PlayerPage {
       }
       if (PrefsStore.settings().autoPip && this.isPlaying) {
         this.triggerPiP();
+      } else {
+        this.pageActive = false;
+        if (this.avCtrl !== null) {
+          this.avCtrl.silenceAndPauseNow(true);
+        }
       }
       return false;
     })
