@@ -44,9 +44,9 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
-  { id: 'web', label: 'Web 端推荐', desc: 'B 站网页端经典 WBI 推荐算法（默认，字段最全）' },
-  { id: 'app', label: 'App 端推荐', desc: '移动端个性化推荐流（支持竖屏卡片）' },
-  { id: 'merge', label: 'App + Web 混合推荐', desc: '并发拉取双端推荐流去重交错呈现（对齐 PiliNara）' }
+  { id: 'web', label: 'Web 端推荐', desc: '网页端推荐流' },
+  { id: 'app', label: 'App 端推荐', desc: '移动端推荐流，支持竖屏卡片' },
+  { id: 'merge', label: '混合推荐', desc: '并发拉取双端推荐去重呈现' }
 ];
 
 const MOTION_MODE_OPTIONS: PickOption[] = [
@@ -342,13 +342,13 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.16（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.17')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('100% 纯鸿蒙原生 ArkTS / ArkUI 打造的开源 B 站第三方客户端。遵循 GPL-3.0 协议开源，零外部三方依赖，全面对齐 PiliPlus / PiliNara 功能矩阵并融合鸿蒙 6 沉浸光感液态玻璃与物理弹簧动效体系。')
+      Text('开源的鸿蒙原生哔哩哔哩第三方客户端，遵循 GPL-3.0 协议。')
         .fontSize(Tokens.fsFoot)
         .fontColor(Tokens.dim)
         .lineHeight(20)
@@ -1059,7 +1059,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.16',
+                    valueText: 'v1.2.17',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

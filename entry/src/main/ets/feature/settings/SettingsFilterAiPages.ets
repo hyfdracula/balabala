@@ -606,7 +606,7 @@ export struct SettingsHomeFilterPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            SettingsGroupTitle({ label: '全局生效范围（PiliNara 全站屏蔽）' })
+              SettingsGroupTitle({ label: '全局生效范围' })
             Column() {
               SettingsToggleRow({
                 title: '应用到热门频道',

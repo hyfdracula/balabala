@@ -78,7 +78,7 @@ const LOOP_MODE_OPTS: PickOption[] = [
   { id: 'single', label: '单集循环', desc: '重复循环播放当前视频' },
   { id: 'list', label: '列表连播', desc: '自动顺序播放下一分 P / 合集 / 播放列表 / 相关推荐' },
   { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' },
-  { id: 'random', label: '随机连播', desc: '在分 P / 合集 / 播放列表中随机挑选下一集（对齐 PiliNara）' }
+  { id: 'random', label: '随机连播', desc: '在分 P / 合集 / 播放列表中随机挑选下一集' }
 ];
 
 const SMOOTH_OPTS: PickOption[] = [
@@ -781,7 +781,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsLinkRow({
                 title: '播完循环模式',
-                subtitle: '对齐 PiliPlus：播完暂停 / 单集循环 / 列表连播 / 倒序连播',
+                subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
                 valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
                 showArrow: false,
                 onTap: () => { this.openSheet('loopMode'); }
@@ -810,7 +810,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '切换视频重置倍速为 1.0x',
-                subtitle: '开启后每次切换新视频自动恢复原速（对齐 PiliNara）',
+                subtitle: '切换新视频自动恢复原速',
                 isOn: this.cfg.speedResetPerVideo,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
               })
@@ -911,7 +911,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsLinkRow({
                 title: '全屏独立默认分辨率',
-                subtitle: '横屏全屏播放时自动切换的清晰度（对齐 PiliNara）',
+                subtitle: '横屏全屏播放时自动切换的清晰度',
                 valueText: this.cfg.fullscreenQuality > 0 ? qualityShortName(this.cfg.fullscreenQuality) : '跟随默认',
                 showArrow: false,
                 onTap: () => { this.openSheet('fsQn'); }
@@ -963,7 +963,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsLinkRow({
                 title: '播放器预缓冲时长',
-                subtitle: '对齐 PiliNara 缓冲时长控制，弱网可适当调大至 8–15 秒',
+                subtitle: '弱网可调大至 8–15 秒',
                 valueText: this.cfg.bufferDurationSec + ' 秒',
                 showArrow: false,
                 onTap: () => { this.openSheet('bufDur'); }
@@ -1285,8 +1285,8 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
-                title: '松手触发全屏切换（PiliNara 防误触）',
-                subtitle: '开启后滑到阈值松手才切换，中途拉回即可取消，告别误触',
+                title: '松手触发全屏切换',
+                subtitle: '滑到阈值松手生效，拉回取消',
                 isOn: this.cfg.swipeFullscreenOnRelease,
                 disabled: this.cfg.centerSwipeFullscreen === 'off',
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swipeFullscreenOnRelease = v; }); }

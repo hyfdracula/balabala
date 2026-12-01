@@ -331,11 +331,9 @@ export struct ShellTopBar {
       Row() {
         FloatingTitlePill({
           title: this.dynSelectedMid > 0 && this.dynSelectedUpName !== '' ? this.dynSelectedUpName : '动态',
-          subtitle: this.dynSelectedMid > 0
-            ? '点击返回全部关注'
-            : (this.dynLoggedIn ? '全部关注' : '未登录'),
+          subtitle: this.dynSelectedMid > 0 ? '返回全部' : '',
           dotColor: this.dynLoggedIn ? Tokens.accent : Tokens.dim2,
-          maxWidthVp: this.dynSelectedMid > 0 ? 210 : 148,
+          maxWidthVp: this.dynSelectedMid > 0 ? 210 : 120,
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
             if (this.dynSelectedMid > 0) {
@@ -401,9 +399,9 @@ export struct ShellTopBar {
       Row() {
         FloatingTitlePill({
           title: '我的',
-          subtitle: this.mineStatusSub,
+          subtitle: '',
           dotColor: this.mineLoggedIn ? '#10B981' : Tokens.dim2,
-          maxWidthVp: 210,
+          maxWidthVp: 112,
           clickable: true,
           onTap: () => {
             AppStorage.setOrCreate('mineProfileTapTick', Date.now());

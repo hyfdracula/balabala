@@ -5,10 +5,11 @@ export interface EmoteSegment {
   isEmote: boolean;
   text: string;
   url: string;
+  large: boolean;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
-  if (v !== null && v !== undefined && typeof v === 'object') {
+  if (v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
     return v as Record<string, Object>;
   }
   return null;
@@ -32,6 +33,20 @@ function asNum(v: Object | undefined | null, fallback: number = 0): number {
     }
   }
   return fallback;
+}
+
+function normalizeEmoteUrl(raw: string): string {
+  const s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  if (s.startsWith('//')) {
+    return 'https:' + s;
+  }
+  if (s.startsWith('http://')) {
+    return 'https://' + s.substring(7);
+  }
+  return s;
 }
 
 const BUILTIN_CLASSIC: EmoteItem[] = [
@@ -69,16 +84,19 @@ const BUILTIN_TV: EmoteItem[] = [
 ];
 
 /**
- * B 站官方表情包加载与富文本分词引擎（对齐 PiliNara 表情富文本与选择器）：
- * - 内置常用小黄脸 / 小电视官方高清 PNG URL，游客态也可零延迟内联渲染 [doge] 等表情；
- * - 首次调用异步拉取 `/x/emote/user/panel/web?business=reply` 合并账号已拥有的全部表情包。
+ * B 站表情包与富文本分词引擎：
+ * - 内置高频小黄脸 / 小电视高清 URL，游客态也可零延迟内联渲染；
+ * - 实时合并每条评论 `content.emote` 与动态 `rich_text_nodes` 里的全部自定义/装扮/限定表情（如 [老鼠]、UP 专属表情等）并即时触发 UI 重绘；
+ * - 启动异步拉取官方免费包（ids=1,2,3,4）与当前账号表情面板全量补齐。
  */
 export class BiliEmoteApi {
   private static map: Map<string, string> = new Map<string, string>();
+  private static largeSet: Set<string> = new Set<string>();
   private static packages: EmotePackage[] = [];
   private static inited: boolean = false;
   private static remoteLoaded: boolean = false;
   private static loadingTask: Promise<void> | null = null;
+  private static revSeq: number = 1;
 
   private static ensureInit(): void {
     if (BiliEmoteApi.inited) {
@@ -96,6 +114,11 @@ export class BiliEmoteApi {
     }
   }
 
+  private static bumpRev(): void {
+    BiliEmoteApi.revSeq += 1;
+    AppStorage.setOrCreate('emoteMapRev', BiliEmoteApi.revSeq);
+  }
+
   static getPackages(): EmotePackage[] {
     BiliEmoteApi.ensureInit();
     return BiliEmoteApi.packages;
@@ -107,15 +130,103 @@ export class BiliEmoteApi {
     return u !== undefined ? u : '';
   }
 
-  static registerMap(pairs: Record<string, string>): void {
+  static isLargeEmote(token: string): boolean {
+    return BiliEmoteApi.largeSet.has(token);
+  }
+
+  static registerMap(pairs: Record<string, string>, largeTokens?: string[]): void {
     BiliEmoteApi.ensureInit();
     const keys: string[] = Object.keys(pairs);
+    let changed: boolean = false;
     for (let i = 0; i < keys.length; i++) {
       const k: string = keys[i];
-      const u: string = pairs[k];
+      const u: string = normalizeEmoteUrl(pairs[k]);
       if (k !== '' && u !== '') {
-        BiliEmoteApi.map.set(k, u.startsWith('http://') ? ('https://' + u.substring(7)) : u);
+        const prev: string | undefined = BiliEmoteApi.map.get(k);
+        if (prev !== u) {
+          BiliEmoteApi.map.set(k, u);
+          changed = true;
+        }
       }
+    }
+    if (largeTokens !== undefined) {
+      for (let i = 0; i < largeTokens.length; i++) {
+        if (!BiliEmoteApi.largeSet.has(largeTokens[i])) {
+          BiliEmoteApi.largeSet.add(largeTokens[i]);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      BiliEmoteApi.bumpRev();
+    }
+  }
+
+  /** 解析评论/楼中楼接口返回的 `content.emote` 字典并注入全局映射表 */
+  static registerFromReplyContent(contentObj: Record<string, Object> | null): void {
+    if (contentObj === null) {
+      return;
+    }
+    const emoteDict: Record<string, Object> | null = asObj(contentObj['emote']);
+    if (emoteDict === null) {
+      return;
+    }
+    const keys: string[] = Object.keys(emoteDict);
+    if (keys.length === 0) {
+      return;
+    }
+    const pairs: Record<string, string> = {};
+    const larges: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const key: string = keys[i];
+      const entry: Record<string, Object> | null = asObj(emoteDict[key]);
+      if (entry === null) {
+        continue;
+      }
+      const token: string = asStr(entry['text']) !== '' ? asStr(entry['text']) : key;
+      const gifUrl: string = normalizeEmoteUrl(asStr(entry['gif_url']));
+      const pngUrl: string = normalizeEmoteUrl(asStr(entry['url']));
+      const finalUrl: string = pngUrl !== '' ? pngUrl : gifUrl;
+      if (token !== '' && finalUrl !== '') {
+        pairs[token] = finalUrl;
+        const meta: Record<string, Object> | null = asObj(entry['meta']);
+        if (meta !== null && asNum(meta['size'], 1) >= 2) {
+          larges.push(token);
+        }
+      }
+    }
+    if (Object.keys(pairs).length > 0) {
+      BiliEmoteApi.registerMap(pairs, larges);
+    }
+  }
+
+  /** 解析动态 / 专栏 `rich_text_nodes` 中的全部表情节点并注入全局映射表 */
+  static registerFromRichNodes(rawNodes: Object | undefined): void {
+    if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
+      return;
+    }
+    const pairs: Record<string, string> = {};
+    const larges: string[] = [];
+    for (let i = 0; i < rawNodes.length; i++) {
+      const node: Record<string, Object> | null = asObj(rawNodes[i] as Object);
+      if (node === null) {
+        continue;
+      }
+      const emoji: Record<string, Object> | null = asObj(node['emoji']);
+      if (emoji === null) {
+        continue;
+      }
+      const token: string = asStr(emoji['text']) !== '' ? asStr(emoji['text']) : asStr(node['text']);
+      const url: string = normalizeEmoteUrl(asStr(emoji['icon_url']) !== '' ? asStr(emoji['icon_url']) : asStr(emoji['gif_url']));
+      if (token !== '' && url !== '') {
+        pairs[token] = url;
+        if (asNum(emoji['size'], 1) >= 2) {
+          larges.push(token);
+        }
+      }
+    }
+    if (Object.keys(pairs).length > 0) {
+      BiliEmoteApi.registerMap(pairs, larges);
     }
   }
 
@@ -134,27 +245,26 @@ export class BiliEmoteApi {
     return BiliEmoteApi.packages;
   }
 
-  private static async fetchRemoteInternal(): Promise<void> {
-    let res: HttpJsonResult = BiliHttp.hasLoginCookie()
-      ? await BiliHttp.getJson(BILI_API_BASE + '/x/emote/user/panel/web', { 'business': 'reply' })
-      : await BiliHttp.getJson(BILI_API_BASE + '/x/emote/package', { 'business': 'reply', 'ids': '1,2,3' });
+  private static parsePackagesFromRes(res: HttpJsonResult, intoPicker: EmotePackage[], pickerLimit: number): boolean {
     if (!res.ok || res.raw === null) {
-      res = await BiliHttp.getJson(BILI_API_BASE + '/x/emote/package', { 'business': 'reply', 'ids': '1,2,3' });
-    }
-    if (!res.ok || res.raw === null) {
-      return;
+      return false;
     }
     const d: Record<string, Object> | null = asObj(res.raw['data']);
     const rawPkgs = d !== null ? d['packages'] : undefined;
     if (!Array.isArray(rawPkgs) || rawPkgs.length === 0) {
-      return;
+      return false;
     }
-    const parsed: EmotePackage[] = [];
-    for (let i = 0; i < rawPkgs.length && parsed.length < 8; i++) {
+    const seenIds: Set<number> = new Set<number>();
+    for (let k = 0; k < intoPicker.length; k++) {
+      seenIds.add(intoPicker[k].id);
+    }
+    let addedAny: boolean = false;
+    for (let i = 0; i < rawPkgs.length; i++) {
       const po: Record<string, Object> | null = asObj(rawPkgs[i] as Object);
       if (po === null) {
         continue;
       }
+      const pkgId: number = asNum(po['id'], i + 10);
       const pkgName: string = asStr(po['text']);
       const rawEmotes = po['emote'];
       if (!Array.isArray(rawEmotes) || rawEmotes.length === 0) {
@@ -167,32 +277,56 @@ export class BiliEmoteApi {
           continue;
         }
         const txt: string = asStr(eo['text']);
-        let url: string = asStr(eo['url']);
-        if (url.startsWith('http://')) {
-          url = 'https://' + url.substring(7);
-        }
+        const url: string = normalizeEmoteUrl(asStr(eo['url']));
         if (txt !== '' && url !== '' && txt.startsWith('[')) {
           ems.push({ text: txt, url: url, pkgName: pkgName });
-          BiliEmoteApi.map.set(txt, url);
+          if (BiliEmoteApi.map.get(txt) !== url) {
+            BiliEmoteApi.map.set(txt, url);
+            addedAny = true;
+          }
+          const meta: Record<string, Object> | null = asObj(eo['meta']);
+          if (meta !== null && asNum(meta['size'], 1) >= 2) {
+            BiliEmoteApi.largeSet.add(txt);
+          }
         }
       }
-      if (ems.length > 0) {
-        let pkgUrl: string = asStr(po['url']);
-        if (pkgUrl.startsWith('http://')) {
-          pkgUrl = 'https://' + pkgUrl.substring(7);
-        }
-        parsed.push({
-          id: asNum(po['id'], i + 10),
+      if (ems.length > 0 && !seenIds.has(pkgId) && intoPicker.length < pickerLimit) {
+        seenIds.add(pkgId);
+        const pkgUrl: string = normalizeEmoteUrl(asStr(po['url']));
+        intoPicker.push({
+          id: pkgId,
           name: pkgName !== '' ? pkgName : ('表情包' + (i + 1)),
           url: pkgUrl !== '' ? pkgUrl : ems[0].url,
           emotes: ems
         });
       }
     }
+    return addedAny;
+  }
+
+  private static async fetchRemoteInternal(): Promise<void> {
+    const parsed: EmotePackage[] = [];
+    let changed: boolean = false;
+    if (BiliHttp.hasLoginCookie()) {
+      const pair = await Promise.all([
+        BiliHttp.getJson(BILI_API_BASE + '/x/emote/user/panel/web', { 'business': 'reply' }),
+        BiliHttp.getJson(BILI_API_BASE + '/x/emote/package', { 'business': 'reply', 'ids': '1,2,3,4' })
+      ]);
+      changed = BiliEmoteApi.parsePackagesFromRes(pair[0], parsed, 12) || changed;
+      changed = BiliEmoteApi.parsePackagesFromRes(pair[1], parsed, 12) || changed;
+    } else {
+      const freeRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/emote/package',
+        { 'business': 'reply', 'ids': '1,2,3,4' }
+      );
+      changed = BiliEmoteApi.parsePackagesFromRes(freeRes, parsed, 12) || changed;
+    }
     if (parsed.length > 0) {
       BiliEmoteApi.packages = parsed;
       BiliEmoteApi.remoteLoaded = true;
-      AppStorage.setOrCreate('emoteMapRev', Date.now());
+      BiliEmoteApi.bumpRev();
+    } else if (changed) {
+      BiliEmoteApi.bumpRev();
     }
   }
 
@@ -200,10 +334,10 @@ export class BiliEmoteApi {
   static tokenize(raw: string): EmoteSegment[] {
     BiliEmoteApi.ensureInit();
     if (raw === '' || raw.indexOf('[') < 0) {
-      return [{ isEmote: false, text: raw, url: '' }];
+      return [{ isEmote: false, text: raw, url: '', large: false }];
     }
     const out: EmoteSegment[] = [];
-    const re: RegExp = /\[[^\[\]\s]{1,24}\]/g;
+    const re: RegExp = /\[[^\[\]\r\n]{1,36}\]/g;
     let last: number = 0;
     let m: RegExpExecArray | null = re.exec(raw);
     while (m !== null) {
@@ -211,18 +345,23 @@ export class BiliEmoteApi {
       const url: string = BiliEmoteApi.lookupUrl(token);
       if (url !== '') {
         if (m.index > last) {
-          out.push({ isEmote: false, text: raw.substring(last, m.index), url: '' });
+          out.push({ isEmote: false, text: raw.substring(last, m.index), url: '', large: false });
         }
-        out.push({ isEmote: true, text: token, url: url });
+        out.push({
+          isEmote: true,
+          text: token,
+          url: url,
+          large: BiliEmoteApi.isLargeEmote(token)
+        });
         last = m.index + token.length;
       }
       m = re.exec(raw);
     }
     if (last < raw.length) {
-      out.push({ isEmote: false, text: raw.substring(last), url: '' });
+      out.push({ isEmote: false, text: raw.substring(last), url: '', large: false });
     }
     if (out.length === 0) {
-      out.push({ isEmote: false, text: raw, url: '' });
+      out.push({ isEmote: false, text: raw, url: '', large: false });
     }
     return out;
   }

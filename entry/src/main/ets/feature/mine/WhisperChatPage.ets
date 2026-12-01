@@ -92,7 +92,7 @@ export struct WhisperChatPage {
   pageTopBar() {
     SubPageHeader({
       title: this.param.uname !== '' ? this.param.uname : ('用户 ' + this.param.talkerId),
-      subtitle: 'B 站私信',
+      subtitle: '',
       onBack: () => { this.stack.pop(); }
     })
   }
@@ -113,8 +113,8 @@ export struct WhisperChatPage {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             EmptyStateView({
               symbol: $r('sys.symbol.message'),
-              title: '暂无私信聊天记录',
-              desc: '在下方输入内容或选择表情开始对话'
+              title: '暂无聊天记录',
+              desc: ''
             })
           }
           .layoutWeight(1)

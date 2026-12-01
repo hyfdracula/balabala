@@ -22,6 +22,7 @@ import { bvToAv } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
+import { BiliEmoteApi } from './BiliEmoteApi';
 
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
@@ -130,6 +131,7 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
   }
   const member: Record<string, Object> | null = asObj(raw['member']);
   const contentObj: Record<string, Object> | null = asObj(raw['content']);
+  BiliEmoteApi.registerFromReplyContent(contentObj);
   const levelInfo: Record<string, Object> | null = member !== null ? asObj(member['level_info']) : null;
   const replyCtrl: Record<string, Object> | null = asObj(raw['reply_control']);
   const upAction: Record<string, Object> | null = asObj(raw['up_action']);

@@ -4,7 +4,7 @@ import { EmoteItem, EmotePackage } from './Types';
 import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
 
 /**
- * B 站表情富文本组件（[doge]、[滑稽]、[tv_笑哭] 等自动内联渲染高清图片表情）：
+ * B 站表情富文本组件（支持全量官方、装扮、UP 专属与动态内联表情）：
  * 使用 ArkUI 原生 Text + ImageSpan / Span 实现零重排混排。
  */
 @Component
@@ -30,20 +30,20 @@ export struct RichEmoteText {
 
   build() {
     Text() {
-      ForEach(this.segments(), (seg: EmoteSegment, idx: number) => {
+      ForEach(this.segments(), (seg: EmoteSegment) => {
         if (seg.isEmote && seg.url !== '') {
           ImageSpan(seg.url)
-            .width(this.fontSizeVal + 6)
-            .height(this.fontSizeVal + 6)
+            .width(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
+            .height(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
             .objectFit(ImageFit.Contain)
             .verticalAlign(ImageSpanAlignment.CENTER)
-            .margin({ left: 1, right: 1 })
+            .margin({ left: 1.5, right: 1.5 })
         } else {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
             .fontColor(this.fontColorVal)
         }
-      }, (seg: EmoteSegment, idx: number) => idx + '_' + (seg.isEmote ? seg.text : seg.text.length))
+      }, (seg: EmoteSegment, idx: number) => idx + '_' + (seg.isEmote ? ('e_' + seg.text + '_' + seg.url.length) : ('t_' + seg.text.length)))
     }
     .lineHeight(this.lineHeightVal)
     .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)
@@ -53,12 +53,12 @@ export struct RichEmoteText {
 }
 
 /**
- * 可嵌入评论 / 动态 / 直播 / 私信输入区的 B 站表情快捷选择面板（对齐 PiliNara）。
+ * 可嵌入评论 / 动态 / 直播 / 私信输入区的 B 站表情快捷选择面板。
  */
 @Component
 export struct EmotePickerBar {
   onPick: (token: string) => void = () => {};
-  @StorageLink('emoteMapRev') emoteMapRev: number = 0;
+  @StorageLink('emoteMapRev') @Watch('onEmoteRevChange') emoteMapRev: number = 0;
   @State private packages: EmotePackage[] = BiliEmoteApi.getPackages();
   @State private activePkgIdx: number = 0;
 
@@ -68,6 +68,13 @@ export struct EmotePickerBar {
         this.packages = pkgs;
       }
     });
+  }
+
+  private onEmoteRevChange(): void {
+    const pkgs: EmotePackage[] = BiliEmoteApi.getPackages();
+    if (pkgs.length > 0) {
+      this.packages = pkgs;
+    }
   }
 
   private activeEmotes(): EmoteItem[] {
@@ -119,7 +126,7 @@ export struct EmotePickerBar {
               Haptics.tick();
               this.onPick(em.text);
             })
-          }, (em: EmoteItem) => em.text)
+          }, (em: EmoteItem) => em.text + '_' + em.url.length)
         }
         .width('100%')
       }

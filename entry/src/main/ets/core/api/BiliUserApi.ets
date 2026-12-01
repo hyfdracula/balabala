@@ -17,6 +17,7 @@ import { BILI_API_BASE, BILI_LIVE_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult }
 import { md5Hex } from '../net/Md5';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
+import { BiliEmoteApi } from './BiliEmoteApi';
 
 const BILI_APP_KEY: string = '1d8b6e7d45233436';
 const BILI_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
@@ -129,6 +130,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
     const desc: Record<string, Object> | null = asObj(dyn['desc']);
     if (desc !== null) {
       text = asStr(desc['text']);
+      BiliEmoteApi.registerFromRichNodes(desc['rich_text_nodes']);
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -162,8 +164,11 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
       const opus: Record<string, Object> | null = asObj(major['opus']);
       if (opus !== null) {
         const summary: Record<string, Object> | null = asObj(opus['summary']);
-        if (summary !== null && text === '') {
-          text = asStr(summary['text']);
+        if (summary !== null) {
+          BiliEmoteApi.registerFromRichNodes(summary['rich_text_nodes']);
+          if (text === '') {
+            text = asStr(summary['text']);
+          }
         }
         const opusTitle: string = asStr(opus['title']);
         if (opusTitle !== '') {

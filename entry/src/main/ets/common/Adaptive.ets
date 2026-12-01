@@ -90,11 +90,14 @@ export class Adaptive {
   }
 
   private static publish(): void {
-    const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END || Adaptive.fold === 'expanded';
+    // 仅以真实视口宽度判断大屏分栏，防止华为 Pura X 等 16:10 阔折叠展开时因 fold==='expanded' 误触平板双栏导致裁切
+    const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
+    const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
     AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
     AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
     AppStorage.setOrCreate('foldState', Adaptive.fold);
     AppStorage.setOrCreate('wideScreen', wide);
+    AppStorage.setOrCreate('wideAspect', wideAspect);
   }
 
   static attach(win: window.Window): void {

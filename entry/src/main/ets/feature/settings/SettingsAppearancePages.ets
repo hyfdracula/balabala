@@ -660,8 +660,8 @@ export struct SettingsAppearancePage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
-                  title: '首页横滑切频道防误触',
-                  subtitle: '对齐 PiliNara 横向滑动阈值，可调距离或彻底关闭横滑切换',
+                  title: '首页横滑切频道',
+                  subtitle: '调整灵敏度或关闭横滑切换',
                   valueText: this.optionLabel(HOME_SWIPE_OPTIONS, this.cfg.homeSwipeMode),
                   showArrow: false,
                   onTap: () => { this.openSheet('homeSwipe'); }

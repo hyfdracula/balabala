@@ -365,8 +365,8 @@ export struct ArticleDetailPage {
   @Builder
   pageTopBar() {
     SubPageHeader({
-      title: '专栏阅读',
-      subtitle: this.param.id !== '' ? ('ID ' + this.param.id) : '',
+      title: '专栏',
+      subtitle: '',
       onBack: () => { this.stack.pop(); }
     })
   }

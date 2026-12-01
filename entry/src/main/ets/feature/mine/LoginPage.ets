@@ -1,17 +1,90 @@
+import { webview } from '@kit.ArkWeb';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { AccountProfile, SavedAccountEntry } from '../../common/Types';
-import { BiliAuthApi, QrGenerateResult, QrPollResult } from '../../core/api/BiliAuthApi';
+import {
+  BiliAuthApi,
+  LoginCaptchaResult,
+  QrGenerateResult,
+  QrPollResult,
+  SmsLoginResult,
+  SmsSendResult
+} from '../../core/api/BiliAuthApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
+const LOGIN_MODE_TABS: SegmentOption[] = [
+  { id: 'qr', label: '扫码登录' },
+  { id: 'sms', label: '手机号登录' },
+  { id: 'web', label: '网页登录' }
+];
+
+interface CountryCodeOpt {
+  cid: string;
+  label: string;
+}
+
+const COUNTRY_CODES: CountryCodeOpt[] = [
+  { cid: '86', label: '+86 中国大陆' },
+  { cid: '852', label: '+852 中国香港' },
+  { cid: '853', label: '+853 中国澳门' },
+  { cid: '886', label: '+886 中国台湾' },
+  { cid: '1', label: '+1 美国/加拿大' },
+  { cid: '81', label: '+81 日本' }
+];
+
+class GeeTestBridge {
+  private onOk: (challenge: string, validate: string, seccode: string) => void;
+  private onErr: (msg: string) => void;
+
+  constructor(
+    onOk: (challenge: string, validate: string, seccode: string) => void,
+    onErr: (msg: string) => void
+  ) {
+    this.onOk = onOk;
+    this.onErr = onErr;
+  }
+
+  onVerified(challenge: string, validate: string, seccode: string): void {
+    this.onOk(challenge, validate, seccode);
+  }
+
+  onFailed(msg: string): void {
+    this.onErr(msg);
+  }
+}
+
+function buildGeeTestHtml(gt: string, challenge: string): string {
+  const safeGt: string = gt.replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeCh: string = challenge.replace(/[^a-zA-Z0-9_-]/g, '');
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"/>' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>' +
+    '<style>html,body{margin:0;padding:16px;background:#fff;font-family:-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:240px;}' +
+    '#box{width:100%;max-width:320px;display:flex;justify-content:center;}' +
+    '#tip{margin-top:14px;font-size:13px;color:#666;text-align:center;}</style>' +
+    '<script src="https://static.geetest.com/static/js/gt.0.4.9.js"></script></head><body>' +
+    '<div id="box"></div><div id="tip">正在加载安全验证...</div><script>' +
+    'function fail(m){document.getElementById("tip").innerText=m;if(window.biliGtBridge){window.biliGtBridge.onFailed(m);}}' +
+    'if(typeof initGeetest==="function"){' +
+    'initGeetest({gt:"' + safeGt + '",challenge:"' + safeCh + '",offline:false,new_captcha:true,product:"bind",width:"300px",https:true},function(obj){' +
+    'obj.onReady(function(){document.getElementById("tip").innerText="请完成下方人机验证";obj.verify();});' +
+    'obj.onSuccess(function(){var r=obj.getValidate();if(r&&window.biliGtBridge){window.biliGtBridge.onVerified(r.geetest_challenge,r.geetest_validate,r.geetest_seccode);}});' +
+    'obj.onError(function(e){fail("验证加载异常");});' +
+    'obj.onClose(function(){document.getElementById("tip").innerText="已取消，点击重新获取";});' +
+    '});}else{fail("验证脚本加载失败");}' +
+    '</script></body></html>';
+}
+
 /**
- * 面向小白极简登录页：
- * - 首选 B 站 App 扫码登录（原生 QRCode 矢量组件 + 自动轮询状态提示）
- * - 附带可折叠「粘贴 Cookie 登录」供高级用户或模拟器调试使用
+ * B 站多方式登录页：
+ * - 扫码登录（原生 QRCode + 自动轮询）
+ * - 手机号短信验证码登录（可视内嵌 GeeTest 人机验证 + 官方 Web SMS 登录接口）
+ * - 官方 H5 网页登录兜底（ArkWeb 自动捕获登录态 Cookie）
+ * - 可折叠 Cookie 导入与多账号快捷切换
  */
 @Component
 export struct LoginPage {
@@ -22,23 +95,59 @@ export struct LoginPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
+  @State private loginMode: string = 'qr';
   @State private qrUrl: string = '';
   @State private qrKey: string = '';
-  @State private statusText: string = '正在生成登录二维码...';
+  @State private statusText: string = '正在生成二维码...';
   @State private expired: boolean = false;
   @State private showCookieBox: boolean = false;
   @State private cookieInput: string = '';
   @State private savedAccounts: SavedAccountEntry[] = [];
 
+  // 手机号验证码登录状态
+  @State private countryCid: string = '86';
+  @State private countryPickerOpen: boolean = false;
+  @State private phoneInput: string = '';
+  @State private smsCodeInput: string = '';
+  @State private smsCaptchaKey: string = '';
+  @State private smsCountdown: number = 0;
+  @State private smsBusy: boolean = false;
+  @State private smsStatusText: string = '';
+
+  // GeeTest 可视验证半模态
+  @State private gtSheetOpen: boolean = false;
+  @State private gtToken: string = '';
+  @State private gtId: string = '';
+  @State private gtChallenge: string = '';
+  private gtWebCtrl: webview.WebviewController = new webview.WebviewController();
+  private gtBridge: GeeTestBridge | null = null;
+
+  // 官方 H5 网页登录兜底
+  private h5WebCtrl: webview.WebviewController = new webview.WebviewController();
+  @State private h5Loading: boolean = false;
+  private h5Captured: boolean = false;
+
   private pollTimer: number = -1;
+  private smsTimer: number = -1;
 
   aboutToAppear(): void {
     this.savedAccounts = PrefsStore.loadSavedAccounts();
+    this.gtBridge = new GeeTestBridge(
+      (ch: string, val: string, sec: string) => {
+        this.gtSheetOpen = false;
+        void this.sendSmsAfterCaptcha(ch, val, sec);
+      },
+      (msg: string) => {
+        this.smsBusy = false;
+        this.smsStatusText = msg;
+      }
+    );
     void this.loadQr();
   }
 
   aboutToDisappear(): void {
     this.stopPolling();
+    this.stopSmsTimer();
   }
 
   private stopPolling(): void {
@@ -48,11 +157,31 @@ export struct LoginPage {
     }
   }
 
+  private stopSmsTimer(): void {
+    if (this.smsTimer >= 0) {
+      clearInterval(this.smsTimer);
+      this.smsTimer = -1;
+    }
+  }
+
+  private startSmsCountdown(): void {
+    this.stopSmsTimer();
+    this.smsCountdown = 60;
+    this.smsTimer = setInterval(() => {
+      if (this.smsCountdown > 1) {
+        this.smsCountdown -= 1;
+      } else {
+        this.smsCountdown = 0;
+        this.stopSmsTimer();
+      }
+    }, 1000);
+  }
+
   private async loadQr(): Promise<void> {
     this.stopPolling();
     this.expired = false;
     this.qrUrl = '';
-    this.statusText = '正在生成登录二维码...';
+    this.statusText = '正在生成二维码...';
     const res: QrGenerateResult = await BiliAuthApi.generateWebQr();
     if (!res.ok) {
       this.statusText = res.message;
@@ -61,7 +190,7 @@ export struct LoginPage {
     }
     this.qrUrl = res.url;
     this.qrKey = res.qrcodeKey;
-    this.statusText = '请使用哔哩哔哩手机 App 扫一扫';
+    this.statusText = '使用哔哩哔哩 App 扫码';
     this.pollTimer = setInterval(() => {
       void this.pollOnce();
     }, 2400);
@@ -83,6 +212,15 @@ export struct LoginPage {
     }
   }
 
+  private async completeLoginSuccess(): Promise<void> {
+    this.stopPolling();
+    await this.persistCurrentAccount();
+    Haptics.success();
+    Toast.ok('登录成功');
+    AppStorage.setOrCreate('authRefreshTick', Date.now());
+    this.stack.pop();
+  }
+
   private switchAccount(acc: SavedAccountEntry): void {
     Haptics.confirm();
     BiliHttp.clearAuthCookies();
@@ -92,24 +230,19 @@ export struct LoginPage {
       AppStorage.setOrCreate('authRefreshTick', Date.now());
       this.stack.pop();
     } else {
-      Toast.err('凭据无效，请重新扫码登录');
+      Toast.err('凭据已失效，请重新登录');
     }
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.qrKey === '') {
+    if (this.qrKey === '' || this.loginMode !== 'qr') {
       return;
     }
     const res: QrPollResult = await BiliAuthApi.pollWebQr(this.qrKey);
     if (res.status === 'success') {
-      this.stopPolling();
-      await this.persistCurrentAccount();
-      Haptics.success();
-      Toast.ok('登录成功，正在同步个人数据');
-      AppStorage.setOrCreate('authRefreshTick', Date.now());
-      this.stack.pop();
+      await this.completeLoginSuccess();
     } else if (res.status === 'scanned') {
-      this.statusText = '已扫码，请在手机上点击「确认登录」';
+      this.statusText = '已扫码，请在手机上确认';
     } else if (res.status === 'expired') {
       this.stopPolling();
       this.expired = true;
@@ -117,24 +250,229 @@ export struct LoginPage {
     }
   }
 
+  private async requestSmsCaptcha(): Promise<void> {
+    const tel: string = this.phoneInput.trim();
+    if (tel.length < 6) {
+      Toast.info('请输入正确的手机号');
+      return;
+    }
+    if (this.smsBusy || this.smsCountdown > 0) {
+      return;
+    }
+    Haptics.tap();
+    this.smsBusy = true;
+    this.smsStatusText = '正在获取安全验证...';
+    const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
+    this.smsBusy = false;
+    if (!cap.ok) {
+      this.smsStatusText = cap.message;
+      Toast.err(cap.message);
+      return;
+    }
+    this.gtToken = cap.token;
+    this.gtId = cap.gt;
+    this.gtChallenge = cap.challenge;
+    this.smsStatusText = '';
+    this.gtSheetOpen = true;
+  }
+
+  private async sendSmsAfterCaptcha(challenge: string, validate: string, seccode: string): Promise<void> {
+    const tel: string = this.phoneInput.trim();
+    this.smsBusy = true;
+    this.smsStatusText = '正在发送短信验证码...';
+    const res: SmsSendResult = await BiliAuthApi.sendWebSmsCode(
+      this.countryCid,
+      tel,
+      this.gtToken,
+      challenge,
+      validate,
+      seccode
+    );
+    this.smsBusy = false;
+    if (res.ok && res.captchaKey !== '') {
+      this.smsCaptchaKey = res.captchaKey;
+      this.smsStatusText = '验证码已发送至 +' + this.countryCid + ' ' + tel;
+      this.startSmsCountdown();
+      Haptics.success();
+      Toast.ok('验证码已发送');
+    } else {
+      this.smsStatusText = res.message;
+      Toast.err(res.message);
+    }
+  }
+
+  private async submitSmsLogin(): Promise<void> {
+    const tel: string = this.phoneInput.trim();
+    const code: string = this.smsCodeInput.trim();
+    if (tel.length < 6) {
+      Toast.info('请输入手机号');
+      return;
+    }
+    if (this.smsCaptchaKey === '') {
+      Toast.info('请先获取短信验证码');
+      return;
+    }
+    if (code.length < 4) {
+      Toast.info('请输入短信验证码');
+      return;
+    }
+    if (this.smsBusy) {
+      return;
+    }
+    Haptics.confirm();
+    this.smsBusy = true;
+    this.smsStatusText = '正在登录...';
+    const res: SmsLoginResult = await BiliAuthApi.loginWithWebSms(
+      this.countryCid,
+      tel,
+      code,
+      this.smsCaptchaKey
+    );
+    this.smsBusy = false;
+    if (res.ok) {
+      await this.completeLoginSuccess();
+    } else {
+      this.smsStatusText = res.message;
+      Toast.err(res.message);
+    }
+  }
+
+  private trySyncWebCookies(showTipIfMissing: boolean): void {
+    if (this.h5Captured) {
+      return;
+    }
+    const urls: string[] = [
+      'https://www.bilibili.com',
+      'https://m.bilibili.com',
+      'https://passport.bilibili.com'
+    ];
+    let merged: string = '';
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const ck: string = webview.WebCookieManager.fetchCookieSync(urls[i]);
+        if (ck !== '') {
+          merged = merged !== '' ? (merged + '; ' + ck) : ck;
+        }
+      } catch (_e) {
+      }
+    }
+    if (merged.indexOf('SESSDATA=') >= 0) {
+      const ok: boolean = BiliHttp.importRawCookieString(merged);
+      if (ok) {
+        this.h5Captured = true;
+        void this.completeLoginSuccess();
+        return;
+      }
+    }
+    if (showTipIfMissing) {
+      Toast.info('暂未检测到登录态，请先在网页内完成登录');
+    }
+  }
+
   private submitCookie(): void {
     const ok: boolean = BiliHttp.importRawCookieString(this.cookieInput);
     if (!ok) {
-      Toast.err('未识别到 SESSDATA，请检查 Cookie 内容');
+      Toast.err('未识别到 SESSDATA');
       return;
     }
-    Haptics.success();
-    void this.persistCurrentAccount();
-    Toast.ok('凭据已保存，正在校验账号');
-    AppStorage.setOrCreate('authRefreshTick', Date.now());
-    this.stack.pop();
+    void this.completeLoginSuccess();
+  }
+
+  @Builder
+  geetestSheet() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('安全验证')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text('改用网页登录')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.accent)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            this.gtSheetOpen = false;
+            this.loginMode = 'web';
+          })
+      }
+      .width('100%')
+
+      Web({ src: 'about:blank', controller: this.gtWebCtrl })
+        .width('100%')
+        .height(340)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor('#FFFFFF')
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .onlineImageAccess(true)
+        .mixedMode(MixedMode.Compatible)
+        .onControllerAttached(() => {
+          try {
+            if (this.gtBridge !== null) {
+              this.gtWebCtrl.registerJavaScriptProxy(
+                this.gtBridge,
+                'biliGtBridge',
+                ['onVerified', 'onFailed']
+              );
+            }
+            const html: string = buildGeeTestHtml(this.gtId, this.gtChallenge);
+            this.gtWebCtrl.loadData(html, 'text/html', 'UTF-8', 'https://passport.bilibili.com');
+          } catch (_e) {
+          }
+        })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 14, bottom: 24 })
+    .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
+  countryPickerSheet() {
+    Column({ space: 8 }) {
+      Text('选择国家 / 地区区号')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+        .padding({ bottom: 4 })
+
+      ForEach(COUNTRY_CODES, (c: CountryCodeOpt) => {
+        Row() {
+          Text(c.label)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(this.countryCid === c.cid ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.countryCid === c.cid ? Tokens.accent : Tokens.fg)
+          Blank()
+          if (this.countryCid === c.cid) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(16)
+              .fontColor([Tokens.accent])
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(this.countryCid === c.cid ? Tokens.accentSoft : Tokens.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          this.countryCid = c.cid;
+          this.countryPickerOpen = false;
+        })
+      }, (c: CountryCodeOpt) => c.cid)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: 24 })
+    .backgroundColor(Tokens.bg)
   }
 
   @Builder
   pageTopBar() {
     SubPageHeader({
       title: '登录 B 站账号',
-      subtitle: '凭据仅存本机，解锁 1080P+ 与收藏/动态',
+      subtitle: '',
       onBack: () => {
         this.stack.pop();
       }
@@ -143,15 +481,33 @@ export struct LoginPage {
 
   build() {
     NavDestination() {
-      Scroll() {
-        Column({ space: 16 }) {
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+      Stack() {
+        Scroll() {
+          Column({ space: 14 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-          // 多账号快捷切换（对齐 PiliPlus 多账号管理）
+            // 顶部三种登录方式切换
+            Row() {
+              SlidingSegment({
+                options: LOGIN_MODE_TABS,
+                selected: this.loginMode,
+                compact: false,
+                onSelect: (id: string) => {
+                  this.loginMode = id;
+                  if (id === 'qr' && this.qrUrl === '') {
+                    void this.loadQr();
+                  }
+                }
+              })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+
+            // 多账号快捷切换
             if (this.savedAccounts.length > 0) {
-              Column({ space: 10 }) {
+              Column({ space: 8 }) {
                 Row() {
-                  Text('已保存账号（一键切换）')
+                  Text('已保存账号')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
@@ -165,9 +521,9 @@ export struct LoginPage {
                 ForEach(this.savedAccounts, (acc: SavedAccountEntry) => {
                   Row({ space: 10 }) {
                     Image(acc.face)
-                      .width(38)
-                      .height(38)
-                      .borderRadius(19)
+                      .width(36)
+                      .height(36)
+                      .borderRadius(18)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
                     Column({ space: 2 }) {
@@ -210,7 +566,7 @@ export struct LoginPage {
                       .onClick(() => {
                         Haptics.soft();
                         this.savedAccounts = PrefsStore.removeAccountEntry(acc.mid);
-                        Toast.ok('已移除该保存账号');
+                        Toast.ok('已移除');
                       })
                   }
                   .width('100%')
@@ -221,64 +577,59 @@ export struct LoginPage {
                 }, (acc: SavedAccountEntry) => String(acc.mid))
               }
               .width('100%')
-              .padding(16)
+              .padding(14)
               .borderRadius(Tokens.rCard)
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
             }
 
-            Column({ space: 16 }) {
-              Text('扫码登录')
-                .fontSize(Tokens.fsSection)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
+            if (this.loginMode === 'qr') {
+              Column({ space: 14 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  if (this.qrUrl !== '') {
+                    QRCode(this.qrUrl)
+                      .width(204)
+                      .height(204)
+                      .color('#18191C')
+                      .backgroundColor('#FFFFFF')
+                  } else {
+                    LoadingProgress()
+                      .width(36)
+                      .height(36)
+                      .color(Tokens.accent)
+                  }
 
-              Stack({ alignContent: Alignment.Center }) {
-                if (this.qrUrl !== '') {
-                  QRCode(this.qrUrl)
+                  if (this.expired) {
+                    Column({ space: 8 }) {
+                      SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                        .fontSize(28)
+                        .fontColor(['#FFFFFF'])
+                      Text('点击刷新')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor('#FFFFFF')
+                    }
                     .width(204)
                     .height(204)
-                    .color('#18191C')
-                    .backgroundColor('#FFFFFF')
-                } else {
-                  LoadingProgress()
-                    .width(36)
-                    .height(36)
-                    .color(Tokens.accent)
-                }
-
-                if (this.expired) {
-                  Column({ space: 8 }) {
-                    SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                      .fontSize(28)
-                      .fontColor(['#FFFFFF'])
-                    Text('点击刷新')
-                      .fontSize(Tokens.fsFoot)
-                      .fontColor('#FFFFFF')
+                    .justifyContent(FlexAlign.Center)
+                    .backgroundColor('#CC000000')
+                    .borderRadius(Tokens.rMd)
+                    .onClick(() => {
+                      Haptics.tap();
+                      void this.loadQr();
+                    })
                   }
-                  .width(204)
-                  .height(204)
-                  .justifyContent(FlexAlign.Center)
-                  .backgroundColor('#CC000000')
-                  .borderRadius(Tokens.rMd)
-                  .onClick(() => {
-                    Haptics.tap();
-                    void this.loadQr();
-                  })
                 }
-              }
-              .width(228)
-              .height(228)
-              .borderRadius(Tokens.rLg)
-              .backgroundColor('#FFFFFF')
-              .shadow({ radius: 14, color: '#14000000', offsetY: 4 })
+                .width(228)
+                .height(228)
+                .borderRadius(Tokens.rLg)
+                .backgroundColor('#FFFFFF')
+                .shadow({ radius: 14, color: '#14000000', offsetY: 4 })
 
-              Text(this.statusText)
-                .fontSize(Tokens.fsBody)
-                .fontColor(Tokens.dim)
-                .textAlign(TextAlign.Center)
+                Text(this.statusText)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.dim)
+                  .textAlign(TextAlign.Center)
 
-              Row({ space: 10 }) {
                 Text('刷新二维码')
                   .fontSize(Tokens.fsFoot)
                   .fontWeight(FontWeight.Medium)
@@ -292,18 +643,184 @@ export struct LoginPage {
                     void this.loadQr();
                   })
               }
+              .width('100%')
+              .padding(22)
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
+              .alignItems(HorizontalAlign.Center)
+            } else if (this.loginMode === 'sms') {
+              Column({ space: 12 }) {
+                Row({ space: 8 }) {
+                  Row({ space: 4 }) {
+                    Text('+' + this.countryCid)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                    SymbolGlyph($r('sys.symbol.chevron_down'))
+                      .fontSize(12)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .height(44)
+                  .padding({ left: 12, right: 10 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.surface2)
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.countryPickerOpen = true;
+                  })
+
+                  TextInput({ text: this.phoneInput, placeholder: '输入手机号' })
+                    .type(InputType.PhoneNumber)
+                    .layoutWeight(1)
+                    .height(44)
+                    .fontSize(Tokens.fsBody)
+                    .fontColor(Tokens.fg)
+                    .placeholderColor(Tokens.dim2)
+                    .backgroundColor(Tokens.surface2)
+                    .borderRadius(Tokens.rMd)
+                    .padding({ left: 14, right: 14 })
+                    .onChange((v: string) => { this.phoneInput = v; })
+                }
+                .width('100%')
+
+                Row({ space: 8 }) {
+                  TextInput({ text: this.smsCodeInput, placeholder: '短信验证码' })
+                    .type(InputType.Number)
+                    .layoutWeight(1)
+                    .height(44)
+                    .fontSize(Tokens.fsBody)
+                    .fontColor(Tokens.fg)
+                    .placeholderColor(Tokens.dim2)
+                    .backgroundColor(Tokens.surface2)
+                    .borderRadius(Tokens.rMd)
+                    .padding({ left: 14, right: 14 })
+                    .onChange((v: string) => { this.smsCodeInput = v; })
+                    .onSubmit(() => { void this.submitSmsLogin(); })
+
+                  Text(this.smsCountdown > 0 ? (this.smsCountdown + 's') : '获取验证码')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.smsCountdown > 0 || this.smsBusy ? Tokens.dim2 : Tokens.accent)
+                    .padding({ left: 14, right: 14 })
+                    .height(44)
+                    .textAlign(TextAlign.Center)
+                    .borderRadius(Tokens.rMd)
+                    .backgroundColor(this.smsCountdown > 0 || this.smsBusy ? Tokens.surface2 : Tokens.accentSoft)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                    .onClick(() => {
+                      void this.requestSmsCaptcha();
+                    })
+                }
+                .width('100%')
+
+                if (this.smsStatusText !== '') {
+                  Text(this.smsStatusText)
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                    .width('100%')
+                }
+
+                Text(this.smsBusy ? '处理中...' : '登录')
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
+                  .padding({ top: 12, bottom: 12 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .opacity(this.smsBusy ? 0.6 : 1)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    void this.submitSmsLogin();
+                  })
+
+                Row() {
+                  Text('收不到短信或验证失败？')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                  Text('切换官方网页登录')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.loginMode = 'web';
+                    })
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+                .padding({ top: 4 })
+              }
+              .width('100%')
+              .padding(18)
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
+            } else {
+              // 官方 H5 网页登录（完整兜底：支持手机号、密码、QQ/微信与风控验证）
+              Column({ space: 10 }) {
+                Row() {
+                  Text('官方网页登录')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Text('同步登录态')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.trySyncWebCookies(true);
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Stack({ alignContent: Alignment.Center }) {
+                  Web({ src: 'https://passport.bilibili.com/h5-app/passport/login', controller: this.h5WebCtrl })
+                    .width('100%')
+                    .height(480)
+                    .borderRadius(Tokens.rMd)
+                    .javaScriptAccess(true)
+                    .domStorageAccess(true)
+                    .onlineImageAccess(true)
+                    .mixedMode(MixedMode.Compatible)
+                    .onPageBegin(() => {
+                      this.h5Loading = true;
+                    })
+                    .onPageEnd(() => {
+                      this.h5Loading = false;
+                      this.trySyncWebCookies(false);
+                    })
+
+                  if (this.h5Loading) {
+                    LoadingProgress().width(28).height(28).color(Tokens.accent)
+                  }
+                }
+                .width('100%')
+                .height(480)
+                .borderRadius(Tokens.rMd)
+                .clip(true)
+              }
+              .width('100%')
+              .padding(14)
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
             }
-            .width('100%')
-            .padding(22)
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .shadow(Mat.cardShadow(this.hdsOn))
-            .alignItems(HorizontalAlign.Center)
 
             Column({ space: 10 }) {
               Row() {
-                Text('其他登录方式（粘贴 Cookie）')
+                Text('粘贴 Cookie 登录')
                   .fontSize(Tokens.fsFoot)
                   .fontColor(Tokens.dim)
                 Blank()
@@ -312,16 +829,16 @@ export struct LoginPage {
                   .fontColor([Tokens.dim2])
               }
               .width('100%')
-              .padding({ top: 4, bottom: 4 })
+              .padding({ top: 2, bottom: 2 })
               .onClick(() => {
                 Haptics.tap();
                 this.showCookieBox = !this.showCookieBox;
               })
 
               if (this.showCookieBox) {
-                TextArea({ text: this.cookieInput, placeholder: '粘贴含 SESSDATA=...; bili_jct=... 的完整 Cookie' })
+                TextArea({ text: this.cookieInput, placeholder: '粘贴含 SESSDATA=...; bili_jct=... 的 Cookie' })
                   .width('100%')
-                  .height(92)
+                  .height(88)
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.fg)
                   .placeholderColor(Tokens.dim2)
@@ -347,26 +864,39 @@ export struct LoginPage {
               }
             }
             .width('100%')
-            .padding(16)
+            .padding(14)
             .borderRadius(Tokens.rCard)
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
 
-            Text('隐私说明：登录凭据仅加密保存在当前设备本地，不经任何第三方服务器。不登录也可免账号刷推荐、看热门和搜索视频。')
+            Text('凭据仅保存于本机')
               .fontSize(Tokens.fsCaption)
               .fontColor(Tokens.dim2)
-              .lineHeight(18)
-              .padding({ left: 6, right: 6 })
+              .textAlign(TextAlign.Center)
+              .width('100%')
           }
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
         }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .backgroundColor(Tokens.bg)
+
+        // 独立 0x0 锚点挂载区号选择与 GeeTest 人机验证
+        Row().width(0).height(0)
+          .bindSheet($$this.countryPickerOpen, this.countryPickerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.countryPickerOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.gtSheetOpen, this.geetestSheet(), Mat.sheetOpts(this.hdsOn, '64%', () => {
+            this.gtSheetOpen = false;
+          }))
+      }
       .width('100%')
       .height('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .backgroundColor(Tokens.bg)
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

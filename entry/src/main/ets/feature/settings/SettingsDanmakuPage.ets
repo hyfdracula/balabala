@@ -300,7 +300,7 @@ export struct SettingsDanmakuPage {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-            SettingsGroupTitle({ label: '弹幕显示与排版（对齐 PiliNara）' })
+            SettingsGroupTitle({ label: '弹幕显示与排版' })
               Column() {
                 SettingsToggleRow({
                   title: '默认开启弹幕',

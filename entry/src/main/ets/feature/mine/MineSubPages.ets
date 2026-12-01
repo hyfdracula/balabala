@@ -24,10 +24,14 @@ import {
 } from '../../common/Types';
 import { BiliUserApi, FavFolderPageResult, HistoryPageResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
 function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: VideoCardItem[], index?: number): void {
+  if (!item.isLive && item.bvid !== '') {
+    PlayPreloadCache.warmVideo(item.bvid, item.cid);
+  }
   const p: PlayerRouteParam = {
     bvid: item.bvid,
     aid: item.aid,
@@ -210,7 +214,7 @@ export struct WatchLaterPage {
           EmptyStateView({
             symbol: $r('sys.symbol.clock'),
             title: '请先登录 B 站账号',
-            desc: '登录后同步你的稍后再看队列',
+            desc: '',
             actionLabel: '去登录',
             onAction: () => {
               this.stack.pushPathByName('login', null);
@@ -219,8 +223,8 @@ export struct WatchLaterPage {
         } else if (this.visibleItems().length === 0) {
           EmptyStateView({
             symbol: $r('sys.symbol.clock'),
-            title: this.items.length === 0 ? '稍后再看空空如也' : '该筛选下暂无视频',
-            desc: '在首页视频卡片长按或播放页即可一键加入'
+            title: this.items.length === 0 ? '稍后再看为空' : '暂无匹配视频',
+            desc: ''
           })
         } else {
           List({ space: 10 }) {
@@ -367,7 +371,7 @@ export struct HistoryPage {
   pageTopBar() {
     SubPageHeader({
       title: '观看历史',
-      subtitle: BiliHttp.hasLoginCookie() ? '云端与本机进度同步' : '本机游客观看记录',
+      subtitle: '',
       onBack: () => {
         this.stack.pop();
       }
@@ -428,7 +432,7 @@ export struct HistoryPage {
           EmptyStateView({
             symbol: $r('sys.symbol.play_circle'),
             title: this.items.length === 0 ? '暂无观看历史' : '没有匹配的历史记录',
-            desc: '看完的视频会自动记录进度（无痕模式下不记录）'
+            desc: ''
           })
         } else {
           List({ space: 10 }) {

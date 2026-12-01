@@ -146,6 +146,9 @@ interface TrackHeadData {
 }
 
 interface TrackHeadSlot {
+  sidxMaxEnd: number;
+  sidxData: TrackHeadData | null;
+  sidxPending: Promise<TrackHeadData | null> | null;
   maxEnd: number;
   data: TrackHeadData | null;
   pending: Promise<TrackHeadData | null> | null;
@@ -165,7 +168,10 @@ interface DashProxySession {
 }
 
 const TCP_SEND_SLICE: number = 65536;
-const MAX_HEAD_PREFETCH_END: number = 131071;
+const SIDX_BURST_END: number = 12287;              // 12KB: 单 RTT 秒回 ftyp + moov + sidx，彻底避免等待整段首帧阻塞 Prepare
+const DEFAULT_VIDEO_PREFETCH_END: number = 229375; // 224KB: 与 sidx 并行拉取首个 2~4 秒视频 GOP
+const DEFAULT_AUDIO_PREFETCH_END: number = 65535;  // 64KB: 与 sidx 并行拉取首 4~5 秒音频分片
+const MAX_HEAD_CACHE_SLOTS: number = 10;
 
 /**
  * 超轻本机 MPD 分发器 + 高容错短连接反代兜底（127.0.0.1）：
@@ -184,6 +190,8 @@ export class LocalMpdServer {
   private port: number = 0;
   private sessions: Map<number, DashProxySession> = new Map<number, DashProxySession>();
   private sessionOrder: number[] = [];
+  private headCache: Map<string, TrackHeadSlot> = new Map<string, TrackHeadSlot>();
+  private headCacheOrder: string[] = [];
   private seq: number = 0;
   private started: boolean = false;
 
@@ -192,6 +200,57 @@ export class LocalMpdServer {
       LocalMpdServer.instance = new LocalMpdServer();
     }
     return LocalMpdServer.instance;
+  }
+
+  /** 应用冷启动或点击卡片瞬间提前拉起本机回环服务与 rcp 连接池 */
+  async warmUp(): Promise<void> {
+    this.getMediaSession();
+    await this.ensureStarted();
+  }
+
+  /** 双脉冲并行预热：12KB sidx 极速脉冲（1 RTT 秒回 Prepare）+ 224KB/64KB 首帧 GOP 并行预拉取 */
+  prewarmTrackUrl(url: string, defaultMime: string, prefetchEnd: number): TrackHeadSlot | null {
+    if (url === '' || prefetchEnd <= 0) {
+      return null;
+    }
+    const existing: TrackHeadSlot | undefined = this.headCache.get(url);
+    if (existing !== undefined && existing.maxEnd >= prefetchEnd) {
+      return existing;
+    }
+    const sidxEnd: number = Math.min(SIDX_BURST_END, prefetchEnd);
+    const slot: TrackHeadSlot = {
+      sidxMaxEnd: sidxEnd,
+      sidxData: null,
+      sidxPending: null,
+      maxEnd: prefetchEnd,
+      data: null,
+      pending: null
+    };
+    this.headCache.set(url, slot);
+    this.headCacheOrder.push(url);
+    while (this.headCacheOrder.length > MAX_HEAD_CACHE_SLOTS) {
+      const oldUrl: string | undefined = this.headCacheOrder.shift();
+      if (oldUrl !== undefined && oldUrl !== url) {
+        this.headCache.delete(oldUrl);
+      }
+    }
+    // 脉冲 1：极小 12KB sidx 请求，1 RTT 秒达，保证 HiStreamer Prepare 零等待
+    slot.sidxPending = this.fetchTrackHead(url, sidxEnd, defaultMime).then((res: TrackHeadData | null) => {
+      slot.sidxData = res;
+      slot.sidxPending = null;
+      return res;
+    });
+    // 脉冲 2：完整首段 GOP 同步起飞，Prepare 完毕瞬间 Segment 1 已就绪
+    if (prefetchEnd > sidxEnd) {
+      slot.pending = this.fetchTrackHead(url, prefetchEnd, defaultMime).then((res: TrackHeadData | null) => {
+        slot.data = res;
+        slot.pending = null;
+        return res;
+      });
+    } else {
+      slot.pending = slot.sidxPending;
+    }
+    return slot;
   }
 
   private getMediaSession(): rcp.Session {
@@ -252,25 +311,20 @@ export class LocalMpdServer {
     return out;
   }
 
-  private createPrewarmSlot(url: string, initRange: string, indexRange: string, defaultMime: string): TrackHeadSlot | null {
+  private createPrewarmSlot(
+    url: string,
+    initRange: string,
+    indexRange: string,
+    defaultMime: string,
+    isAudio: boolean
+  ): TrackHeadSlot | null {
     if (url === '') {
       return null;
     }
-    const maxEnd: number = Math.max(parseRangeEnd(initRange), parseRangeEnd(indexRange));
-    if (maxEnd <= 0 || maxEnd > MAX_HEAD_PREFETCH_END) {
-      return null;
-    }
-    const slot: TrackHeadSlot = {
-      maxEnd: maxEnd,
-      data: null,
-      pending: null
-    };
-    slot.pending = this.fetchTrackHead(url, maxEnd, defaultMime).then((res: TrackHeadData | null) => {
-      slot.data = res;
-      slot.pending = null;
-      return res;
-    });
-    return slot;
+    const minEnd: number = isAudio ? DEFAULT_AUDIO_PREFETCH_END : DEFAULT_VIDEO_PREFETCH_END;
+    const rangeEnd: number = Math.max(parseRangeEnd(initRange), parseRangeEnd(indexRange));
+    const targetEnd: number = Math.max(minEnd, rangeEnd);
+    return this.prewarmTrackUrl(url, defaultMime, targetEnd);
   }
 
   private async fetchTrackHead(url: string, maxEnd: number, defaultMime: string): Promise<TrackHeadData | null> {
@@ -354,9 +408,9 @@ export class LocalMpdServer {
       const vt: VideoStreamTrack = videoTracks[i];
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
-      // 仅预热起播首轨（最低码率轨），避免多轨并发浪费起播带宽
+      // 仅预热起播首轨（最低码率轨），优先直接复用 PlayPreloadCache 已飞出的 RAM 首段
       const head: TrackHeadSlot | null = i === 0
-        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime)
+        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime, false)
         : null;
       vTargets.push({
         primaryUrl: vt.baseUrl,
@@ -374,7 +428,7 @@ export class LocalMpdServer {
         primaryUrl: selectedAudio.baseUrl,
         backupUrls: selectedAudio.backupUrls,
         mimeType: aMime,
-        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime)
+        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime, true)
       };
     }
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
@@ -465,9 +519,23 @@ export class LocalMpdServer {
     if (parsed === null || parsed.end < 0 || parsed.end > slot.maxEnd) {
       return false;
     }
-    let headData: TrackHeadData | null = slot.data;
-    if (headData === null && slot.pending !== null) {
-      headData = await slot.pending;
+    let headData: TrackHeadData | null = null;
+    if (parsed.end <= slot.sidxMaxEnd) {
+      // 小字节 init/sidx 请求：优先命中已完成的大缓存，否则直等 12KB 极速脉冲（1 RTT 秒回）
+      if (slot.data !== null) {
+        headData = slot.data;
+      } else if (slot.sidxData !== null) {
+        headData = slot.sidxData;
+      } else if (slot.sidxPending !== null) {
+        headData = await slot.sidxPending;
+      } else if (slot.pending !== null) {
+        headData = await slot.pending;
+      }
+    } else {
+      headData = slot.data;
+      if (headData === null && slot.pending !== null) {
+        headData = await slot.pending;
+      }
     }
     if (isConnDead() || headData === null || parsed.end >= headData.bytes.byteLength) {
       return false;

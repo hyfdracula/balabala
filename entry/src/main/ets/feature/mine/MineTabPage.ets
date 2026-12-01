@@ -20,6 +20,7 @@ import { BiliAuthApi, emptyAccountProfile } from '../../core/api/BiliAuthApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /**
@@ -217,6 +218,9 @@ export struct MineTabPage {
   }
 
   private openVideo(item: VideoCardItem): void {
+    if (!item.isLive && item.bvid !== '') {
+      PlayPreloadCache.warmVideo(item.bvid, item.cid);
+    }
     const p: PlayerRouteParam = {
       bvid: item.bvid,
       aid: item.aid,
@@ -581,10 +585,6 @@ export struct MineTabPage {
                   Text('关注 ' + this.profile.following + ' · 动态 ' + this.profile.dynamicCount + ' · 粉丝 ' + this.profile.follower)
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
-                } else {
-                  Text('解锁 1080P+、稍后再看、收藏夹与云端历史')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -803,7 +803,7 @@ export struct MineTabPage {
                   SymbolGlyph($r('sys.symbol.play_circle'))
                     .fontSize(18)
                     .fontColor([Tokens.dim2])
-                  Text('看过的视频会出现在这里，方便随时续播')
+                  Text('暂无观看记录')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                 }

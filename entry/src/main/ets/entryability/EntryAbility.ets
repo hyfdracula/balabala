@@ -10,6 +10,7 @@ import { applyAccentColor, applyTheme, isApplyingColorMode, THEME_AUTO } from '.
 import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
+import { AvPlayerController } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
 const TAG: string = 'BalaBala';
@@ -20,6 +21,9 @@ export default class EntryAbility extends UIAbility {
     AppCtx.bindAbility(this.context);
     PrefsStore.init(this.context);
     BiliHttp.initCookies();
+    void BiliHttp.ensureBuvid();
+    void BiliHttp.getWbiMixinKey(false);
+    AvPlayerController.warmPool();
     const cfg: AppSettings = PrefsStore.settings();
     PrefsStore.syncRuntimeAppStorage(cfg);
     applyAccentColor(cfg.accentId);

@@ -219,13 +219,13 @@ export struct SlidingSegment {
       .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
       .alignItems(VerticalAlign.Center)
     } else {
-      Row({ space: 6 }) {
+      Row({ space: 2 }) {
         ForEach(this.options, (opt: SegmentOption) => {
           Text(opt.label)
             .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
             .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.dim)
-            .backgroundColor(this.selected === opt.id ? Tokens.accent : Tokens.surface2)
+            .backgroundColor(this.selected === opt.id ? Tokens.accent : Color.Transparent)
             .borderRadius(Tokens.rPill)
             .padding({
               left: this.hPad(),
@@ -244,6 +244,10 @@ export struct SlidingSegment {
             })
         }, (opt: SegmentOption) => opt.id)
       }
+      .padding(4)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.trackBg())
+      .border(this.trackBorder())
       .alignItems(VerticalAlign.Center)
     }
   }

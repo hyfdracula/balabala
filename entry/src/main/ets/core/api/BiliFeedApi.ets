@@ -403,9 +403,12 @@ export class BiliFeedApi {
           const owner: Record<string, Object> | null = asObj(obj['owner']);
           const stat: Record<string, Object> | null = asObj(obj['stat']);
           const dim: Record<string, Object> | null = asObj(obj['dimension']);
-          const bvid: string = asStr(obj['bvid']);
+          const rawBv: string = asStr(obj['bvid']) !== ''
+            ? asStr(obj['bvid'])
+            : (playerArgs !== null ? asStr(playerArgs['bvid']) : '');
           const aid: number = playerArgs !== null ? asNum(playerArgs['aid']) : asNum(obj['param']);
           const cid: number = playerArgs !== null ? asNum(playerArgs['cid']) : 0;
+          const bvid: string = rawBv !== '' ? rawBv : (aid > 0 ? avToBv(aid) : '');
           if (bvid === '' && aid <= 0) {
             continue;
           }

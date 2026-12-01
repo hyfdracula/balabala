@@ -1113,9 +1113,9 @@ export struct DynamicTabPage {
           Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false) + 12)
           EmptyStateView({
             symbol: $r('sys.symbol.bolt_fill'),
-            title: '登录后查看关注 UP 主动态',
-            desc: '支持左右切换 UP 主、平滑过渡与评论互动',
-            actionLabel: '扫码登录',
+            title: '登录后查看动态',
+            desc: '',
+            actionLabel: '去登录',
             onAction: () => {
               this.stack.pushPathByName('login', null);
             }
@@ -1220,7 +1220,7 @@ export struct DynamicTabPage {
                     EmptyStateView({
                       symbol: $r('sys.symbol.bolt'),
                       title: '暂时没有动态',
-                      desc: this.errorMsg !== '' ? this.errorMsg : '左右滑动可快速切换其他 UP 主',
+                      desc: this.errorMsg,
                       actionLabel: '重新加载',
                       onAction: () => {
                         void this.initLoad();

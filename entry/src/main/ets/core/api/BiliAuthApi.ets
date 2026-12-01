@@ -14,6 +14,25 @@ export interface QrPollResult {
   message: string;
 }
 
+export interface LoginCaptchaResult {
+  ok: boolean;
+  token: string;
+  gt: string;
+  challenge: string;
+  message: string;
+}
+
+export interface SmsSendResult {
+  ok: boolean;
+  captchaKey: string;
+  message: string;
+}
+
+export interface SmsLoginResult {
+  ok: boolean;
+  message: string;
+}
+
 export function emptyAccountProfile(): AccountProfile {
   const p: AccountProfile = {
     isLogin: false,
@@ -83,6 +102,115 @@ export class BiliAuthApi {
       return { status: 'expired', message: '二维码已失效，点击刷新' };
     }
     return { status: 'error', message: String(data['message'] ?? '扫码状态异常') };
+  }
+
+  /** 拉取手机号短信登录所需 GeeTest 人机校验参数（由用户在可视 Web 内手动完成校验） */
+  static async fetchLoginCaptcha(): Promise<LoginCaptchaResult> {
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_PASS_BASE + '/x/passport-login/captcha',
+      { 'source': 'main_web' },
+      { 'referer': 'https://www.bilibili.com/' }
+    );
+    if (res.ok && res.raw !== null) {
+      const data = res.raw['data'] as Record<string, Object> | undefined;
+      if (data !== undefined) {
+        const token: string = String(data['token'] ?? '');
+        const geetest = data['geetest'] as Record<string, Object> | undefined;
+        const gt: string = geetest !== undefined ? String(geetest['gt'] ?? '') : '';
+        const challenge: string = geetest !== undefined ? String(geetest['challenge'] ?? '') : '';
+        if (token !== '' && gt !== '' && challenge !== '') {
+          return { ok: true, token: token, gt: gt, challenge: challenge, message: '' };
+        }
+      }
+    }
+    return {
+      ok: false,
+      token: '',
+      gt: '',
+      challenge: '',
+      message: res.message !== '' ? res.message : '获取安全验证参数失败'
+    };
+  }
+
+  /** 发送 B 站 Web 端手机短信登录验证码 */
+  static async sendWebSmsCode(
+    cid: string,
+    tel: string,
+    token: string,
+    challenge: string,
+    validate: string,
+    seccode: string
+  ): Promise<SmsSendResult> {
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_PASS_BASE + '/x/passport-login/web/sms/send',
+      {
+        'cid': cid.trim() !== '' ? cid.trim() : '86',
+        'tel': tel.trim(),
+        'source': 'main_web',
+        'token': token,
+        'challenge': challenge,
+        'validate': validate,
+        'seccode': seccode
+      }
+    );
+    if (res.ok && res.raw !== null) {
+      const data = res.raw['data'] as Record<string, Object> | undefined;
+      const key: string = data !== undefined ? String(data['captcha_key'] ?? '') : '';
+      if (key !== '') {
+        return { ok: true, captchaKey: key, message: '验证码已发送' };
+      }
+    }
+    return {
+      ok: false,
+      captchaKey: '',
+      message: res.message !== '' ? res.message : ('发送验证码失败（code ' + res.code + '）')
+    };
+  }
+
+  /** 使用手机号 + 短信验证码完成登录并自动保存 Cookie */
+  static async loginWithWebSms(
+    cid: string,
+    tel: string,
+    code: string,
+    captchaKey: string
+  ): Promise<SmsLoginResult> {
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_PASS_BASE + '/x/passport-login/web/sms/login',
+      {
+        'cid': cid.trim() !== '' ? cid.trim() : '86',
+        'tel': tel.trim(),
+        'code': code.trim(),
+        'source': 'main_web',
+        'captcha_key': captchaKey,
+        'keep': 'true'
+      }
+    );
+    if (res.ok && res.raw !== null) {
+      const data = res.raw['data'] as Record<string, Object> | undefined;
+      if (data !== undefined) {
+        const statusNum: number = Number(data['status'] ?? 0);
+        const jumpUrl: string = String(data['url'] ?? '');
+        if (jumpUrl !== '') {
+          BiliAuthApi.extractCookiesFromUrl(jumpUrl);
+        }
+        if (statusNum === 0 && BiliHttp.hasLoginCookie()) {
+          return { ok: true, message: '登录成功' };
+        }
+        const subMsg: string = String(data['message'] ?? '');
+        if (subMsg !== '') {
+          return { ok: false, message: subMsg };
+        }
+      }
+      if (BiliHttp.hasLoginCookie()) {
+        return { ok: true, message: '登录成功' };
+      }
+    }
+    return {
+      ok: false,
+      message: res.message !== '' ? res.message : ('登录失败（code ' + res.code + '）')
+    };
   }
 
   private static extractCookiesFromUrl(url: string): void {

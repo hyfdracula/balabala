@@ -108,11 +108,27 @@ export class NetUtil {
     }
 
     if (cdnNode === 'auto') {
+      const ipRe: RegExp = /^https?:\/\/\d+\.\d+\.\d+\.\d+/;
+      // 第一优先级：原生 upos / mirror 节点（无 mcdn / PCDN 限速）
       for (let i = 0; i < candidates.length; i++) {
         const low: string = candidates[i].toLowerCase();
-        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 && low.indexOf('.mcdn.') < 0) {
+        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 &&
+          low.indexOf('.mcdn.') < 0 && !ipRe.test(low) &&
+          (low.indexOf('upos-') >= 0 || low.indexOf('mirror') >= 0)) {
           return candidates[i];
         }
+      }
+      // 第二优先级：任意非 mcdn / 非纯 IP PCDN 节点
+      for (let i = 0; i < candidates.length; i++) {
+        const low: string = candidates[i].toLowerCase();
+        if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 &&
+          low.indexOf('.mcdn.') < 0 && !ipRe.test(low)) {
+          return candidates[i];
+        }
+      }
+      // 第三优先级：若全部候选项均为慢速 mcdn/PCDN 但包含 /upgcxcode/ 路径，安全改写至稳定腾讯云镜像
+      if (baseUrl.indexOf('/upgcxcode/') >= 0) {
+        return baseUrl.replace(/https?:\/\/[^\/]+/, 'https://upos-sz-mirrorcos.bilivideo.com');
       }
       return baseUrl;
     }

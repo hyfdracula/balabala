@@ -10,6 +10,7 @@ import { BangumiCardItem, PlayerRouteParam, StoryRouteParam, UpSpaceRouteParam, 
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 
@@ -758,6 +759,9 @@ export struct HomeTabPage {
   private openVideo(item: VideoCardItem, geoId: string): void {
     if (this.isSwipeClickBlocked()) {
       return;
+    }
+    if (!item.isLive && item.bvid !== '') {
+      PlayPreloadCache.warmVideo(item.bvid, item.cid);
     }
     if (PrefsStore.settings().autoStoryForPortraitVideo &&
       !item.isLive &&
