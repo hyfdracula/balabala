@@ -4,20 +4,24 @@ import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
+import { InAppPipOverlay } from '../common/InAppPip';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { SmartGrip } from '../common/SmartGrip';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { Tokens } from '../common/Tokens';
 import {
+  ArticleDetailRouteParam,
   DynamicDetailRouteParam,
   FavDetailRouteParam,
   PlayerRouteParam,
   RelationsRouteParam,
   SearchRouteParam,
   StoryRouteParam,
-  UpSpaceRouteParam
+  UpSpaceRouteParam,
+  WhisperChatRouteParam
 } from '../common/Types';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { ArticleDetailPage } from '../feature/article/ArticleDetailPage';
 import { DynamicDetailPage } from '../feature/dynamic/DynamicDetailPage';
 import { LoginPage } from '../feature/mine/LoginPage';
 import {
@@ -29,6 +33,7 @@ import {
   RelationsPage,
   WatchLaterPage
 } from '../feature/mine/MineSubPages';
+import { WhisperChatPage } from '../feature/mine/WhisperChatPage';
 import { PlayerPage } from '../feature/player/PlayerPage';
 import { SearchPage } from '../feature/search/SearchPage';
 import { SettingsAppIconPage, SettingsAppearancePage } from '../feature/settings/SettingsAppearancePages';
@@ -316,6 +321,10 @@ struct Index {
       RelationsPage({ param: param as RelationsRouteParam })
     } else if (name === 'dynamic_detail') {
       DynamicDetailPage({ param: param as DynamicDetailRouteParam })
+    } else if (name === 'article_detail') {
+      ArticleDetailPage({ param: param as ArticleDetailRouteParam })
+    } else if (name === 'whisper_chat') {
+      WhisperChatPage({ param: param as WhisperChatRouteParam })
     }
   }
 
@@ -360,6 +369,13 @@ struct Index {
         .opacity(this.themeVeilOpacity)
         .hitTestBehavior(HitTestMode.None)
       }
+
+      // 应用内可拖曳缩放悬浮视频/直播小窗（对齐 PiliNara）
+      InAppPipOverlay({
+        onExpand: (p: PlayerRouteParam) => {
+          this.stack.pushPathByName('player', p);
+        }
+      })
 
       // 顶层液态玻璃弹簧 Toast 宿主
       Row() {

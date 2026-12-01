@@ -1,17 +1,21 @@
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { EmptyStateView, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  ArticleDetailRouteParam,
   CommentItem,
   DynamicDetailRouteParam,
   DynamicFeedItem,
   DynamicUpItem,
   PlayerRouteParam,
+  UploadedDynPic,
   UpSpaceRouteParam
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
@@ -68,11 +72,14 @@ export struct DynamicTabPage {
   @State private commentSortMode: number = 3; // 3=热度 2=时间
   @State private commentDraft: string = '';
 
-  // 发动态 / 转发动态半模态（对齐 PiliPlus）
+  // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
   @State private composeSheetOpen: boolean = false;
   @State private composeRepostTarget: DynamicFeedItem | null = null;
   @State private composeDraft: string = '';
   @State private composeSending: boolean = false;
+  @State private composePics: UploadedDynPic[] = [];
+  @State private composeUploading: boolean = false;
+  @State private composeEmoteOpen: boolean = false;
 
   private scroller: Scroller = new Scroller();
   private upScroller: Scroller = new Scroller();
@@ -301,6 +308,18 @@ export struct DynamicTabPage {
 
   private openDynamicDetail(item: DynamicFeedItem, focusComment: boolean = false): void {
     Haptics.tap();
+    if (!focusComment && item.type === 'DYNAMIC_TYPE_ARTICLE' && item.id !== '') {
+      const ap: ArticleDetailRouteParam = {
+        id: item.id,
+        isOpus: true,
+        title: item.videoTitle !== '' ? item.videoTitle : item.text.substring(0, 36),
+        cover: item.images.length > 0 ? item.images[0] : '',
+        authorName: item.authorName,
+        authorMid: item.authorMid
+      };
+      this.stack.pushPathByName('article_detail', ap);
+      return;
+    }
     const p: DynamicDetailRouteParam = { item: item, focusComment: focusComment };
     this.stack.pushPathByName('dynamic_detail', p);
   }
@@ -321,24 +340,63 @@ export struct DynamicTabPage {
     Haptics.tap();
     this.composeRepostTarget = repostTarget;
     this.composeDraft = '';
+    this.composePics = [];
+    this.composeUploading = false;
+    this.composeEmoteOpen = false;
     this.composeSending = false;
     this.composeSheetOpen = true;
   }
 
+  private async pickComposeImages(): Promise<void> {
+    if (this.composeUploading || this.composePics.length >= 9) {
+      return;
+    }
+    try {
+      const opts: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
+      opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      opts.maxSelectNumber = Math.max(1, 9 - this.composePics.length);
+      const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      const res: photoAccessHelper.PhotoSelectResult = await picker.select(opts);
+      if (res.photoUris === undefined || res.photoUris.length === 0) {
+        return;
+      }
+      this.composeUploading = true;
+      const next: UploadedDynPic[] = this.composePics.slice();
+      for (let i = 0; i < res.photoUris.length; i++) {
+        const up: UploadedDynPic | null = await BiliUserApi.uploadDynamicImage(res.photoUris[i]);
+        if (up !== null) {
+          next.push(up);
+        }
+      }
+      this.composePics = next;
+      this.composeUploading = false;
+      if (next.length > 0) {
+        Haptics.success();
+        Toast.ok('图片已上传（' + next.length + '/9）');
+      } else {
+        Toast.err('图片上传失败，请检查登录态或网络');
+      }
+    } catch (_e) {
+      this.composeUploading = false;
+    }
+  }
+
   private submitCompose(): void {
-    if (this.composeSending) {
+    if (this.composeSending || this.composeUploading) {
       return;
     }
     const text: string = this.composeDraft.trim();
-    if (this.composeRepostTarget === null && text === '') {
-      Toast.info('请先输入动态内容');
+    if (this.composeRepostTarget === null && text === '' && this.composePics.length === 0) {
+      Toast.info('请先输入动态内容或选择图片');
       return;
     }
     this.composeSending = true;
     Haptics.confirm();
     const task: Promise<boolean> = this.composeRepostTarget !== null
       ? BiliUserApi.repostDynamic(this.composeRepostTarget.id, text)
-      : BiliUserApi.createTextDynamic(text);
+      : (this.composePics.length > 0
+        ? BiliUserApi.createRichDynamic(text, this.composePics)
+        : BiliUserApi.createTextDynamic(text));
     void task.then((ok: boolean) => {
       this.composeSending = false;
       if (ok) {
@@ -346,6 +404,8 @@ export struct DynamicTabPage {
         Toast.ok(this.composeRepostTarget !== null ? '转发成功' : '动态已发布');
         this.composeSheetOpen = false;
         this.composeDraft = '';
+        this.composePics = [];
+        this.composeEmoteOpen = false;
         this.composeRepostTarget = null;
         void this.loadFeed(true);
       } else {
@@ -428,10 +488,10 @@ export struct DynamicTabPage {
 
       TextArea({
         text: this.composeDraft,
-        placeholder: this.composeRepostTarget !== null ? '说说你的看法（可选）...' : '分享此刻的想法、视频或日常...'
+        placeholder: this.composeRepostTarget !== null ? '说说你的看法（可选）...' : '分享此刻的想法、图片或日常...'
       })
         .width('100%')
-        .height(140)
+        .height(120)
         .fontSize(Tokens.fsBody)
         .fontColor(Tokens.fg)
         .placeholderColor(Tokens.dim2)
@@ -440,6 +500,84 @@ export struct DynamicTabPage {
         .onChange((v: string) => {
           this.composeDraft = v;
         })
+
+      // 已上传图片预览条（支持点击移除）
+      if (this.composeRepostTarget === null && this.composePics.length > 0) {
+        Scroll() {
+          Row({ space: 8 }) {
+            ForEach(this.composePics, (pic: UploadedDynPic, idx: number) => {
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Image(pic.imgSrc)
+                  .width(68)
+                  .height(68)
+                  .borderRadius(8)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.xmark')).fontSize(10).fontColor(['#FFFFFF'])
+                }
+                .width(18)
+                .height(18)
+                .borderRadius(9)
+                .backgroundColor('#99000000')
+                .margin({ top: 3, right: 3 })
+                .onClick(() => {
+                  Haptics.soft();
+                  const next: UploadedDynPic[] = this.composePics.slice();
+                  next.splice(idx, 1);
+                  this.composePics = next;
+                })
+              }
+            }, (pic: UploadedDynPic, idx: number) => pic.imgSrc + '_' + idx)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+
+      // 工具栏：选择图片上传 + B 站表情面板
+      Row({ space: 10 }) {
+        if (this.composeRepostTarget === null) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(15)
+              .fontColor([Tokens.accent])
+            Text(this.composeUploading ? '上传中...' : ('加图片 (' + this.composePics.length + '/9)'))
+              .fontSize(12)
+              .fontColor(Tokens.accent)
+          }
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => { void this.pickComposeImages(); })
+        }
+
+        Row({ space: 5 }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(15)
+            .fontColor([this.composeEmoteOpen ? Tokens.accent : Tokens.dim])
+          Text('表情')
+            .fontSize(12)
+            .fontColor(this.composeEmoteOpen ? Tokens.accent : Tokens.dim)
+        }
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.composeEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          this.composeEmoteOpen = !this.composeEmoteOpen;
+        })
+      }
+      .width('100%')
+
+      if (this.composeEmoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.composeDraft = this.composeDraft + tok;
+          }
+        })
+      }
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 8, bottom: 26 })
@@ -612,13 +750,13 @@ export struct DynamicTabPage {
       })
 
       if (item.text !== '') {
-        Text(item.text)
-          .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .lineHeight(21)
-          .maxLines(6)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+        RichEmoteText({
+          content: item.text,
+          fontSizeVal: Tokens.fsBody,
+          fontColorVal: Tokens.fg,
+          lineHeightVal: 21,
+          maxLinesVal: 6
+        })
       }
 
       // 视频动态卡片

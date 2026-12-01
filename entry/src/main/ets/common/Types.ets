@@ -430,3 +430,115 @@ export interface SubtitleCue {
   toSec: number;
   content: string;
 }
+
+export interface InAppPipPayload {
+  bvid: string;
+  aid: number;
+  cid: number;
+  title: string;
+  cover: string;
+  ownerName: string;
+  ownerMid: number;
+  ownerFace: string;
+  duration: number;
+  startMs: number;
+  quality: number;
+  isLive?: boolean;
+  roomId?: number;
+  isBangumi?: boolean;
+  seasonId?: number;
+  epId?: number;
+}
+
+export interface EmoteItem {
+  text: string;
+  url: string;
+  pkgName: string;
+}
+
+export interface EmotePackage {
+  id: number;
+  name: string;
+  url: string;
+  emotes: EmoteItem[];
+}
+
+export interface LiveDanmakuMsg {
+  id: string;
+  uname: string;
+  uid: number;
+  content: string;
+  colorHex: string;
+  medalName: string;
+  medalLevel: number;
+  timeSec: number;
+}
+
+export interface LiveSuperChatMsg {
+  id: string;
+  uname: string;
+  uid: number;
+  face: string;
+  price: number;
+  message: string;
+  bgColor: string;
+  timeSec: number;
+}
+
+export interface FansMedalItem {
+  medalId: number;
+  medalName: string;
+  level: number;
+  targetName: string;
+  targetUid: number;
+  isWearing: boolean;
+  colorHex: string;
+}
+
+export interface WhisperSessionItem {
+  talkerId: number;
+  uname: string;
+  face: string;
+  lastMsg: string;
+  lastTimeSec: number;
+  unreadCount: number;
+}
+
+export interface WhisperMessageItem {
+  msgKey: string;
+  senderUid: number;
+  receiverId: number;
+  content: string;
+  timestamp: number;
+  msgType: number;
+  recalled: boolean;
+}
+
+export interface WhisperChatRouteParam {
+  talkerId: number;
+  uname: string;
+  face: string;
+}
+
+export interface ArticleDetailRouteParam {
+  id: string;
+  isOpus?: boolean;
+  title?: string;
+  cover?: string;
+  authorName?: string;
+  authorMid?: number;
+}
+
+export interface FollowGroupItem {
+  tagId: number;
+  name: string;
+  count: number;
+}
+
+export interface UploadedDynPic {
+  imgSrc: string;
+  imgWidth: number;
+  imgHeight: number;
+  imgSize: number;
+  localUri: string;
+}

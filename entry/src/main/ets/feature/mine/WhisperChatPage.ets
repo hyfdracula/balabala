@@ -1,0 +1,264 @@
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import {
+  UpSpaceRouteParam,
+  WhisperChatRouteParam,
+  WhisperMessageItem
+} from '../../common/Types';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+
+/**
+ * 完整 B 站私信聊天页（对齐 PiliNara 私信系统）：
+ * - 拉取历史会话消息，按本人/对方区分左右气泡，内联渲染 B 站表情；
+ * - 支持发送文本与表情消息、长按本人消息撤回、一键直达对方空间。
+ */
+@Component
+export struct WhisperChatPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop param: WhisperChatRouteParam = { talkerId: 0, uname: '', face: '' };
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+
+  @State private messages: WhisperMessageItem[] = [];
+  @State private loading: boolean = true;
+  @State private sending: boolean = false;
+  @State private draft: string = '';
+  @State private emoteOpen: boolean = false;
+
+  private myMid: number = 0;
+  private scroller: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    this.myMid = BiliHttp.cookieMid();
+    void this.loadMessages();
+  }
+
+  private async loadMessages(): Promise<void> {
+    this.loading = true;
+    const list: WhisperMessageItem[] = await BiliUserApi.fetchWhisperMessages(this.param.talkerId);
+    this.messages = list;
+    this.loading = false;
+    setTimeout(() => {
+      try {
+        this.scroller.scrollEdge(Edge.Bottom);
+      } catch (_e) {
+      }
+    }, 60);
+  }
+
+  private async handleSend(): Promise<void> {
+    const txt: string = this.draft.trim();
+    if (txt === '' || this.sending || this.param.talkerId <= 0) {
+      return;
+    }
+    this.sending = true;
+    Haptics.confirm();
+    const ok: boolean = await BiliUserApi.sendWhisperMessage(this.param.talkerId, txt);
+    this.sending = false;
+    if (ok) {
+      this.draft = '';
+      this.emoteOpen = false;
+      Haptics.success();
+      await this.loadMessages();
+    } else {
+      Toast.err('私信发送失败，请检查账号权限或隐私限制');
+    }
+  }
+
+  private handleRecall(msg: WhisperMessageItem): void {
+    if (msg.senderUid !== this.myMid || msg.recalled || msg.msgKey === '') {
+      return;
+    }
+    Haptics.warn();
+    void BiliUserApi.recallWhisperMessage(this.param.talkerId, msg.msgKey).then((ok: boolean) => {
+      if (ok) {
+        Toast.ok('已撤回该条私信');
+        void this.loadMessages();
+      } else {
+        Toast.err('撤回失败（可能超过 2 分钟撤回时限）');
+      }
+    });
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        Row({ space: 8 }) {
+          SubPageHeader({
+            title: this.param.uname !== '' ? this.param.uname : ('用户 ' + this.param.talkerId),
+            subtitle: 'B 站私信',
+            onBack: () => { this.stack.pop(); }
+          })
+            .layoutWeight(1)
+        }
+        .width('100%')
+
+        if (this.loading && this.messages.length === 0) {
+          Column() {
+            LoadingProgress().width(30).height(30).color(Tokens.accent)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.messages.length === 0) {
+          EmptyStateView({
+            symbol: $r('sys.symbol.message'),
+            title: '暂无私信聊天记录',
+            desc: '在下方输入内容或选择表情开始对话'
+          })
+        } else {
+          List({ space: 10, scroller: this.scroller }) {
+            ForEach(this.messages, (msg: WhisperMessageItem) => {
+              ListItem() {
+                if (msg.recalled) {
+                  Text(msg.senderUid === this.myMid ? '你撤回了一条消息' : '对方撤回了一条消息')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+                    .padding({ top: 4, bottom: 4 })
+                } else if (msg.senderUid === this.myMid) {
+                  Row({ space: 8 }) {
+                    Blank()
+                    Column({ space: 4 }) {
+                      RichEmoteText({
+                        content: msg.content,
+                        fontSizeVal: Tokens.fsBody,
+                        fontColorVal: Tokens.accentInk,
+                        lineHeightVal: 20
+                      })
+                      Text(Format.relativeTime(msg.timestamp) + ' · 长按可撤回')
+                        .fontSize(9.5)
+                        .fontColor('#CCFFFFFF')
+                    }
+                    .constraintSize({ maxWidth: '74%' })
+                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Tokens.accent)
+                    .alignItems(HorizontalAlign.End)
+                    .gesture(
+                      LongPressGesture({ repeat: false, duration: 420 })
+                        .onAction(() => {
+                          this.handleRecall(msg);
+                        })
+                    )
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
+                } else {
+                  Row({ space: 8 }) {
+                    if (this.param.face !== '') {
+                      Image(this.param.face)
+                        .width(34)
+                        .height(34)
+                        .borderRadius(17)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                        .onClick(() => {
+                          if (this.param.talkerId > 0) {
+                            Haptics.tap();
+                            const up: UpSpaceRouteParam = { mid: this.param.talkerId, name: this.param.uname, face: this.param.face };
+                            this.stack.pushPathByName('up_space', up);
+                          }
+                        })
+                    }
+                    Column({ space: 4 }) {
+                      RichEmoteText({
+                        content: msg.content,
+                        fontSizeVal: Tokens.fsBody,
+                        fontColorVal: Tokens.fg,
+                        lineHeightVal: 20
+                      })
+                      Text(Format.relativeTime(msg.timestamp))
+                        .fontSize(9.5)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .constraintSize({ maxWidth: '74%' })
+                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .alignItems(HorizontalAlign.Start)
+                    Blank()
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
+                }
+              }
+            }, (msg: WhisperMessageItem) => msg.msgKey + '_' + (msg.recalled ? '1' : '0'))
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 12 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+
+        Column({ space: 8 }) {
+          if (this.emoteOpen) {
+            EmotePickerBar({
+              onPick: (tok: string) => {
+                this.draft = this.draft + tok;
+              }
+            })
+          }
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.face_smiling'))
+                .fontSize(19)
+                .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.emoteOpen = !this.emoteOpen;
+            })
+
+            TextInput({ text: this.draft, placeholder: '发送私信消息...' })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 14, right: 14 })
+              .onChange((v: string) => { this.draft = v; })
+              .onSubmit(() => { void this.handleSend(); })
+
+            Text(this.sending ? '...' : '发送')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => { void this.handleSend(); })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 12 })
+        .backgroundColor(Tokens.bg)
+        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}

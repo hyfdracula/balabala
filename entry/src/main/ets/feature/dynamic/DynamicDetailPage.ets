@@ -4,6 +4,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
@@ -52,6 +53,7 @@ export struct DynamicDetailPage {
   @State private commentDraft: string = '';
   @State private replyToTarget: CommentItem | null = null;
   @State private commentComposeOpen: boolean = false;
+  @State private commentEmoteOpen: boolean = false;
 
   // 楼中楼半模态
   @State private subSheetOpen: boolean = false;
@@ -442,7 +444,29 @@ export struct DynamicDetailPage {
       }
       .width('100%')
 
+      if (this.commentEmoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.commentDraft = this.commentDraft + tok;
+          }
+        })
+      }
+
       Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(19)
+            .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+        }
+        .width(38)
+        .height(38)
+        .borderRadius(19)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          this.commentEmoteOpen = !this.commentEmoteOpen;
+        })
+
         TextInput({
           text: this.commentDraft,
           placeholder: this.replyToTarget !== null ? ('回复 @' + this.replyToTarget.uname + '...') : '发一条友善的评论...'
@@ -569,12 +593,12 @@ export struct DynamicDetailPage {
                 })
 
                 if (this.dyn.text !== '') {
-                  Text(this.dyn.text)
-                    .fontSize(Tokens.fsSub)
-                    .fontColor(Tokens.fg)
-                    .lineHeight(23)
-                    .width('100%')
-                    .copyOption(CopyOptions.LocalDevice)
+                  RichEmoteText({
+                    content: this.dyn.text,
+                    fontSizeVal: Tokens.fsSub,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 23
+                  })
                 }
 
                 // 关联视频卡片
@@ -855,11 +879,12 @@ export struct DynamicDetailPage {
                           }
                           .width('100%')
 
-                          Text(c.content)
-                            .fontSize(Tokens.fsBody)
-                            .fontColor(Tokens.fg)
-                            .lineHeight(20)
-                            .width('100%')
+                          RichEmoteText({
+                            content: c.content,
+                            fontSizeVal: Tokens.fsBody,
+                            fontColorVal: Tokens.fg,
+                            lineHeightVal: 20
+                          })
 
                           if (c.images !== undefined && c.images.length > 0) {
                             Row({ space: 6 }) {

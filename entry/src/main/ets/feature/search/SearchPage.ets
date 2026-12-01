@@ -6,7 +6,14 @@ import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { BangumiCardItem, PlayerRouteParam, SearchUpItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import {
+  ArticleDetailRouteParam,
+  BangumiCardItem,
+  PlayerRouteParam,
+  SearchUpItem,
+  UpSpaceRouteParam,
+  VideoCardItem
+} from '../../common/Types';
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
@@ -198,6 +205,20 @@ export struct SearchPage {
         this.stack.pushPathByName('player', p);
         return true;
       }
+    }
+    const cv = clean.match(/(?:^|\/read\/|\/)cv(\d+)/i);
+    if (cv !== null && cv.length > 1) {
+      Haptics.success();
+      const ap: ArticleDetailRouteParam = { id: cv[1], isOpus: false };
+      this.stack.pushPathByName('article_detail', ap);
+      return true;
+    }
+    const opus = clean.match(/\/opus\/(\d+)/i);
+    if (opus !== null && opus.length > 1) {
+      Haptics.success();
+      const ap: ArticleDetailRouteParam = { id: opus[1], isOpus: true };
+      this.stack.pushPathByName('article_detail', ap);
+      return true;
     }
     return false;
   }

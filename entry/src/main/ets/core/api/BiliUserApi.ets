@@ -1,13 +1,19 @@
+import { fileIo } from '@kit.CoreFileKit';
 import { Format } from '../../common/Format';
 import {
   DynamicFeedItem,
   DynamicUpItem,
+  FansMedalItem,
   FavFolderItem,
+  FollowGroupItem,
   MessageFeedItem,
   RelationUserItem,
-  VideoCardItem
+  UploadedDynPic,
+  VideoCardItem,
+  WhisperMessageItem,
+  WhisperSessionItem
 } from '../../common/Types';
-import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { BILI_API_BASE, BILI_LIVE_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { md5Hex } from '../net/Md5';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
@@ -795,7 +801,12 @@ export class BiliUserApi {
     return info !== null ? Format.imgUrl(asStr(info['cover']), 480) : '';
   }
 
-  static async fetchFavFolderVideos(mediaId: number, page: number = 1, keyword: string = ''): Promise<VideoCardItem[]> {
+  static async fetchFavFolderVideos(
+    mediaId: number,
+    page: number = 1,
+    keyword: string = '',
+    order: string = 'mtime'
+  ): Promise<VideoCardItem[]> {
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/v3/fav/resource/list',
       {
@@ -803,7 +814,7 @@ export class BiliUserApi {
         'pn': String(page),
         'ps': '20',
         'keyword': keyword,
-        'order': 'mtime',
+        'order': order !== '' ? order : 'mtime',
         'type': '0',
         'platform': 'web'
       }
@@ -1376,5 +1387,588 @@ export class BiliUserApi {
       return Math.max(0, Math.min(50, Math.floor(d)));
     }
     return 0;
+  }
+
+  // ===================== Milestone 3: 直播弹幕 / 粉丝牌 =====================
+
+  /** 发送直播间实时弹幕 */
+  static async sendLiveDanmaku(roomId: number, msg: string, color: number = 16777215): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = msg.trim();
+    if (csrf === '' || roomId <= 0 || clean === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_LIVE_BASE + '/msg/send',
+      {
+        'bubble': '0',
+        'msg': clean,
+        'color': String(color),
+        'mode': '1',
+        'fontsize': '25',
+        'rnd': String(Math.floor(Date.now() / 1000)),
+        'roomid': String(roomId),
+        'csrf': csrf,
+        'csrf_token': csrf
+      },
+      undefined,
+      { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+    );
+    return res.ok;
+  }
+
+  /** 拉取我的直播粉丝牌列表 */
+  static async fetchMyFansMedals(): Promise<FansMedalItem[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_LIVE_BASE + '/xlive/app-ucenter/v1/fansMedal/panel',
+      { 'page': '1', 'page_size': '50' }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return [];
+    }
+    const out: FansMedalItem[] = [];
+    const lists: Array<Object | undefined> = [data['special_list'], data['list']];
+    for (let li = 0; li < lists.length; li++) {
+      const arr = lists[li];
+      if (!Array.isArray(arr)) {
+        continue;
+      }
+      for (let i = 0; i < arr.length; i++) {
+        const o: Record<string, Object> | null = asObj(arr[i] as Object);
+        if (o === null) {
+          continue;
+        }
+        const m: Record<string, Object> | null = asObj(o['medal']);
+        const anchor: Record<string, Object> | null = asObj(o['anchor_info']);
+        if (m === null) {
+          continue;
+        }
+        const decColor: number = asNum(m['medal_color_start'], 6126495);
+        const hex: string = '#' + ('000000' + decColor.toString(16)).slice(-6).toUpperCase();
+        out.push({
+          medalId: asNum(m['medal_id']),
+          medalName: asStr(m['medal_name']),
+          level: asNum(m['level']),
+          targetName: anchor !== null ? asStr(anchor['nick_name']) : '',
+          targetUid: asNum(m['target_id']),
+          isWearing: asNum(m['wearing_status']) === 1,
+          colorHex: hex
+        });
+      }
+    }
+    return out;
+  }
+
+  /** 佩戴 / 卸下直播间粉丝勋章 */
+  static async wearFansMedal(medalId: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return false;
+    }
+    const path: string = medalId > 0
+      ? '/xlive/web-room/v1/fansMedal/wear'
+      : '/xlive/web-room/v1/fansMedal/take_off';
+    const form: Record<string, string> = medalId > 0
+      ? { 'medal_id': String(medalId), 'csrf': csrf, 'csrf_token': csrf }
+      : { 'csrf': csrf, 'csrf_token': csrf };
+    const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_LIVE_BASE + path, form);
+    return res.ok;
+  }
+
+  // ===================== Milestone 3: 动态图片上传与图文动态发布 =====================
+
+  /** 上传本地图片至 B 站 BFS 动态图床（对齐 PiliNara 图文发动态） */
+  static async uploadDynamicImage(fileUri: string): Promise<UploadedDynPic | null> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || fileUri === '') {
+      return null;
+    }
+    try {
+      const f = fileIo.openSync(fileUri, fileIo.OpenMode.READ_ONLY);
+      const st = fileIo.statSync(f.fd);
+      const sz: number = Math.min(st.size, 15 * 1024 * 1024);
+      const buf: ArrayBuffer = new ArrayBuffer(sz);
+      const readLen: number = fileIo.readSync(f.fd, buf);
+      fileIo.closeSync(f.fd);
+      if (readLen <= 0) {
+        return null;
+      }
+      const bytes: Uint8Array = new Uint8Array(buf, 0, readLen);
+      const lower: string = fileUri.toLowerCase();
+      const isPng: boolean = lower.endsWith('.png');
+      const res: HttpJsonResult = await BiliHttp.postMultipartBytes(
+        BILI_API_BASE + '/x/dynamic/feed/draw/upload_bfs',
+        'file_up',
+        isPng ? 'upload.png' : 'upload.jpg',
+        isPng ? 'image/png' : 'image/jpeg',
+        bytes,
+        { 'biz': 'new_dyn', 'category': 'daily', 'csrf': csrf },
+        { 'referer': 'https://t.bilibili.com/' }
+      );
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const d: Record<string, Object> | null = asObj(res.raw['data']);
+      if (d === null) {
+        return null;
+      }
+      const imgUrl: string = asStr(d['image_url']);
+      if (imgUrl === '') {
+        return null;
+      }
+      return {
+        imgSrc: imgUrl,
+        imgWidth: asNum(d['image_width'], 1080),
+        imgHeight: asNum(d['image_height'], 1080),
+        imgSize: readLen / 1024,
+        localUri: fileUri
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /** 发布图文动态（支持纯文或带多张 BFS 已上传图片） */
+  static async createRichDynamic(text: string, pics: UploadedDynPic[]): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = text.trim();
+    if (csrf === '' || (clean === '' && pics.length === 0)) {
+      return false;
+    }
+    const contentNodes: Array<Record<string, Object>> = [];
+    if (clean !== '') {
+      const node: Record<string, Object> = {};
+      node['raw_text'] = clean;
+      node['type'] = 1;
+      node['biz_id'] = '';
+      contentNodes.push(node);
+    }
+    const dynReq: Record<string, Object> = {};
+    const contentObj: Record<string, Object> = {};
+    contentObj['contents'] = contentNodes;
+    dynReq['content'] = contentObj;
+    dynReq['scene'] = pics.length > 0 ? 2 : 1;
+    if (pics.length > 0) {
+      const picArr: Array<Record<string, Object>> = [];
+      for (let i = 0; i < pics.length; i++) {
+        const po: Record<string, Object> = {};
+        po['img_src'] = pics[i].imgSrc;
+        po['img_width'] = pics[i].imgWidth;
+        po['img_height'] = pics[i].imgHeight;
+        po['img_size'] = Math.max(1, Math.round(pics[i].imgSize));
+        picArr.push(po);
+      }
+      dynReq['pics'] = picArr;
+    }
+    const payload: Record<string, Object> = {};
+    payload['dyn_req'] = dynReq;
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/create/dyn',
+      payload,
+      { 'csrf': csrf },
+      { 'referer': 'https://t.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  // ===================== Milestone 3: 完整 B 站私信 IM =====================
+
+  /** 拉取私信会话列表 */
+  static async fetchWhisperSessions(): Promise<WhisperSessionItem[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_VC_BASE + '/session_svr/v1/session_svr/get_sessions',
+      {
+        'session_type': '1',
+        'group_fold': '1',
+        'unfollow_fold': '0',
+        'sort_rule': '2',
+        'size': '30',
+        'build': '0',
+        'mobi_app': 'web'
+      },
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const list = data !== null ? data['session_list'] : undefined;
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: WhisperSessionItem[] = [];
+    const needInfoMids: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const talkerId: number = asNum(o['talker_id']);
+      if (talkerId <= 0) {
+        continue;
+      }
+      const acc: Record<string, Object> | null = asObj(o['account_info']);
+      const lastObj: Record<string, Object> | null = asObj(o['last_msg']);
+      let lastText: string = '';
+      if (lastObj !== null) {
+        const rawC: string = asStr(lastObj['content']);
+        try {
+          const parsed: Record<string, Object> = JSON.parse(rawC) as Record<string, Object>;
+          lastText = asStr(parsed['content'] ?? parsed['title'] ?? parsed['text']);
+        } catch (_e) {
+          lastText = rawC;
+        }
+      }
+      const uname: string = acc !== null ? asStr(acc['name']) : '';
+      const face: string = acc !== null ? Format.imgUrl(asStr(acc['pic_url']), 100) : '';
+      if (uname === '' && needInfoMids.length < 12) {
+        needInfoMids.push(talkerId);
+      }
+      out.push({
+        talkerId: talkerId,
+        uname: uname !== '' ? uname : ('用户 ' + talkerId),
+        face: face,
+        lastMsg: lastText !== '' ? lastText : '[消息]',
+        lastTimeSec: lastObj !== null ? asNum(lastObj['timestamp']) : asNum(o['session_ts']),
+        unreadCount: asNum(o['unread_count'])
+      });
+    }
+    // 批量补全缺少昵称/头像的私信对象卡片
+    if (needInfoMids.length > 0) {
+      const cardRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/pc-electron/v1/user/cards',
+        { 'uids': needInfoMids.join(',') }
+      );
+      if (cardRes.ok && cardRes.raw !== null) {
+        const cd: Record<string, Object> | null = asObj(cardRes.raw['data']);
+        if (cd !== null) {
+          for (let i = 0; i < out.length; i++) {
+            const uo: Record<string, Object> | null = asObj(cd[String(out[i].talkerId)]);
+            if (uo !== null) {
+              const nm: string = asStr(uo['name']);
+              const fc: string = Format.imgUrl(asStr(uo['face']), 100);
+              if (nm !== '') {
+                out[i].uname = nm;
+              }
+              if (fc !== '') {
+                out[i].face = fc;
+              }
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 拉取与指定用户的私信聊天记录 */
+  static async fetchWhisperMessages(talkerId: number): Promise<WhisperMessageItem[]> {
+    if (!BiliHttp.hasLoginCookie() || talkerId <= 0) {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_VC_BASE + '/svr_sync/v1/svr_sync/fetch_session_msgs',
+      {
+        'talker_id': String(talkerId),
+        'session_type': '1',
+        'size': '40',
+        'sender_device_id': '1',
+        'build': '0',
+        'mobi_app': 'web'
+      },
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const list = data !== null ? data['messages'] : undefined;
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: WhisperMessageItem[] = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const msgType: number = asNum(o['msg_type'], 1);
+      const rawC: string = asStr(o['content']);
+      let text: string = '';
+      try {
+        const parsed: Record<string, Object> = JSON.parse(rawC) as Record<string, Object>;
+        text = asStr(parsed['content'] ?? parsed['title'] ?? parsed['text']);
+        if (text === '' && msgType === 2) {
+          text = '[图片消息]';
+        }
+      } catch (_e) {
+        text = rawC;
+      }
+      out.push({
+        msgKey: asStr(o['msg_key']),
+        senderUid: asNum(o['sender_uid']),
+        receiverId: asNum(o['receiver_id']),
+        content: text !== '' ? text : '[富媒体消息]',
+        timestamp: asNum(o['timestamp']),
+        msgType: msgType,
+        recalled: msgType === 5 || asNum(o['msg_status']) === 1
+      });
+    }
+    return out;
+  }
+
+  private static makeDevId(): string {
+    const hex: string = md5Hex('balabala_' + String(BiliHttp.cookieMid()) + '_' + BiliHttp.buvid3()).toUpperCase();
+    return hex.substring(0, 8) + '-' + hex.substring(8, 12) + '-4' + hex.substring(13, 16) + '-8' + hex.substring(17, 20) + '-' + hex.substring(20, 32);
+  }
+
+  /** 发送私信文本消息 */
+  static async sendWhisperMessage(receiverId: number, text: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const myMid: number = BiliHttp.cookieMid();
+    const clean: string = text.trim();
+    if (csrf === '' || myMid <= 0 || receiverId <= 0 || clean === '') {
+      return false;
+    }
+    const contentPayload: Record<string, string> = {};
+    contentPayload['content'] = clean;
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
+      {
+        'msg[sender_uid]': String(myMid),
+        'msg[receiver_id]': String(receiverId),
+        'msg[receiver_type]': '1',
+        'msg[msg_type]': '1',
+        'msg[msg_status]': '0',
+        'msg[content]': JSON.stringify(contentPayload),
+        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
+        'msg[new_face_version]': '0',
+        'msg[dev_id]': BiliUserApi.makeDevId(),
+        'from_firework': '0',
+        'build': '0',
+        'mobi_app': 'web',
+        'csrf_token': csrf,
+        'csrf': csrf
+      },
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  /** 撤回已发送的私信（msg_type=5） */
+  static async recallWhisperMessage(receiverId: number, msgKey: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const myMid: number = BiliHttp.cookieMid();
+    if (csrf === '' || myMid <= 0 || receiverId <= 0 || msgKey === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
+      {
+        'msg[sender_uid]': String(myMid),
+        'msg[receiver_id]': String(receiverId),
+        'msg[receiver_type]': '1',
+        'msg[msg_type]': '5',
+        'msg[msg_status]': '0',
+        'msg[content]': msgKey,
+        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
+        'msg[dev_id]': BiliUserApi.makeDevId(),
+        'csrf_token': csrf,
+        'csrf': csrf
+      },
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  // ===================== Milestone 3: 收藏夹编辑 / 批量移动与删除 =====================
+
+  /** 编辑收藏夹名称、简介与私密状态 */
+  static async editFavFolder(mediaId: number, title: string, intro: string, isPrivate: boolean): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = title.trim();
+    if (csrf === '' || mediaId <= 0 || clean === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/folder/edit',
+      {
+        'media_id': String(mediaId),
+        'title': clean,
+        'intro': intro.trim(),
+        'privacy': isPrivate ? '1' : '0',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+
+  /** 批量移除收藏夹内的视频 */
+  static async batchDeleteFavResources(mediaId: number, aids: number[]): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || mediaId <= 0 || aids.length === 0) {
+      return false;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < aids.length; i++) {
+      parts.push(String(aids[i]) + ':2');
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v3/fav/resource/batch-del',
+      { 'media_id': String(mediaId), 'resources': parts.join(','), 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 批量移动或复制视频到另一个收藏夹 */
+  static async batchMoveFavResources(
+    srcMediaId: number,
+    tarMediaId: number,
+    aids: number[],
+    copyOnly: boolean = false
+  ): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const mid: number = BiliHttp.cookieMid();
+    if (csrf === '' || srcMediaId <= 0 || tarMediaId <= 0 || aids.length === 0) {
+      return false;
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < aids.length; i++) {
+      parts.push(String(aids[i]) + ':2');
+    }
+    const path: string = copyOnly ? '/x/v3/fav/resource/copy' : '/x/v3/fav/resource/move';
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + path,
+      {
+        'src_media_id': String(srcMediaId),
+        'tar_media_id': String(tarMediaId),
+        'mid': String(mid),
+        'resources': parts.join(','),
+        'platform': 'web',
+        'csrf': csrf
+      }
+    );
+    return res.ok;
+  }
+
+  // ===================== Milestone 3: 关注分组 CRUD =====================
+
+  /** 拉取我的关注分组列表 */
+  static async fetchFollowGroups(): Promise<FollowGroupItem[]> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/relation/tags', {});
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const list = res.raw['data'];
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: FollowGroupItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      out.push({
+        tagId: asNum(o['tagid']),
+        name: asStr(o['name']),
+        count: asNum(o['count'])
+      });
+    }
+    return out;
+  }
+
+  /** 拉取某个关注分组下的 UP 主列表 */
+  static async fetchFollowGroupUsers(tagId: number, page: number = 1): Promise<RelationUserItem[]> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      return [];
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/relation/tag',
+      { 'mid': String(mid), 'tagid': String(tagId), 'pn': String(page), 'ps': '30' }
+    );
+    if (!res.ok || res.raw === null) {
+      return [];
+    }
+    const list = res.raw['data'];
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    const out: RelationUserItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const o: Record<string, Object> | null = asObj(list[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const uMid: number = asNum(o['mid']);
+      if (uMid <= 0) {
+        continue;
+      }
+      out.push({
+        mid: uMid,
+        uname: asStr(o['uname']),
+        face: Format.imgUrl(asStr(o['face']), 120),
+        sign: asStr(o['sign']),
+        isFollowed: true
+      });
+    }
+    return out;
+  }
+
+  /** 新建关注分组 */
+  static async createFollowGroup(name: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const clean: string = name.trim();
+    if (csrf === '' || clean === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/relation/tag/create',
+      { 'tag': clean, 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 删除关注分组 */
+  static async deleteFollowGroup(tagId: number): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || tagId <= 0) {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/relation/tag/del',
+      { 'tagid': String(tagId), 'csrf': csrf }
+    );
+    return res.ok;
+  }
+
+  /** 将已关注的 UP 主分配到指定分组 */
+  static async assignFollowGroups(fid: number, tagIds: number[]): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || fid <= 0) {
+      return false;
+    }
+    const idsStr: string = tagIds.length > 0 ? tagIds.join(',') : '0';
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/relation/tags/addUsers',
+      { 'fids': String(fid), 'tagids': idsStr, 'csrf': csrf }
+    );
+    return res.ok;
   }
 }

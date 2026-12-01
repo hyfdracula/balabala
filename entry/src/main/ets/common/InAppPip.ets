@@ -1,0 +1,438 @@
+import { Haptics } from './Haptics';
+import { Motion } from './Motion';
+import { Toast } from './Toast';
+import { Tokens } from './Tokens';
+import { InAppPipPayload, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
+import { BiliVideoApi } from '../core/api/BiliVideoApi';
+import { SponsorBlockApi } from '../core/api/SponsorBlockApi';
+import { AvPlayerController } from '../core/player/AvPlayerController';
+import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+
+/**
+ * 全局应用内浮动小窗状态管理器（对齐 PiliNara In-App Floating Mini-Player）：
+ * 通过 AppStorage 驱动根页面 Index 中的浮动小窗，支持拖曳、缩放、暂停/续播、
+ * 直播刷新、空降助手自动跳过及一键还原回完整播放页。
+ */
+export class InAppPipManager {
+  static open(payload: InAppPipPayload): void {
+    AppStorage.setOrCreate('inAppPipPayload', payload);
+    AppStorage.setOrCreate('inAppPipRev', Date.now());
+  }
+
+  static close(): void {
+    AppStorage.setOrCreate('inAppPipPayload', undefined);
+    AppStorage.setOrCreate('inAppPipRev', Date.now());
+  }
+
+  static isActive(): boolean {
+    const p: InAppPipPayload | undefined = AppStorage.get<InAppPipPayload>('inAppPipPayload');
+    return p !== undefined && (p.bvid !== '' || (p.roomId ?? 0) > 0 || (p.epId ?? 0) > 0);
+  }
+}
+
+/**
+ * 应用内可拖曳、可双指/双击缩放的浮动视频小窗组件（挂载于 Index 根页面顶层）。
+ */
+@Component
+export struct InAppPipOverlay {
+  onExpand: (param: PlayerRouteParam) => void = () => {};
+
+  @StorageLink('inAppPipPayload') @Watch('onPayloadChanged') payload: InAppPipPayload | undefined = undefined;
+  @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 412;
+  @StorageLink('winHeightVp') winHeightVp: number = 915;
+
+  @State private posX: number = 180;
+  @State private posY: number = 560;
+  @State private pipScale: number = 1.0;
+  @State private isPlaying: boolean = false;
+  @State private isBuffering: boolean = true;
+  @State private currentMs: number = 0;
+  @State private durationMs: number = 0;
+  @State private controlsShown: boolean = true;
+
+  private xController: XComponentController = new XComponentController();
+  private avCtrl: AvPlayerController | null = null;
+  private surfaceId: string = '';
+  private dragStartX: number = 0;
+  private dragStartY: number = 0;
+  private pinchBaseScale: number = 1.0;
+  private sponsorSegs: SponsorSegment[] = [];
+  private activeKey: string = '';
+  private hideTimer: number = -1;
+
+  aboutToAppear(): void {
+    const savedX: number | undefined = AppStorage.get<number>('inAppPipLastX');
+    const savedY: number | undefined = AppStorage.get<number>('inAppPipLastY');
+    const savedS: number | undefined = AppStorage.get<number>('inAppPipLastScale');
+    this.pipScale = savedS !== undefined && savedS >= 0.85 && savedS <= 1.55 ? savedS : 1.0;
+    const w: number = this.cardWidth();
+    const h: number = this.cardHeight();
+    this.posX = savedX !== undefined ? this.clampX(savedX, w) : Math.max(12, this.winWidthVp - w - 14);
+    this.posY = savedY !== undefined ? this.clampY(savedY, h) : Math.max(this.topInset + 20, this.winHeightVp - h - this.bottomInset - 96);
+  }
+
+  aboutToDisappear(): void {
+    this.clearHideTimer();
+    void this.releasePlayer();
+  }
+
+  private cardWidth(): number {
+    return Math.round(196 * this.pipScale);
+  }
+
+  private cardHeight(): number {
+    return Math.round(112 * this.pipScale);
+  }
+
+  private clampX(x: number, w: number): number {
+    return Math.max(8, Math.min(Math.max(8, this.winWidthVp - w - 8), x));
+  }
+
+  private clampY(y: number, h: number): number {
+    return Math.max(this.topInset + 8, Math.min(Math.max(this.topInset + 8, this.winHeightVp - h - this.bottomInset - 12), y));
+  }
+
+  private clearHideTimer(): void {
+    if (this.hideTimer >= 0) {
+      clearTimeout(this.hideTimer);
+      this.hideTimer = -1;
+    }
+  }
+
+  private scheduleHideControls(): void {
+    this.clearHideTimer();
+    this.hideTimer = setTimeout(() => {
+      this.hideTimer = -1;
+      if (this.isPlaying) {
+        this.controlsShown = false;
+      }
+    }, 3200);
+  }
+
+  private onPayloadChanged(): void {
+    const p: InAppPipPayload | undefined = this.payload;
+    if (p === undefined) {
+      this.activeKey = '';
+      void this.releasePlayer();
+      return;
+    }
+    const nextKey: string = p.bvid + '_' + p.cid + '_' + (p.roomId ?? 0) + '_' + this.rev;
+    if (nextKey !== this.activeKey && this.surfaceId !== '') {
+      this.activeKey = nextKey;
+      void this.startPlayback(p);
+    }
+  }
+
+  private async releasePlayer(): Promise<void> {
+    if (this.avCtrl !== null) {
+      const old: AvPlayerController = this.avCtrl;
+      this.avCtrl = null;
+      await old.release();
+    }
+    this.isPlaying = false;
+    this.isBuffering = false;
+  }
+
+  private async startPlayback(p: InAppPipPayload): Promise<void> {
+    this.isBuffering = true;
+    this.currentMs = p.startMs;
+    this.durationMs = p.duration * 1000;
+    this.sponsorSegs = [];
+    await this.releasePlayer();
+    if (this.surfaceId === '') {
+      return;
+    }
+    const ctrl: AvPlayerController = new AvPlayerController({
+      onStateChange: (st: string) => {
+        this.isPlaying = st === 'playing';
+        if (st === 'playing') {
+          this.isBuffering = false;
+          this.scheduleHideControls();
+        }
+      },
+      onTimeUpdate: (ms: number) => {
+        this.currentMs = ms;
+        this.checkSponsorSkip(ms);
+      },
+      onDuration: (durMs: number) => {
+        if (durMs > 0) {
+          this.durationMs = durMs;
+        }
+      },
+      onBuffering: (b: boolean) => {
+        this.isBuffering = b;
+      },
+      onCompleted: () => {
+        this.isPlaying = false;
+        this.controlsShown = true;
+      },
+      onError: () => {
+        this.isBuffering = false;
+      }
+    });
+    this.avCtrl = ctrl;
+    await ctrl.init(this.surfaceId);
+    ctrl.setMetadata(p.title, p.ownerName, p.cover, p.duration * 1000);
+
+    if (p.isLive === true && (p.roomId ?? 0) > 0) {
+      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(p.roomId ?? 0, 150);
+      if (liveUrl !== '' && this.avCtrl === ctrl) {
+        await ctrl.loadDirectUrl(liveUrl, 0, true);
+      }
+      return;
+    }
+
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.sponsorBlockOn && p.bvid !== '') {
+      void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
+        this.sponsorSegs = segs;
+      });
+    }
+
+    let bundle: PlayStreamBundle | null = null;
+    if (p.isBangumi === true && (p.epId ?? 0) > 0) {
+      bundle = await BiliVideoApi.fetchBangumiPlayUrl(p.epId ?? 0, p.cid, p.quality);
+    } else if (p.bvid !== '' && p.cid > 0) {
+      bundle = await BiliVideoApi.fetchPlayUrl(p.bvid, p.cid, p.quality);
+    }
+    if (this.avCtrl !== ctrl) {
+      return;
+    }
+    if (bundle !== null) {
+      await ctrl.playBundle(bundle, p.quality, bundle.durlFallbackUrl, p.startMs, true, false);
+    } else if (p.bvid !== '' && p.cid > 0) {
+      const mp4: string = await BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, 64);
+      if (mp4 !== '' && this.avCtrl === ctrl) {
+        await ctrl.loadDirectUrl(mp4, p.startMs, true);
+      }
+    }
+  }
+
+  private checkSponsorSkip(ms: number): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.sponsorBlockOn || this.sponsorSegs.length === 0 || this.avCtrl === null) {
+      return;
+    }
+    const sec: number = ms / 1000;
+    for (let i = 0; i < this.sponsorSegs.length; i++) {
+      const s: SponsorSegment = this.sponsorSegs[i];
+      const act: string = cfg.sponsorActions[s.category] ?? 'manual';
+      if (act === 'auto' && !s.skipped && sec >= s.startSec && sec < s.endSec - 0.8) {
+        s.skipped = true;
+        this.avCtrl.seekTo(s.endSec * 1000);
+        Toast.info('小窗空降已跳过：' + s.label);
+        break;
+      }
+    }
+  }
+
+  private async handleExpand(): Promise<void> {
+    const p: InAppPipPayload | undefined = this.payload;
+    if (p === undefined) {
+      return;
+    }
+    Haptics.tap();
+    const resumeMs: number = this.currentMs > 1000 ? this.currentMs : p.startMs;
+    await this.releasePlayer();
+    InAppPipManager.close();
+    const routeParam: PlayerRouteParam = {
+      bvid: p.bvid,
+      aid: p.aid,
+      cid: p.cid,
+      title: p.title,
+      cover: p.cover,
+      ownerName: p.ownerName,
+      ownerMid: p.ownerMid,
+      ownerFace: p.ownerFace,
+      duration: p.duration,
+      startMs: resumeMs,
+      isLive: p.isLive,
+      roomId: p.roomId,
+      isBangumi: p.isBangumi,
+      seasonId: p.seasonId,
+      epId: p.epId
+    };
+    this.onExpand(routeParam);
+  }
+
+  build() {
+    if (this.payload !== undefined) {
+      Stack({ alignContent: Alignment.Center }) {
+        XComponent({
+          id: 'balabala_inapp_pip_surface',
+          type: XComponentType.SURFACE,
+          controller: this.xController
+        })
+          .width('100%')
+          .height('100%')
+          .onLoad(() => {
+            this.surfaceId = this.xController.getXComponentSurfaceId();
+            if (this.payload !== undefined) {
+              this.activeKey = this.payload.bvid + '_' + this.payload.cid + '_' + (this.payload.roomId ?? 0) + '_' + this.rev;
+              void this.startPlayback(this.payload);
+            }
+          })
+
+        if (this.isBuffering) {
+          LoadingProgress().width(24).height(24).color('#FFFFFF')
+        }
+
+        if (this.controlsShown) {
+          Column() {
+            // 顶部栏：展开全屏 / 直播刷新 / 关闭
+            Row({ space: 4 }) {
+              Text(this.payload.isLive === true ? '直播小窗' : this.payload.title)
+                .fontSize(10)
+                .fontColor('#E6FFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              if (this.payload.isLive === true) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                    .fontSize(12)
+                    .fontColor(['#FFFFFF'])
+                }
+                .width(22)
+                .height(22)
+                .borderRadius(11)
+                .backgroundColor('#73000000')
+                .onClick(() => {
+                  if (this.payload !== undefined) {
+                    Haptics.tick();
+                    void this.startPlayback(this.payload);
+                  }
+                })
+              }
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                  .fontSize(12)
+                  .fontColor(['#FFFFFF'])
+              }
+              .width(22)
+              .height(22)
+              .borderRadius(11)
+              .backgroundColor('#73000000')
+              .onClick(() => {
+                void this.handleExpand();
+              })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor(['#FFFFFF'])
+              }
+              .width(22)
+              .height(22)
+              .borderRadius(11)
+              .backgroundColor('#73000000')
+              .onClick(() => {
+                Haptics.soft();
+                void this.releasePlayer();
+                InAppPipManager.close();
+              })
+            }
+            .width('100%')
+            .padding({ left: 8, right: 6, top: 6 })
+
+            Blank()
+
+            // 中央播放/暂停键
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                .fontSize(18)
+                .fontColor(['#FFFFFF'])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor('#80000000')
+            .onClick(() => {
+              Haptics.tap();
+              if (this.avCtrl !== null) {
+                this.avCtrl.togglePlayPause();
+              }
+              this.scheduleHideControls();
+            })
+
+            Blank()
+
+            // 底部极细进度条
+            if (this.payload.isLive !== true && this.durationMs > 0) {
+              Stack({ alignContent: Alignment.Start }) {
+                Row().width('100%').height(2.5).backgroundColor('#4DFFFFFF')
+                Row()
+                  .width(Math.min(100, Math.max(0, Math.round((this.currentMs / this.durationMs) * 100))) + '%')
+                  .height(2.5)
+                  .backgroundColor(Tokens.accent)
+              }
+              .width('100%')
+              .height(2.5)
+            }
+          }
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#33000000')
+        }
+      }
+      .width(this.cardWidth())
+      .height(this.cardHeight())
+      .borderRadius(14)
+      .backgroundColor('#000000')
+      .clip(true)
+      .border({ width: 1, color: '#4DFFFFFF' })
+      .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
+      .position({ x: this.posX, y: this.posY })
+      .transition(Motion.pillFloatTransition())
+      .gesture(
+        GestureGroup(GestureMode.Parallel,
+          TapGesture({ count: 2 })
+            .onAction(() => {
+              Haptics.tick();
+              const nextScale: number = this.pipScale < 1.2 ? 1.35 : 1.0;
+              this.pipScale = nextScale;
+              this.posX = this.clampX(this.posX, this.cardWidth());
+              this.posY = this.clampY(this.posY, this.cardHeight());
+              AppStorage.setOrCreate('inAppPipLastScale', nextScale);
+            }),
+          TapGesture({ count: 1 })
+            .onAction(() => {
+              this.controlsShown = !this.controlsShown;
+              if (this.controlsShown) {
+                this.scheduleHideControls();
+              }
+            }),
+          PanGesture({ direction: PanDirection.All, distance: 4 })
+            .onActionStart(() => {
+              this.dragStartX = this.posX;
+              this.dragStartY = this.posY;
+            })
+            .onActionUpdate((e: GestureEvent) => {
+              this.posX = this.clampX(this.dragStartX + e.offsetX, this.cardWidth());
+              this.posY = this.clampY(this.dragStartY + e.offsetY, this.cardHeight());
+            })
+            .onActionEnd(() => {
+              AppStorage.setOrCreate('inAppPipLastX', this.posX);
+              AppStorage.setOrCreate('inAppPipLastY', this.posY);
+            }),
+          PinchGesture({ fingers: 2 })
+            .onActionStart(() => {
+              this.pinchBaseScale = this.pipScale;
+            })
+            .onActionUpdate((e: GestureEvent) => {
+              const nextS: number = Math.max(0.85, Math.min(1.55, this.pinchBaseScale * e.scale));
+              this.pipScale = nextS;
+              this.posX = this.clampX(this.posX, this.cardWidth());
+              this.posY = this.clampY(this.posY, this.cardHeight());
+              AppStorage.setOrCreate('inAppPipLastScale', nextS);
+            })
+        )
+      )
+    }
+  }
+}

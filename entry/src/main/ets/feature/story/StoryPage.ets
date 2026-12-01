@@ -2,6 +2,7 @@ import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
@@ -515,7 +516,12 @@ export struct StoryPage {
                     Text(c.uname).fontSize(Tokens.fsCaption).fontWeight(FontWeight.Medium).fontColor(Tokens.dim)
                     Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
                   }
-                  Text(c.content).fontSize(Tokens.fsBody).fontColor(Tokens.fg).lineHeight(20)
+                  RichEmoteText({
+                    content: c.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)

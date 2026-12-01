@@ -10,6 +10,7 @@ import {
   AiSummaryItem,
   FavDetailRouteParam,
   FavFolderItem,
+  FollowGroupItem,
   MessageFeedItem,
   OfflineCacheFolder,
   OfflineCacheItem,
@@ -18,7 +19,9 @@ import {
   RelationsRouteParam,
   UpSpaceRouteParam,
   VideoCardItem,
-  VideoNoteItem
+  VideoNoteItem,
+  WhisperChatRouteParam,
+  WhisperSessionItem
 } from '../../common/Types';
 import { BiliUserApi, HistoryPageResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -839,7 +842,13 @@ export struct FavoritesPage {
   }
 }
 
-/** 单个收藏夹详情页（支持夹内搜索、全部连播与移除视频，对齐 PiliPlus） */
+const FAV_ORDER_TABS: SegmentOption[] = [
+  { id: 'mtime', label: '最近收藏' },
+  { id: 'view', label: '最多播放' },
+  { id: 'pubtime', label: '最新发布' }
+];
+
+/** 单个收藏夹详情页（夹内搜索 / 排序 / 编辑名称隐私 / 批量移动复制与移除 / 连播，对齐 PiliNara） */
 @Component
 export struct FavDetailPage {
   @Consume('stack') stack: NavPathStack;
@@ -848,12 +857,24 @@ export struct FavDetailPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
+  @State private folderTitle: string = '';
   @State private items: VideoCardItem[] = [];
   @State private keyword: string = '';
+  @State private sortOrder: string = 'mtime';
   @State private loading: boolean = true;
+  @State private batchMode: boolean = false;
+  @State private selectedAids: number[] = [];
+  @State private editSheetOpen: boolean = false;
+  @State private editTitleDraft: string = '';
+  @State private editIntroDraft: string = '';
+  @State private editPrivate: boolean = false;
+  @State private moveSheetOpen: boolean = false;
+  @State private targetFolders: FavFolderItem[] = [];
   private pageNum: number = 1;
 
   aboutToAppear(): void {
+    this.folderTitle = this.param.title !== '' ? this.param.title : '收藏夹';
+    this.editTitleDraft = this.folderTitle;
     void this.load(true);
   }
 
@@ -862,7 +883,12 @@ export struct FavDetailPage {
       this.pageNum = 1;
       this.loading = true;
     }
-    const list: VideoCardItem[] = await BiliUserApi.fetchFavFolderVideos(this.param.mediaId, this.pageNum, this.keyword);
+    const list: VideoCardItem[] = await BiliUserApi.fetchFavFolderVideos(
+      this.param.mediaId,
+      this.pageNum,
+      this.keyword,
+      this.sortOrder
+    );
     if (reset) {
       this.items = list;
     } else {
@@ -890,64 +916,273 @@ export struct FavDetailPage {
     });
   }
 
+  private toggleSelectAid(aid: number): void {
+    Haptics.tick();
+    const next: number[] = this.selectedAids.slice();
+    const idx: number = next.indexOf(aid);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(aid);
+    }
+    this.selectedAids = next;
+  }
+
+  private batchRemoveSelected(): void {
+    if (this.selectedAids.length === 0) {
+      Toast.info('请先勾选要移除的视频');
+      return;
+    }
+    const ids: number[] = this.selectedAids.slice();
+    Haptics.warn();
+    void BiliUserApi.batchDeleteFavResources(this.param.mediaId, ids).then((ok: boolean) => {
+      if (ok) {
+        this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
+        this.selectedAids = [];
+        this.batchMode = false;
+        Toast.ok('已批量移出 ' + ids.length + ' 个视频');
+      } else {
+        Toast.err('批量移出失败');
+      }
+    });
+  }
+
+  private openMoveSheet(): void {
+    if (this.selectedAids.length === 0) {
+      Toast.info('请先勾选要移动的视频');
+      return;
+    }
+    Haptics.tap();
+    this.moveSheetOpen = true;
+    const mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
+        this.targetFolders = list.filter((f: FavFolderItem) => f.id !== this.param.mediaId);
+      });
+    }
+  }
+
+  @Builder
+  editFavSheet() {
+    Column({ space: 12 }) {
+      Text('编辑收藏夹信息')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      TextInput({ text: this.editTitleDraft, placeholder: '收藏夹名称' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.editTitleDraft = v; })
+      TextInput({ text: this.editIntroDraft, placeholder: '简介（可选）' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsFoot)
+        .fontColor(Tokens.fg)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.editIntroDraft = v; })
+      Row() {
+        Text('设为私密收藏夹').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.editPrivate })
+          .selectedColor(Tokens.accent)
+          .onChange((v: boolean) => { this.editPrivate = v; })
+      }.width('100%')
+      Text('保存修改')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .onClick(() => {
+          const t: string = this.editTitleDraft.trim();
+          if (t === '') {
+            Toast.info('名称不能为空');
+            return;
+          }
+          void BiliUserApi.editFavFolder(this.param.mediaId, t, this.editIntroDraft, this.editPrivate).then((ok: boolean) => {
+            if (ok) {
+              this.folderTitle = t;
+              this.editSheetOpen = false;
+              Haptics.success();
+              Toast.ok('收藏夹信息已更新');
+            } else {
+              Toast.err('保存失败（默认收藏夹不可重命名）');
+            }
+          });
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  batchMoveSheet() {
+    Column({ space: 10 }) {
+      Text('批量移动 ' + this.selectedAids.length + ' 个视频至')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      if (this.targetFolders.length === 0) {
+        Text('暂无其他目标收藏夹').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2).padding({ top: 14, bottom: 14 })
+      } else {
+        ForEach(this.targetFolders, (f: FavFolderItem) => {
+          Row({ space: 8 }) {
+            Text(f.title).fontSize(Tokens.fsBody).fontColor(Tokens.fg).layoutWeight(1)
+            Text('移动')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                const ids: number[] = this.selectedAids.slice();
+                void BiliUserApi.batchMoveFavResources(this.param.mediaId, f.id, ids, false).then((ok: boolean) => {
+                  this.moveSheetOpen = false;
+                  if (ok) {
+                    this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
+                    this.selectedAids = [];
+                    this.batchMode = false;
+                    Haptics.success();
+                    Toast.ok('已移动至「' + f.title + '」');
+                  } else {
+                    Toast.err('移动失败');
+                  }
+                });
+              })
+            Text('复制')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                const ids: number[] = this.selectedAids.slice();
+                void BiliUserApi.batchMoveFavResources(this.param.mediaId, f.id, ids, true).then((ok: boolean) => {
+                  this.moveSheetOpen = false;
+                  if (ok) {
+                    this.selectedAids = [];
+                    this.batchMode = false;
+                    Haptics.success();
+                    Toast.ok('已复制到「' + f.title + '」');
+                  } else {
+                    Toast.err('复制失败');
+                  }
+                });
+              })
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+        }, (f: FavFolderItem) => String(f.id))
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
   build() {
     HdsNavDestination() {
       Column() {
         SubPageHeader({
-          title: this.param.title !== '' ? this.param.title : '收藏夹',
+          title: this.folderTitle,
           subtitle: this.param.mediaCount + ' 个内容',
           onBack: () => {
             this.stack.pop();
           }
         })
 
-        Row({ space: 8 }) {
-          Row({ space: 8 }) {
+        Row({ space: 6 }) {
+          Row({ space: 6 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(15)
+              .fontSize(14)
               .fontColor([Tokens.dim2])
-            TextInput({ text: this.keyword, placeholder: '在当前收藏夹中搜索...' })
+            TextInput({ text: this.keyword, placeholder: '夹内搜索...' })
               .layoutWeight(1)
-              .height(36)
+              .height(34)
               .fontSize(Tokens.fsFoot)
               .fontColor(Tokens.fg)
               .placeholderColor(Tokens.dim2)
               .backgroundColor(Color.Transparent)
-              .onChange((v: string) => {
-                this.keyword = v;
-              })
-              .onSubmit(() => {
-                void this.load(true);
-              })
+              .onChange((v: string) => { this.keyword = v; })
+              .onSubmit(() => { void this.load(true); })
           }
           .layoutWeight(1)
-          .padding({ left: 12, right: 12 })
+          .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.cardBg(this.hdsOn))
           .border(Mat.cardBorder(this.hdsOn))
 
-          if (this.items.length > 0) {
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.play_fill'))
-                .fontSize(12)
-                .fontColor([Tokens.accentInk])
-              Text('连播')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accentInk)
-            }
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          Text('编辑')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim)
+            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
+            .backgroundColor(Tokens.surface2)
             .onClick(() => {
-              Haptics.confirm();
-              pushVideoFromCard(this.stack, this.items[0], this.items, 0);
+              Haptics.tap();
+              this.editTitleDraft = this.folderTitle;
+              this.editSheetOpen = true;
             })
+
+          Text(this.batchMode ? '完成' : '管理')
+            .fontSize(11.5)
+            .fontWeight(this.batchMode ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.batchMode ? Tokens.accentInk : Tokens.accent)
+            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.batchMode ? Tokens.accent : Tokens.accentSoft)
+            .onClick(() => {
+              Haptics.tick();
+              this.batchMode = !this.batchMode;
+              if (!this.batchMode) {
+                this.selectedAids = [];
+              }
+            })
+
+          if (this.items.length > 0 && !this.batchMode) {
+            Text('连播')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                Haptics.confirm();
+                pushVideoFromCard(this.stack, this.items[0], this.items, 0);
+              })
           }
         }
         .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
         .alignItems(VerticalAlign.Center)
+
+        Row() {
+          SlidingSegment({
+            options: FAV_ORDER_TABS,
+            selected: this.sortOrder,
+            compact: true,
+            onSelect: (id: string) => {
+              if (this.sortOrder !== id) {
+                this.sortOrder = id;
+                void this.load(true);
+              }
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
 
         if (this.loading && this.items.length === 0) {
           Column() {
@@ -962,41 +1197,102 @@ export struct FavDetailPage {
             ForEach(this.items, (item: VideoCardItem, idx: number) => {
               ListItem() {
                 Row({ space: 8 }) {
+                  if (this.batchMode) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (this.selectedAids.indexOf(item.aid) >= 0) {
+                        SymbolGlyph($r('sys.symbol.checkmark'))
+                          .fontSize(13)
+                          .fontColor([Tokens.accentInk])
+                      }
+                    }
+                    .width(24)
+                    .height(24)
+                    .borderRadius(12)
+                    .backgroundColor(this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.surface2)
+                    .border({ width: 1, color: this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.line })
+                    .onClick(() => { this.toggleSelectAid(item.aid); })
+                  }
+
                   Column() {
                     VideoCardView({
                       item: item,
                       columns: 1,
                       entered: true,
                       onOpen: (v: VideoCardItem) => {
-                        pushVideoFromCard(this.stack, v, this.items, idx);
+                        if (this.batchMode) {
+                          this.toggleSelectAid(v.aid);
+                        } else {
+                          pushVideoFromCard(this.stack, v, this.items, idx);
+                        }
                       }
                     })
                   }
                   .layoutWeight(1)
 
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.trash'))
-                      .fontSize(15)
-                      .fontColor([Tokens.dim2])
+                  if (!this.batchMode) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.trash'))
+                        .fontSize(15)
+                        .fontColor([Tokens.dim2])
+                    }
+                    .width(32)
+                    .height(32)
+                    .borderRadius(16)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      this.removeOne(item);
+                    })
                   }
-                  .width(32)
-                  .height(32)
-                  .borderRadius(16)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.removeOne(item);
-                  })
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
               }
-            }, (item: VideoCardItem) => item.id)
+            }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
           }
           .layoutWeight(1)
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
         }
+
+        if (this.batchMode) {
+          Row({ space: 10 }) {
+            Text('已选 ' + this.selectedAids.length + ' 项')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            Text('移动 / 复制')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => { this.openMoveSheet(); })
+            Text('批量移出')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.err)
+              .onClick(() => { this.batchRemoveSelected(); })
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: this.bottomInset + 10 })
+          .backgroundColor(Tokens.bg)
+          .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        }
+
+        Row().width(0).height(0)
+          .bindSheet($$this.editSheetOpen, this.editFavSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.editSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.moveSheetOpen, this.batchMoveSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.moveSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
@@ -1010,12 +1306,13 @@ export struct FavDetailPage {
 
 
 const MSG_TABS: SegmentOption[] = [
-  { id: 'reply', label: '回复我的' },
+  { id: 'whisper', label: '私信' },
+  { id: 'reply', label: '回复' },
   { id: 'at', label: '@我' },
-  { id: 'like', label: '收到的赞' }
+  { id: 'like', label: '点赞' }
 ];
 
-/** 统一消息中心页 */
+/** 统一消息中心页（含完整私信会话列表 + 回复 / @我 / 点赞，对齐 PiliNara） */
 @Component
 export struct MessagesPage {
   @Consume('stack') stack: NavPathStack;
@@ -1023,8 +1320,9 @@ export struct MessagesPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
-  @State private tab: string = 'reply';
+  @State private tab: string = 'whisper';
   @State private list: MessageFeedItem[] = [];
+  @State private sessions: WhisperSessionItem[] = [];
   @State private loading: boolean = true;
 
   aboutToAppear(): void {
@@ -1033,7 +1331,17 @@ export struct MessagesPage {
 
   private async load(): Promise<void> {
     this.loading = true;
-    this.list = BiliHttp.hasLoginCookie() ? await BiliUserApi.fetchMessages(this.tab) : [];
+    if (!BiliHttp.hasLoginCookie()) {
+      this.list = [];
+      this.sessions = [];
+      this.loading = false;
+      return;
+    }
+    if (this.tab === 'whisper') {
+      this.sessions = await BiliUserApi.fetchWhisperSessions();
+    } else {
+      this.list = await BiliUserApi.fetchMessages(this.tab);
+    }
     this.loading = false;
   }
 
@@ -1067,6 +1375,91 @@ export struct MessagesPage {
           }
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
+        } else if (this.tab === 'whisper') {
+          if (this.sessions.length === 0) {
+            EmptyStateView({
+              symbol: $r('sys.symbol.message'),
+              title: BiliHttp.hasLoginCookie() ? '暂时没有私信会话' : '登录后查看并回复私信消息'
+            })
+          } else {
+            List({ space: 10 }) {
+              ForEach(this.sessions, (s: WhisperSessionItem) => {
+                ListItem() {
+                  Row({ space: 10 }) {
+                    Stack({ alignContent: Alignment.TopEnd }) {
+                      if (s.face !== '') {
+                        Image(s.face)
+                          .width(44)
+                          .height(44)
+                          .borderRadius(22)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                      } else {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.person_fill')).fontSize(20).fontColor([Tokens.dim2])
+                        }
+                        .width(44)
+                        .height(44)
+                        .borderRadius(22)
+                        .backgroundColor(Tokens.surface2)
+                      }
+                      if (s.unreadCount > 0) {
+                        Text(s.unreadCount > 99 ? '99+' : String(s.unreadCount))
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(999)
+                          .backgroundColor(Tokens.accent)
+                      }
+                    }
+
+                    Column({ space: 4 }) {
+                      Row() {
+                        Text(PrefsStore.formatUpName(s.talkerId, s.uname))
+                          .fontSize(Tokens.fsBody)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                        Text(Format.relativeTime(s.lastTimeSec))
+                          .fontSize(11)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .width('100%')
+                      Text(s.lastMsg)
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+                  }
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(Tokens.rCard)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    const wp: WhisperChatRouteParam = {
+                      talkerId: s.talkerId,
+                      uname: s.uname,
+                      face: s.face
+                    };
+                    this.stack.pushPathByName('whisper_chat', wp);
+                  })
+                }
+              }, (s: WhisperSessionItem) => String(s.talkerId))
+            }
+            .layoutWeight(1)
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+            .scrollBar(BarState.Off)
+          }
         } else if (this.list.length === 0) {
           EmptyStateView({
             symbol: $r('sys.symbol.bell'),
@@ -1732,7 +2125,7 @@ const REL_TABS: SegmentOption[] = [
   { id: 'follower', label: '粉丝' }
 ];
 
-/** 关注 / 粉丝关系管理页（对齐 PiliPlus 关系页） */
+/** 关注 / 粉丝关系管理页（含完整关注分组 CRUD 与 UP 主分组分配，对齐 PiliNara） */
 @Component
 export struct RelationsPage {
   @Consume('stack') stack: NavPathStack;
@@ -1744,11 +2137,29 @@ export struct RelationsPage {
   @State private mode: string = 'following';
   @State private list: RelationUserItem[] = [];
   @State private loading: boolean = true;
+  @State private groups: FollowGroupItem[] = [];
+  @State private activeTagId: number = -1; // -1 = 全部关注
+  @State private createGroupOpen: boolean = false;
+  @State private newGroupDraft: string = '';
+  @State private assignTarget: RelationUserItem | null = null;
+  @State private assignSheetOpen: boolean = false;
   private pageNum: number = 1;
 
   aboutToAppear(): void {
     this.mode = this.param.mode === 'follower' ? 'follower' : 'following';
+    if (this.isSelfAccount()) {
+      void this.loadGroups();
+    }
     void this.load(true);
+  }
+
+  private isSelfAccount(): boolean {
+    const myMid: number = BiliHttp.cookieMid();
+    return myMid > 0 && (this.param.mid <= 0 || this.param.mid === myMid);
+  }
+
+  private async loadGroups(): Promise<void> {
+    this.groups = await BiliUserApi.fetchFollowGroups();
   }
 
   private async load(reset: boolean): Promise<void> {
@@ -1757,7 +2168,9 @@ export struct RelationsPage {
       this.loading = true;
     }
     const targetMid: number = this.param.mid > 0 ? this.param.mid : BiliHttp.cookieMid();
-    const res: RelationUserItem[] = await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
+    const res: RelationUserItem[] = (this.mode === 'following' && this.activeTagId >= 0 && this.isSelfAccount())
+      ? await BiliUserApi.fetchFollowGroupUsers(this.activeTagId, this.pageNum)
+      : await BiliUserApi.fetchRelations(targetMid, this.mode, this.pageNum);
     if (reset) {
       this.list = res;
     } else {
@@ -1771,6 +2184,100 @@ export struct RelationsPage {
       this.pageNum += 1;
     }
     this.loading = false;
+  }
+
+  @Builder
+  createGroupSheet() {
+    Column({ space: 12 }) {
+      Text('新建关注分组')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      TextInput({ text: this.newGroupDraft, placeholder: '输入分组名称（如：数码、音乐、游戏）' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.newGroupDraft = v; })
+      Text('创建分组')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .onClick(() => {
+          const nm: string = this.newGroupDraft.trim();
+          if (nm === '') {
+            Toast.info('请输入分组名');
+            return;
+          }
+          void BiliUserApi.createFollowGroup(nm).then((ok: boolean) => {
+            if (ok) {
+              this.newGroupDraft = '';
+              this.createGroupOpen = false;
+              Haptics.success();
+              Toast.ok('已新建分组「' + nm + '」');
+              void this.loadGroups();
+            } else {
+              Toast.err('创建分组失败');
+            }
+          });
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  assignGroupSheet() {
+    Column({ space: 10 }) {
+      Text(this.assignTarget !== null ? ('设置「' + this.assignTarget.uname + '」的分组') : '分配关注分组')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      ForEach(this.groups, (g: FollowGroupItem) => {
+        Row() {
+          Text(g.name + ' (' + g.count + ')')
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+          Text('移入')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.accent)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          if (this.assignTarget !== null) {
+            const target: RelationUserItem = this.assignTarget;
+            void BiliUserApi.assignFollowGroups(target.mid, [g.tagId]).then((ok: boolean) => {
+              this.assignSheetOpen = false;
+              if (ok) {
+                Haptics.success();
+                Toast.ok('已移入「' + g.name + '」');
+                void this.loadGroups();
+              } else {
+                Toast.err('分配分组失败');
+              }
+            });
+          }
+        })
+      }, (g: FollowGroupItem) => String(g.tagId))
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
   }
 
   private toggleFollow(u: RelationUserItem, idx: number): void {
@@ -1816,12 +2323,85 @@ export struct RelationsPage {
             compact: true,
             onSelect: (id: string) => {
               this.mode = id;
+              this.activeTagId = -1;
               void this.load(true);
             }
           })
+          Blank()
+          if (this.mode === 'following' && this.isSelfAccount()) {
+            Text('+ 新建分组')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                Haptics.tap();
+                this.createGroupOpen = true;
+              })
+          }
         }
         .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+
+        // 关注分组筛选与长按删除条（本人账号）
+        if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
+          Scroll() {
+            Row({ space: 6 }) {
+              Text('全部关注')
+                .fontSize(11.5)
+                .fontWeight(this.activeTagId < 0 ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.activeTagId < 0 ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.activeTagId < 0 ? Tokens.accent : Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.activeTagId = -1;
+                  void this.load(true);
+                })
+              ForEach(this.groups, (g: FollowGroupItem) => {
+                Text(g.name + ' ' + g.count)
+                  .fontSize(11.5)
+                  .fontWeight(this.activeTagId === g.tagId ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.activeTagId === g.tagId ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.activeTagId === g.tagId ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.activeTagId = g.tagId;
+                    void this.load(true);
+                  })
+                  .gesture(
+                    LongPressGesture({ repeat: false, duration: 480 })
+                      .onAction(() => {
+                        if (g.tagId > 0) {
+                          Haptics.warn();
+                          void BiliUserApi.deleteFollowGroup(g.tagId).then((ok: boolean) => {
+                            if (ok) {
+                              Toast.ok('已删除分组「' + g.name + '」');
+                              if (this.activeTagId === g.tagId) {
+                                this.activeTagId = -1;
+                              }
+                              void this.loadGroups();
+                              void this.load(true);
+                            } else {
+                              Toast.err('系统内置分组不可删除');
+                            }
+                          });
+                        }
+                      })
+                  )
+              }, (g: FollowGroupItem) => String(g.tagId) + '_' + g.count)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+        }
 
         if (this.loading && this.list.length === 0) {
           Column() {
@@ -1862,6 +2442,20 @@ export struct RelationsPage {
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
+
+                  if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
+                    Text('分组')
+                      .fontSize(11)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.assignTarget = u;
+                        this.assignSheetOpen = true;
+                      })
+                  }
 
                   Text(u.isFollowed ? '已关注' : '+ 关注')
                     .fontSize(Tokens.fsCaption)
@@ -1909,6 +2503,15 @@ export struct RelationsPage {
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
         }
+
+        Row().width(0).height(0)
+          .bindSheet($$this.createGroupOpen, this.createGroupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.createGroupOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.assignSheetOpen, this.assignGroupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.assignSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')

@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { PrefsStore } from '../storage/PrefsStore';
 import { md5Hex } from './Md5';
@@ -86,6 +87,11 @@ export class BiliHttp {
     const raw: string = BiliHttp.cookies.get('DedeUserID') ?? '';
     const n: number = Number(raw);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  static buvid3(): string {
+    BiliHttp.initCookies();
+    return BiliHttp.cookies.get('buvid3') ?? '';
   }
 
   static cookieHeader(): string {
@@ -525,6 +531,92 @@ export class BiliHttp {
       };
     } catch (_e) {
       return { ok: false, statusCode: 0, data: null, headers: {} };
+    }
+  }
+
+  /** 拉取纯文本 / HTML 页面（专栏 CV 正文解析等） */
+  static async getText(url: string, extraHeaders?: Record<string, string>): Promise<string> {
+    BiliHttp.initCookies();
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders));
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return res.toString() ?? '';
+      }
+      return '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  /** 以 multipart/form-data 上传单个二进制文件（用于动态图片 BFS 上传） */
+  static async postMultipartBytes(
+    urlOrPath: string,
+    fileField: string,
+    fileName: string,
+    mimeType: string,
+    fileBytes: Uint8Array,
+    formFields: Record<string, string>,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpJsonResult> {
+    BiliHttp.initCookies();
+    const url: string = BiliHttp.fullUrl(urlOrPath);
+    const boundary: string = '----BalaBalaBoundary' + String(Date.now());
+    const enc: util.TextEncoder = new util.TextEncoder();
+    const chunks: Uint8Array[] = [];
+    const keys: string[] = Object.keys(formFields);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const part: string = '--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + formFields[k] + '\r\n';
+      chunks.push(enc.encodeInto(part));
+    }
+    const fileHead: string = '--' + boundary + '\r\nContent-Disposition: form-data; name="' + fileField +
+      '"; filename="' + fileName + '"\r\nContent-Type: ' + mimeType + '\r\n\r\n';
+    chunks.push(enc.encodeInto(fileHead));
+    chunks.push(fileBytes);
+    chunks.push(enc.encodeInto('\r\n--' + boundary + '--\r\n'));
+
+    let totalLen: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      totalLen += chunks[i].byteLength;
+    }
+    const mergedBuf: ArrayBuffer = new ArrayBuffer(totalLen);
+    const mergedView: Uint8Array = new Uint8Array(mergedBuf);
+    let offset: number = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      mergedView.set(chunks[i], offset);
+      offset += chunks[i].byteLength;
+    }
+
+    const hdrs: Record<string, string> = {
+      'content-type': 'multipart/form-data; boundary=' + boundary
+    };
+    if (extraHeaders !== undefined) {
+      const eks: string[] = Object.keys(extraHeaders);
+      for (let i = 0; i < eks.length; i++) {
+        hdrs[eks[i]] = extraHeaders[eks[i]];
+      }
+    }
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(hdrs), mergedBuf);
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      BiliHttp.captureResponseCookies(res);
+      const txt: string | null = res.toString();
+      if (txt === null || txt === '') {
+        return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
+      }
+      const parsed = JSON.parse(txt) as Record<string, Object>;
+      const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
+      const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      return {
+        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        statusCode: res.statusCode,
+        code: codeNum,
+        message: msg,
+        raw: parsed
+      };
+    } catch (e) {
+      return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
   }
 

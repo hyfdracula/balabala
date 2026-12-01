@@ -4,9 +4,11 @@ import { HdsNavDestination } from '@kit.UIDesignKit';
 import { AppCtx } from '../../common/AppCtx';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { AiFlowGlow } from '../../common/MotionWidgets';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -18,7 +20,11 @@ import {
   AiSummaryItem,
   CommentItem,
   DanmakuItem,
+  FansMedalItem,
   FavFolderItem,
+  InAppPipPayload,
+  LiveDanmakuMsg,
+  LiveSuperChatMsg,
   PlayerRouteParam,
   PlayStreamBundle,
   SearchRouteParam,
@@ -42,6 +48,7 @@ import { BiliVideoApi, PlayerV2Meta, qualityLabelOf } from '../../core/api/BiliV
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
+import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
@@ -183,6 +190,18 @@ export struct PlayerPage {
   @State private activeSubtitleText: string = '';
   @State private activeSecondarySubText: string = '';
   @State private aiSubMode: string = 'summary'; // 'summary' | 'chat'
+  // 直播间实时 WebSocket 弹幕 / SC / 粉丝牌状态（对齐 PiliNara）
+  @State private liveDanmakus: LiveDanmakuMsg[] = [];
+  @State private liveSuperChats: LiveSuperChatMsg[] = [];
+  @State private livePopularity: number = 0;
+  @State private liveWsConnected: boolean = false;
+  @State private liveWsStatus: string = '正在连接弹幕...';
+  @State private liveChatDraft: string = '';
+  @State private liveEmoteOpen: boolean = false;
+  @State private fansMedals: FansMedalItem[] = [];
+  @State private medalSheetOpen: boolean = false;
+  @State private commentEmoteOpen: boolean = false;
+  @State private subEmoteOpen: boolean = false;
   @State private viewPoints: VideoViewPoint[] = [];
   @State private highEnergy: VideoHighEnergy | null = null;
   @State private videoShot: VideoShotInfo | null = null;
@@ -266,8 +285,12 @@ export struct PlayerPage {
   private pickedDmHideTimer: number = -1;
   private longPressStartY: number = 0;
   private portraitQualityBeforeFs: number = 0;
+  private liveWs: LiveWsClient | null = null;
+  private liveClockStartMs: number = 0;
 
   aboutToAppear(): void {
+    // 进入完整播放页时先关闭已有应用内悬浮小窗，避免双路音频叠加
+    InAppPipManager.close();
     const cfg: AppSettings = PrefsStore.settings();
     this.currentQuality = NetUtil.isCellular() ? cfg.cellularQuality : cfg.wifiQuality;
     this.danmakuOn = cfg.danmakuOn;
@@ -461,6 +484,10 @@ export struct PlayerPage {
   aboutToDisappear(): void {
     this.clearHideTimer();
     this.clearSleepTimer();
+    if (this.liveWs !== null) {
+      this.liveWs.disconnect();
+      this.liveWs = null;
+    }
     if (this.pickedDmHideTimer >= 0) {
       clearTimeout(this.pickedDmHideTimer);
       this.pickedDmHideTimer = -1;
@@ -1216,6 +1243,11 @@ export struct PlayerPage {
   private async startLivePlayback(roomId: number): Promise<void> {
     this.isBuffering = true;
     this.playError = '';
+    this.liveDanmakus = [];
+    this.liveSuperChats = [];
+    this.danmakus = [];
+    this.liveClockStartMs = Date.now();
+    this.connectLiveWs(roomId);
     const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(roomId, 150);
     if (liveUrl === '') {
       this.isBuffering = false;
@@ -1226,6 +1258,125 @@ export struct PlayerPage {
       this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
       await this.avCtrl.loadDirectUrl(liveUrl, 0);
     }
+  }
+
+  private connectLiveWs(roomId: number): void {
+    if (this.liveWs !== null) {
+      this.liveWs.disconnect();
+      this.liveWs = null;
+    }
+    this.liveWsStatus = '正在连接实时弹幕...';
+    const ws: LiveWsClient = new LiveWsClient({
+      onDanmaku: (msg: LiveDanmakuMsg) => {
+        const nextList: LiveDanmakuMsg[] = this.liveDanmakus.slice();
+        nextList.push(msg);
+        if (nextList.length > 120) {
+          nextList.splice(0, nextList.length - 120);
+        }
+        this.liveDanmakus = nextList;
+        const elapsed: number = Math.max(0, Date.now() - this.liveClockStartMs);
+        this.currentMs = elapsed;
+        const overlayItem: DanmakuItem = {
+          id: msg.id,
+          progressMs: elapsed + 40,
+          mode: 1,
+          fontSize: 25,
+          colorHex: msg.colorHex,
+          content: msg.content,
+          weight: 10
+        };
+        const nextDm: DanmakuItem[] = this.danmakus.slice();
+        nextDm.push(overlayItem);
+        if (nextDm.length > 200) {
+          nextDm.splice(0, nextDm.length - 200);
+        }
+        this.danmakus = nextDm;
+      },
+      onSuperChat: (sc: LiveSuperChatMsg) => {
+        const nextSc: LiveSuperChatMsg[] = [sc].concat(this.liveSuperChats);
+        if (nextSc.length > 20) {
+          nextSc.length = 20;
+        }
+        this.liveSuperChats = nextSc;
+      },
+      onPopularity: (pop: number) => {
+        if (pop > 0) {
+          this.livePopularity = pop;
+        }
+      },
+      onStatus: (connected: boolean, info: string) => {
+        this.liveWsConnected = connected;
+        this.liveWsStatus = info;
+      }
+    });
+    this.liveWs = ws;
+    void ws.connect(roomId);
+  }
+
+  private sendLiveDanmakuNow(): void {
+    const rid: number = this.param.roomId ?? 0;
+    const msg: string = this.liveChatDraft.trim();
+    if (rid <= 0 || msg === '') {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可发送直播弹幕');
+      return;
+    }
+    Haptics.confirm();
+    void BiliUserApi.sendLiveDanmaku(rid, msg).then((ok: boolean) => {
+      if (ok) {
+        this.liveChatDraft = '';
+        this.liveEmoteOpen = false;
+        Haptics.success();
+        Toast.ok('直播弹幕已发送');
+      } else {
+        Toast.err('发送直播弹幕失败');
+      }
+    });
+  }
+
+  private openFansMedalSheet(): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可管理直播粉丝牌');
+      return;
+    }
+    Haptics.tap();
+    this.medalSheetOpen = true;
+    void BiliUserApi.fetchMyFansMedals().then((list: FansMedalItem[]) => {
+      this.fansMedals = list;
+    });
+  }
+
+  private async openInAppMiniWindow(): Promise<void> {
+    Haptics.tap();
+    const d: VideoDetailModel | null = this.detail;
+    const payload: InAppPipPayload = {
+      bvid: this.currentBvid,
+      aid: d !== null ? d.aid : this.param.aid,
+      cid: this.currentCid,
+      title: d !== null ? d.title : this.param.title,
+      cover: d !== null ? d.cover : this.param.cover,
+      ownerName: d !== null ? d.ownerName : this.param.ownerName,
+      ownerMid: d !== null ? d.ownerMid : this.param.ownerMid,
+      ownerFace: d !== null ? d.ownerFace : this.param.ownerFace,
+      duration: Math.floor(this.durationMs / 1000),
+      startMs: this.param.isLive === true ? 0 : this.currentMs,
+      quality: this.currentQuality,
+      isLive: this.param.isLive,
+      roomId: this.param.roomId,
+      isBangumi: d !== null ? d.isBangumi : this.param.isBangumi,
+      seasonId: d !== null ? d.seasonId : this.param.seasonId,
+      epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId
+    };
+    if (this.avCtrl !== null) {
+      const old: AvPlayerController = this.avCtrl;
+      this.avCtrl = null;
+      await old.release();
+    }
+    InAppPipManager.open(payload);
+    Toast.ok('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
+    this.stack.pop();
   }
 
   private async loadVideoSession(bvid: string, preferredCid: number): Promise<void> {
@@ -2139,7 +2290,29 @@ export struct PlayerPage {
       }
       .width('100%')
 
+      if (this.commentEmoteOpen) {
+        EmotePickerBar({
+          onPick: (tok: string) => {
+            this.commentDraft = this.commentDraft + tok;
+          }
+        })
+      }
+
       Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.face_smiling'))
+            .fontSize(19)
+            .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+        }
+        .width(38)
+        .height(38)
+        .borderRadius(19)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          Haptics.tick();
+          this.commentEmoteOpen = !this.commentEmoteOpen;
+        })
+
         TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
           .layoutWeight(1)
           .height(42)
@@ -2566,11 +2739,12 @@ export struct PlayerPage {
                 }
                 .width('100%')
 
-                Text(c.content)
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .lineHeight(20)
-                  .width('100%')
+                RichEmoteText({
+                  content: c.content,
+                  fontSizeVal: Tokens.fsBody,
+                  fontColorVal: Tokens.fg,
+                  lineHeightVal: 20
+                })
 
                 if (c.likeCount > 0 || c.location !== '') {
                   Row({ space: 10 }) {
@@ -2607,37 +2781,61 @@ export struct PlayerPage {
       .padding({ bottom: 8 })
       .scrollBar(BarState.Off)
 
-      // 底部快捷回复楼中楼输入框
-      Row({ space: 8 }) {
-        TextInput({
-          text: this.subReplyDraft,
-          placeholder: this.subRoot !== null ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'
-        })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
-          .backgroundColor(Tokens.surface2)
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => {
-            this.subReplyDraft = v;
+      // 底部快捷回复楼中楼输入框（支持 B 站表情选择）
+      Column({ space: 8 }) {
+        if (this.subEmoteOpen) {
+          EmotePickerBar({
+            onPick: (tok: string) => {
+              this.subReplyDraft = this.subReplyDraft + tok;
+            }
           })
-          .onSubmit(() => {
-            this.submitSubReply();
+        }
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.face_smiling'))
+              .fontSize(18)
+              .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            Haptics.tick();
+            this.subEmoteOpen = !this.subEmoteOpen;
           })
 
-        Text('发送')
-          .fontSize(Tokens.fsFoot)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
-          .onClick(() => {
-            this.submitSubReply();
+          TextInput({
+            text: this.subReplyDraft,
+            placeholder: this.subRoot !== null ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...'
           })
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => {
+              this.subReplyDraft = v;
+            })
+            .onSubmit(() => {
+              this.submitSubReply();
+            })
+
+          Text('发送')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => {
+              this.submitSubReply();
+            })
+        }
+        .width('100%')
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 20 })
@@ -2965,6 +3163,10 @@ export struct PlayerPage {
             this.moreSheetOpen = false;
             this.dmSettingsSheetOpen = true;
           })
+          this.moreToolTile($r('sys.symbol.picture_on_square'), '应用内小窗', false, () => {
+            this.moreSheetOpen = false;
+            void this.openInAppMiniWindow();
+          })
           this.moreToolTile($r('sys.symbol.picture_on_square'), '系统画中画', false, () => {
             this.moreSheetOpen = false;
             this.triggerPiP();
@@ -3135,6 +3337,94 @@ export struct PlayerPage {
     })
   }
 
+  @Builder
+  fansMedalSheet() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('直播粉丝勋章（佩戴 / 卸下）')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text('卸下当前')
+          .fontSize(11.5)
+          .fontColor(Tokens.err)
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            Haptics.soft();
+            void BiliUserApi.wearFansMedal(0).then((ok: boolean) => {
+              if (ok) {
+                Toast.ok('已卸下粉丝勋章');
+                this.medalSheetOpen = false;
+              } else {
+                Toast.err('操作失败');
+              }
+            });
+          })
+      }
+      .width('100%')
+
+      if (this.fansMedals.length === 0) {
+        Text('暂无可用粉丝勋章，或请先登录 B 站账号')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim2)
+          .padding({ top: 20, bottom: 20 })
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.fansMedals, (m: FansMedalItem) => {
+              Row({ space: 10 }) {
+                Text(m.medalName + ' Lv.' + m.level)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(6)
+                  .backgroundColor(m.colorHex)
+                Text(m.targetName !== '' ? m.targetName : ('主播 ' + m.targetUid))
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text(m.isWearing ? '已佩戴' : '佩戴')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(m.isWearing ? Tokens.accent : Tokens.accentInk)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(m.isWearing ? Tokens.accentSoft : Tokens.accent)
+              }
+              .width('100%')
+              .padding(10)
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                Haptics.confirm();
+                void BiliUserApi.wearFansMedal(m.medalId).then((ok: boolean) => {
+                  if (ok) {
+                    Toast.ok('已佩戴「' + m.medalName + '」');
+                    this.medalSheetOpen = false;
+                  } else {
+                    Toast.err('佩戴失败');
+                  }
+                });
+              })
+            }, (m: FansMedalItem) => String(m.medalId))
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 360 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+  }
+
   build() {
     HdsNavDestination() {
       Stack({ alignContent: Alignment.Top }) {
@@ -3211,13 +3501,13 @@ export struct PlayerPage {
               .geometryTransition(Motion.geoId(this.param.geoId ?? ('v_' + this.param.bvid)), { follow: false })
           }
 
-          // 原生 60/120Hz 弹幕画布层（Pakku 合并放大 / 正则 / 发送者哈希 / 点击命中）
+          // 原生 60/120Hz 弹幕画布层（视频 + 直播 WS 实时弹幕 / Pakku 合并放大 / 正则 / 发送者哈希 / 点击命中）
           DanmakuOverlay({
             items: this.danmakus,
-            isPlaying: this.isPlaying,
-            dmEnabled: this.danmakuOn && !this.audioOnlyMode && this.param.isLive !== true && !this.dataSaverHold,
+            isPlaying: this.isPlaying || (this.param.isLive === true && this.liveWsConnected),
+            dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold,
             seekRevision: this.danmakuSeekRev,
-            currentMs: this.currentMs,
+            currentMs: this.param.isLive === true ? Math.max(0, Date.now() - this.liveClockStartMs) : this.currentMs,
             playbackSpeed: this.playbackSpeed,
             opacityLevel: this.danmakuOpacity,
             fontScale: this.danmakuFontScale,
@@ -4180,8 +4470,207 @@ export struct PlayerPage {
           this.stageH = Math.max(100, Number(n.height));
         })
 
-        // 2. 下半区（自定义顺序信息面板：简介 + 评论 / 推荐 / AI 总结）
-        if (!this.isFullscreen) {
+        // 2. 下半区（直播间：实时 WS 弹幕流 + 醒目留言 SC + 粉丝牌；视频：自定义信息面板）
+        if (!this.isFullscreen && this.param.isLive === true) {
+          Column() {
+            // 直播间顶部状态与快捷栏（人气 / 连接态 / 粉丝牌 / 应用内小窗）
+            Row({ space: 8 }) {
+              Row({ space: 5 }) {
+                Row()
+                  .width(7)
+                  .height(7)
+                  .borderRadius(3.5)
+                  .backgroundColor(this.liveWsConnected ? '#10B981' : Tokens.dim2)
+                Text(this.livePopularity > 0
+                  ? (Format.count(this.livePopularity) + ' 人气')
+                  : this.liveWsStatus)
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+              }
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+
+              Blank()
+
+              Text('粉丝牌')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => { this.openFansMedalSheet(); })
+
+              Text('小窗')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => { void this.openInAppMiniWindow(); })
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: 8 })
+            .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+            // 醒目留言 (SuperChat) 横滑条
+            if (this.liveSuperChats.length > 0) {
+              Scroll() {
+                Row({ space: 8 }) {
+                  ForEach(this.liveSuperChats, (sc: LiveSuperChatMsg) => {
+                    Column({ space: 4 }) {
+                      Row({ space: 6 }) {
+                        if (sc.face !== '') {
+                          Image(sc.face)
+                            .width(20)
+                            .height(20)
+                            .borderRadius(10)
+                            .objectFit(ImageFit.Cover)
+                        }
+                        Text(sc.uname)
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .maxLines(1)
+                        Text('¥' + sc.price)
+                          .fontSize(10.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FEF08A')
+                      }
+                      Text(sc.message)
+                        .fontSize(11.5)
+                        .fontColor('#FFFFFF')
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .width(210)
+                    .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                    .borderRadius(Tokens.rMd)
+                    .backgroundColor(sc.bgColor !== '' ? sc.bgColor : '#2A60B2')
+                    .alignItems(HorizontalAlign.Start)
+                  }, (sc: LiveSuperChatMsg) => sc.id)
+                }
+              }
+              .scrollable(ScrollDirection.Horizontal)
+              .scrollBar(BarState.Off)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
+            }
+
+            // 实时弹幕互动流
+            if (this.liveDanmakus.length === 0) {
+              Column({ space: 6 }) {
+                Text(this.liveWsConnected ? '实时弹幕已就绪，等待观众互动...' : this.liveWsStatus)
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+                Text('点击下方输入框即可发送实时弹幕与表情')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+            } else {
+              List({ space: 6 }) {
+                ForEach(this.liveDanmakus, (dm: LiveDanmakuMsg) => {
+                  ListItem() {
+                    Row({ space: 6 }) {
+                      if (dm.medalName !== '' && dm.medalLevel > 0) {
+                        Text(dm.medalName + ' ' + dm.medalLevel)
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                      }
+                      Text(dm.uname + '：')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                      Column() {
+                        RichEmoteText({
+                          content: dm.content,
+                          fontSizeVal: Tokens.fsFoot,
+                          fontColorVal: Tokens.fg,
+                          lineHeightVal: 19
+                        })
+                      }
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .alignItems(VerticalAlign.Top)
+                  }
+                }, (dm: LiveDanmakuMsg) => dm.id)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 8 })
+              .scrollBar(BarState.Off)
+            }
+
+            // 直播弹幕输入栏 + B 站表情选择器
+            Column({ space: 8 }) {
+              if (this.liveEmoteOpen) {
+                EmotePickerBar({
+                  onPick: (tok: string) => {
+                    this.liveChatDraft = this.liveChatDraft + tok;
+                  }
+                })
+              }
+              Row({ space: 8 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.face_smiling'))
+                    .fontSize(18)
+                    .fontColor([this.liveEmoteOpen ? Tokens.accent : Tokens.dim])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.liveEmoteOpen = !this.liveEmoteOpen;
+                })
+
+                TextInput({ text: this.liveChatDraft, placeholder: '发条实时直播弹幕互动...' })
+                  .layoutWeight(1)
+                  .height(36)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rPill)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => { this.liveChatDraft = v; })
+                  .onSubmit(() => { this.sendLiveDanmakuNow(); })
+
+                Text('发射')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => { this.sendLiveDanmakuNow(); })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 10 })
+            .backgroundColor(Tokens.bg)
+            .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .backgroundColor(Tokens.bg)
+        } else if (!this.isFullscreen) {
           Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
           Column() {
             Row() {
@@ -4817,11 +5306,12 @@ export struct PlayerPage {
                             }
                             .width('100%')
 
-                            Text(c.content)
-                              .fontSize(Tokens.fsBody)
-                              .fontColor(Tokens.fg)
-                              .lineHeight(20)
-                              .width('100%')
+                            RichEmoteText({
+                              content: c.content,
+                              fontSizeVal: Tokens.fsBody,
+                              fontColorVal: Tokens.fg,
+                              lineHeightVal: 20
+                            })
 
                             // 评论中带时间轴（如 03:45）快捷空降跳转胶囊
                             if (Format.extractTimestampSec(c.content) >= 0) {
@@ -5312,6 +5802,10 @@ export struct PlayerPage {
         Row().width(0).height(0)
           .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.medalSheetOpen, this.fansMedalSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.medalSheetOpen = false;
           }))
       }
       .width('100%')

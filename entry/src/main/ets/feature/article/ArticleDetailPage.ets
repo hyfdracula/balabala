@@ -1,0 +1,581 @@
+import { HdsNavDestination } from '@kit.UIDesignKit';
+import { EmptyStateView, SubPageHeader } from '../../common/Chrome';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import {
+  ArticleDetailRouteParam,
+  CommentItem,
+  UpSpaceRouteParam
+} from '../../common/Types';
+import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+
+interface ArticleBlock {
+  kind: string; // 'text' | 'heading' | 'image'
+  text: string;
+  imageUrl: string;
+}
+
+function asObj(v: Object | undefined | null): Record<string, Object> | null {
+  if (v !== null && v !== undefined && typeof v === 'object') {
+    return v as Record<string, Object>;
+  }
+  return null;
+}
+
+function asStr(v: Object | undefined | null): string {
+  if (v === null || v === undefined) {
+    return '';
+  }
+  return String(v);
+}
+
+function asNum(v: Object | undefined | null, fallback: number = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return v;
+  }
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n: number = Number(v);
+    if (Number.isFinite(n)) {
+      return n;
+    }
+  }
+  return fallback;
+}
+
+function decodeHtmlText(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .trim();
+}
+
+/**
+ * 原生 B 站专栏 / Opus 图文阅读页（对齐 PiliNara 专栏阅读器）：
+ * - 同时支持 `cv` 传统专栏与新版 `opus` 富文本图文动态；
+ * - 原生排版段落、小标题、高清插图（点击一镜到底查看大图）；
+ * - 内置作者关注栏、点赞、全文评论区与带 B 站表情的评论发布。
+ */
+@Component
+export struct ArticleDetailPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop param: ArticleDetailRouteParam = { id: '' };
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+
+  @State private title: string = '';
+  @State private cover: string = '';
+  @State private authorName: string = '';
+  @State private authorMid: number = 0;
+  @State private authorFace: string = '';
+  @State private pubTimeText: string = '';
+  @State private likeCount: number = 0;
+  @State private liked: boolean = false;
+  @State private blocks: ArticleBlock[] = [];
+  @State private loading: boolean = true;
+  @State private errorMsg: string = '';
+  @State private commentOid: string = '';
+  @State private commentType: number = 12; // 12=专栏 11=图文 17=动态
+  @State private comments: CommentItem[] = [];
+  @State private commentDraft: string = '';
+  @State private emoteOpen: boolean = false;
+
+  aboutToAppear(): void {
+    this.title = this.param.title ?? '';
+    this.cover = this.param.cover ?? '';
+    this.authorName = this.param.authorName ?? '';
+    this.authorMid = this.param.authorMid ?? 0;
+    void this.loadArticle();
+  }
+
+  private async loadArticle(): Promise<void> {
+    this.loading = true;
+    this.errorMsg = '';
+    const cleanId: string = this.param.id.replace(/^cv/i, '').trim();
+    if (cleanId === '') {
+      this.errorMsg = '无效的专栏或图文 ID';
+      this.loading = false;
+      return;
+    }
+
+    let ok: boolean = false;
+    if (this.param.isOpus === true || cleanId.length >= 12) {
+      ok = await this.loadOpusDetail(cleanId);
+    }
+    if (!ok) {
+      ok = await this.loadCvArticle(cleanId);
+    }
+    if (!ok && this.blocks.length === 0) {
+      this.errorMsg = '未能解析专栏正文（可能需要登录或专栏已删除）';
+    }
+    this.loading = false;
+
+    if (this.commentOid !== '') {
+      this.comments = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3);
+    }
+  }
+
+  private async loadOpusDetail(opusId: string): Promise<boolean> {
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/opus/detail',
+      { 'id': opusId, 'timezone_offset': '-480', 'features': 'itemOpusStyle,opusBigCover' }
+    );
+    if (!res.ok || res.raw === null) {
+      return false;
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const item: Record<string, Object> | null = data !== null ? asObj(data['item']) : null;
+    if (item === null) {
+      return false;
+    }
+    const basic: Record<string, Object> | null = asObj(item['basic']);
+    if (basic !== null) {
+      this.commentOid = asStr(basic['comment_id_str']);
+      this.commentType = asNum(basic['comment_type'], 11);
+      if (this.title === '') {
+        this.title = asStr(basic['title']);
+      }
+    }
+    const modules = item['modules'];
+    const parsed: ArticleBlock[] = [];
+    if (Array.isArray(modules)) {
+      for (let i = 0; i < modules.length; i++) {
+        const mod: Record<string, Object> | null = asObj(modules[i] as Object);
+        if (mod === null) {
+          continue;
+        }
+        const mType: string = asStr(mod['module_type']);
+        if (mType === 'MODULE_TYPE_TITLE') {
+          const mt: Record<string, Object> | null = asObj(mod['module_title']);
+          if (mt !== null && asStr(mt['text']) !== '') {
+            this.title = asStr(mt['text']);
+          }
+        } else if (mType === 'MODULE_TYPE_AUTHOR') {
+          const ma: Record<string, Object> | null = asObj(mod['module_author']);
+          if (ma !== null) {
+            this.authorName = asStr(ma['name']);
+            this.authorMid = asNum(ma['mid']);
+            this.authorFace = Format.imgUrl(asStr(ma['face']), 120);
+            this.pubTimeText = asStr(ma['pub_time']);
+          }
+        } else if (mType === 'MODULE_TYPE_TOP') {
+          const mtop: Record<string, Object> | null = asObj(mod['module_top']);
+          const disp: Record<string, Object> | null = mtop !== null ? asObj(mtop['display']) : null;
+          const album: Record<string, Object> | null = disp !== null ? asObj(disp['album']) : null;
+          const pics = album !== null ? album['pics'] : undefined;
+          if (Array.isArray(pics)) {
+            for (let pi = 0; pi < pics.length; pi++) {
+              const po: Record<string, Object> | null = asObj(pics[pi] as Object);
+              const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
+              if (u !== '') {
+                if (this.cover === '') {
+                  this.cover = u;
+                }
+                parsed.push({ kind: 'image', text: '', imageUrl: u });
+              }
+            }
+          }
+        } else if (mType === 'MODULE_TYPE_CONTENT') {
+          const mc: Record<string, Object> | null = asObj(mod['module_content']);
+          const paras = mc !== null ? mc['paragraphs'] : undefined;
+          if (Array.isArray(paras)) {
+            for (let pi = 0; pi < paras.length; pi++) {
+              const pObj: Record<string, Object> | null = asObj(paras[pi] as Object);
+              if (pObj === null) {
+                continue;
+              }
+              const paraType: number = asNum(pObj['para_type'], 1);
+              if (paraType === 2) {
+                const picObj: Record<string, Object> | null = asObj(pObj['pic']);
+                const pics = picObj !== null ? picObj['pics'] : undefined;
+                if (Array.isArray(pics)) {
+                  for (let k = 0; k < pics.length; k++) {
+                    const po: Record<string, Object> | null = asObj(pics[k] as Object);
+                    const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
+                    if (u !== '') {
+                      parsed.push({ kind: 'image', text: '', imageUrl: u });
+                    }
+                  }
+                }
+              } else {
+                const txtObj: Record<string, Object> | null = asObj(pObj['text']);
+                const nodes = txtObj !== null ? txtObj['nodes'] : undefined;
+                let line: string = '';
+                if (Array.isArray(nodes)) {
+                  for (let k = 0; k < nodes.length; k++) {
+                    const no: Record<string, Object> | null = asObj(nodes[k] as Object);
+                    if (no === null) {
+                      continue;
+                    }
+                    const word: Record<string, Object> | null = asObj(no['word']);
+                    const rich: Record<string, Object> | null = asObj(no['rich']);
+                    if (word !== null) {
+                      line += asStr(word['words']);
+                    } else if (rich !== null) {
+                      line += asStr(rich['text']);
+                    }
+                  }
+                }
+                if (line.trim() !== '') {
+                  parsed.push({ kind: paraType === 3 ? 'heading' : 'text', text: line.trim(), imageUrl: '' });
+                }
+              }
+            }
+          }
+        } else if (mType === 'MODULE_TYPE_STAT') {
+          const ms: Record<string, Object> | null = asObj(mod['module_stat']);
+          const lk: Record<string, Object> | null = ms !== null ? asObj(ms['like']) : null;
+          if (lk !== null) {
+            this.likeCount = asNum(lk['count']);
+            this.liked = lk['status'] === true;
+          }
+        }
+      }
+    }
+    this.blocks = parsed;
+    return parsed.length > 0 || this.title !== '';
+  }
+
+  private async loadCvArticle(cvId: string): Promise<boolean> {
+    const infoRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/article/viewinfo',
+      { 'id': cvId }
+    );
+    if (infoRes.ok && infoRes.raw !== null) {
+      const d: Record<string, Object> | null = asObj(infoRes.raw['data']);
+      if (d !== null) {
+        this.title = asStr(d['title']) !== '' ? asStr(d['title']) : this.title;
+        this.authorName = asStr(d['author_name']);
+        this.authorMid = asNum(d['mid']);
+        const cov: string = Format.imgUrl(asStr(d['banner_url']), 960);
+        if (cov !== '') {
+          this.cover = cov;
+        }
+        const stats: Record<string, Object> | null = asObj(d['stats']);
+        if (stats !== null) {
+          this.likeCount = asNum(stats['like']);
+        }
+        this.commentOid = cvId;
+        this.commentType = 12;
+      }
+    }
+
+    // 拉取专栏 HTML 正文并轻量解析段落与图片
+    const html: string = await BiliHttp.getText('https://www.bilibili.com/read/cv' + cvId);
+    if (html !== '') {
+      const parsed: ArticleBlock[] = [];
+      const tokenRe: RegExp = /<(h[1-3]|p|figure)[^>]*>([\s\S]*?)<\/\1>|<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>/gi;
+      let m: RegExpExecArray | null = tokenRe.exec(html);
+      while (m !== null && parsed.length < 160) {
+        if (m[3] !== undefined && m[3] !== '') {
+          const imgUrl: string = Format.imgUrl(m[3], 960);
+          if (imgUrl.indexOf('hdslb.com') >= 0 && imgUrl.indexOf('face') < 0) {
+            parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+          }
+        } else if (m[1] !== undefined) {
+          const tag: string = m[1].toLowerCase();
+          const inner: string = m[2] ?? '';
+          const imgIn = inner.match(/(?:data-src|src)=["']([^"']+)["']/i);
+          if (imgIn !== null && imgIn.length > 1) {
+            const imgUrl: string = Format.imgUrl(imgIn[1], 960);
+            if (imgUrl.indexOf('hdslb.com') >= 0) {
+              parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+            }
+          }
+          const plain: string = decodeHtmlText(inner);
+          if (plain.length >= 2) {
+            parsed.push({
+              kind: tag.startsWith('h') ? 'heading' : 'text',
+              text: plain,
+              imageUrl: ''
+            });
+          }
+        }
+        m = tokenRe.exec(html);
+      }
+      if (parsed.length > 0) {
+        this.blocks = parsed;
+        return true;
+      }
+    }
+    return this.title !== '';
+  }
+
+  private submitComment(): void {
+    const txt: string = this.commentDraft.trim();
+    if (txt === '' || this.commentOid === '') {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再评论');
+      return;
+    }
+    Haptics.confirm();
+    void BiliVideoApi.postComment(this.commentOid, this.commentType, txt).then((ok: boolean) => {
+      if (ok) {
+        this.commentDraft = '';
+        this.emoteOpen = false;
+        Haptics.success();
+        Toast.ok('评论已发表');
+        void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2).then((list: CommentItem[]) => {
+          this.comments = list;
+        });
+      } else {
+        Toast.err('发表评论失败');
+      }
+    });
+  }
+
+  build() {
+    HdsNavDestination() {
+      Column() {
+        SubPageHeader({
+          title: '专栏阅读',
+          subtitle: this.param.id !== '' ? ('ID ' + this.param.id) : '',
+          onBack: () => { this.stack.pop(); }
+        })
+
+        if (this.loading) {
+          Column({ space: 10 }) {
+            LoadingProgress().width(32).height(32).color(Tokens.accent)
+            Text('正在排版专栏正文...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        } else if (this.errorMsg !== '' && this.blocks.length === 0) {
+          EmptyStateView({
+            symbol: $r('sys.symbol.doc_plaintext'),
+            title: this.errorMsg,
+            actionLabel: '重新加载',
+            onAction: () => { void this.loadArticle(); }
+          })
+        } else {
+          Scroll() {
+            Column({ space: 14 }) {
+              if (this.title !== '') {
+                Text(this.title)
+                  .fontSize(21)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.fg)
+                  .lineHeight(30)
+                  .width('100%')
+              }
+
+              // 作者信息条
+              if (this.authorName !== '') {
+                Row({ space: 10 }) {
+                  if (this.authorFace !== '') {
+                    Image(this.authorFace)
+                      .width(36)
+                      .height(36)
+                      .borderRadius(18)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                  }
+                  Column({ space: 2 }) {
+                    Text(PrefsStore.formatUpName(this.authorMid, this.authorName))
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                    if (this.pubTimeText !== '' || this.likeCount > 0) {
+                      Text(this.pubTimeText + (this.likeCount > 0 ? (' · ' + Format.count(this.likeCount) + ' 赞') : ''))
+                        .fontSize(11.5)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  if (this.authorMid > 0) {
+                    Text('看主页')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        Haptics.tap();
+                        const up: UpSpaceRouteParam = { mid: this.authorMid, name: this.authorName, face: this.authorFace };
+                        this.stack.pushPathByName('up_space', up);
+                      })
+                  }
+                }
+                .width('100%')
+                .padding(10)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+              }
+
+              if (this.cover !== '' && this.blocks.length === 0) {
+                Image(this.cover)
+                  .width('100%')
+                  .borderRadius(Tokens.rCard)
+                  .objectFit(ImageFit.Cover)
+              }
+
+              // 正文块渲染
+              ForEach(this.blocks, (blk: ArticleBlock, idx: number) => {
+                if (blk.kind === 'image' && blk.imageUrl !== '') {
+                  Image(blk.imageUrl)
+                    .width('100%')
+                    .borderRadius(Tokens.rMd)
+                    .objectFit(ImageFit.Contain)
+                    .backgroundColor(Tokens.surface2)
+                    .geometryTransition(Motion.geoId('art_img_' + idx), { follow: false })
+                    .onClick(() => {
+                      Haptics.tap();
+                      AppStorage.setOrCreate('bigImgGeoId', 'art_img_' + idx);
+                      AppStorage.setOrCreate('bigImg', blk.imageUrl);
+                    })
+                } else if (blk.kind === 'heading') {
+                  Text(blk.text)
+                    .fontSize(17)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                    .lineHeight(25)
+                    .width('100%')
+                    .padding({ top: 6 })
+                } else {
+                  RichEmoteText({
+                    content: blk.text,
+                    fontSizeVal: 15,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 25
+                  })
+                }
+              }, (_b: ArticleBlock, idx: number) => 'ab_' + idx)
+
+              // 评论区
+              if (this.commentOid !== '') {
+                Column({ space: 10 }) {
+                  Text('评论 (' + this.comments.length + ')')
+                    .fontSize(Tokens.fsSub)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                    .width('100%')
+                    .padding({ top: 8 })
+
+                  ForEach(this.comments, (c: CommentItem) => {
+                    Row({ space: 10 }) {
+                      Image(c.avatar)
+                        .width(32)
+                        .height(32)
+                        .borderRadius(16)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                      Column({ space: 4 }) {
+                        Row() {
+                          Text(PrefsStore.formatUpName(c.mid, c.uname))
+                            .fontSize(Tokens.fsCaption)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.dim)
+                          Blank()
+                          Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
+                        }.width('100%')
+                        RichEmoteText({
+                          content: c.content,
+                          fontSizeVal: Tokens.fsBody,
+                          fontColorVal: Tokens.fg,
+                          lineHeightVal: 20
+                        })
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .alignItems(VerticalAlign.Top)
+                  }, (c: CommentItem) => c.rpid)
+                }
+                .width('100%')
+              }
+
+              Blank().height(this.bottomInset + 20)
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6 })
+          }
+          .layoutWeight(1)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+
+          if (this.commentOid !== '') {
+            Column({ space: 8 }) {
+              if (this.emoteOpen) {
+                EmotePickerBar({
+                  onPick: (tok: string) => {
+                    this.commentDraft = this.commentDraft + tok;
+                  }
+                })
+              }
+              Row({ space: 8 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.face_smiling'))
+                    .fontSize(18)
+                    .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+                }
+                .width(34)
+                .height(34)
+                .borderRadius(17)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.emoteOpen = !this.emoteOpen;
+                })
+
+                TextInput({ text: this.commentDraft, placeholder: '发表友善专栏评论...' })
+                  .layoutWeight(1)
+                  .height(36)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rPill)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => { this.commentDraft = v; })
+                  .onSubmit(() => { this.submitComment(); })
+
+                Text('发送')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => { this.submitComment(); })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 10 })
+            .backgroundColor(Tokens.bg)
+            .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+          }
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .hideTitleBar(true)
+    .hideBackButton(true)
+    .backgroundColor(Tokens.bg)
+  }
+}
