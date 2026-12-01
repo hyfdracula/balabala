@@ -90,6 +90,7 @@ export interface VideoCardItem {
   progressSec: number;
   width?: number;
   height?: number;
+  isChargeOnly?: boolean;
 }
 
 export interface AccountProfile {
@@ -154,6 +155,7 @@ export interface DynamicFeedItem {
   origVideoTitle: string;
   origVideoCover: string;
   isGoods?: boolean;
+  isChargeOnly?: boolean;
 }
 
 export interface CommentItem {
@@ -176,6 +178,8 @@ export interface CommentItem {
   isGoods?: boolean;
   images?: string[];
   isDisliked?: boolean;
+  upLiked?: boolean;
+  upReplied?: boolean;
 }
 
 export interface VideoPagePart {

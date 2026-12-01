@@ -57,6 +57,7 @@ export struct WatchLaterPage {
 
   @State private items: VideoCardItem[] = [];
   @State private filterMode: string = 'all';
+  @State private keyword: string = '';
   @State private loading: boolean = true;
 
   aboutToAppear(): void {
@@ -74,16 +75,23 @@ export struct WatchLaterPage {
   }
 
   private visibleItems(): VideoCardItem[] {
-    if (this.filterMode === 'all') {
-      return this.items;
-    }
+    const q: string = this.keyword.trim().toLowerCase();
     const out: VideoCardItem[] = [];
     for (let i = 0; i < this.items.length; i++) {
       const it: VideoCardItem = this.items[i];
-      const watched: boolean = it.duration > 0 && it.progressSec >= it.duration * 0.9;
-      if ((this.filterMode === 'watched' && watched) || (this.filterMode === 'unwatched' && !watched)) {
-        out.push(it);
+      if (this.filterMode !== 'all') {
+        const watched: boolean = it.duration > 0 && it.progressSec >= it.duration * 0.9;
+        if (this.filterMode === 'watched' && !watched) {
+          continue;
+        }
+        if (this.filterMode === 'unwatched' && watched) {
+          continue;
+        }
       }
+      if (q !== '' && it.title.toLowerCase().indexOf(q) < 0 && it.ownerName.toLowerCase().indexOf(q) < 0) {
+        continue;
+      }
+      out.push(it);
     }
     return out;
   }
@@ -122,36 +130,65 @@ export struct WatchLaterPage {
         })
 
         if (this.items.length > 0) {
-          Row({ space: 8 }) {
-            SlidingSegment({
-              options: WL_FILTER_TABS,
-              selected: this.filterMode,
-              compact: true,
-              onSelect: (id: string) => {
-                this.filterMode = id;
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(15)
+                .fontColor([Tokens.dim2])
+              TextInput({ text: this.keyword, placeholder: '搜索稍后再看标题或 UP 主...' })
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(Tokens.fsFoot)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Color.Transparent)
+                .onChange((v: string) => { this.keyword = v; })
+              if (this.keyword !== '') {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([Tokens.dim2])
+                  .padding(4)
+                  .onClick(() => { this.keyword = ''; })
               }
-            })
-            Blank()
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.play_fill'))
-                .fontSize(12)
-                .fontColor([Tokens.accentInk])
-              Text('全部连播')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accentInk)
             }
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .width('100%')
+            .padding({ left: 12, right: 10 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              this.playAll();
-            })
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+
+            Row({ space: 8 }) {
+              SlidingSegment({
+                options: WL_FILTER_TABS,
+                selected: this.filterMode,
+                compact: true,
+                onSelect: (id: string) => {
+                  this.filterMode = id;
+                }
+              })
+              Blank()
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.play_fill'))
+                  .fontSize(12)
+                  .fontColor([Tokens.accentInk])
+                Text('全部连播')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+              }
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.playAll();
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
-          .alignItems(VerticalAlign.Center)
         }
 
         if (this.loading) {
@@ -1445,7 +1482,7 @@ export struct RelationsPage {
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
                   Column({ space: 3 }) {
-                    Text(u.uname)
+                    Text(PrefsStore.formatUpName(u.mid, u.uname))
                       .fontSize(Tokens.fsBody)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Tokens.fg)

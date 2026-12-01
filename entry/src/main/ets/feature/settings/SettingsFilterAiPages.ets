@@ -128,6 +128,13 @@ export struct SettingsHomeFilterPage {
       }
       return names;
     }
+    if (this.sheetKind === 'whitelistUps') {
+      const names: string[] = [];
+      for (let i = 0; i < this.filter.whitelistUps.length; i++) {
+        names.push(this.filter.whitelistUps[i].name !== '' ? this.filter.whitelistUps[i].name : ('UID:' + this.filter.whitelistUps[i].mid));
+      }
+      return names;
+    }
     if (this.sheetKind === 'onlyUps') {
       return this.filter.onlyUps;
     }
@@ -155,6 +162,9 @@ export struct SettingsHomeFilterPage {
     if (this.sheetKind === 'blockedUps') {
       const asNum: number = Number(val);
       next.blockedUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
+    } else if (this.sheetKind === 'whitelistUps') {
+      const asNum: number = Number(val);
+      next.whitelistUps.push({ mid: Number.isFinite(asNum) && asNum > 0 ? Math.floor(asNum) : 0, name: val });
     } else if (this.sheetKind === 'onlyUps' && next.onlyUps.indexOf(val) < 0) {
       next.onlyUps.push(val);
     } else if (this.sheetKind === 'blockedKws' && next.blockedKeywords.indexOf(val) < 0) {
@@ -175,6 +185,8 @@ export struct SettingsHomeFilterPage {
     const next: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
     if (this.sheetKind === 'blockedUps') {
       next.blockedUps.splice(idx, 1);
+    } else if (this.sheetKind === 'whitelistUps') {
+      next.whitelistUps.splice(idx, 1);
     } else if (this.sheetKind === 'onlyUps') {
       next.onlyUps.splice(idx, 1);
     } else if (this.sheetKind === 'blockedKws') {
@@ -192,16 +204,19 @@ export struct SettingsHomeFilterPage {
 
   private listSheetTitle(): string {
     if (this.sheetKind === 'blockedUps') {
-      return '屏蔽 UP';
+      return '屏蔽 UP（UID 或昵称）';
+    }
+    if (this.sheetKind === 'whitelistUps') {
+      return '共享 UP 白名单（免受关键词/阈值过滤）';
     }
     if (this.sheetKind === 'onlyUps') {
       return '仅看 UP';
     }
     if (this.sheetKind === 'blockedKws') {
-      return '屏蔽标题关键词';
+      return '屏蔽标题词（支持 /正则/）';
     }
     if (this.sheetKind === 'onlyKws') {
-      return '仅看标题关键词';
+      return '仅看标题词（支持 /正则/）';
     }
     if (this.sheetKind === 'blockedZones') {
       return '屏蔽分区';
@@ -586,12 +601,91 @@ export struct SettingsHomeFilterPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
+            SettingsGroupTitle({ label: '全局生效范围（PiliNara 全站屏蔽）' })
+            Column() {
+              SettingsToggleRow({
+                title: '应用到热门频道',
+                subtitle: '综合热门、每周必看、入站必刷均生效',
+                isOn: this.filter.applyToHot,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.applyToHot = v;
+                  this.commit(n);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '应用到排行榜',
+                isOn: this.filter.applyToRank,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.applyToRank = v;
+                  this.commit(n);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '应用到播放页相关推荐',
+                isOn: this.filter.applyToRelated,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.applyToRelated = v;
+                  this.commit(n);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '应用到搜索结果',
+                subtitle: '搜索视频时自动屏蔽命中标题关键词/正则与充电专属视频',
+                isOn: this.filter.applyToSearch,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.applyToSearch = v;
+                  this.commit(n);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '屏蔽充电专属视频',
+                subtitle: '自动隐藏标记为充电专属的付费视频',
+                isOn: this.filter.blockChargeOnly,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.blockChargeOnly = v;
+                  this.commit(n);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '豁免已关注 UP 主',
+                subtitle: '已关注的 UP 主免受关键词、播放量与赞率过滤',
+                isOn: this.filter.exemptFollowedUps,
+                onChanged: (v: boolean) => {
+                  const n: HomeFilterConfig = HomeFilterEngine.cloneConfig(this.filter);
+                  n.exemptFollowedUps = v;
+                  this.commit(n);
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
             SettingsGroupTitle({ label: 'UP 名单' })
             Column() {
               SettingsLinkRow({
                 title: '屏蔽 UP',
                 valueText: this.filter.blockedUps.length > 0 ? (this.filter.blockedUps.length + ' 项') : '',
                 onTap: () => { this.openSheet('blockedUps'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '共享 UP 白名单',
+                subtitle: '白名单 UP 在全站免受关键词与质量阈值过滤',
+                valueText: this.filter.whitelistUps.length > 0 ? (this.filter.whitelistUps.length + ' 项') : '',
+                onTap: () => { this.openSheet('whitelistUps'); }
               })
               SettingsDivider()
               SettingsLinkRow({
@@ -680,8 +774,26 @@ export struct SettingsHomeFilterPage {
   }
 }
 
+const REPLY_LEVEL_OPTS: PickOption[] = [
+  { id: '0', label: '不限（LV0+）', desc: '不过滤低等级评论账号' },
+  { id: '1', label: 'LV1 及以上', desc: '过滤 LV0 未激活账号评论' },
+  { id: '2', label: 'LV2 及以上', desc: '过滤 LV0-LV1 小号评论' },
+  { id: '3', label: 'LV3 及以上', desc: '过滤 LV0-LV2 低等级评论' },
+  { id: '4', label: 'LV4 及以上', desc: '仅展示 LV4+ 活跃用户评论' },
+  { id: '5', label: 'LV5 及以上', desc: '仅展示 LV5-LV6 资深用户评论' },
+  { id: '6', label: '仅 LV6 硬核', desc: '仅展示 LV6 用户评论' }
+];
+
+const SUB_REPLY_SORT_OPTS: PickOption[] = [
+  { id: '0', label: '跟随默认', desc: '使用 B 站默认楼中楼排序' },
+  { id: '3', label: '按热度优先', desc: '优先展示高赞回复' },
+  { id: '2', label: '按时间最新', desc: '按发布时间倒序排列' }
+];
+
 /**
- * 动态评论二级页：显示 UP 列表 / 屏蔽带货动态 / 屏蔽带货评论。
+ * 动态评论二级页（全面对齐 PiliNara dynamics_setting + reply_setting）：
+ * - 动态：UP 列表开关 / 屏蔽带货动态 / 屏蔽充电专属动态 / 隐藏视频投稿动态 / 动态关键词与正则屏蔽；
+ * - 评论：屏蔽带货评论 / 最低等级过滤(0-6) / 评论关键词与正则屏蔽 / UP 主本人与点赞回复豁免 / 楼中楼默认排序。
  */
 @Component
 export struct SettingsDynCommentPage {
@@ -693,6 +805,9 @@ export struct SettingsDynCommentPage {
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
+  @State private sheetOpen: boolean = false;
+  @State private sheetKind: string = ''; // 'dynKws' | 'replyKws' | 'minLevel' | 'subSort'
+  @State private kwDraft: string = '';
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
@@ -701,65 +816,268 @@ export struct SettingsDynCommentPage {
     this.cfg = PrefsStore.settings();
   }
 
-  build() {
-    HdsNavDestination() {
-      Column() {
-        SettingsHeader({
-          title: '动态评论',
-          topInset: this.topInset,
-          onBack: () => { this.stack.pop(); }
-        })
+  private openSheet(kind: string): void {
+    this.sheetKind = kind;
+    this.kwDraft = '';
+    this.sheetOpen = true;
+  }
 
-        Scroll() {
-          Column({ space: 10 }) {
-            SettingsGroupTitle({ label: '动态评论' })
-            Column() {
-              SettingsToggleRow({
-                title: '显示 UP 列表',
-                subtitle: '在动态页顶部显示直播、全部动态与关注的 UP 列表',
-                isOn: this.cfg.dynShowUpBar,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '屏蔽带货动态',
-                subtitle: '隐藏附带商品卡片的动态（含转发的原动态）',
-                isOn: this.cfg.blockGoodsDyn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsDyn = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '屏蔽带货评论',
-                subtitle: '隐藏评论区商品推广评论（含楼中楼）',
-                isOn: this.cfg.blockGoodsComment,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
+  private activeKwList(): string[] {
+    return this.sheetKind === 'dynKws' ? this.cfg.dynBlockedKeywords : this.cfg.replyBlockedKeywords;
+  }
 
-            Text('开关在下次加载时生效，已打开的列表下拉刷新即可重新过滤；仅隐藏不展示，不影响数据本身。过滤规则与 PiliPlus 的「屏蔽带货动态 / 屏蔽带货评论」同源。')
-              .fontSize(12)
-              .fontColor(Tokens.dim2)
-              .lineHeight(18)
-              .width('100%')
-              .padding({ left: 6, right: 6, top: 2 })
+  private addKw(): void {
+    const val: string = this.kwDraft.trim();
+    if (val === '') {
+      return;
+    }
+    this.save((c: AppSettings) => {
+      if (this.sheetKind === 'dynKws') {
+        if (c.dynBlockedKeywords.indexOf(val) < 0) {
+          c.dynBlockedKeywords = c.dynBlockedKeywords.concat([val]);
+        }
+      } else {
+        if (c.replyBlockedKeywords.indexOf(val) < 0) {
+          c.replyBlockedKeywords = c.replyBlockedKeywords.concat([val]);
+        }
+      }
+    });
+    this.kwDraft = '';
+    Haptics.tick();
+  }
 
-            Blank().height(this.bottomInset + 24)
+  private removeKwAt(idx: number): void {
+    this.save((c: AppSettings) => {
+      if (this.sheetKind === 'dynKws') {
+        const next: string[] = c.dynBlockedKeywords.slice();
+        next.splice(idx, 1);
+        c.dynBlockedKeywords = next;
+      } else {
+        const next: string[] = c.replyBlockedKeywords.slice();
+        next.splice(idx, 1);
+        c.replyBlockedKeywords = next;
+      }
+    });
+    Haptics.soft();
+  }
+
+  @Builder
+  dynCommentSheet() {
+    if (this.sheetKind === 'minLevel') {
+      OptionSheetContent({
+        title: '评论用户最低等级',
+        options: REPLY_LEVEL_OPTS,
+        selectedId: String(this.cfg.replyMinLevel),
+        onPick: (id: string) => {
+          const lv: number = Number(id);
+          this.save((c: AppSettings) => { c.replyMinLevel = Number.isFinite(lv) ? lv : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subSort') {
+      OptionSheetContent({
+        title: '楼中楼默认排序',
+        options: SUB_REPLY_SORT_OPTS,
+        selectedId: String(this.cfg.subReplySortMode),
+        onPick: (id: string) => {
+          const m: number = Number(id);
+          this.save((c: AppSettings) => { c.subReplySortMode = Number.isFinite(m) ? m : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else {
+      Column({ space: 12 }) {
+        Text(this.sheetKind === 'dynKws' ? '动态屏蔽词（支持 /正则/）' : '评论屏蔽词（支持 /正则/）')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({ text: this.kwDraft, placeholder: '输入关键词或 /正则表达式/...' })
+            .layoutWeight(1)
+            .height(40)
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => { this.kwDraft = v; })
+            .onSubmit(() => { this.addKw(); })
+
+          Text('添加')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => { this.addKw(); })
+        }
+        .width('100%')
+
+        if (this.activeKwList().length === 0) {
+          Text('暂无屏蔽规则，可输入普通关键词或 /广告|推广/i 格式的正则表达式')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .padding({ top: 10, bottom: 10 })
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.activeKwList(), (t: string, idx: number) => {
+              Row({ space: 6 }) {
+                Text(t).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
+              }
+              .padding({ left: 11, right: 9, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .margin({ right: 8, bottom: 8 })
+              .onClick(() => { this.removeKwAt(idx); })
+            }, (t: string, idx: number) => this.sheetKind + '_' + t + '_' + idx)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
         }
-        .layoutWeight(1)
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    }
+  }
+
+  build() {
+    HdsNavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          SettingsHeader({
+            title: '动态与评论过滤',
+            topInset: this.topInset,
+            onBack: () => { this.stack.pop(); }
+          })
+
+          Scroll() {
+            Column({ space: 10 }) {
+              SettingsGroupTitle({ label: '动态流过滤' })
+              Column() {
+                SettingsToggleRow({
+                  title: '显示 UP 列表',
+                  subtitle: '在动态页顶部显示直播、全部动态与关注的 UP 列表',
+                  isOn: this.cfg.dynShowUpBar,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽带货动态',
+                  subtitle: '隐藏附带商品卡片的动态（含转发的原动态）',
+                  isOn: this.cfg.blockGoodsDyn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsDyn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽充电专属动态',
+                  subtitle: '隐藏仅充电/包月专属可见的动态与视频动态',
+                  isOn: this.cfg.blockChargeDyn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockChargeDyn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏动态中的视频投稿',
+                  subtitle: '在「全部」动态流中仅看图文/转发/专栏，屏蔽视频投稿动态',
+                  isOn: this.cfg.blockDynVideo,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynVideo = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '动态屏蔽关键词 / 正则',
+                  valueText: this.cfg.dynBlockedKeywords.length > 0 ? (this.cfg.dynBlockedKeywords.length + ' 条') : '',
+                  onTap: () => { this.openSheet('dynKws'); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+
+              SettingsGroupTitle({ label: '评论区过滤与排序' })
+              Column() {
+                SettingsToggleRow({
+                  title: '屏蔽带货评论',
+                  subtitle: '隐藏评论区商品推广评论（含楼中楼）',
+                  isOn: this.cfg.blockGoodsComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论用户最低等级',
+                  subtitle: '过滤低等级小号与水军评论（含楼中楼）',
+                  valueText: findOpt(REPLY_LEVEL_OPTS, String(this.cfg.replyMinLevel)),
+                  onTap: () => { this.openSheet('minLevel'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论屏蔽关键词 / 正则',
+                  valueText: this.cfg.replyBlockedKeywords.length > 0 ? (this.cfg.replyBlockedKeywords.length + ' 条') : '',
+                  onTap: () => { this.openSheet('replyKws'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主本人评论',
+                  isOn: this.cfg.exemptUpOwnerComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpOwnerComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主点赞的评论',
+                  isOn: this.cfg.exemptUpLikedComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpLikedComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主回复的评论',
+                  isOn: this.cfg.exemptUpRepliedComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '楼中楼默认排序',
+                  valueText: findOpt(SUB_REPLY_SORT_OPTS, String(this.cfg.subReplySortMode)),
+                  onTap: () => { this.openSheet('subSort'); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+
+              Text('所有过滤规则均支持普通子串与 /正则表达式/i 匹配，在下次加载或下拉刷新时生效，共享 UP 白名单自动豁免。')
+                .fontSize(12)
+                .fontColor(Tokens.dim2)
+                .lineHeight(18)
+                .width('100%')
+                .padding({ left: 6, right: 6, top: 2 })
+
+              Blank().height(this.bottomInset + 24)
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+          }
+          .layoutWeight(1)
+          .align(Alignment.Top)
+          .scrollBar(BarState.Off)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Tokens.bg)
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.sheetOpen, this.dynCommentSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.sheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
     }
     .hideTitleBar(true)
     .hideBackButton(true)
@@ -1182,8 +1500,14 @@ export struct SettingsAsrPage {
   }
 }
 
+interface RemarkItemView {
+  mid: string;
+  remark: string;
+}
+
 /**
- * 黑名单管理二级页：集中管理已屏蔽的 UP 主（UID/名称）与屏蔽关键词。
+ * 黑白名单与 UP 备注管理二级页（对齐 PiliNara）：
+ * 集中管理本地无限屏蔽 UP 黑名单、共享 UP 白名单、UP 本地备注（含全局替换昵称开关）与标题屏蔽词/正则。
  */
 @Component
 export struct SettingsBlacklistPage {
@@ -1196,6 +1520,9 @@ export struct SettingsBlacklistPage {
 
   @State private blockedMids: number[] = [];
   @State private blockedUps: BlockedUpEntry[] = [];
+  @State private whitelistUps: BlockedUpEntry[] = [];
+  @State private remarkItems: RemarkItemView[] = [];
+  @State private remarkReplaceName: boolean = false;
   @State private blockedKws: string[] = [];
   @State private kwDraft: string = '';
 
@@ -1204,10 +1531,23 @@ export struct SettingsBlacklistPage {
   }
 
   private reload(): void {
+    const cfg: AppSettings = PrefsStore.settings();
     this.blockedMids = PrefsStore.loadBlockedMids();
-    this.blockedUps = PrefsStore.settings().homeFilter.blockedUps.slice();
+    this.blockedUps = cfg.homeFilter.blockedUps.slice();
+    this.whitelistUps = cfg.homeFilter.whitelistUps.slice();
+    this.remarkReplaceName = cfg.remarkReplaceName;
+    const rmList: RemarkItemView[] = [];
+    const rks: string[] = Object.keys(cfg.upRemarks);
+    for (let i = 0; i < rks.length; i++) {
+      const rv: string = cfg.upRemarks[rks[i]];
+      if (rv !== undefined && rv.trim() !== '') {
+        rmList.push({ mid: rks[i], remark: rv });
+      }
+    }
+    this.remarkItems = rmList;
+
     const kws: string[] = PrefsStore.loadBlockedKeywords().slice();
-    const fkws: string[] = PrefsStore.settings().homeFilter.blockedKeywords;
+    const fkws: string[] = cfg.homeFilter.blockedKeywords;
     for (let i = 0; i < fkws.length; i++) {
       if (kws.indexOf(fkws[i]) < 0) {
         kws.push(fkws[i]);
@@ -1217,26 +1557,26 @@ export struct SettingsBlacklistPage {
   }
 
   private removeMid(mid: number): void {
-    const next: number[] = [];
-    for (let i = 0; i < this.blockedMids.length; i++) {
-      if (this.blockedMids[i] !== mid) {
-        next.push(this.blockedMids[i]);
-      }
-    }
-    PrefsStore.saveBlockedKeywords(this.blockedKws);
-    // 更新 legacy mids（通过重建设置过滤项同步）
-    const cfg: AppSettings = PrefsStore.settings();
-    const nextUps: BlockedUpEntry[] = [];
-    for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
-      if (cfg.homeFilter.blockedUps[i].mid !== mid) {
-        nextUps.push(cfg.homeFilter.blockedUps[i]);
-      }
-    }
-    cfg.homeFilter.blockedUps = nextUps;
-    PrefsStore.saveSettings(cfg);
-    PrefsStore.saveBlockedMids(next);
+    PrefsStore.removeLocalBlockedUp(mid);
     this.reload();
     Toast.ok('已解除对该 UP 主的屏蔽');
+  }
+
+  private removeWhitelistAt(idx: number): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.homeFilter.whitelistUps.splice(idx, 1);
+    PrefsStore.saveSettings(cfg);
+    this.reload();
+    Toast.ok('已移出共享白名单');
+  }
+
+  private removeRemark(midStr: string): void {
+    const mid: number = Number(midStr);
+    if (mid > 0) {
+      PrefsStore.setUpRemark(mid, '');
+      this.reload();
+      Toast.ok('已清除该 UP 主备注');
+    }
   }
 
   private addKeyword(): void {
@@ -1279,39 +1619,24 @@ export struct SettingsBlacklistPage {
     HdsNavDestination() {
       Column() {
         SettingsHeader({
-          title: '黑名单管理',
+          title: '黑白名单与 UP 备注',
           topInset: this.topInset,
           onBack: () => { this.stack.pop(); }
         })
 
         Scroll() {
           Column({ space: 12 }) {
-            SettingsGroupTitle({ label: '已屏蔽的 UP 主' })
+            SettingsGroupTitle({ label: '本地无限屏蔽 UP 黑名单（不占 B 站限额）' })
             Column({ space: 6 }) {
               if (this.blockedMids.length === 0 && this.blockedUps.length === 0) {
-                Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单中一键屏蔽')
+                Text('暂无屏蔽的 UP 主，可在首页卡片「⋯」菜单或 UP 空间一键屏蔽')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding(14)
               } else {
-                ForEach(this.blockedMids, (mid: number) => {
-                  Row() {
-                    Text('UP 主 UID：' + mid).fontSize(Tokens.fsBody).fontColor(Tokens.fg).layoutWeight(1)
-                    Text('解除')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
-                      .onClick(() => { this.removeMid(mid); })
-                  }
-                  .width('100%')
-                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                }, (mid: number) => 'mid_' + mid)
-
                 ForEach(this.blockedUps, (u: BlockedUpEntry, idx: number) => {
                   Row() {
-                    Text(u.name !== '' ? u.name : ('UID：' + u.mid))
+                    Text(u.name !== '' ? (u.mid > 0 ? (u.name + ' (UID ' + u.mid + ')') : u.name) : ('UID：' + u.mid))
                       .fontSize(Tokens.fsBody)
                       .fontColor(Tokens.fg)
                       .layoutWeight(1)
@@ -1322,15 +1647,36 @@ export struct SettingsBlacklistPage {
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.accentSoft)
                       .onClick(() => {
-                        const cfg: AppSettings = PrefsStore.settings();
-                        cfg.homeFilter.blockedUps.splice(idx, 1);
-                        PrefsStore.saveSettings(cfg);
-                        this.reload();
+                        if (u.mid > 0) {
+                          this.removeMid(u.mid);
+                        } else {
+                          const cfg: AppSettings = PrefsStore.settings();
+                          cfg.homeFilter.blockedUps.splice(idx, 1);
+                          PrefsStore.saveSettings(cfg);
+                          this.reload();
+                        }
                       })
                   }
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                }, (u: BlockedUpEntry, idx: number) => u.name + '_' + idx)
+                }, (u: BlockedUpEntry, idx: number) => 'bu_' + u.mid + '_' + u.name + '_' + idx)
+
+                ForEach(this.blockedMids, (mid: number) => {
+                  if (!this.blockedUps.some((b: BlockedUpEntry) => b.mid === mid)) {
+                    Row() {
+                      Text('UP 主 UID：' + mid).fontSize(Tokens.fsBody).fontColor(Tokens.fg).layoutWeight(1)
+                      Text('解除')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => { this.removeMid(mid); })
+                    }
+                    .width('100%')
+                    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                  }
+                }, (mid: number) => 'mid_' + mid)
               }
             }
             .width('100%')
@@ -1338,7 +1684,88 @@ export struct SettingsBlacklistPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
 
-            SettingsGroupTitle({ label: '标题屏蔽关键词' })
+            SettingsGroupTitle({ label: '共享 UP 白名单（全站豁免关键词与质量过滤）' })
+            Column({ space: 6 }) {
+              if (this.whitelistUps.length === 0) {
+                Text('暂无白名单 UP，可在视频卡片「⋯」菜单或 UP 空间一键加入')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding(14)
+              } else {
+                ForEach(this.whitelistUps, (u: BlockedUpEntry, idx: number) => {
+                  Row() {
+                    Text(u.name !== '' ? (u.mid > 0 ? (u.name + ' (UID ' + u.mid + ')') : u.name) : ('UID：' + u.mid))
+                      .fontSize(Tokens.fsBody)
+                      .fontColor(Tokens.fg)
+                      .layoutWeight(1)
+                    Text('移出')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => { this.removeWhitelistAt(idx); })
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                }, (u: BlockedUpEntry, idx: number) => 'wl_' + u.mid + '_' + idx)
+              }
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+
+            SettingsGroupTitle({ label: 'UP 本地备注（UpRemarks）' })
+            Column() {
+              SettingsToggleRow({
+                title: '用备注全局替换 UP 原昵称',
+                subtitle: '关闭时显示为「原昵称 (备注)」；在任意 UP 主空间页可随时编辑备注',
+                isOn: this.remarkReplaceName,
+                onChanged: (v: boolean) => {
+                  const cfg: AppSettings = PrefsStore.settings();
+                  cfg.remarkReplaceName = v;
+                  PrefsStore.saveSettings(cfg);
+                  this.reload();
+                }
+              })
+              if (this.remarkItems.length === 0) {
+                SettingsDivider()
+                Text('暂未设置 UP 备注，进入任意 UP 主空间点击「设备注」即可添加')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .padding(14)
+                  .width('100%')
+              } else {
+                ForEach(this.remarkItems, (rm: RemarkItemView) => {
+                  SettingsDivider()
+                  Row() {
+                    Column({ space: 2 }) {
+                      Text(rm.remark).fontSize(Tokens.fsBody).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+                      Text('UID ' + rm.mid).fontSize(11).fontColor(Tokens.dim2)
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+                    Text('清除')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.err)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => { this.removeRemark(rm.mid); })
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                }, (rm: RemarkItemView) => 'rm_' + rm.mid)
+              }
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            SettingsGroupTitle({ label: '全局标题屏蔽词 / 正则' })
             Column({ space: 10 }) {
               Row({ space: 8 }) {
                 TextInput({ text: this.kwDraft, placeholder: '输入要屏蔽的标题词...' })

@@ -17,6 +17,7 @@ import {
 import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'all', label: '全部' },
@@ -41,6 +42,7 @@ export struct DynamicTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
@@ -587,7 +589,7 @@ export struct DynamicTabPage {
           .objectFit(ImageFit.Cover)
           .backgroundColor(Tokens.surface2)
         Column({ space: 2 }) {
-          Text(item.authorName)
+          Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.authorMid, item.authorName) : item.authorName)
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.fg)

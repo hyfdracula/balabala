@@ -19,6 +19,7 @@ import {
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
+import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 
 export interface PlayerV2Meta {
@@ -204,7 +205,9 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     isUpOwner: upAction !== null && upAction['like'] === true,
     subReplies: subs,
     isGoods: isGoods,
-    images: imgs
+    images: imgs,
+    upLiked: upAction !== null && upAction['like'] === true,
+    upReplied: upAction !== null && upAction['reply'] === true
   };
 }
 
@@ -576,10 +579,11 @@ export class BiliVideoApi {
         badgeText: '',
         isLive: false,
         roomId: 0,
-        progressSec: 0
+        progressSec: 0,
+        isChargeOnly: obj['is_upower_exclusive'] === true
       });
     }
-    return out;
+    return HomeFilterEngine.filterVideosForScope(out, 'related');
   }
 
   static async likeVideo(bvid: string, like: boolean): Promise<boolean> {
@@ -766,13 +770,13 @@ export class BiliVideoApi {
     }
     const out: CommentItem[] = [];
     const seen: Set<string> = new Set<string>();
-    const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
+    const upperObj: Record<string, Object> | null = asObj(data['upper']);
+    const detectedUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
     if (page === 1) {
-      const upper: Record<string, Object> | null = asObj(data['upper']);
-      const topObj: Record<string, Object> | null = upper !== null ? asObj(upper['top']) : null;
+      const topObj: Record<string, Object> | null = upperObj !== null ? asObj(upperObj['top']) : null;
       if (topObj !== null) {
         const parsedTop: CommentItem | null = parseCommentObj(topObj, effectiveOid, type, true);
-        if (parsedTop !== null && !seen.has(parsedTop.rpid) && (!blockGoods || parsedTop.isGoods !== true)) {
+        if (parsedTop !== null && !seen.has(parsedTop.rpid)) {
           seen.add(parsedTop.rpid);
           out.push(parsedTop);
         }
@@ -784,31 +788,38 @@ export class BiliVideoApi {
         const obj: Record<string, Object> | null = asObj(replies[i] as Object);
         if (obj !== null) {
           const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false);
-          if (parsed !== null && !seen.has(parsed.rpid) && (!blockGoods || parsed.isGoods !== true)) {
+          if (parsed !== null && !seen.has(parsed.rpid)) {
             seen.add(parsed.rpid);
             out.push(parsed);
           }
         }
       }
     }
-    return out;
+    return HomeFilterEngine.filterComments(out, detectedUpMid);
   }
 
   static async fetchSubComments(oid: string, type: number, rootRpid: string, page: number = 1): Promise<CommentItem[]> {
+    const subSort: number = PrefsStore.settings().subReplySortMode;
+    const reqParams: Record<string, string> = {
+      'type': String(type),
+      'oid': oid,
+      'root': rootRpid,
+      'pn': String(page),
+      'ps': '20'
+    };
+    if (subSort === 2 || subSort === 3) {
+      reqParams['sort'] = String(subSort);
+    }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/v2/reply/reply',
-      {
-        'type': String(type),
-        'oid': oid,
-        'root': rootRpid,
-        'pn': String(page),
-        'ps': '20'
-      }
+      reqParams
     );
     if (!res.ok || res.raw === null) {
       return [];
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const upperObj: Record<string, Object> | null = data !== null ? asObj(data['upper']) : null;
+    const detectedUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
     const replies = data !== null ? data['replies'] : undefined;
     if (!Array.isArray(replies)) {
       return [];
@@ -823,7 +834,12 @@ export class BiliVideoApi {
         }
       }
     }
-    return out;
+    if (subSort === 3 && out.length > 1) {
+      out.sort((a: CommentItem, b: CommentItem) => b.likeCount - a.likeCount);
+    } else if (subSort === 2 && out.length > 1) {
+      out.sort((a: CommentItem, b: CommentItem) => b.ctime - a.ctime);
+    }
+    return HomeFilterEngine.filterComments(out, detectedUpMid);
   }
 
   static async likeComment(oid: string, type: number, rpid: string, like: boolean): Promise<boolean> {

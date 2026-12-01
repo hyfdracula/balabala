@@ -18,6 +18,7 @@ import {
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /**
  * 动态详情页（完整对齐 PiliPlus 动态详情）：
@@ -542,7 +543,7 @@ export struct DynamicDetailPage {
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
                   Column({ space: 3 }) {
-                    Text(this.dyn.authorName)
+                    Text(PrefsStore.formatUpName(this.dyn.authorMid, this.dyn.authorName))
                       .fontSize(Tokens.fsSub)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(Tokens.fg)

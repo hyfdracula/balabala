@@ -39,6 +39,7 @@ import {
   SettingsDynCommentPage,
   SettingsHomeFilterPage
 } from '../feature/settings/SettingsFilterAiPages';
+import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
   SettingsGesturePage,
@@ -287,6 +288,8 @@ struct Index {
       SettingsAsrPage()
     } else if (name === 'settings_blacklist') {
       SettingsBlacklistPage()
+    } else if (name === 'settings_webdav') {
+      SettingsWebDavPage()
     } else if (name === 'story') {
       StoryPage({ param: param !== null && param !== undefined ? (param as StoryRouteParam) : {} })
     } else if (name === 'watch_later') {

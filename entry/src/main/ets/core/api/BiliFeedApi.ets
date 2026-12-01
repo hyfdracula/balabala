@@ -108,6 +108,9 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
   const stat: Record<string, Object> | null = asObj(raw['stat']);
   const rcmdReason: Record<string, Object> | null = asObj(raw['rcmd_reason']);
   const badge: string = rcmdReason !== null ? asStr(rcmdReason['content']) : '';
+  const isCharge: boolean = raw['is_upower_exclusive'] === true ||
+    badge.indexOf('充电专属') >= 0 ||
+    asStr(raw['rights']).indexOf('upower') >= 0;
   const item: VideoCardItem = {
     id: idxPrefix + '_' + (bvid !== '' ? bvid : String(aid)) + '_' + idx,
     bvid: bvid,
@@ -124,12 +127,13 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     duration: typeof raw['duration'] === 'string'
       ? parseDurationText(raw['duration'] as string)
       : asNum(raw['duration']),
-    pubdate: asNum(raw['pubdate']),
+    pubdate: asNum(raw['pubdate'] ?? raw['senddate']),
     tname: asStr(raw['tname']),
     badgeText: badge,
     isLive: false,
     roomId: 0,
-    progressSec: 0
+    progressSec: 0,
+    isChargeOnly: isCharge
   };
   return item;
 }
@@ -191,6 +195,10 @@ export class BiliFeedApi {
       const coverTxt: string = asStr(obj['cover_left_text_1']);
       const durTxt: string = asStr(obj['cover_right_text']);
       const rcmd: Record<string, Object> | null = asObj(obj['rcmd_reason_style']);
+      const badgeStyle: Record<string, Object> | null = asObj(obj['badge_style']);
+      const badgeTxt: string = rcmd !== null ? asStr(rcmd['text']) : (cardGoto === 'vertical_av' ? '竖屏' : '');
+      const styleBadge: string = badgeStyle !== null ? asStr(badgeStyle['text']) : '';
+      const isChargeApp: boolean = badgeTxt.indexOf('充电专属') >= 0 || styleBadge.indexOf('充电专属') >= 0;
       out.push({
         id: 'app_' + aid + '_' + freshIdx + '_' + i,
         bvid: bvid,
@@ -209,66 +217,111 @@ export class BiliFeedApi {
         duration: parseDurationText(durTxt),
         pubdate: 0,
         tname: args !== null ? asStr(args['tname']) : '',
-        badgeText: rcmd !== null ? asStr(rcmd['text']) : (cardGoto === 'vertical_av' ? '竖屏' : ''),
+        badgeText: badgeTxt !== '' ? badgeTxt : styleBadge,
         isLive: false,
         roomId: 0,
-        progressSec: 0
+        progressSec: 0,
+        isChargeOnly: isChargeApp
       });
     }
     return out;
   }
 
-  static async fetchRecommend(freshIdx: number, ps: number = 16): Promise<FeedResult> {
-    const cfg: AppSettings = PrefsStore.settings();
-    const guestOnly: boolean = cfg.guestRcmdMode;
-    let rawItems: VideoCardItem[] = [];
-
-    if (cfg.useAppRcmd) {
-      rawItems = await BiliFeedApi.fetchAppRecommendRaw(freshIdx, guestOnly);
+  private static async fetchWebRecommendRaw(freshIdx: number, ps: number, guestOnly: boolean): Promise<FeedResult> {
+    const extra: Record<string, string> | undefined = guestOnly ? { '__guest__': '1' } : undefined;
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
+      {
+        'version': '1',
+        'feed_version': 'V8',
+        'homepage_ver': '1',
+        'ps': String(ps),
+        'fresh_idx': String(freshIdx),
+        'brush': String(freshIdx),
+        'fresh_type': '4'
+      },
+      extra
+    );
+    if (!res.ok || res.raw === null) {
+      return { items: [], error: res.message !== '' ? res.message : '加载推荐失败' };
     }
-
-    if (rawItems.length === 0) {
-      const extra: Record<string, string> | undefined = guestOnly ? { '__guest__': '1' } : undefined;
-      const res: HttpJsonResult = await BiliHttp.getWbiJson(
-        BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
-        {
-          'version': '1',
-          'feed_version': 'V8',
-          'homepage_ver': '1',
-          'ps': String(ps),
-          'fresh_idx': String(freshIdx),
-          'brush': String(freshIdx),
-          'fresh_type': '4'
-        },
-        extra
-      );
-      if (!res.ok || res.raw === null) {
-        return { items: [], error: res.message !== '' ? res.message : '加载推荐失败' };
-      }
-      const data: Record<string, Object> | null = asObj(res.raw['data']);
-      const rawList = data !== null ? data['item'] : undefined;
-      if (Array.isArray(rawList)) {
-        for (let i = 0; i < rawList.length; i++) {
-          const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
-          if (obj === null) {
-            continue;
-          }
-          const go: string = asStr(obj['goto']);
-          if (go !== '' && go !== 'av') {
-            continue;
-          }
-          const item: VideoCardItem | null = parseStandardVideo(obj, 'rcmd_' + freshIdx, i);
-          if (item !== null) {
-            rawItems.push(item);
-          }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const rawList = data !== null ? data['item'] : undefined;
+    const out: VideoCardItem[] = [];
+    if (Array.isArray(rawList)) {
+      for (let i = 0; i < rawList.length; i++) {
+        const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const go: string = asStr(obj['goto']);
+        if (go !== '' && go !== 'av') {
+          continue;
+        }
+        const item: VideoCardItem | null = parseStandardVideo(obj, 'rcmd_' + freshIdx, i);
+        if (item !== null) {
+          out.push(item);
         }
       }
     }
+    return { items: out, error: '' };
+  }
 
-    // 应用「首页筛选」强力过滤引擎 + 黑名单
-    const blockedMids: number[] = PrefsStore.loadBlockedMids();
-    const blockedKws: string[] = PrefsStore.loadBlockedKeywords();
-    let filtered: VideoCardItem[] = HomeFilterEngine.filterVideos(rawItems, cfg.homeFilter, blockedMids, blockedKws);
+  static async fetchRecommend(freshIdx: number, ps: number = 16): Promise<FeedResult> {
+    const cfg: AppSettings = PrefsStore.settings();
+    const guestOnly: boolean = cfg.guestRcmdMode;
+    const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
+    let rawItems: VideoCardItem[] = [];
+    let webErr: string = '';
+
+    if (mode === 'merge') {
+      // PiliNara App + Web 混合推荐流：并发拉取并按 BV 去重交错呈现
+      const pair = await Promise.all([
+        BiliFeedApi.fetchAppRecommendRaw(freshIdx, guestOnly),
+        BiliFeedApi.fetchWebRecommendRaw(freshIdx, ps, guestOnly)
+      ]);
+      const appList: VideoCardItem[] = pair[0];
+      const webList: VideoCardItem[] = pair[1].items;
+      webErr = pair[1].error;
+      const seenBv: Set<string> = new Set<string>();
+      const maxLen: number = Math.max(appList.length, webList.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (i < webList.length) {
+          const w: VideoCardItem = webList[i];
+          const wk: string = w.bvid !== '' ? w.bvid : String(w.aid);
+          if (!seenBv.has(wk)) {
+            seenBv.add(wk);
+            rawItems.push(w);
+          }
+        }
+        if (i < appList.length) {
+          const a: VideoCardItem = appList[i];
+          const ak: string = a.bvid !== '' ? a.bvid : String(a.aid);
+          if (!seenBv.has(ak)) {
+            seenBv.add(ak);
+            rawItems.push(a);
+          }
+        }
+      }
+    } else if (mode === 'app') {
+      rawItems = await BiliFeedApi.fetchAppRecommendRaw(freshIdx, guestOnly);
+      if (rawItems.length === 0) {
+        const fallbackRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(freshIdx, ps, guestOnly);
+        rawItems = fallbackRes.items;
+        webErr = fallbackRes.error;
+      }
+    } else {
+      const webRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(freshIdx, ps, guestOnly);
+      rawItems = webRes.items;
+      webErr = webRes.error;
+    }
+
+    if (rawItems.length === 0 && webErr !== '') {
+      return { items: [], error: webErr };
+    }
+
+    // 应用全局统一内容屏蔽与筛选引擎（含白名单、正则、充电专属、已关注豁免）
+    let filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(rawItems, 'rcmd');
 
     // 若开启「推荐参考搜索历史」，将与近期搜索词相关的视频优先前置展示
     if (cfg.rcmdUseSearchHistory && filtered.length > 2) {
@@ -414,8 +467,6 @@ export class BiliFeedApi {
     if (!Array.isArray(rawList)) {
       return { items: [], error: '' };
     }
-    const blockedMids: number[] = PrefsStore.loadBlockedMids();
-    const blockedKws: string[] = PrefsStore.loadBlockedKeywords();
     const out: VideoCardItem[] = [];
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
@@ -423,11 +474,11 @@ export class BiliFeedApi {
         continue;
       }
       const item: VideoCardItem | null = parseStandardVideo(obj, 'hot_' + page, i);
-      if (item !== null && !isBlockedVideo(item, blockedMids, blockedKws)) {
+      if (item !== null) {
         out.push(item);
       }
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'hot'), error: '' };
   }
 
   /** 每周必看（归位到「热门」子频道） */
@@ -473,7 +524,7 @@ export class BiliFeedApi {
         out.push(item);
       }
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'hot'), error: '' };
   }
 
   /** 入站必刷（归位到「热门」子频道） */
@@ -504,7 +555,7 @@ export class BiliFeedApi {
         out.push(item);
       }
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'hot'), error: '' };
   }
 
   static async fetchRanking(rid: number = 0): Promise<FeedResult> {
@@ -532,7 +583,7 @@ export class BiliFeedApi {
         out.push(item);
       }
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'rank'), error: '' };
   }
 
   static async fetchLiveList(page: number = 1, pageSize: number = 24): Promise<FeedResult> {
@@ -877,8 +928,9 @@ export class BiliFeedApi {
       }
     }
 
+    const filteredSearchVideos: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(videos, 'search');
     return {
-      videos: videos,
+      videos: filteredSearchVideos,
       ups: ups,
       bangumis: bangumis,
       lives: lives,

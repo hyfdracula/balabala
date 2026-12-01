@@ -43,12 +43,18 @@ export struct MineTabPage {
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
+  @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
+  @State private watchLaterItems: VideoCardItem[] = [];
   @State private watchLaterCount: number = 0;
   @State private favFolders: FavFolderItem[] = [];
   @State private unreadMsgCount: number = 0;
+  @State private todayCoinExp: number = 0;
+  @State private showWatchLaterPreview: boolean = true;
+  @State private cardOrder: string[] = ['bento', 'history', 'watch_later', 'favorites'];
   @State private aiSummaryCount: number = 0;
   @State private noteCount: number = 0;
   @State private offlineCount: number = 0;
@@ -118,7 +124,16 @@ export struct MineTabPage {
     }
   }
 
+  private onMineSettingsChange(): void {
+    const cfg = PrefsStore.settings();
+    this.showWatchLaterPreview = cfg.mineShowWatchLaterPreview;
+    this.cardOrder = cfg.mineCardOrder.slice();
+  }
+
   private reloadLocalCounts(): void {
+    const cfg = PrefsStore.settings();
+    this.showWatchLaterPreview = cfg.mineShowWatchLaterPreview;
+    this.cardOrder = cfg.mineCardOrder.slice();
     this.aiSummaryCount = PrefsStore.loadAiSummaries().length;
     this.noteCount = PrefsStore.loadNotes().length;
     const caches: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
@@ -135,6 +150,7 @@ export struct MineTabPage {
 
   private async refreshWatchLaterCount(): Promise<void> {
     const wl: VideoCardItem[] = await BiliUserApi.fetchWatchLater(1, 50);
+    this.watchLaterItems = wl;
     this.watchLaterCount = wl.length;
   }
 
@@ -158,17 +174,22 @@ export struct MineTabPage {
         BiliUserApi.fetchHistory(0, 0, 12),
         BiliUserApi.fetchWatchLater(1, 50),
         BiliUserApi.fetchFavFoldersWithFirstCovers(prof.mid),
-        BiliUserApi.fetchMessageUnreadTotal()
+        BiliUserApi.fetchMessageUnreadTotal(),
+        BiliUserApi.fetchTodayCoinExp()
       ]);
       this.historyItems = results[0].items.length > 0 ? results[0].items : PrefsStore.loadLocalHistory();
+      this.watchLaterItems = results[1];
       this.watchLaterCount = results[1].length;
       this.favFolders = results[2];
       this.unreadMsgCount = results[3];
+      this.todayCoinExp = results[4];
     } else {
       this.historyItems = PrefsStore.loadLocalHistory();
+      this.watchLaterItems = [];
       this.watchLaterCount = 0;
       this.favFolders = [];
       this.unreadMsgCount = 0;
+      this.todayCoinExp = 0;
     }
     this.refreshing = false;
   }
@@ -274,6 +295,29 @@ export struct MineTabPage {
           .height(6)
           .color(Tokens.accent)
           .backgroundColor(Tokens.surface3)
+
+        // PiliNara 每日投币经验进度指示
+        Row() {
+          Text('今日投币经验')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(this.todayCoinExp + ' / 50' + (this.todayCoinExp >= 50 ? '（已满）' : ''))
+            .fontSize(Tokens.fsCaption)
+            .fontColor(this.todayCoinExp >= 50 ? Tokens.accent : Tokens.dim2)
+        }
+        .width('100%')
+        .padding({ top: 6 })
+
+        Progress({
+          value: this.todayCoinExp,
+          total: 50,
+          type: ProgressType.Linear
+        })
+          .width('100%')
+          .height(5)
+          .color(this.todayCoinExp >= 50 ? '#10B981' : Tokens.accent)
+          .backgroundColor(Tokens.surface3)
       }
       .width('100%')
       .padding(14)
@@ -364,6 +408,93 @@ export struct MineTabPage {
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 8, bottom: 24 })
+  }
+
+  @Builder
+  watchLaterPreviewSection() {
+    if (this.showWatchLaterPreview && this.profile.isLogin && this.watchLaterItems.length > 0) {
+      Column({ space: 8 }) {
+        Row() {
+          Text('稍后再看预览')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          Row({ space: 2 }) {
+            Text('全部 ' + this.watchLaterCount)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([Tokens.dim2])
+          }
+          .onClick(() => {
+            Haptics.tap();
+            this.stack.pushPathByName('watch_later', null);
+          })
+        }
+        .width('100%')
+
+        Scroll() {
+          Row({ space: 10 }) {
+            ForEach(this.watchLaterItems.slice(0, 10), (item: VideoCardItem, idx: number) => {
+              Column({ space: 5 }) {
+                Stack({ alignContent: Alignment.BottomEnd }) {
+                  Image(item.cover)
+                    .width(156)
+                    .height(90)
+                    .borderRadius(Tokens.rMd)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                  if (item.duration > 0) {
+                    Text(Format.duration(item.duration))
+                      .fontSize(10)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                      .borderRadius(5)
+                      .backgroundColor('#99000000')
+                      .margin({ right: 6, bottom: 6 })
+                  }
+                }
+                .width(156)
+                .height(90)
+
+                Text(item.title)
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width(156)
+
+                Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width(156)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .onClick(() => {
+                Haptics.tap();
+                const p: PlayerRouteParam = {
+                  bvid: item.bvid, aid: item.aid, cid: item.cid, title: item.title, cover: item.cover,
+                  ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
+                  duration: item.duration, playlist: this.watchLaterItems, playlistIndex: idx
+                };
+                this.stack.pushPathByName('player', p);
+              })
+            }, (item: VideoCardItem) => 'wlp_' + item.id)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .align(Alignment.Start)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+      .width('100%')
+    }
   }
 
   build() {
@@ -716,7 +847,7 @@ export struct MineTabPage {
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .width(156)
 
-                        Text(item.ownerName)
+                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
                           .fontSize(11)
                           .fontColor(Tokens.dim2)
                           .maxLines(1)
@@ -739,6 +870,9 @@ export struct MineTabPage {
               }
             }
             .width('100%')
+
+            // 3.5 稍后再看横向预览条（对齐 PiliNara 我的页预览卡片）
+            this.watchLaterPreviewSection()
 
             // 4. 我的收藏（真实首个视频封面 + 文件夹叠层边线 + 整合「追番 · 影视 | 全部 >」）
             Column({ space: 8 }) {

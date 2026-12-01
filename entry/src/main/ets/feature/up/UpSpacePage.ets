@@ -42,6 +42,7 @@ export struct UpSpacePage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
@@ -54,12 +55,20 @@ export struct UpSpacePage {
   @State private loading: boolean = true;
   @State private followed: boolean = false;
   @State private blocked: boolean = false;
+  @State private whitelisted: boolean = false;
+  @State private localRemark: string = '';
+  @State private remarkSheetOpen: boolean = false;
+  @State private remarkDraft: string = '';
+  @State private replaceNameOn: boolean = false;
   private pageNum: number = 1;
   private dynOffset: string = '';
 
   aboutToAppear(): void {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
-    this.blocked = PrefsStore.loadBlockedMids().indexOf(this.param.mid) >= 0;
+    this.blocked = PrefsStore.isBlockedUp(this.param.mid);
+    this.whitelisted = PrefsStore.isWhitelistedUp(this.param.mid);
+    this.localRemark = PrefsStore.getUpRemark(this.param.mid);
+    this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
     void this.loadAll();
   }
 
@@ -161,21 +170,138 @@ export struct UpSpacePage {
     });
   }
 
+  private rawUpName(): string {
+    return this.info !== null && this.info.name !== '' ? this.info.name : this.param.name;
+  }
+
+  private displayUpName(): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return this.rawUpName();
+    }
+    return PrefsStore.formatUpName(this.param.mid, this.rawUpName());
+  }
+
   private toggleBlock(): void {
     if (this.param.mid <= 0) {
       return;
     }
     if (this.blocked) {
-      PrefsStore.removeBlockedMid(this.param.mid);
+      PrefsStore.removeLocalBlockedUp(this.param.mid);
       this.blocked = false;
       Haptics.soft();
       Toast.ok('已取消屏蔽该 UP 主');
     } else {
-      PrefsStore.addBlockedMid(this.param.mid);
+      PrefsStore.addLocalBlockedUp(this.param.mid, this.rawUpName());
       this.blocked = true;
       Haptics.warn();
-      Toast.ok('已屏蔽该 UP 主，首页推荐将自动过滤');
+      Toast.ok('已加入本地无限黑名单，全站自动屏蔽');
     }
+  }
+
+  private toggleWhitelist(): void {
+    if (this.param.mid <= 0) {
+      return;
+    }
+    const added: boolean = PrefsStore.toggleWhitelistUp(this.param.mid, this.rawUpName());
+    this.whitelisted = added;
+    Haptics.tick();
+    Toast.ok(added ? '已加入共享白名单（豁免关键词与阈值过滤）' : '已移出共享白名单');
+  }
+
+  private openRemarkSheet(): void {
+    this.remarkDraft = this.localRemark;
+    this.replaceNameOn = PrefsStore.settings().remarkReplaceName;
+    this.remarkSheetOpen = true;
+  }
+
+  private saveRemark(): void {
+    PrefsStore.setUpRemark(this.param.mid, this.remarkDraft);
+    const cfg = PrefsStore.settings();
+    if (cfg.remarkReplaceName !== this.replaceNameOn) {
+      cfg.remarkReplaceName = this.replaceNameOn;
+      PrefsStore.saveSettings(cfg);
+    }
+    this.localRemark = PrefsStore.getUpRemark(this.param.mid);
+    this.remarkSheetOpen = false;
+    Haptics.success();
+    Toast.ok(this.localRemark !== '' ? ('已设置备注：' + this.localRemark) : '已清除该 UP 主备注');
+  }
+
+  @Builder
+  remarkSheetBuilder() {
+    Column({ space: 12 }) {
+      Text('设置 UP 主本地备注')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Text('原昵称：' + this.rawUpName() + '（UID ' + this.param.mid + '）')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .width('100%')
+
+      TextInput({ text: this.remarkDraft, placeholder: '输入备注名（留空则清除）...' })
+        .width('100%')
+        .height(42)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .padding({ left: 12, right: 12 })
+        .onChange((v: string) => { this.remarkDraft = v; })
+
+      Row() {
+        Column({ space: 2 }) {
+          Text('全局用备注替换原昵称')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.fg)
+          Text('关闭时显示为「原昵称 (备注)」')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: this.replaceNameOn })
+          .selectedColor(Tokens.accent)
+          .onChange((v: boolean) => { this.replaceNameOn = v; })
+      }
+      .width('100%')
+      .padding({ top: 4, bottom: 4 })
+
+      Row({ space: 10 }) {
+        if (this.localRemark !== '') {
+          Text('清除备注')
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.err)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(0.6)
+            .padding({ top: 11, bottom: 11 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              this.remarkDraft = '';
+              this.saveRemark();
+            })
+        }
+        Text('保存备注')
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.accentInk)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
+          .padding({ top: 11, bottom: 11 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => { this.saveRemark(); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
   }
 
   private openRelations(mode: string): void {
@@ -194,73 +320,62 @@ export struct UpSpacePage {
 
   build() {
     HdsNavDestination() {
-      Column() {
-        SubPageHeader({
-          title: this.info !== null && this.info.name !== '' ? this.info.name : this.param.name,
-          subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
-          onBack: () => {
-            this.stack.pop();
-          }
-        })
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
+          SubPageHeader({
+            title: this.displayUpName(),
+            subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
+            onBack: () => {
+              this.stack.pop();
+            }
+          })
 
-        Scroll() {
-          Column({ space: 12 }) {
-            // 资料卡片
-            Column({ space: 10 }) {
-              Row({ space: 12 }) {
-                Image(this.info !== null && this.info.face !== '' ? this.info.face : this.param.face)
-                  .width(56)
-                  .height(56)
-                  .borderRadius(28)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-
-                Column({ space: 4 }) {
-                  Row({ space: 6 }) {
-                    Text(this.info !== null && this.info.name !== '' ? this.info.name : this.param.name)
-                      .fontSize(Tokens.fsTitle)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (this.info !== null && this.info.level > 0) {
-                      Text('LV' + this.info.level)
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.levelBg)
-                    }
-                  }
-
-                  if (this.info !== null) {
-                    Row({ space: 10 }) {
-                      Text('关注 ' + Format.count(this.info.following))
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim2)
-                        .onClick(() => { this.openRelations('following'); })
-                      Text('粉丝 ' + Format.count(this.info.follower))
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim2)
-                        .onClick(() => { this.openRelations('follower'); })
-                    }
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                Row({ space: 6 }) {
-                  Text(this.blocked ? '已屏蔽' : '屏蔽')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(this.blocked ? Tokens.err : Tokens.dim)
-                    .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
+          Scroll() {
+            Column({ space: 12 }) {
+              // 资料卡片
+              Column({ space: 10 }) {
+                Row({ space: 12 }) {
+                  Image(this.info !== null && this.info.face !== '' ? this.info.face : this.param.face)
+                    .width(56)
+                    .height(56)
+                    .borderRadius(28)
+                    .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      this.toggleBlock();
-                    })
+
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(this.displayUpName())
+                        .fontSize(Tokens.fsTitle)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (this.info !== null && this.info.level > 0) {
+                        Text('LV' + this.info.level)
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.levelBg)
+                      }
+                    }
+
+                    if (this.info !== null) {
+                      Row({ space: 10 }) {
+                        Text('关注 ' + Format.count(this.info.following))
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                          .onClick(() => { this.openRelations('following'); })
+                        Text('粉丝 ' + Format.count(this.info.follower))
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                          .onClick(() => { this.openRelations('follower'); })
+                      }
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
 
                   Text(this.followed ? '已关注' : '+ 关注')
                     .fontSize(Tokens.fsFoot)
@@ -274,22 +389,71 @@ export struct UpSpacePage {
                       this.toggleFollow();
                     })
                 }
+                .width('100%')
+
+                // PiliNara 快捷管理行：本地备注 / 共享白名单 / 本地无限屏蔽
+                Row({ space: 8 }) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                      .fontSize(12)
+                      .fontColor([this.localRemark !== '' ? Tokens.accent : Tokens.dim])
+                    Text(this.localRemark !== '' ? ('备注：' + this.localRemark) : '设备注')
+                      .fontSize(11.5)
+                      .fontColor(this.localRemark !== '' ? Tokens.accent : Tokens.dim)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.localRemark !== '' ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.openRemarkSheet();
+                  })
+
+                  Row({ space: 4 }) {
+                    SymbolGlyph($r('sys.symbol.star_fill'))
+                      .fontSize(12)
+                      .fontColor([this.whitelisted ? Tokens.accent : Tokens.dim])
+                    Text(this.whitelisted ? '已加白名单' : '白名单')
+                      .fontSize(11.5)
+                      .fontColor(this.whitelisted ? Tokens.accent : Tokens.dim)
+                  }
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.whitelisted ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.toggleWhitelist();
+                  })
+
+                  Text(this.blocked ? '已屏蔽' : '屏蔽')
+                    .fontSize(11.5)
+                    .fontColor(this.blocked ? Tokens.err : Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.toggleBlock();
+                    })
+                }
+                .width('100%')
+
+                if (this.info !== null && this.info.sign !== '') {
+                  Text(this.info.sign)
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.dim)
+                    .lineHeight(19)
+                    .width('100%')
+                }
               }
               .width('100%')
-
-              if (this.info !== null && this.info.sign !== '') {
-                Text(this.info.sign)
-                  .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim)
-                  .lineHeight(19)
-                  .width('100%')
-              }
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+              .padding(14)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
 
             // 主页签切换：投稿视频 / 动态
             Row() {
@@ -540,6 +704,17 @@ export struct UpSpacePage {
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.remarkSheetOpen, this.remarkSheetBuilder(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          this.remarkSheetOpen = false;
+        }))
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Tokens.bg)
     }
     .hideTitleBar(true)
     .hideBackButton(true)

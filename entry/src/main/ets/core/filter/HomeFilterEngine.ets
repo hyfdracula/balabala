@@ -1,36 +1,68 @@
-import { VideoCardItem } from '../../common/Types';
-import { HomeFilterConfig, HomeFilterProfile } from '../storage/PrefsStore';
+import { CommentItem, DynamicFeedItem, VideoCardItem } from '../../common/Types';
+import {
+  AppSettings,
+  BlockedUpEntry,
+  HomeFilterConfig,
+  HomeFilterProfile,
+  PrefsStore,
+  defaultHomeFilterConfig
+} from '../storage/PrefsStore';
 
 export const COMMON_BILI_ZONES: string[] = [
   '科技', '数码', '游戏', '知识', '动画', '番剧', '音乐', '鬼畜',
   '美食', '生活', '影视', '娱乐', '汽车', '运动', '时尚', '舞蹈', '动物圈', '资讯'
 ];
 
+export type VideoFilterScope = 'rcmd' | 'hot' | 'rank' | 'related' | 'search';
+
 /**
- * 首页强力内容筛选引擎：
- * 支持质量档位预设（淘沙/严选/轻度）、最少播放数、赞率下限、时长区间、发布时间窗、
- * UP 黑白名单、标题关键词黑白名单、分区黑白名单、严格模式以及命名筛选方案切换。
+ * 判断文本是否命中规则（同时支持普通大小写不敏感子串与 `/regex/flags` 正则表达式）。
+ */
+export function matchFilterPattern(text: string, rawPattern: string): boolean {
+  const pat: string = rawPattern.trim();
+  if (pat === '' || text === '') {
+    return false;
+  }
+  if (pat.startsWith('/') && pat.length >= 2) {
+    const lastSlash: number = pat.lastIndexOf('/');
+    if (lastSlash > 0) {
+      const expr: string = pat.substring(1, lastSlash);
+      const flags: string = pat.substring(lastSlash + 1);
+      if (expr !== '') {
+        try {
+          const safeFlags: string = flags === '' ? 'i' : flags;
+          const re: RegExp = new RegExp(expr, safeFlags);
+          return re.test(text);
+        } catch (_e) {
+          // 非法正则时优雅回退子串匹配
+        }
+      }
+    }
+  }
+  return text.toLowerCase().indexOf(pat.toLowerCase()) >= 0;
+}
+
+export function matchAnyPattern(text: string, patterns: string[]): boolean {
+  if (text === '' || patterns.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < patterns.length; i++) {
+    if (matchFilterPattern(text, patterns[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 全局统一内容屏蔽与筛选引擎（全面对齐 PiliNara）：
+ * - 统一作用于首页推荐 / 热门 / 排行榜 / 相关推荐 / 搜索结果 / 动态流 / 评论区（含楼中楼）；
+ * - 支持质量档位预设（淘沙/严选/轻度）、播放数/赞率/时长/时间窗、正则表达式屏蔽、充电专属屏蔽；
+ * - 支持本地无限 UP 黑名单、共享 UP 白名单（UserWhitelist）、已关注 UP 豁免、UP 本人/点赞/回复评论豁免。
  */
 export class HomeFilterEngine {
   static createDefaultFilter(): HomeFilterConfig {
-    return {
-      enabled: false,
-      strictMode: false,
-      presetTier: 'off',
-      minViews: 0,
-      minLikeRatePct: 0,
-      minDurationSec: 0,
-      maxDurationSec: 0,
-      maxPubAgeDays: 0,
-      blockedUps: [],
-      onlyUps: [],
-      blockedKeywords: [],
-      onlyKeywords: [],
-      blockedZones: [],
-      onlyZones: [],
-      activeProfileId: '',
-      savedProfiles: []
-    };
+    return defaultHomeFilterConfig();
   }
 
   static applyTierPreset(cfg: HomeFilterConfig, tier: string): HomeFilterConfig {
@@ -81,11 +113,18 @@ export class HomeFilterEngine {
       maxDurationSec: src.maxDurationSec,
       maxPubAgeDays: src.maxPubAgeDays,
       blockedUps: src.blockedUps.slice(),
+      whitelistUps: src.whitelistUps.slice(),
       onlyUps: src.onlyUps.slice(),
       blockedKeywords: src.blockedKeywords.slice(),
       onlyKeywords: src.onlyKeywords.slice(),
       blockedZones: src.blockedZones.slice(),
       onlyZones: src.onlyZones.slice(),
+      applyToHot: src.applyToHot,
+      applyToRank: src.applyToRank,
+      applyToRelated: src.applyToRelated,
+      applyToSearch: src.applyToSearch,
+      blockChargeOnly: src.blockChargeOnly,
+      exemptFollowedUps: src.exemptFollowedUps,
       activeProfileId: src.activeProfileId,
       savedProfiles: src.savedProfiles.slice()
     };
@@ -110,36 +149,138 @@ export class HomeFilterEngine {
     return next;
   }
 
+  private static buildBlockedMidSet(cfg: HomeFilterConfig, legacyBlockedMids: number[]): Set<number> {
+    const s: Set<number> = new Set<number>(legacyBlockedMids);
+    for (let i = 0; i < cfg.blockedUps.length; i++) {
+      if (cfg.blockedUps[i].mid > 0) {
+        s.add(cfg.blockedUps[i].mid);
+      }
+    }
+    return s;
+  }
+
+  private static buildBlockedUpNames(cfg: HomeFilterConfig): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < cfg.blockedUps.length; i++) {
+      const nm: string = cfg.blockedUps[i].name.trim().toLowerCase();
+      if (nm !== '' && cfg.blockedUps[i].mid <= 0) {
+        out.push(nm);
+      }
+    }
+    return out;
+  }
+
+  private static buildWhitelistMidSet(cfg: HomeFilterConfig): Set<number> {
+    const s: Set<number> = new Set<number>();
+    for (let i = 0; i < cfg.whitelistUps.length; i++) {
+      if (cfg.whitelistUps[i].mid > 0) {
+        s.add(cfg.whitelistUps[i].mid);
+      }
+    }
+    return s;
+  }
+
+  private static isUpWhitelisted(
+    mid: number,
+    name: string,
+    wlMidSet: Set<number>,
+    wlEntries: BlockedUpEntry[],
+    followedSet: Set<number>,
+    exemptFollowed: boolean
+  ): boolean {
+    if (mid > 0 && wlMidSet.has(mid)) {
+      return true;
+    }
+    if (exemptFollowed && mid > 0 && followedSet.has(mid)) {
+      return true;
+    }
+    if (name !== '') {
+      const low: string = name.toLowerCase();
+      for (let i = 0; i < wlEntries.length; i++) {
+        const nm: string = wlEntries[i].name.trim().toLowerCase();
+        if (nm !== '' && wlEntries[i].mid <= 0 && low === nm) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /**
-   * 过滤首页视频列表；始终遵守全局屏蔽 UP 列表（即便总开关关闭，手动屏蔽的 UP 也不会出现）。
+   * 按频道作用域过滤视频列表（首页推荐 / 热门 / 排行榜 / 相关推荐 / 搜索结果）：
+   * - 本地 UP 黑名单始终全局生效；
+   * - 若对应作用域开关开启，则继续应用标题关键词/正则屏蔽、充电专属屏蔽与质量阈值规则；
+   * - 白名单 UP 与（开启时）已关注 UP 豁免关键词与阈值过滤。
+   */
+  static filterVideosForScope(items: VideoCardItem[], scope: VideoFilterScope): VideoCardItem[] {
+    const cfg: HomeFilterConfig = PrefsStore.settings().homeFilter;
+    const legacyMids: number[] = PrefsStore.loadBlockedMids();
+    const legacyKws: string[] = PrefsStore.loadBlockedKeywords();
+    const applyRules: boolean =
+      scope === 'rcmd' ||
+      (scope === 'hot' && cfg.applyToHot) ||
+      (scope === 'rank' && cfg.applyToRank) ||
+      (scope === 'related' && cfg.applyToRelated) ||
+      (scope === 'search' && cfg.applyToSearch);
+
+    if (!applyRules) {
+      // 即使该作用域不启用全局质量/关键词规则，依然强制过滤已拉黑 UP
+      const blockedSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(cfg, legacyMids);
+      const blockedNames: string[] = HomeFilterEngine.buildBlockedUpNames(cfg);
+      if (blockedSet.size === 0 && blockedNames.length === 0) {
+        return items;
+      }
+      const res: VideoCardItem[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const it: VideoCardItem = items[i];
+        if (it.ownerMid > 0 && blockedSet.has(it.ownerMid)) {
+          continue;
+        }
+        const ownerLow: string = it.ownerName.toLowerCase();
+        let hitName: boolean = false;
+        for (let j = 0; j < blockedNames.length; j++) {
+          if (ownerLow.indexOf(blockedNames[j]) >= 0) {
+            hitName = true;
+            break;
+          }
+        }
+        if (!hitName) {
+          res.push(it);
+        }
+      }
+      return res;
+    }
+
+    return HomeFilterEngine.filterVideos(items, cfg, legacyMids, legacyKws, scope);
+  }
+
+  /**
+   * 过滤视频列表；始终遵守全局屏蔽 UP 列表（即便总开关关闭，手动屏蔽的 UP 也不会出现）。
    */
   static filterVideos(
     items: VideoCardItem[],
     cfg: HomeFilterConfig,
     legacyBlockedMids: number[],
-    legacyBlockedKws: string[]
+    legacyBlockedKws: string[],
+    scope: VideoFilterScope = 'rcmd'
   ): VideoCardItem[] {
     const nowSec: number = Math.floor(Date.now() / 1000);
-    const blockedMidSet: Set<number> = new Set<number>(legacyBlockedMids);
-    const blockedUpNames: string[] = [];
-    for (let i = 0; i < cfg.blockedUps.length; i++) {
-      if (cfg.blockedUps[i].mid > 0) {
-        blockedMidSet.add(cfg.blockedUps[i].mid);
-      }
-      if (cfg.blockedUps[i].name !== '') {
-        blockedUpNames.push(cfg.blockedUps[i].name.toLowerCase());
-      }
-    }
+    const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(cfg, legacyBlockedMids);
+    const blockedUpNames: string[] = HomeFilterEngine.buildBlockedUpNames(cfg);
+    const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(cfg);
+    const followedSet: Set<number> = cfg.exemptFollowedUps
+      ? new Set<number>(PrefsStore.loadFollowedMids())
+      : new Set<number>();
 
     const blockedKws: string[] = [];
     for (let i = 0; i < legacyBlockedKws.length; i++) {
-      const k: string = legacyBlockedKws[i].trim().toLowerCase();
+      const k: string = legacyBlockedKws[i].trim();
       if (k !== '') {
         blockedKws.push(k);
       }
     }
     for (let i = 0; i < cfg.blockedKeywords.length; i++) {
-      const k: string = cfg.blockedKeywords[i].trim().toLowerCase();
+      const k: string = cfg.blockedKeywords[i].trim();
       if (k !== '' && blockedKws.indexOf(k) < 0) {
         blockedKws.push(k);
       }
@@ -149,11 +290,14 @@ export class HomeFilterEngine {
     for (let i = 0; i < items.length; i++) {
       const item: VideoCardItem = items[i];
       if (item.isLive) {
+        if (item.ownerMid > 0 && blockedMidSet.has(item.ownerMid)) {
+          continue;
+        }
         out.push(item);
         continue;
       }
 
-      // 1. 始终生效的屏蔽 UP / 屏蔽词黑名单
+      // 1. 始终生效的本地屏蔽 UP 黑名单
       if (item.ownerMid > 0 && blockedMidSet.has(item.ownerMid)) {
         continue;
       }
@@ -169,24 +313,31 @@ export class HomeFilterEngine {
         continue;
       }
 
-      const titleLower: string = item.title.toLowerCase();
-      let hitBlockedKw: boolean = false;
-      for (let j = 0; j < blockedKws.length; j++) {
-        if (titleLower.indexOf(blockedKws[j]) >= 0) {
-          hitBlockedKw = true;
-          break;
-        }
-      }
-      if (hitBlockedKw) {
-        continue;
-      }
-
-      if (!cfg.enabled) {
+      // 白名单 UP / 已关注 UP（若开启豁免）直接放行，免受关键词与质量阈值误杀
+      if (HomeFilterEngine.isUpWhitelisted(
+        item.ownerMid, item.ownerName, wlMidSet, cfg.whitelistUps, followedSet, cfg.exemptFollowedUps
+      )) {
         out.push(item);
         continue;
       }
 
-      // 2. 最少播放数
+      // 2. 充电专属视频屏蔽
+      if (cfg.blockChargeOnly && (item.isChargeOnly === true || item.badgeText.indexOf('充电专属') >= 0)) {
+        continue;
+      }
+
+      // 3. 屏蔽标题关键词 / 正则表达式
+      if (matchAnyPattern(item.title, blockedKws)) {
+        continue;
+      }
+
+      // 搜索结果页仅应用黑名单 / 充电专属 / 屏蔽词，不套用播放量或仅看分区阈值
+      if (!cfg.enabled || scope === 'search') {
+        out.push(item);
+        continue;
+      }
+
+      // 4. 最少播放数
       if (cfg.minViews > 0) {
         if (item.viewCount > 0 && item.viewCount < cfg.minViews) {
           continue;
@@ -196,7 +347,7 @@ export class HomeFilterEngine {
         }
       }
 
-      // 3. 赞率下限（like / view * 100）
+      // 5. 赞率下限（like / view * 100）
       if (cfg.minLikeRatePct > 0) {
         if (item.viewCount > 0 && item.likeCount > 0) {
           const ratePct: number = (item.likeCount / item.viewCount) * 100;
@@ -208,7 +359,7 @@ export class HomeFilterEngine {
         }
       }
 
-      // 4. 时长区间
+      // 6. 时长区间
       if (cfg.minDurationSec > 0 && item.duration > 0 && item.duration < cfg.minDurationSec) {
         continue;
       }
@@ -216,7 +367,7 @@ export class HomeFilterEngine {
         continue;
       }
 
-      // 5. 发布时间窗（天）
+      // 7. 发布时间窗（天）
       if (cfg.maxPubAgeDays > 0 && item.pubdate > 0) {
         const ageSec: number = nowSec - item.pubdate;
         if (ageSec > cfg.maxPubAgeDays * 86400) {
@@ -224,8 +375,8 @@ export class HomeFilterEngine {
         }
       }
 
-      // 6. 仅看 UP 白名单
-      if (cfg.onlyUps.length > 0) {
+      // 8. 仅看 UP 白名单（仅作用于首页推荐）
+      if (scope === 'rcmd' && cfg.onlyUps.length > 0) {
         let matchedUp: boolean = false;
         for (let j = 0; j < cfg.onlyUps.length; j++) {
           const target: string = cfg.onlyUps[j].trim().toLowerCase();
@@ -239,22 +390,14 @@ export class HomeFilterEngine {
         }
       }
 
-      // 7. 仅看标题关键词
-      if (cfg.onlyKeywords.length > 0) {
-        let matchedKw: boolean = false;
-        for (let j = 0; j < cfg.onlyKeywords.length; j++) {
-          const target: string = cfg.onlyKeywords[j].trim().toLowerCase();
-          if (target !== '' && titleLower.indexOf(target) >= 0) {
-            matchedKw = true;
-            break;
-          }
-        }
-        if (!matchedKw) {
+      // 9. 仅看标题关键词（支持正则，仅作用于首页推荐）
+      if (scope === 'rcmd' && cfg.onlyKeywords.length > 0) {
+        if (!matchAnyPattern(item.title, cfg.onlyKeywords)) {
           continue;
         }
       }
 
-      // 8. 屏蔽分区 & 仅看分区
+      // 10. 屏蔽分区 & 仅看分区
       const zoneLower: string = item.tname.toLowerCase();
       if (cfg.blockedZones.length > 0 && zoneLower !== '') {
         let hitZone: boolean = false;
@@ -268,7 +411,7 @@ export class HomeFilterEngine {
           continue;
         }
       }
-      if (cfg.onlyZones.length > 0) {
+      if (scope === 'rcmd' && cfg.onlyZones.length > 0) {
         if (zoneLower === '') {
           if (cfg.strictMode) {
             continue;
@@ -288,6 +431,91 @@ export class HomeFilterEngine {
       }
 
       out.push(item);
+    }
+    return out;
+  }
+
+  /**
+   * 动态流统一过滤（对齐 PiliNara dynamics_setting）：
+   * - 本地黑名单 UP、带货动态、充电专属动态、视频投稿动态、动态关键词/正则屏蔽；
+   * - 共享 UP 白名单自动豁免关键词与类型屏蔽。
+   */
+  static filterDynamics(items: DynamicFeedItem[], ignoreUpBlacklist: boolean = false): DynamicFeedItem[] {
+    const appCfg: AppSettings = PrefsStore.settings();
+    const hf: HomeFilterConfig = appCfg.homeFilter;
+    const blockedMidSet: Set<number> = ignoreUpBlacklist
+      ? new Set<number>()
+      : HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
+    const out: DynamicFeedItem[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const d: DynamicFeedItem = items[i];
+      if (!ignoreUpBlacklist && d.authorMid > 0 && blockedMidSet.has(d.authorMid)) {
+        continue;
+      }
+      const whitelisted: boolean = d.authorMid > 0 && wlMidSet.has(d.authorMid);
+      if (appCfg.blockGoodsDyn && d.isGoods === true) {
+        continue;
+      }
+      if (appCfg.blockChargeDyn && d.isChargeOnly === true) {
+        continue;
+      }
+      if (!whitelisted && appCfg.blockDynVideo && d.type === 'DYNAMIC_TYPE_AV') {
+        continue;
+      }
+      if (!whitelisted && appCfg.dynBlockedKeywords.length > 0) {
+        const hay: string = d.text + '\n' + d.videoTitle + '\n' + d.origText + '\n' + d.origVideoTitle;
+        if (matchAnyPattern(hay, appCfg.dynBlockedKeywords)) {
+          continue;
+        }
+      }
+      out.push(d);
+    }
+    return out;
+  }
+
+  /**
+   * 评论区与楼中楼统一过滤（对齐 PiliNara reply_setting）：
+   * - 本地黑名单用户、带货评论、低于 replyMinLevel 等级过滤、评论关键词/正则屏蔽；
+   * - 支持豁免 UP 主本人评论、UP 主点赞评论、UP 主回复评论与共享白名单用户。
+   */
+  static filterComments(items: CommentItem[], upMid: number = 0): CommentItem[] {
+    const appCfg: AppSettings = PrefsStore.settings();
+    const hf: HomeFilterConfig = appCfg.homeFilter;
+    const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
+    const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
+    const out: CommentItem[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const c: CommentItem = items[i];
+      if (c.mid > 0 && blockedMidSet.has(c.mid)) {
+        continue;
+      }
+      if (appCfg.blockGoodsComment && c.isGoods === true) {
+        continue;
+      }
+      const isAuthor: boolean = (upMid > 0 && c.mid === upMid);
+      const isExempt: boolean =
+        (c.mid > 0 && wlMidSet.has(c.mid)) ||
+        (appCfg.exemptUpOwnerComment && isAuthor) ||
+        (appCfg.exemptUpLikedComment && c.upLiked === true) ||
+        (appCfg.exemptUpRepliedComment && c.upReplied === true);
+
+      if (!isExempt) {
+        if (appCfg.replyMinLevel > 0 && c.level > 0 && c.level < appCfg.replyMinLevel) {
+          continue;
+        }
+        if (appCfg.replyBlockedKeywords.length > 0 && matchAnyPattern(c.content, appCfg.replyBlockedKeywords)) {
+          continue;
+        }
+      }
+
+      // 递归过滤楼中楼子评论
+      if (c.subReplies.length > 0) {
+        c.subReplies = HomeFilterEngine.filterComments(c.subReplies, upMid);
+      }
+      out.push(c);
     }
     return out;
   }

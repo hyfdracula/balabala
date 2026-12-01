@@ -34,11 +34,18 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '播放设置（分辨率/画面比例/循环/字幕/线路/引擎）', keywords: '播放 分辨率 4K 1080P 画质 CDN 线路 引擎 接续 省流 流量 自动播放 旋转 画面比例 拉伸 循环 字幕 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
   { title: '手势操控（双击/滑动/倍速/双指缩放/智能握感）', keywords: '手势 双击 亮度 音量 长按 倍速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
-  { title: '首页筛选（质量档位/播放数/赞率/黑白名单/游客推荐）', keywords: '首页 筛选 过滤 淘沙 严选 播放数 赞率 时长 屏蔽 分区 关键词 方案 游客推荐', group: '首页', route: 'settings_home_filter' },
-  { title: '动态评论（UP 列表/屏蔽带货动态与带货评论）', keywords: '动态 评论 带货 屏蔽 UP 列表 推广 商品', group: '搜索与过滤', route: 'settings_dyn_comment' },
+  { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐', group: '首页', route: 'settings_home_filter' },
+  { title: '动态与评论过滤（带货/充电/低等级/正则/UP豁免/楼中楼排序）', keywords: '动态 评论 带货 充电 屏蔽 等级 LV 正则 豁免 楼中楼 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
   { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/自定义）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕', group: '搜索与过滤', route: 'settings_ai' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
-  { title: '黑名单管理（已屏蔽 UP / 关键词 / 分区 / 无痕 / 备份）', keywords: '黑名单 屏蔽 管理 UP 关键词 无痕 隐私 配置 备份 导入 导出 JSON', group: '通用', route: 'settings_blacklist' }
+  { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist' },
+  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON', group: '通用', route: 'settings_webdav' }
+];
+
+const RCMD_SOURCE_OPTIONS: PickOption[] = [
+  { id: 'web', label: 'Web 端推荐', desc: 'B 站网页端经典 WBI 推荐算法（默认，字段最全）' },
+  { id: 'app', label: 'App 端推荐', desc: '移动端个性化推荐流（支持竖屏卡片）' },
+  { id: 'merge', label: 'App + Web 混合推荐', desc: '并发拉取双端推荐流去重交错呈现（对齐 PiliNara）' }
 ];
 
 const MOTION_MODE_OPTIONS: PickOption[] = [
@@ -78,6 +85,7 @@ export struct SettingsPage {
   @State private searchQuery: string = '';
   @State private motionPopupOpen: boolean = false;
   @State private cacheSheetOpen: boolean = false;
+  @State private rcmdSourceSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
   @State private backupSheetOpen: boolean = false;
   @State private backupJsonInput: string = '';
@@ -305,6 +313,34 @@ export struct SettingsPage {
     .padding({ left: 18, right: 18, top: 8, bottom: 26 })
   }
 
+  private rcmdSourceLabel(): string {
+    const mode: string = this.cfg.rcmdSourceMode !== '' ? this.cfg.rcmdSourceMode : (this.cfg.useAppRcmd ? 'app' : 'web');
+    if (mode === 'app') {
+      return 'App 端';
+    }
+    if (mode === 'merge') {
+      return 'App+Web 混合';
+    }
+    return 'Web 端';
+  }
+
+  @Builder
+  rcmdSourceSheet() {
+    OptionSheetContent({
+      title: '首页推荐源',
+      options: RCMD_SOURCE_OPTIONS,
+      selectedId: this.cfg.rcmdSourceMode !== '' ? this.cfg.rcmdSourceMode : (this.cfg.useAppRcmd ? 'app' : 'web'),
+      onPick: (id: string) => {
+        this.save((c: AppSettings) => {
+          c.rcmdSourceMode = id;
+          c.useAppRcmd = id === 'app';
+        });
+        this.rcmdSourceSheetOpen = false;
+        Toast.info('已切换为「' + this.rcmdSourceLabel() + '」，首页下拉刷新生效');
+      }
+    })
+  }
+
   @Builder
   aboutSheet() {
     Column({ space: 12 }) {
@@ -314,13 +350,13 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.7（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.8（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('100% 纯鸿蒙原生 ArkTS / ArkUI 打造的开源 B 站第三方客户端。遵循 GPL-3.0 协议开源，零外部三方依赖，全面对齐 PiliPlus 功能矩阵并融合鸿蒙 6 沉浸光感液态玻璃与物理弹簧动效体系。')
+      Text('100% 纯鸿蒙原生 ArkTS / ArkUI 打造的开源 B 站第三方客户端。遵循 GPL-3.0 协议开源，零外部三方依赖，全面对齐 PiliPlus / PiliNara 功能矩阵并融合鸿蒙 6 沉浸光感液态玻璃与物理弹簧动效体系。')
         .fontSize(Tokens.fsFoot)
         .fontColor(Tokens.dim)
         .lineHeight(20)
@@ -656,7 +692,7 @@ export struct SettingsPage {
                 Column() {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.funnel'),
-                    title: '首页筛选',
+                    title: '全站屏蔽与首页筛选',
                     valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('sc_home', 600),
@@ -665,15 +701,27 @@ export struct SettingsPage {
                     }
                   })
                   SettingsDivider()
-                  SettingsToggleRow({
+                  SettingsLinkRow({
                     icon: $r('sys.symbol.house'),
-                    title: '首页使用App端推荐',
-                    isOn: this.cfg.useAppRcmd,
+                    title: '首页推荐源',
+                    subtitle: '支持 Web 端 / App 端 / App+Web 混合三态推荐',
+                    valueText: this.rcmdSourceLabel(),
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_home', 600),
+                    onTap: () => {
+                      this.rcmdSourceSheetOpen = true;
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.star_fill'),
+                    title: '显示视频推荐理由标签',
+                    subtitle: '关闭后隐藏卡片封面左上角「已关注/万赞」等推荐角标',
+                    isOn: this.cfg.showRcmdReason,
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('sc_home', 600),
                     onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.useAppRcmd = v; });
-                      Toast.info(v ? '已切至 App 端推荐接口，下拉刷新生效' : '已切回 Web 端推荐接口');
+                      this.save((c: AppSettings) => { c.showRcmdReason = v; });
                     }
                   })
                   SettingsDivider()
@@ -866,11 +914,20 @@ export struct SettingsPage {
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.gearshape'),
-                    title: '配置备份与恢复',
-                    subtitle: '本机导出或导入 JSON 偏好配置',
+                    title: 'WebDAV 云同步与配置备份',
+                    subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出',
+                    valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
                     onTap: () => {
-                      this.backupJsonInput = '';
-                      this.backupSheetOpen = true;
+                      this.stack.pushPathByName('settings_webdav', null);
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.clock'),
+                    title: '我的页显示稍后再看预览',
+                    isOn: this.cfg.mineShowWatchLaterPreview,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.mineShowWatchLaterPreview = v; });
                     }
                   })
                   SettingsDivider()
@@ -903,7 +960,8 @@ export struct SettingsPage {
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.nosign'),
-                    title: '黑名单管理',
+                    title: '黑白名单与 UP 备注',
+                    subtitle: '本地无限拉黑、共享白名单与 UP 本地备注',
                     onTap: () => {
                       this.stack.pushPathByName('settings_blacklist', null);
                     }
@@ -943,7 +1001,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.7',
+                    valueText: 'v1.2.8',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
@@ -1035,6 +1093,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.backupSheetOpen, this.backupSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.backupSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.rcmdSourceSheetOpen, this.rcmdSourceSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.rcmdSourceSheetOpen = false;
           }))
       }
       .width('100%')

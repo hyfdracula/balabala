@@ -8,6 +8,8 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, PlayerRouteParam, SearchUpItem, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
@@ -69,6 +71,10 @@ export struct SearchPage {
   @State private searched: boolean = false;
   @State private loading: boolean = false;
   @State private errorMsg: string = '';
+  @State private filterBarOpen: boolean = false;
+  @State private includeKw: string = '';
+  @State private excludeKw: string = '';
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   private pageNum: number = 1;
   private suggestTimer: number = -1;
 
@@ -125,7 +131,7 @@ export struct SearchPage {
     }, 240);
   }
 
-  /** 识别并直达 BV / AV / 番剧 ss / ep 链接 */
+  /** 识别并直达 BV / AV / 番剧 ss / ep / 直播间 链接 */
   private tryOpenDirectTarget(clean: string): boolean {
     const bv = clean.match(/BV1[0-9A-Za-z]{9}/);
     if (bv !== null && bv.length > 0) {
@@ -136,6 +142,34 @@ export struct SearchPage {
       };
       this.stack.pushPathByName('player', p);
       return true;
+    }
+    const av = clean.match(/(?:^|\/)av(\d+)/i);
+    if (av !== null && av.length > 1) {
+      const aidNum: number = Number(av[1]);
+      if (aidNum > 0) {
+        Haptics.success();
+        const convertedBv: string = avToBv(aidNum);
+        const p: PlayerRouteParam = {
+          bvid: convertedBv, aid: aidNum, cid: 0, title: 'av' + aidNum, cover: '',
+          ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
+        };
+        this.stack.pushPathByName('player', p);
+        return true;
+      }
+    }
+    const liveMatch = clean.match(/live\.bilibili\.com\/(\d+)/i);
+    if (liveMatch !== null && liveMatch.length > 1) {
+      const rid: number = Number(liveMatch[1]);
+      if (rid > 0) {
+        Haptics.success();
+        const p: PlayerRouteParam = {
+          bvid: '', aid: rid, cid: rid, title: '直播间 ' + rid, cover: '',
+          ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
+          isLive: true, roomId: rid
+        };
+        this.stack.pushPathByName('player', p);
+        return true;
+      }
     }
     const ss = clean.match(/(?:^|\/)ss(\d+)/i);
     if (ss !== null && ss.length > 1) {
@@ -168,14 +202,64 @@ export struct SearchPage {
     return false;
   }
 
+  /** PiliNara 搜索结果页二次本地过滤（+必须包含 / -排除） */
+  private filteredResultVideos(): VideoCardItem[] {
+    const incRaw: string = this.includeKw.trim().toLowerCase();
+    const excRaw: string = this.excludeKw.trim().toLowerCase();
+    if (incRaw === '' && excRaw === '') {
+      return this.videos;
+    }
+    const incTokens: string[] = incRaw !== '' ? incRaw.split(/\s+/).filter((s: string) => s !== '') : [];
+    const excTokens: string[] = excRaw !== '' ? excRaw.split(/\s+/).filter((s: string) => s !== '') : [];
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < this.videos.length; i++) {
+      const v: VideoCardItem = this.videos[i];
+      const hay: string = (v.title + ' ' + v.ownerName + ' ' + v.tname).toLowerCase();
+      let ok: boolean = true;
+      for (let j = 0; j < incTokens.length; j++) {
+        if (hay.indexOf(incTokens[j]) < 0) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) {
+        continue;
+      }
+      for (let j = 0; j < excTokens.length; j++) {
+        if (hay.indexOf(excTokens[j]) >= 0) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        out.push(v);
+      }
+    }
+    return out;
+  }
+
   private async doSearch(kw: string, reset: boolean): Promise<void> {
     const clean: string = kw.trim();
     if (clean === '') {
       return;
     }
-    if (reset && this.tryOpenDirectTarget(clean)) {
-      this.history = PrefsStore.addSearchHistory(clean);
-      return;
+    if (reset) {
+      if (this.tryOpenDirectTarget(clean)) {
+        this.history = PrefsStore.addSearchHistory(clean);
+        return;
+      }
+      // 识别 b23.tv / b22.top 短链接并自动解析重定向直达目标页（对齐 PiliNara）
+      const shortMatch = clean.match(/https?:\/\/(?:b23\.tv|b22\.top)\/[0-9A-Za-z]+/i)
+        ?? clean.match(/(?:b23\.tv|b22\.top)\/[0-9A-Za-z]+/i);
+      if (shortMatch !== null && shortMatch.length > 0) {
+        const rawShort: string = shortMatch[0].startsWith('http') ? shortMatch[0] : ('https://' + shortMatch[0]);
+        Toast.info('正在解析短链...');
+        const resolved: string = await BiliHttp.resolveRedirectUrl(rawShort);
+        if (resolved !== '' && this.tryOpenDirectTarget(resolved)) {
+          this.history = PrefsStore.addSearchHistory(clean);
+          return;
+        }
+      }
     }
     this.query = clean;
     this.suggestions = [];
@@ -268,7 +352,7 @@ export struct SearchPage {
               .fontSize(16)
               .fontColor([Tokens.dim2])
 
-            TextInput({ text: this.query, placeholder: '搜索视频/番剧/UP 或粘贴 BV / ss 号...' })
+            TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
               .layoutWeight(1)
               .height(38)
               .fontSize(Tokens.fsBody)
@@ -541,6 +625,25 @@ export struct SearchPage {
                       }
                     })
                 }, (d: SegmentOption) => 'dur_' + d.id)
+
+                Row().width(1).height(14).backgroundColor(Tokens.line)
+
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.funnel'))
+                    .fontSize(11)
+                    .fontColor([this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim])
+                  Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
+                    .fontSize(11.5)
+                    .fontWeight(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim)
+                }
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accentSoft : Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.filterBarOpen = !this.filterBarOpen;
+                })
               }
               .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
             }
@@ -549,6 +652,43 @@ export struct SearchPage {
             .scrollBar(BarState.Off)
             .width('100%')
             .margin({ bottom: 8 })
+
+            if (this.filterBarOpen) {
+              Row({ space: 8 }) {
+                TextInput({ text: this.includeKw, placeholder: '+ 必须含词' })
+                  .layoutWeight(1)
+                  .height(32)
+                  .fontSize(12)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rPill)
+                  .padding({ left: 11, right: 11 })
+                  .onChange((v: string) => { this.includeKw = v; })
+                TextInput({ text: this.excludeKw, placeholder: '- 排除词' })
+                  .layoutWeight(1)
+                  .height(32)
+                  .fontSize(12)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rPill)
+                  .padding({ left: 11, right: 11 })
+                  .onChange((v: string) => { this.excludeKw = v; })
+                if (this.includeKw !== '' || this.excludeKw !== '') {
+                  Text('清空')
+                    .fontSize(11.5)
+                    .fontColor(Tokens.accent)
+                    .onClick(() => {
+                      this.includeKw = '';
+                      this.excludeKw = '';
+                    })
+                }
+              }
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+              .alignItems(VerticalAlign.Center)
+            }
           }
 
           if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
@@ -558,15 +698,15 @@ export struct SearchPage {
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
           } else if (this.activeTab === 'video') {
-            if (this.videos.length === 0) {
+            if (this.filteredResultVideos().length === 0) {
               EmptyStateView({
                 symbol: $r('sys.symbol.magnifyingglass'),
                 title: '没有找到相关视频',
-                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或筛选条件试试'
+                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或调整结果筛选条件试试'
               })
             } else {
               List({ space: 10 }) {
-                ForEach(this.videos, (item: VideoCardItem) => {
+                ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
                   ListItem() {
                     VideoCardView({
                       item: item,
@@ -718,7 +858,7 @@ export struct SearchPage {
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
                       Column({ space: 4 }) {
-                        Text(up.uname)
+                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
                           .fontSize(Tokens.fsSub)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.fg)

@@ -57,8 +57,10 @@ export class Format {
     }
     const d: Date = new Date(unixSec * 1000);
     const now: Date = new Date();
-    const mon: number = d.getMonth() + 1;
-    const day: number = d.getDate();
+    const monNum: number = d.getMonth() + 1;
+    const dayNum: number = d.getDate();
+    const mon: string = monNum < 10 ? ('0' + monNum) : String(monNum);
+    const day: string = dayNum < 10 ? ('0' + dayNum) : String(dayNum);
     if (d.getFullYear() === now.getFullYear()) {
       return mon + '-' + day;
     }

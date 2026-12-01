@@ -136,12 +136,59 @@ export struct HomeTabPage {
   private heroTouchActive: boolean = false;
   private lastHeroTouchAt: number = 0;
   private lastHeroSwipeAt: number = 0;
+  private resizeAnchorTimer: number = -1;
+
+  private heroOffsetVp(): number {
+    return this.heroCount() > 0 ? 220 : 0;
+  }
 
   private onWinWidthChange(): void {
-    this.feedWinWidthVp = this.winWidthVp;
-    const est: number = Math.max(240, this.winWidthVp - Tokens.pagePad * 2);
-    if (Math.abs(est - this.feedWidthVp) > 1) {
-      this.feedWidthVp = est;
+    const prevWinW: number = this.feedWinWidthVp;
+    const prevFeedW: number = this.feedWidthVp;
+    const nextWinW: number = this.winWidthVp;
+    const nextFeedW: number = Math.max(240, nextWinW - Tokens.pagePad * 2);
+
+    const gridCount: number = this.gridItems().length;
+    const scrollY: number = this.scroller.currentOffset().yOffset;
+    const heroOff: number = this.heroOffsetVp();
+    const widthChanged: boolean = Math.abs(nextWinW - prevWinW) > 20;
+
+    let hasAnchor: boolean = false;
+    let anchorIdx: number = 0;
+    let deltaInsideCard: number = 0;
+
+    if (widthChanged && scrollY > heroOff + 24 && gridCount > 1 && this.activeTab !== 'bangumi') {
+      const gridVisibleY: number = Math.max(0, scrollY - heroOff - 10);
+      anchorIdx = HomeLayoutCalc.anchorIndexAt(gridVisibleY, gridCount, this.layoutMode, prevFeedW, prevWinW);
+      const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, this.layoutMode, prevFeedW, prevWinW);
+      deltaInsideCard = gridVisibleY - oldRect.y;
+      hasAnchor = true;
+    }
+
+    this.feedWinWidthVp = nextWinW;
+    if (Math.abs(nextFeedW - this.feedWidthVp) > 1) {
+      this.feedWidthVp = nextFeedW;
+    }
+
+    if (hasAnchor) {
+      const syncAnchor = (): void => {
+        const curCount: number = this.gridItems().length;
+        if (curCount <= anchorIdx) {
+          return;
+        }
+        const curHeroOff: number = this.heroOffsetVp();
+        const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+        const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
+        this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
+      };
+      syncAnchor();
+      if (this.resizeAnchorTimer >= 0) {
+        clearTimeout(this.resizeAnchorTimer);
+      }
+      this.resizeAnchorTimer = setTimeout(() => {
+        this.resizeAnchorTimer = -1;
+        syncAnchor();
+      }, 48);
     }
   }
 
@@ -204,6 +251,10 @@ export struct HomeTabPage {
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
       this.hdrTimer = -1;
+    }
+    if (this.resizeAnchorTimer >= 0) {
+      clearTimeout(this.resizeAnchorTimer);
+      this.resizeAnchorTimer = -1;
     }
   }
 
@@ -567,19 +618,21 @@ export struct HomeTabPage {
     const oldLayout: string = this.layoutMode;
     const scrollY: number = this.scroller.currentOffset().yOffset;
     const gridCount: number = this.gridItems().length;
+    const heroOff: number = this.heroOffsetVp();
+    const gridVisibleY: number = Math.max(0, scrollY - heroOff - 10);
     const anchorIdx: number = HomeLayoutCalc.anchorIndexAt(
-      scrollY,
+      gridVisibleY,
       gridCount,
       oldLayout,
       this.feedWidthVp,
       this.feedWinWidthVp
     );
     let targetScrollY: number = 0;
-    if (scrollY > 24 && gridCount > 0) {
+    if (scrollY > heroOff + 24 && gridCount > 0) {
       const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp);
       const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp);
-      const relOffset: number = oldRect.y - scrollY;
-      targetScrollY = Math.max(0, newRect.y - relOffset);
+      const deltaInsideCard: number = gridVisibleY - oldRect.y;
+      targetScrollY = Math.max(0, newRect.y + deltaInsideCard + heroOff + 10);
     }
 
     this.morphAnchorIdx = anchorIdx;
@@ -682,10 +735,10 @@ export struct HomeTabPage {
   }
 
   private handleBlockUp(item: VideoCardItem): void {
-    PrefsStore.addBlockedMid(item.ownerMid);
+    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
     const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
     this.setFeedItems(remaining, true);
-    Toast.ok('已屏蔽「' + item.ownerName + '」');
+    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
   }
 
   private colIconRes(): Resource {

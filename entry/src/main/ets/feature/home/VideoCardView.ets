@@ -3,8 +3,10 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { VideoCardItem } from '../../common/Types';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
 export interface CardRect {
@@ -151,8 +153,28 @@ export struct MorphVideoCard {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
+  @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+
+  private ownerDisplayName(): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return this.item.ownerName;
+    }
+    return PrefsStore.formatUpName(this.item.ownerMid, this.item.ownerName);
+  }
+
+  private showBadgeChip(): boolean {
+    if (this.item.badgeText === '' || this.item.isLive) {
+      return false;
+    }
+    if (this.item.badgeText.startsWith('TOP ')) {
+      return true;
+    }
+    return this.showRcmdReason;
+  }
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
@@ -231,6 +253,16 @@ export struct MorphVideoCard {
           this.menuOpen = false;
           this.onOpenUp(this.item);
         })
+        this.menuActionRow(
+          $r('sys.symbol.star_fill'),
+          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+          Tokens.accent,
+          () => {
+            this.menuOpen = false;
+            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+          }
+        )
         this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
           this.menuOpen = false;
           this.onBlockUp(this.item);
@@ -328,7 +360,7 @@ export struct MorphVideoCard {
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
 
-          if (this.item.badgeText !== '' && !this.item.isLive) {
+          if (this.showBadgeChip()) {
             Text(this.item.badgeText)
               .fontSize(9.5)
               .fontWeight(FontWeight.Medium)
@@ -381,9 +413,13 @@ export struct MorphVideoCard {
 
             Row({ space: 4 }) {
               Text(
-                this.layoutMode === 'large' && this.item.viewCount > 0
-                  ? (this.item.ownerName + ' · ' + Format.count(this.item.viewCount) + '播放')
-                  : this.item.ownerName
+                this.layoutMode === 'large'
+                  ? (this.ownerDisplayName()
+                    + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
+                    + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : ''))
+                  : (this.layoutMode === 'grid2' && !this.item.isLive && this.item.pubdate > 0
+                    ? (this.ownerDisplayName() + ' · ' + Format.relativeTime(this.item.pubdate))
+                    : this.ownerDisplayName())
               )
                 .fontSize(this.layoutMode === 'grid3' ? 10.5 : Tokens.fsCaption)
                 .fontColor(Tokens.dim2)
@@ -391,10 +427,16 @@ export struct MorphVideoCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
 
-              if (this.layoutMode === 'list' && !this.item.isLive && this.item.viewCount > 0) {
-                Text(Format.count(this.item.viewCount) + '播放')
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
+              if (this.layoutMode === 'list' && !this.item.isLive) {
+                if (this.item.pubdate > 0) {
+                  Text(Format.relativeTime(this.item.pubdate))
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                } else if (this.item.viewCount > 0) {
+                  Text(Format.count(this.item.viewCount) + '播放')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                }
               }
 
               Stack({ alignContent: Alignment.Center }) {
@@ -524,8 +566,28 @@ export struct VideoCardView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
+  @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+
+  private ownerDisplayName(): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return this.item.ownerName;
+    }
+    return PrefsStore.formatUpName(this.item.ownerMid, this.item.ownerName);
+  }
+
+  private showBadgeChip(): boolean {
+    if (this.item.badgeText === '' || this.item.isLive) {
+      return false;
+    }
+    if (this.item.badgeText.startsWith('TOP ')) {
+      return true;
+    }
+    return this.showRcmdReason;
+  }
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
@@ -545,6 +607,16 @@ export struct VideoCardView {
           this.menuOpen = false;
           this.onOpenUp(this.item);
         })
+        this.menuActionRow(
+          $r('sys.symbol.star_fill'),
+          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+          Tokens.accent,
+          () => {
+            this.menuOpen = false;
+            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+          }
+        )
         this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
           this.menuOpen = false;
           this.onBlockUp(this.item);
@@ -638,7 +710,7 @@ export struct VideoCardView {
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
 
-      if (this.item.badgeText !== '' && !this.item.isLive && this.columns < 3) {
+      if (this.showBadgeChip() && this.columns < 3) {
         Text(this.item.badgeText)
           .fontSize(9.5)
           .fontWeight(FontWeight.Medium)
@@ -698,7 +770,11 @@ export struct VideoCardView {
               .width('100%')
 
             Row({ space: 6 }) {
-              Text(this.item.ownerName + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : ''))
+              Text(
+                this.ownerDisplayName()
+                  + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
+                  + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : '')
+              )
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim2)
                 .maxLines(1)
@@ -766,31 +842,39 @@ export struct VideoCardView {
         .width(148)
         .flexShrink(0)
 
-        Column({ space: 6 }) {
+        Column({ space: 4 }) {
           Text(this.item.title)
             .fontSize(Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(2)
-            .lineHeight(20)
+            .lineHeight(19.5)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
           Blank()
 
-          Row({ space: 6 }) {
-            Text(this.item.ownerName)
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
+          Text(this.ownerDisplayName())
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
 
-            if (!this.item.isLive && this.item.viewCount > 0) {
-              Text(Format.count(this.item.viewCount) + '播放')
+          Row({ space: 6 }) {
+            if (!this.item.isLive && this.item.pubdate > 0) {
+              Text(Format.relativeTime(this.item.pubdate))
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
             }
+
+            if (!this.item.isLive && this.item.viewCount > 0) {
+              Text((this.item.pubdate > 0 ? '· ' : '') + Format.count(this.item.viewCount) + '播放')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+            }
+
+            Blank()
 
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
@@ -863,7 +947,7 @@ export struct VideoCardView {
             .height(this.columns >= 3 ? 33 : 37)
 
           Row({ space: 4 }) {
-            Text(this.item.ownerName)
+            Text(this.ownerDisplayName())
               .fontSize(this.columns >= 3 ? 10.5 : 11.5)
               .fontColor(Tokens.dim2)
               .maxLines(1)

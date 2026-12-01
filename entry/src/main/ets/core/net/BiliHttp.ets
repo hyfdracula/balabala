@@ -527,4 +527,50 @@ export class BiliHttp {
       return { ok: false, statusCode: 0, data: null, headers: {} };
     }
   }
+
+  /** 解析短链重定向（如 https://b23.tv/xxxxx -> 真实 bilibili.com 链接） */
+  static async resolveRedirectUrl(shortUrl: string): Promise<string> {
+    const clean: string = shortUrl.trim();
+    if (clean === '') {
+      return '';
+    }
+    let noRedirectSession: rcp.Session | null = null;
+    try {
+      noRedirectSession = rcp.createSession({
+        requestConfiguration: {
+          transfer: {
+            autoRedirect: false,
+            timeout: {
+              connectMs: 8000,
+              transferMs: 10000
+            }
+          }
+        }
+      });
+      const req: rcp.Request = new rcp.Request(clean, 'GET', {
+        'user-agent': BILI_WEB_UA,
+        'accept': 'text/html,*/*'
+      });
+      const res: rcp.Response = await noRedirectSession.fetch(req);
+      if (res.headers !== undefined) {
+        const loc: Object | undefined = res.headers['location'] ?? res.headers['Location'];
+        if (typeof loc === 'string' && loc.trim() !== '') {
+          return loc.trim();
+        }
+        if (Array.isArray(loc) && loc.length > 0) {
+          return String(loc[0]).trim();
+        }
+      }
+      return '';
+    } catch (_e) {
+      return '';
+    } finally {
+      if (noRedirectSession !== null) {
+        try {
+          noRedirectSession.close();
+        } catch (_e) {
+        }
+      }
+    }
+  }
 }

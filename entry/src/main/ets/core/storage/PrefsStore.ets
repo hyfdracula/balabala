@@ -41,11 +41,18 @@ export interface HomeFilterConfig {
   maxDurationSec: number;
   maxPubAgeDays: number;
   blockedUps: BlockedUpEntry[];
+  whitelistUps: BlockedUpEntry[]; // PiliNara 共享 UP 白名单（免受关键词与质量阈值过滤）
   onlyUps: string[];
   blockedKeywords: string[];
   onlyKeywords: string[];
   blockedZones: string[];
   onlyZones: string[];
+  applyToHot: boolean;
+  applyToRank: boolean;
+  applyToRelated: boolean;
+  applyToSearch: boolean;
+  blockChargeOnly: boolean;
+  exemptFollowedUps: boolean;
   activeProfileId: string;
   savedProfiles: HomeFilterProfile[];
 }
@@ -61,11 +68,18 @@ export function defaultHomeFilterConfig(): HomeFilterConfig {
     maxDurationSec: 0,
     maxPubAgeDays: 0,
     blockedUps: [],
+    whitelistUps: [],
     onlyUps: [],
     blockedKeywords: [],
     onlyKeywords: [],
     blockedZones: [],
     onlyZones: [],
+    applyToHot: true,
+    applyToRank: true,
+    applyToRelated: true,
+    applyToSearch: false,
+    blockChargeOnly: false,
+    exemptFollowedUps: false,
     activeProfileId: '',
     savedProfiles: []
   };
@@ -143,6 +157,8 @@ export interface AppSettings {
 
   // 首页与筛选
   useAppRcmd: boolean;
+  rcmdSourceMode: string; // 'web' | 'app' | 'merge' (PiliNara App+Web 混合推荐)
+  showRcmdReason: boolean; // 显示视频推荐理由角标
   rcmdUseSearchHistory: boolean;
   enterAutoRefresh: boolean;
   immersiveCoverOn: boolean;
@@ -151,10 +167,34 @@ export interface AppSettings {
   swapSearchStoryBtn: boolean;
   homeFilter: HomeFilterConfig;
 
-  // 动态与评论
+  // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
   dynShowUpBar: boolean;
   blockGoodsDyn: boolean;
+  blockChargeDyn: boolean;
+  blockDynVideo: boolean;
+  dynBlockedKeywords: string[];
   blockGoodsComment: boolean;
+  replyMinLevel: number; // 0-6，过滤低于该等级用户的评论
+  replyBlockedKeywords: string[];
+  exemptUpOwnerComment: boolean;
+  exemptUpLikedComment: boolean;
+  exemptUpRepliedComment: boolean;
+  subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
+
+  // UP 本地备注（对齐 PiliNara UpRemarks）
+  upRemarks: Record<string, string>;
+  remarkReplaceName: boolean; // 开启后全局用备注替代原 UP 昵称
+
+  // WebDAV 云同步（对齐 PiliNara WebDAV）
+  webDavUrl: string;
+  webDavUser: string;
+  webDavPass: string;
+  webDavFileName: string;
+  webDavLastSyncAt: number;
+
+  // 我的页自定义
+  mineShowWatchLaterPreview: boolean;
+  mineCardOrder: string[]; // ['bento', 'history', 'watch_later', 'favorites']
 
   // 搜索与过滤
   hideSearchDiscover: boolean;
@@ -268,6 +308,8 @@ export function defaultAppSettings(): AppSettings {
     sponsorActions: defaultSponsorActions(),
 
     useAppRcmd: false,
+    rcmdSourceMode: 'web',
+    showRcmdReason: true,
     rcmdUseSearchHistory: true,
     enterAutoRefresh: false,
     immersiveCoverOn: false,
@@ -278,7 +320,28 @@ export function defaultAppSettings(): AppSettings {
 
     dynShowUpBar: true,
     blockGoodsDyn: false,
+    blockChargeDyn: false,
+    blockDynVideo: false,
+    dynBlockedKeywords: [],
     blockGoodsComment: false,
+    replyMinLevel: 0,
+    replyBlockedKeywords: [],
+    exemptUpOwnerComment: true,
+    exemptUpLikedComment: true,
+    exemptUpRepliedComment: false,
+    subReplySortMode: 0,
+
+    upRemarks: {},
+    remarkReplaceName: false,
+
+    webDavUrl: '',
+    webDavUser: '',
+    webDavPass: '',
+    webDavFileName: 'balabala_backup.json',
+    webDavLastSyncAt: 0,
+
+    mineShowWatchLaterPreview: true,
+    mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
 
     hideSearchDiscover: false,
     hideSearchHot: false,
@@ -560,6 +623,14 @@ export class PrefsStore {
         }
 
         out.useAppRcmd = mergeBool('useAppRcmd', def.useAppRcmd);
+        const rawRcmdMode: string = mergeStr('rcmdSourceMode', '');
+        if (rawRcmdMode === 'web' || rawRcmdMode === 'app' || rawRcmdMode === 'merge') {
+          out.rcmdSourceMode = rawRcmdMode;
+        } else {
+          out.rcmdSourceMode = out.useAppRcmd ? 'app' : 'web';
+        }
+        out.useAppRcmd = out.rcmdSourceMode === 'app';
+        out.showRcmdReason = mergeBool('showRcmdReason', def.showRcmdReason);
         out.rcmdUseSearchHistory = mergeBool('rcmdUseSearchHistory', def.rcmdUseSearchHistory);
         out.enterAutoRefresh = mergeBool('enterAutoRefresh', def.enterAutoRefresh);
         out.immersiveCoverOn = mergeBool('immersiveCoverOn', def.immersiveCoverOn);
@@ -581,11 +652,18 @@ export class PrefsStore {
             maxDurationSec: typeof fObj.maxDurationSec === 'number' ? fObj.maxDurationSec : fd.maxDurationSec,
             maxPubAgeDays: typeof fObj.maxPubAgeDays === 'number' ? fObj.maxPubAgeDays : fd.maxPubAgeDays,
             blockedUps: Array.isArray(fObj.blockedUps) ? fObj.blockedUps : [],
+            whitelistUps: Array.isArray(fObj.whitelistUps) ? fObj.whitelistUps : [],
             onlyUps: Array.isArray(fObj.onlyUps) ? fObj.onlyUps : [],
             blockedKeywords: Array.isArray(fObj.blockedKeywords) ? fObj.blockedKeywords : [],
             onlyKeywords: Array.isArray(fObj.onlyKeywords) ? fObj.onlyKeywords : [],
             blockedZones: Array.isArray(fObj.blockedZones) ? fObj.blockedZones : [],
             onlyZones: Array.isArray(fObj.onlyZones) ? fObj.onlyZones : [],
+            applyToHot: typeof fObj.applyToHot === 'boolean' ? fObj.applyToHot : fd.applyToHot,
+            applyToRank: typeof fObj.applyToRank === 'boolean' ? fObj.applyToRank : fd.applyToRank,
+            applyToRelated: typeof fObj.applyToRelated === 'boolean' ? fObj.applyToRelated : fd.applyToRelated,
+            applyToSearch: typeof fObj.applyToSearch === 'boolean' ? fObj.applyToSearch : fd.applyToSearch,
+            blockChargeOnly: typeof fObj.blockChargeOnly === 'boolean' ? fObj.blockChargeOnly : fd.blockChargeOnly,
+            exemptFollowedUps: typeof fObj.exemptFollowedUps === 'boolean' ? fObj.exemptFollowedUps : fd.exemptFollowedUps,
             activeProfileId: typeof fObj.activeProfileId === 'string' ? fObj.activeProfileId : '',
             savedProfiles: Array.isArray(fObj.savedProfiles) ? fObj.savedProfiles : []
           };
@@ -593,7 +671,76 @@ export class PrefsStore {
 
         out.dynShowUpBar = mergeBool('dynShowUpBar', def.dynShowUpBar);
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
+        out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
+        out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
+        const rawDynKws = parsed['dynBlockedKeywords'];
+        if (Array.isArray(rawDynKws)) {
+          const cleanDyn: string[] = [];
+          for (let i = 0; i < rawDynKws.length; i++) {
+            const s: string = String(rawDynKws[i] ?? '').trim();
+            if (s !== '' && cleanDyn.indexOf(s) < 0) {
+              cleanDyn.push(s);
+            }
+          }
+          out.dynBlockedKeywords = cleanDyn;
+        }
         out.blockGoodsComment = mergeBool('blockGoodsComment', def.blockGoodsComment);
+        out.replyMinLevel = Math.max(0, Math.min(6, Math.floor(mergeNum('replyMinLevel', def.replyMinLevel))));
+        const rawReplyKws = parsed['replyBlockedKeywords'];
+        if (Array.isArray(rawReplyKws)) {
+          const cleanRep: string[] = [];
+          for (let i = 0; i < rawReplyKws.length; i++) {
+            const s: string = String(rawReplyKws[i] ?? '').trim();
+            if (s !== '' && cleanRep.indexOf(s) < 0) {
+              cleanRep.push(s);
+            }
+          }
+          out.replyBlockedKeywords = cleanRep;
+        }
+        out.exemptUpOwnerComment = mergeBool('exemptUpOwnerComment', def.exemptUpOwnerComment);
+        out.exemptUpLikedComment = mergeBool('exemptUpLikedComment', def.exemptUpLikedComment);
+        out.exemptUpRepliedComment = mergeBool('exemptUpRepliedComment', def.exemptUpRepliedComment);
+        out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
+
+        const rawRemarks = parsed['upRemarks'];
+        if (rawRemarks !== undefined && rawRemarks !== null && typeof rawRemarks === 'object' && !Array.isArray(rawRemarks)) {
+          const rmObj = rawRemarks as Record<string, string>;
+          const cleanRm: Record<string, string> = {};
+          const rks: string[] = Object.keys(rmObj);
+          for (let i = 0; i < rks.length; i++) {
+            const rv: string = typeof rmObj[rks[i]] === 'string' ? rmObj[rks[i]].trim() : '';
+            if (rv !== '') {
+              cleanRm[rks[i]] = rv;
+            }
+          }
+          out.upRemarks = cleanRm;
+        }
+        out.remarkReplaceName = mergeBool('remarkReplaceName', def.remarkReplaceName);
+
+        out.webDavUrl = mergeStr('webDavUrl', def.webDavUrl);
+        out.webDavUser = mergeStr('webDavUser', def.webDavUser);
+        out.webDavPass = mergeStr('webDavPass', def.webDavPass);
+        out.webDavFileName = mergeStr('webDavFileName', def.webDavFileName);
+        out.webDavLastSyncAt = mergeNum('webDavLastSyncAt', def.webDavLastSyncAt);
+
+        out.mineShowWatchLaterPreview = mergeBool('mineShowWatchLaterPreview', def.mineShowWatchLaterPreview);
+        const rawMineOrder = parsed['mineCardOrder'];
+        if (Array.isArray(rawMineOrder)) {
+          const validOrder: string[] = [];
+          const allowed: string[] = ['bento', 'history', 'watch_later', 'favorites'];
+          for (let i = 0; i < rawMineOrder.length; i++) {
+            const k: string = String(rawMineOrder[i] ?? '');
+            if (allowed.indexOf(k) >= 0 && validOrder.indexOf(k) < 0) {
+              validOrder.push(k);
+            }
+          }
+          for (let i = 0; i < allowed.length; i++) {
+            if (validOrder.indexOf(allowed[i]) < 0) {
+              validOrder.push(allowed[i]);
+            }
+          }
+          out.mineCardOrder = validOrder;
+        }
 
         out.hideSearchDiscover = mergeBool('hideSearchDiscover', def.hideSearchDiscover);
         out.hideSearchHot = mergeBool('hideSearchHot', def.hideSearchHot);
@@ -693,6 +840,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
+    AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate('upRemarkRev', Date.now());
     AppStorage.setOrCreate('settingsRev', Date.now());
   }
 
@@ -1087,12 +1236,314 @@ export class PrefsStore {
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return false;
       }
-      PrefsStore.putStr(SETTINGS_JSON_KEY, clean);
+      // 支持完整备份包格式（含 blockedMids / blockedKeywords）或纯 AppSettings JSON
+      if (parsed['settings'] !== undefined && typeof parsed['settings'] === 'object') {
+        const innerJson: string = JSON.stringify(parsed['settings']);
+        PrefsStore.putStr(SETTINGS_JSON_KEY, innerJson);
+        if (Array.isArray(parsed['blockedMids'])) {
+          PrefsStore.saveBlockedMids(parsed['blockedMids'] as number[]);
+        }
+        if (Array.isArray(parsed['blockedKeywords'])) {
+          PrefsStore.saveBlockedKeywords(parsed['blockedKeywords'] as string[]);
+        }
+      } else {
+        PrefsStore.putStr(SETTINGS_JSON_KEY, clean);
+      }
       PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
       PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
       return true;
     } catch (_e) {
       return false;
     }
+  }
+
+  /** 导出完整云同步备份包（含设置、全局屏蔽规则、本地黑名单、白名单、UP 备注、弹幕屏蔽词；剔除敏感 API Key 与 WebDAV 密码） */
+  static exportCloudBackupJson(includeSecrets: boolean = false): string {
+    const src: AppSettings = PrefsStore.settings();
+    const cloned = JSON.parse(JSON.stringify(src)) as AppSettings;
+    if (!includeSecrets) {
+      cloned.aiApiKey = '';
+      cloned.asrApiKey = '';
+      cloned.webDavPass = '';
+    }
+    const bundle: Record<string, Object> = {};
+    bundle['schema'] = 'balabala_backup_v1';
+    bundle['exportedAt'] = Date.now();
+    bundle['settings'] = cloned as Object;
+    bundle['blockedMids'] = PrefsStore.loadBlockedMids() as Object;
+    bundle['blockedKeywords'] = PrefsStore.loadBlockedKeywords() as Object;
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  /** 导出独立屏蔽过滤规则包（对齐 PiliNara 规则分享与迁移） */
+  static exportFilterRulesJson(): string {
+    const cfg: AppSettings = PrefsStore.settings();
+    const bundle: Record<string, Object> = {};
+    bundle['schema'] = 'balabala_filter_rules_v1';
+    bundle['homeFilter'] = cfg.homeFilter as Object;
+    bundle['dynBlockedKeywords'] = cfg.dynBlockedKeywords as Object;
+    bundle['replyBlockedKeywords'] = cfg.replyBlockedKeywords as Object;
+    bundle['replyMinLevel'] = cfg.replyMinLevel as Object;
+    bundle['blockGoodsDyn'] = cfg.blockGoodsDyn as Object;
+    bundle['blockChargeDyn'] = cfg.blockChargeDyn as Object;
+    bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
+    bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
+    bundle['danmakuBlockedWords'] = cfg.danmakuBlockedWords as Object;
+    bundle['blockedMids'] = PrefsStore.loadBlockedMids() as Object;
+    bundle['upRemarks'] = cfg.upRemarks as Object;
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  static importFilterRulesJson(raw: string): boolean {
+    const clean: string = raw.trim();
+    if (clean === '') {
+      return false;
+    }
+    try {
+      const obj = JSON.parse(clean) as Record<string, Object>;
+      if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
+        return false;
+      }
+      const cfg: AppSettings = PrefsStore.settings();
+      if (obj['homeFilter'] !== undefined && typeof obj['homeFilter'] === 'object') {
+        const hf = obj['homeFilter'] as HomeFilterConfig;
+        if (Array.isArray(hf.blockedKeywords)) {
+          cfg.homeFilter.blockedKeywords = hf.blockedKeywords;
+        }
+        if (Array.isArray(hf.onlyKeywords)) {
+          cfg.homeFilter.onlyKeywords = hf.onlyKeywords;
+        }
+        if (Array.isArray(hf.blockedUps)) {
+          cfg.homeFilter.blockedUps = hf.blockedUps;
+        }
+        if (Array.isArray(hf.whitelistUps)) {
+          cfg.homeFilter.whitelistUps = hf.whitelistUps;
+        }
+        if (Array.isArray(hf.blockedZones)) {
+          cfg.homeFilter.blockedZones = hf.blockedZones;
+        }
+        if (Array.isArray(hf.onlyZones)) {
+          cfg.homeFilter.onlyZones = hf.onlyZones;
+        }
+        if (typeof hf.enabled === 'boolean') {
+          cfg.homeFilter.enabled = hf.enabled;
+        }
+      }
+      if (Array.isArray(obj['dynBlockedKeywords'])) {
+        cfg.dynBlockedKeywords = obj['dynBlockedKeywords'] as string[];
+      }
+      if (Array.isArray(obj['replyBlockedKeywords'])) {
+        cfg.replyBlockedKeywords = obj['replyBlockedKeywords'] as string[];
+      }
+      if (typeof obj['replyMinLevel'] === 'number') {
+        cfg.replyMinLevel = Math.max(0, Math.min(6, Math.floor(obj['replyMinLevel'] as number)));
+      }
+      if (typeof obj['blockGoodsDyn'] === 'boolean') {
+        cfg.blockGoodsDyn = obj['blockGoodsDyn'] as boolean;
+      }
+      if (typeof obj['blockChargeDyn'] === 'boolean') {
+        cfg.blockChargeDyn = obj['blockChargeDyn'] as boolean;
+      }
+      if (typeof obj['blockDynVideo'] === 'boolean') {
+        cfg.blockDynVideo = obj['blockDynVideo'] as boolean;
+      }
+      if (typeof obj['blockGoodsComment'] === 'boolean') {
+        cfg.blockGoodsComment = obj['blockGoodsComment'] as boolean;
+      }
+      if (Array.isArray(obj['danmakuBlockedWords'])) {
+        cfg.danmakuBlockedWords = obj['danmakuBlockedWords'] as string[];
+      }
+      if (Array.isArray(obj['blockedMids'])) {
+        PrefsStore.saveBlockedMids(obj['blockedMids'] as number[]);
+      }
+      if (obj['upRemarks'] !== undefined && typeof obj['upRemarks'] === 'object' && !Array.isArray(obj['upRemarks'])) {
+        const rm = obj['upRemarks'] as Record<string, string>;
+        const ks: string[] = Object.keys(rm);
+        for (let i = 0; i < ks.length; i++) {
+          if (typeof rm[ks[i]] === 'string' && rm[ks[i]].trim() !== '') {
+            cfg.upRemarks[ks[i]] = rm[ks[i]].trim();
+          }
+        }
+      }
+      PrefsStore.saveSettings(cfg);
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  // ===================== UP 本地备注 / 共享白名单 / 本地无限黑名单 / 已关注缓存 =====================
+
+  static getUpRemark(mid: number): string {
+    if (mid <= 0) {
+      return '';
+    }
+    const v: string | undefined = PrefsStore.settings().upRemarks[String(mid)];
+    return v !== undefined ? v.trim() : '';
+  }
+
+  static setUpRemark(mid: number, remark: string): void {
+    if (mid <= 0) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const clean: string = remark.trim();
+    const nextMap: Record<string, string> = {};
+    const ks: string[] = Object.keys(cfg.upRemarks);
+    const key: string = String(mid);
+    for (let i = 0; i < ks.length; i++) {
+      if (ks[i] !== key) {
+        nextMap[ks[i]] = cfg.upRemarks[ks[i]];
+      }
+    }
+    if (clean !== '') {
+      nextMap[key] = clean;
+    }
+    cfg.upRemarks = nextMap;
+    PrefsStore.saveSettings(cfg);
+  }
+
+  static formatUpName(mid: number, origName: string): string {
+    if (mid <= 0) {
+      return origName;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const rm: string | undefined = cfg.upRemarks[String(mid)];
+    if (rm === undefined || rm.trim() === '') {
+      return origName;
+    }
+    const clean: string = rm.trim();
+    if (cfg.remarkReplaceName) {
+      return clean;
+    }
+    if (origName === '') {
+      return clean;
+    }
+    return origName + ' (' + clean + ')';
+  }
+
+  static isWhitelistedUp(mid: number): boolean {
+    if (mid <= 0) {
+      return false;
+    }
+    const list: BlockedUpEntry[] = PrefsStore.settings().homeFilter.whitelistUps;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].mid === mid) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static toggleWhitelistUp(mid: number, name: string): boolean {
+    if (mid <= 0) {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const list: BlockedUpEntry[] = cfg.homeFilter.whitelistUps;
+    const next: BlockedUpEntry[] = [];
+    let existed: boolean = false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].mid === mid) {
+        existed = true;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    if (!existed) {
+      next.push({ mid: mid, name: name });
+    }
+    cfg.homeFilter.whitelistUps = next;
+    PrefsStore.saveSettings(cfg);
+    return !existed;
+  }
+
+  static isBlockedUp(mid: number): boolean {
+    if (mid <= 0) {
+      return false;
+    }
+    if (PrefsStore.loadBlockedMids().indexOf(mid) >= 0) {
+      return true;
+    }
+    const ups: BlockedUpEntry[] = PrefsStore.settings().homeFilter.blockedUps;
+    for (let i = 0; i < ups.length; i++) {
+      if (ups[i].mid === mid) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static addLocalBlockedUp(mid: number, name: string): void {
+    if (mid <= 0 && name.trim() === '') {
+      return;
+    }
+    if (mid > 0) {
+      PrefsStore.addBlockedMid(mid);
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    let exists: boolean = false;
+    for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
+      if ((mid > 0 && cfg.homeFilter.blockedUps[i].mid === mid) ||
+        (mid <= 0 && cfg.homeFilter.blockedUps[i].name === name.trim())) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) {
+      cfg.homeFilter.blockedUps.push({ mid: mid, name: name.trim() });
+      PrefsStore.saveSettings(cfg);
+    }
+  }
+
+  static removeLocalBlockedUp(mid: number): void {
+    if (mid <= 0) {
+      return;
+    }
+    PrefsStore.removeBlockedMid(mid);
+    const cfg: AppSettings = PrefsStore.settings();
+    const next: BlockedUpEntry[] = [];
+    for (let i = 0; i < cfg.homeFilter.blockedUps.length; i++) {
+      if (cfg.homeFilter.blockedUps[i].mid !== mid) {
+        next.push(cfg.homeFilter.blockedUps[i]);
+      }
+    }
+    cfg.homeFilter.blockedUps = next;
+    PrefsStore.saveSettings(cfg);
+  }
+
+  static loadFollowedMids(): number[] {
+    const raw: string = PrefsStore.getStr('followed_mids_cache', '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as number[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static saveFollowedMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    const existing: number[] = PrefsStore.loadFollowedMids();
+    const merged: number[] = [];
+    const seen: Set<number> = new Set<number>();
+    for (let i = 0; i < mids.length; i++) {
+      if (mids[i] > 0 && !seen.has(mids[i])) {
+        seen.add(mids[i]);
+        merged.push(mids[i]);
+      }
+    }
+    for (let i = 0; i < existing.length && merged.length < 800; i++) {
+      if (existing[i] > 0 && !seen.has(existing[i])) {
+        seen.add(existing[i]);
+        merged.push(existing[i]);
+      }
+    }
+    PrefsStore.putStr('followed_mids_cache', JSON.stringify(merged));
   }
 }

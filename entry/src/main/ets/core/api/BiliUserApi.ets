@@ -9,6 +9,7 @@ import {
 } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { md5Hex } from '../net/Md5';
+import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 
 const BILI_APP_KEY: string = '1d8b6e7d45233436';
@@ -173,12 +174,34 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
   }
 
   let isGoods: boolean = false;
+  let isChargeOnly: boolean = false;
+  const modTag: Record<string, Object> | null = asObj(modules['module_tag']);
+  if (modTag !== null && asStr(modTag['text']).indexOf('充电专属') >= 0) {
+    isChargeOnly = true;
+  }
+  if (basic !== null && basic['is_only_fans'] === true) {
+    isChargeOnly = true;
+  }
   if (dyn !== null) {
     const additional: Record<string, Object> | null = asObj(dyn['additional']);
     if (additional !== null) {
       const addType: string = asStr(additional['type']);
       if (addType === 'ADDITIONAL_TYPE_GOODS' || additional['goods'] !== undefined) {
         isGoods = true;
+      }
+    }
+    const major: Record<string, Object> | null = asObj(dyn['major']);
+    if (major !== null) {
+      const majorType: string = asStr(major['type']);
+      if (majorType.indexOf('UPOWER') >= 0 || major['blocked'] !== undefined) {
+        isChargeOnly = true;
+      }
+      const arc: Record<string, Object> | null = asObj(major['archive']);
+      if (arc !== null) {
+        const bdg: Record<string, Object> | null = asObj(arc['badge']);
+        if (bdg !== null && asStr(bdg['text']).indexOf('充电专属') >= 0) {
+          isChargeOnly = true;
+        }
       }
     }
   }
@@ -199,6 +222,9 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
       origVideoCover = parsedOrig.videoCover;
       if (parsedOrig.isGoods === true) {
         isGoods = true;
+      }
+      if (parsedOrig.isChargeOnly === true) {
+        isChargeOnly = true;
       }
     }
   }
@@ -234,7 +260,8 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
     origVideoBvid: origVideoBvid,
     origVideoTitle: origVideoTitle,
     origVideoCover: origVideoCover,
-    isGoods: isGoods
+    isGoods: isGoods,
+    isChargeOnly: isChargeOnly
   };
 }
 
@@ -313,6 +340,13 @@ export class BiliUserApi {
         isLive: obj['is_reserve_recall'] === true
       });
     }
+    if (out.length > 0) {
+      const mids: number[] = [];
+      for (let i = 0; i < out.length; i++) {
+        mids.push(out[i].mid);
+      }
+      PrefsStore.saveFollowedMids(mids);
+    }
     return out;
   }
 
@@ -364,20 +398,19 @@ export class BiliUserApi {
     }
     const rawItems = data['items'];
     const out: DynamicFeedItem[] = [];
-    const blockGoods: boolean = PrefsStore.settings().blockGoodsDyn;
     if (Array.isArray(rawItems)) {
       for (let i = 0; i < rawItems.length; i++) {
         const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
         if (obj !== null) {
           const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
-          if (parsed !== null && (!blockGoods || parsed.isGoods !== true)) {
+          if (parsed !== null) {
             out.push(parsed);
           }
         }
       }
     }
     return {
-      items: out,
+      items: HomeFilterEngine.filterDynamics(out, hostMid > 0),
       offset: asStr(data['offset']),
       hasMore: data['has_more'] === true,
       error: ''
@@ -418,13 +451,13 @@ export class BiliUserApi {
             const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
             if (obj !== null) {
               const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
-              if (parsed !== null && (!blockGoods || parsed.isGoods !== true)) {
+              if (parsed !== null) {
                 out.push(parsed);
               }
             }
           }
           return {
-            items: out,
+            items: HomeFilterEngine.filterDynamics(out, true),
             offset: asStr(data['offset']),
             hasMore: data['has_more'] === true,
             error: ''
@@ -1327,5 +1360,21 @@ export class BiliUserApi {
       });
     }
     return out;
+  }
+
+  /** 拉取今日投币已获经验值（0 - 50，对齐 PiliNara 每日经验展示） */
+  static async fetchTodayCoinExp(): Promise<number> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return 0;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/coin/today/exp', {});
+    if (!res.ok || res.raw === null) {
+      return 0;
+    }
+    const d: Object | undefined = res.raw['data'];
+    if (typeof d === 'number' && Number.isFinite(d)) {
+      return Math.max(0, Math.min(50, Math.floor(d)));
+    }
+    return 0;
   }
 }
