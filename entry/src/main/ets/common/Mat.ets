@@ -164,23 +164,50 @@ export class Mat {
     return opts;
   }
 
-  /** 顶部滚动吸顶栏专用高密度磨砂（彻底杜绝上滑时头像/封面与顶栏图标穿帮重叠） */
-  static headerScrollGlass(glass: boolean): BackgroundEffectOptions {
+  /** 与当前页面底色同 RGB 的零透明底色（杜绝 Color.Transparent 黑底插值导致滚动顶栏发灰变色） */
+  static headerIdleBg(): string {
+    return Tokens.isDark ? '#000B0D12' : '#00F4F6F9';
+  }
+
+  /** 顶部滚动吸顶栏背景色（与页面底色同源同 RGB，上下滑动绝不发灰或串色） */
+  static headerBarBg(glass: boolean, scrolled: boolean): string {
+    if (!scrolled) {
+      return Mat.headerIdleBg();
+    }
     const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
     if (!glass || q === 'smooth') {
-      const off: BackgroundEffectOptions = { radius: 0, color: Color.Transparent };
+      return Tokens.bg;
+    }
+    return Tokens.isDark ? '#F20B0D12' : '#F2F4F6F9';
+  }
+
+  /** 顶部滚动吸顶栏中性磨砂（饱和度/亮度严格 1.0，杜绝封面滑过顶栏时顶栏变色） */
+  static headerBarEffect(glass: boolean, scrolled: boolean): BackgroundEffectOptions {
+    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    if (!scrolled || !glass || q === 'smooth') {
+      const off: BackgroundEffectOptions = {
+        radius: 0,
+        saturation: 1.0,
+        brightness: 1.0,
+        color: Mat.headerIdleBg()
+      };
       return off;
     }
     const isSoft: boolean = q === 'soft';
     const opts: BackgroundEffectOptions = {
-      radius: isSoft ? 22 : 34,
-      saturation: isSoft ? 1.12 : (Tokens.isDark ? 1.35 : 1.25),
-      brightness: Tokens.isDark ? 0.92 : 1.02,
-      color: Tokens.isDark ? '#CC0B0D12' : '#DCF4F6F9',
+      radius: isSoft ? 16 : 22,
+      saturation: 1.0,
+      brightness: 1.0,
+      color: Mat.headerIdleBg(),
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
     return opts;
+  }
+
+  /** 顶部滚动吸顶栏专用中性磨砂（兼容旧调用） */
+  static headerScrollGlass(glass: boolean): BackgroundEffectOptions {
+    return Mat.headerBarEffect(glass, true);
   }
 
   static glassRimBorder(glass: boolean): BorderOptions {

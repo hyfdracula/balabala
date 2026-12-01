@@ -133,6 +133,9 @@ export struct HomeTabPage {
   private lastScrollY: number = 0;
   private horizontalSwiping: boolean = false;
   private lastHorizontalSwipeAt: number = 0;
+  private heroTouchActive: boolean = false;
+  private lastHeroTouchAt: number = 0;
+  private lastHeroSwipeAt: number = 0;
 
   private onWinWidthChange(): void {
     this.feedWinWidthVp = this.winWidthVp;
@@ -774,52 +777,79 @@ export struct HomeTabPage {
               .width('100%')
               .padding({ left: Tokens.pagePad - 4, right: Tokens.pagePad - 4 })
             } else {
-              // 可选：首页沉浸封面推荐大横幅轮播
+              // 可选：首页沉浸封面推荐大横幅轮播（显式固定 210vp 高度 + 防外层横滑切频道误触）
               if (this.activeTab === 'rcmd' && this.immersiveCoverOn && this.items.length >= 3) {
-                Swiper() {
-                  ForEach(this.items.slice(0, 5), (hero: VideoCardItem) => {
-                    Stack({ alignContent: Alignment.BottomStart }) {
-                      Image(hero.cover)
+                Column() {
+                  Swiper() {
+                    ForEach(this.items.slice(0, 5), (hero: VideoCardItem) => {
+                      Stack({ alignContent: Alignment.BottomStart }) {
+                        Image(hero.cover)
+                          .width('100%')
+                          .height('100%')
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                        Column({ space: 4 }) {
+                          Text(hero.title)
+                            .fontSize(Tokens.fsSection)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          Text(hero.ownerName + ' · ' + Format.count(hero.viewCount) + '播放')
+                            .fontSize(11.5)
+                            .fontColor('#D9FFFFFF')
+                        }
                         .width('100%')
-                        .height(210)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
-                      Column({ space: 4 }) {
-                        Text(hero.title)
-                          .fontSize(Tokens.fsSection)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                          .maxLines(2)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Text(hero.ownerName + ' · ' + Format.count(hero.viewCount) + '播放')
-                          .fontSize(11.5)
-                          .fontColor('#D9FFFFFF')
+                        .padding({ left: 14, right: 14, top: 30, bottom: 26 })
+                        .alignItems(HorizontalAlign.Start)
+                        .linearGradient({
+                          angle: 180,
+                          colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
+                        })
                       }
                       .width('100%')
-                      .padding({ left: 14, right: 14, top: 30, bottom: 14 })
-                      .alignItems(HorizontalAlign.Start)
-                      .linearGradient({
-                        angle: 180,
-                        colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
+                      .height('100%')
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                      .onClick(() => {
+                        if ((Date.now() - this.lastHeroSwipeAt) < 380) {
+                          return;
+                        }
+                        Haptics.tap();
+                        this.openVideo(hero, 'hero_' + hero.bvid);
                       })
-                    }
-                    .width('100%')
-                    .height(210)
-                    .borderRadius(Tokens.rLg)
-                    .clip(true)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.openVideo(hero, 'hero_' + hero.bvid);
-                    })
-                  }, (hero: VideoCardItem) => 'hero_' + hero.id)
+                    }, (hero: VideoCardItem) => 'hero_' + hero.id)
+                  }
+                  .width('100%')
+                  .height(210)
+                  .borderRadius(Tokens.rLg)
+                  .clip(true)
+                  .autoPlay(this.immersiveCoverAutoPlay)
+                  .interval(4200)
+                  .loop(true)
+                  .indicator(true)
+                  .onGestureSwipe(() => {
+                    this.heroTouchActive = true;
+                    const now: number = Date.now();
+                    this.lastHeroTouchAt = now;
+                    this.lastHeroSwipeAt = now;
+                  })
+                  .onAnimationStart(() => {
+                    this.lastHeroSwipeAt = Date.now();
+                  })
                 }
-                .autoPlay(this.immersiveCoverAutoPlay)
-                .interval(4200)
-                .loop(true)
-                .indicator(true)
                 .width('100%')
+                .height(210)
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+                .onTouch((ev: TouchEvent) => {
+                  const now: number = Date.now();
+                  if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                    this.heroTouchActive = true;
+                    this.lastHeroTouchAt = now;
+                  } else {
+                    this.heroTouchActive = false;
+                    this.lastHeroTouchAt = now;
+                  }
+                })
               }
 
               // 一镜到底确定性布局画布（ForEach 恒定使用 item.id，绝不销毁重建视频卡）
@@ -946,14 +976,25 @@ export struct HomeTabPage {
         .parallelGesture(
           PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
             .onActionStart(() => {
+              if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320) {
+                return;
+              }
               this.horizontalSwiping = true;
               this.lastHorizontalSwipeAt = Date.now();
             })
             .onActionUpdate(() => {
+              if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320) {
+                this.horizontalSwiping = false;
+                return;
+              }
               this.lastHorizontalSwipeAt = Date.now();
             })
             .onActionEnd((event: GestureEvent) => {
+              const wasHero: boolean = this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 320;
               this.horizontalSwiping = false;
+              if (wasHero) {
+                return;
+              }
               this.lastHorizontalSwipeAt = Date.now();
               if (event.offsetX <= -48 || event.velocityX <= -360) {
                 this.switchTabByDelta(1);
@@ -1131,11 +1172,11 @@ export struct HomeTabPage {
         top: this.topInset + 8,
         bottom: 10
       })
-      .backgroundColor(this.scrolled ? (this.hdsOn ? Color.Transparent : Tokens.bg) : Color.Transparent)
-      .backgroundEffect(this.scrolled ? Mat.headerScrollGlass(this.hdsOn) : { radius: 0, color: Color.Transparent })
+      .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
+      .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
       .border({
         width: { bottom: this.scrolled ? 0.5 : 0 },
-        color: this.scrolled ? Tokens.lineSoft : Color.Transparent
+        color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
       })
       .animation(Motion.fadeOpts())
     }

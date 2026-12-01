@@ -966,11 +966,11 @@ export struct MineTabPage {
         top: this.topInset + 8,
         bottom: 10
       })
-      .backgroundColor(this.scrolled ? (this.hdsOn ? Color.Transparent : Tokens.bg) : Color.Transparent)
-      .backgroundEffect(this.scrolled ? Mat.headerScrollGlass(this.hdsOn) : { radius: 0, color: Color.Transparent })
+      .backgroundColor(Mat.headerBarBg(this.hdsOn, this.scrolled))
+      .backgroundEffect(Mat.headerBarEffect(this.hdsOn, this.scrolled))
       .border({
         width: { bottom: this.scrolled ? 0.5 : 0 },
-        color: this.scrolled ? Tokens.lineSoft : Color.Transparent
+        color: this.scrolled ? Tokens.lineSoft : Mat.headerIdleBg()
       })
       .animation(Motion.fadeOpts())
       .alignItems(VerticalAlign.Center)
