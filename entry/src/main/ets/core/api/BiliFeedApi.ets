@@ -2,7 +2,7 @@ import { Format } from '../../common/Format';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
-import { md5Hex } from '../net/Md5';
+import { avToBv, md5Hex } from '../net/Md5';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 
 const LIVE_APP_KEY: string = '1d8b6e7d45233436';
@@ -184,12 +184,16 @@ export class BiliFeedApi {
       if (aid <= 0) {
         continue;
       }
+      const rawBv: string = asStr(obj['bvid']) !== ''
+        ? asStr(obj['bvid'])
+        : (playerArgs !== null ? asStr(playerArgs['bvid']) : '');
+      const bvid: string = rawBv !== '' ? rawBv : avToBv(aid);
       const coverTxt: string = asStr(obj['cover_left_text_1']);
       const durTxt: string = asStr(obj['cover_right_text']);
       const rcmd: Record<string, Object> | null = asObj(obj['rcmd_reason_style']);
       out.push({
         id: 'app_' + aid + '_' + freshIdx + '_' + i,
-        bvid: '',
+        bvid: bvid,
         aid: aid,
         cid: cid,
         title: Format.stripHtml(asStr(obj['title'])),

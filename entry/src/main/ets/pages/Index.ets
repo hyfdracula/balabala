@@ -5,6 +5,7 @@ import { AppCtx } from '../common/AppCtx';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { Motion, MOTION_VIVID } from '../common/Motion';
+import { SmartGrip } from '../common/SmartGrip';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
 import { Tokens } from '../common/Tokens';
 import {
@@ -78,11 +79,14 @@ struct Index {
   private themeSwapTimers: number[] = [];
 
   aboutToAppear(): void {
-    this.themeMode = PrefsStore.settings().themeMode;
+    const cfg = PrefsStore.settings();
+    this.themeMode = cfg.themeMode;
+    SmartGrip.init(cfg.smartGripOn);
     this.consumeIncomingBvid();
   }
 
   aboutToDisappear(): void {
+    SmartGrip.dispose();
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
   }

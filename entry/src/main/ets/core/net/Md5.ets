@@ -179,7 +179,27 @@ export function md5Hex(input: string): string {
 const BV_ALPHABET: string = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf';
 const BV_XOR: bigint = 23442827791579n;
 const BV_MASK: bigint = 2251799813685247n;
+const BV_MAX_AID: bigint = 2251799813685248n;
 const BV_BASE: bigint = 58n;
+
+export function avToBv(aid: number): string {
+  if (!Number.isFinite(aid) || aid <= 0) {
+    return '';
+  }
+  const chars: string[] = ['B', 'V', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0'];
+  let tmp: bigint = (BV_MAX_AID | BigInt(Math.floor(aid))) ^ BV_XOR;
+  for (let i = 11; i >= 3; i--) {
+    chars[i] = BV_ALPHABET.charAt(Number(tmp % BV_BASE));
+    tmp = tmp / BV_BASE;
+  }
+  const tmp1: string = chars[3];
+  chars[3] = chars[9];
+  chars[9] = tmp1;
+  const tmp2: string = chars[4];
+  chars[4] = chars[7];
+  chars[7] = tmp2;
+  return chars.join('');
+}
 
 export function bvToAv(bvid: string): number {
   if (bvid.length < 12 || !bvid.startsWith('BV1')) {

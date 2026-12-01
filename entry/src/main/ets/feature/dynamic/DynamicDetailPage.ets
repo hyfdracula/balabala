@@ -5,6 +5,7 @@ import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
+import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -40,6 +41,8 @@ export struct DynamicDetailPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripSide') smartGripSide: string = 'right';
 
   @State private dyn: DynamicFeedItem = this.param.item;
   @State private comments: CommentItem[] = [];
@@ -47,6 +50,7 @@ export struct DynamicDetailPage {
   @State private commentSortMode: number = 3; // 3=按热度 2=按时间
   @State private commentDraft: string = '';
   @State private replyToTarget: CommentItem | null = null;
+  @State private commentComposeOpen: boolean = false;
 
   // 楼中楼半模态
   @State private subSheetOpen: boolean = false;
@@ -241,6 +245,7 @@ export struct DynamicDetailPage {
       if (ok) {
         this.commentDraft = '';
         this.replyToTarget = null;
+        this.commentComposeOpen = false;
         Haptics.success();
         Toast.ok('评论已发送');
         void this.loadComments();
@@ -409,6 +414,70 @@ export struct DynamicDetailPage {
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  commentComposeDrawer() {
+    Column({ space: 12 }) {
+      Row() {
+        Text(this.replyToTarget !== null ? ('回复 @' + this.replyToTarget.uname) : '发表评论')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.commentComposeOpen = false;
+          this.replyToTarget = null;
+        })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        TextInput({
+          text: this.commentDraft,
+          placeholder: this.replyToTarget !== null ? ('回复 @' + this.replyToTarget.uname + '...') : '发一条友善的评论...'
+        })
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(Tokens.fsBody)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rPill)
+          .padding({ left: 14, right: 14 })
+          .defaultFocus(true)
+          .onChange((v: string) => {
+            this.commentDraft = v;
+          })
+          .onSubmit(() => {
+            this.submitComment();
+          })
+
+        Text('发送')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.submitComment();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 18, bottom: this.bottomInset + 20 })
   }
 
   @Builder
@@ -827,7 +896,9 @@ export struct DynamicDetailPage {
                               .fontSize(11)
                               .fontColor(Tokens.dim2)
                               .onClick(() => {
+                                Haptics.tap();
                                 this.replyToTarget = c;
+                                this.commentComposeOpen = true;
                               })
 
                             if (c.replyCount > 0) {
@@ -862,7 +933,7 @@ export struct DynamicDetailPage {
                 .width('100%')
               }
 
-              Blank().height(16)
+              Blank().height(this.bottomInset + 86)
             }
             .width('100%')
             .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
@@ -871,46 +942,56 @@ export struct DynamicDetailPage {
           .width('100%')
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
-
-          // 底部常驻发表评论栏
-          Row({ space: 8 }) {
-            TextInput({
-              text: this.commentDraft,
-              placeholder: this.replyToTarget !== null ? ('回复 @' + this.replyToTarget.uname + '...') : '发一条友善的评论...'
-            })
-              .layoutWeight(1)
-              .height(38)
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 14, right: 14 })
-              .onChange((v: string) => {
-                this.commentDraft = v;
-              })
-              .onSubmit(() => {
-                this.submitComment();
-              })
-
-            Text('发送')
-              .fontSize(Tokens.fsFoot)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
-              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
-              .onClick(() => {
-                this.submitComment();
-              })
-          }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 10 })
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
         }
         .width('100%')
         .height('100%')
+
+        // 悬浮液态玻璃圆形发评论键（与首页搜索圆钮同款，随智感握姿左右切换）
+        if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+              .fontSize(21)
+              .fontColor([Tokens.fg])
+          }
+          .width(56)
+          .height(56)
+          .borderRadius(28)
+          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+          .border(Mat.glassRimBorder(this.hdsOn))
+          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .align(Alignment.Center)
+          .position({ left: 16, bottom: this.bottomInset + 16 })
+          .transition(SmartGrip.edgeTransition(true))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.replyToTarget = null;
+            this.commentComposeOpen = true;
+          })
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+              .fontSize(21)
+              .fontColor([Tokens.fg])
+          }
+          .width(56)
+          .height(56)
+          .borderRadius(28)
+          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+          .border(Mat.glassRimBorder(this.hdsOn))
+          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .align(Alignment.Center)
+          .position({ right: 16, bottom: this.bottomInset + 16 })
+          .transition(SmartGrip.edgeTransition(false))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.replyToTarget = null;
+            this.commentComposeOpen = true;
+          })
+        }
 
         Row().width(0).height(0)
           .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
@@ -920,6 +1001,12 @@ export struct DynamicDetailPage {
         Row().width(0).height(0)
           .bindSheet($$this.repostSheetOpen, this.repostDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.repostSheetOpen = false;
+          }))
+
+        Row().width(0).height(0)
+          .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.commentComposeOpen = false;
+            this.replyToTarget = null;
           }))
       }
       .width('100%')

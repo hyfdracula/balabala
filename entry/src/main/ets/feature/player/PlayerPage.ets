@@ -9,6 +9,7 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { AiFlowGlow } from '../../common/MotionWidgets';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -42,6 +43,7 @@ import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -87,6 +89,8 @@ export struct PlayerPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripSide') smartGripSide: string = 'right';
 
   // 播放状态
   @State private currentBvid: string = '';
@@ -134,7 +138,6 @@ export struct PlayerPage {
     { id: 'ai', label: 'AI 总结' }
   ];
   @State private tripleCharging: boolean = false;
-  @State private smartGripLeft: boolean = false;
   @State private cachingOffline: boolean = false;
 
   // 弹幕、字幕、空降、高能曲线与分段章节（全面对齐 PiliPlus）
@@ -182,6 +185,7 @@ export struct PlayerPage {
   @State private commentSortMode: number = 3; // 3 按热度 | 2 按时间
   @State private commentsLoading: boolean = false;
   @State private commentDraft: string = '';
+  @State private commentComposeOpen: boolean = false;
   @State private subSheetOpen: boolean = false;
   @State private subRoot: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
@@ -257,7 +261,6 @@ export struct PlayerPage {
     this.subtitleFontSize = cfg.subtitleFontSize;
     this.playLoopMode = cfg.playLoopMode;
     this.aspectMode = cfg.lockAspectRatio ? cfg.savedAspectRatio : 'fit';
-    this.smartGripLeft = cfg.smartGripOn;
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
       this.playlistItems = this.param.playlist.slice();
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
@@ -274,7 +277,10 @@ export struct PlayerPage {
     }
     this.activeTab = foundInitial ? initialTab : 'intro';
 
-    this.currentBvid = this.param.bvid;
+    // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
+    this.currentBvid = this.param.bvid !== ''
+      ? this.param.bvid
+      : (this.param.aid > 0 ? avToBv(this.param.aid) : '');
     this.currentCid = this.param.cid;
     this.durationMs = this.param.duration * 1000;
 
@@ -1676,6 +1682,7 @@ export struct PlayerPage {
     void BiliVideoApi.postComment(oid, 1, msg).then((ok: boolean) => {
       if (ok) {
         this.commentDraft = '';
+        this.commentComposeOpen = false;
         Toast.ok('评论已发表');
         void BiliVideoApi.fetchComments(oid, 1, 1, 2).then((list: CommentItem[]) => {
           this.comments = list;
@@ -1815,6 +1822,70 @@ export struct PlayerPage {
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+  }
+
+  private isGripLeft(): boolean {
+    return SmartGrip.isLeft(this.smartGripOn, this.smartGripSide);
+  }
+
+  @Builder
+  commentComposeSheet() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('发表评论')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.commentComposeOpen = false;
+        })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(Tokens.fsBody)
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rPill)
+          .padding({ left: 14, right: 14 })
+          .defaultFocus(true)
+          .onChange((v: string) => {
+            this.commentDraft = v;
+          })
+          .onSubmit(() => {
+            this.submitComment();
+          })
+
+        Text('发送')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.submitComment();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 18, bottom: this.bottomInset + 20 })
   }
 
   @Builder
@@ -3497,7 +3568,7 @@ export struct PlayerPage {
 
         // 2. 下半区（自定义顺序信息面板：简介 + 评论 / 推荐 / AI 总结）
         if (!this.isFullscreen) {
-          Stack({ alignContent: this.smartGripLeft ? Alignment.BottomStart : Alignment.BottomEnd }) {
+          Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
           Column() {
             Row() {
               SlidingSegment({
@@ -4268,41 +4339,9 @@ export struct PlayerPage {
                   }
                   .layoutWeight(1)
                   .width('100%')
-                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 8 })
+                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 86 })
                   .scrollBar(BarState.Off)
                 }
-
-                // 底部发评论条
-                Row({ space: 8 }) {
-                  TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
-                    .layoutWeight(1)
-                    .height(38)
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.fg)
-                    .placeholderColor(Tokens.dim2)
-                    .backgroundColor(Tokens.surface2)
-                    .borderRadius(Tokens.rPill)
-                    .padding({ left: 14, right: 14 })
-                    .onChange((v: string) => {
-                      this.commentDraft = v;
-                    })
-                    .onSubmit(() => {
-                      this.submitComment();
-                    })
-                  Text('发送')
-                    .fontSize(Tokens.fsFoot)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accentInk)
-                    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accent)
-                    .onClick(() => {
-                      this.submitComment();
-                    })
-                }
-                .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 8 })
-                .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
               }
               .layoutWeight(1)
               .width('100%')
@@ -4455,32 +4494,92 @@ export struct PlayerPage {
           .height('100%')
           .backgroundColor(Tokens.bg)
 
-          // 智能握感：仅开启智能握感且下滑离顶栏较远时才浮现大拇指侧「评」快捷钮，避免遮挡首屏相关推荐卡片
-          if (this.activeTab !== 'comments' && this.param.isLive !== true && PrefsStore.settings().smartGripOn && this.introScrolled) {
-            Stack({ alignContent: Alignment.Center }) {
-              Text('评')
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accent)
+          // 评论页：悬浮液态玻璃圆形发评论键（与首页搜索圆钮完全一致，不占底部评论行，并随智感握姿左右切换）
+          if (this.activeTab === 'comments' && this.param.isLive !== true) {
+            if (this.isGripLeft()) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+                  .fontSize(21)
+                  .fontColor([Tokens.fg])
+              }
+              .width(56)
+              .height(56)
+              .borderRadius(28)
+              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+              .border(Mat.glassRimBorder(this.hdsOn))
+              .shadow(Mat.glassFloatShadow(this.hdsOn))
+              .margin({ left: 16, bottom: this.bottomInset + 16 })
+              .transition(SmartGrip.edgeTransition(true))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.commentComposeOpen = true;
+              })
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+                  .fontSize(21)
+                  .fontColor([Tokens.fg])
+              }
+              .width(56)
+              .height(56)
+              .borderRadius(28)
+              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+              .border(Mat.glassRimBorder(this.hdsOn))
+              .shadow(Mat.glassFloatShadow(this.hdsOn))
+              .margin({ right: 16, bottom: this.bottomInset + 16 })
+              .transition(SmartGrip.edgeTransition(false))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.commentComposeOpen = true;
+              })
             }
-            .width(42)
-            .height(42)
-            .borderRadius(21)
-            .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-            .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-            .border(Mat.glassRimBorder(this.hdsOn))
-            .shadow(Mat.glassFloatShadow(this.hdsOn))
-            .margin({
-              left: this.smartGripLeft ? 16 : 0,
-              right: this.smartGripLeft ? 0 : 16,
-              bottom: this.bottomInset + 18
-            })
-            .transition(Motion.fabTransition(this.motionMode))
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              Haptics.tap();
-              this.activeTab = 'comments';
-            })
+          } else if (this.activeTab !== 'comments' && this.param.isLive !== true && this.smartGripOn && this.introScrolled) {
+            // 简介页开启智感握姿且下滑离顶栏较远时，大拇指侧浮现同款液态玻璃圆钮一键直达评论区
+            if (this.isGripLeft()) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.message_fill'))
+                  .fontSize(21)
+                  .fontColor([Tokens.accent])
+              }
+              .width(52)
+              .height(52)
+              .borderRadius(26)
+              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+              .border(Mat.glassRimBorder(this.hdsOn))
+              .shadow(Mat.glassFloatShadow(this.hdsOn))
+              .margin({ left: 16, bottom: this.bottomInset + 16 })
+              .transition(SmartGrip.edgeTransition(true))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.activeTab = 'comments';
+              })
+            } else {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.message_fill'))
+                  .fontSize(21)
+                  .fontColor([Tokens.accent])
+              }
+              .width(52)
+              .height(52)
+              .borderRadius(26)
+              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+              .border(Mat.glassRimBorder(this.hdsOn))
+              .shadow(Mat.glassFloatShadow(this.hdsOn))
+              .margin({ right: 16, bottom: this.bottomInset + 16 })
+              .transition(SmartGrip.edgeTransition(false))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.activeTab = 'comments';
+              })
+            }
           }
           }
           .layoutWeight(1)
@@ -4540,6 +4639,10 @@ export struct PlayerPage {
         Row().width(0).height(0)
           .bindSheet($$this.moreSheetOpen, this.moreOptionsSheet(), Mat.sheetOpts(this.hdsOn, '68%', () => {
             this.moreSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.commentComposeOpen = false;
           }))
       }
       .width('100%')

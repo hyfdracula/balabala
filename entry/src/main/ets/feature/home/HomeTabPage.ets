@@ -131,6 +131,8 @@ export struct HomeTabPage {
   private armTimer: number = -1;
   private hdrTimer: number = -1;
   private lastScrollY: number = 0;
+  private horizontalSwiping: boolean = false;
+  private lastHorizontalSwipeAt: number = 0;
 
   private onWinWidthChange(): void {
     this.feedWinWidthVp = this.winWidthVp;
@@ -499,7 +501,14 @@ export struct HomeTabPage {
     void this.loadChannel(true, true);
   }
 
+  private isSwipeClickBlocked(): boolean {
+    return this.horizontalSwiping || (Date.now() - this.lastHorizontalSwipeAt) < 460;
+  }
+
   private openBangumi(b: BangumiCardItem): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     const param: PlayerRouteParam = {
       bvid: '',
       aid: 0,
@@ -598,6 +607,9 @@ export struct HomeTabPage {
   }
 
   private openVideo(item: VideoCardItem, geoId: string): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     const param: PlayerRouteParam = {
       bvid: item.bvid,
       aid: item.aid,
@@ -932,13 +944,26 @@ export struct HomeTabPage {
           }
         })
         .parallelGesture(
-          SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })
-            .onAction((event: GestureEvent) => {
-              if (event.angle < -130 || event.angle > 130) {
+          PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
+            .onActionStart(() => {
+              this.horizontalSwiping = true;
+              this.lastHorizontalSwipeAt = Date.now();
+            })
+            .onActionUpdate(() => {
+              this.lastHorizontalSwipeAt = Date.now();
+            })
+            .onActionEnd((event: GestureEvent) => {
+              this.horizontalSwiping = false;
+              this.lastHorizontalSwipeAt = Date.now();
+              if (event.offsetX <= -48 || event.velocityX <= -360) {
                 this.switchTabByDelta(1);
-              } else if (event.angle > -50 && event.angle < 50) {
+              } else if (event.offsetX >= 48 || event.velocityX >= 360) {
                 this.switchTabByDelta(-1);
               }
+            })
+            .onActionCancel(() => {
+              this.horizontalSwiping = false;
+              this.lastHorizontalSwipeAt = Date.now();
             })
         )
       }

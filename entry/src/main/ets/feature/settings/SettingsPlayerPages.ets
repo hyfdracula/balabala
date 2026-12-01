@@ -1,6 +1,7 @@
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
@@ -172,6 +173,7 @@ export struct SettingsPlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('smartGripStatus') smartGripStatus: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
@@ -642,6 +644,7 @@ export struct SettingsGesturePage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('smartGripStatus') smartGripStatus: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
@@ -892,13 +895,18 @@ export struct SettingsGesturePage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            SettingsGroupTitle({ label: '智能握感' })
+            SettingsGroupTitle({ label: '智感握姿' })
             Column() {
               SettingsToggleRow({
-                title: '智能握感',
-                subtitle: '开启左手便捷握持布局，评论快捷悬浮按钮与回复入口自动换到左侧拇指区；关闭后固定右侧',
+                title: '智感握姿',
+                subtitle: this.cfg.smartGripOn && this.smartGripStatus !== ''
+                  ? (this.smartGripStatus + ' · 首页搜索键、评论悬浮键与竖屏互动栏自动跟随握持手左右切换')
+                  : '接入鸿蒙智感握姿传感器，实时感知左右手握持姿态，自动将悬浮搜索键、评论按钮与竖屏互动栏切换至大拇指侧',
                 isOn: this.cfg.smartGripOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartGripOn = v; }, false); }
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.smartGripOn = v; }, false);
+                  SmartGrip.setEnabled(v);
+                }
               })
             }
             .width('100%')
@@ -963,6 +971,7 @@ export struct SettingsSponsorPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('smartGripStatus') smartGripStatus: string = '';
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private editingCatId: string = '';

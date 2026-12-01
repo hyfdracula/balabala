@@ -12,9 +12,9 @@
 
 ## 下载安装包（HAP）
 
-前往 **[GitHub Releases](https://github.com/hyfdracula/balabala/releases/latest)** 下载最新 Release `.hap` 安装包（当前最新版：[BalaBala-v1.2.3-unsigned.hap](https://github.com/hyfdracula/balabala/releases/download/v1.2.3/BalaBala-v1.2.3-unsigned.hap)）。
+前往 **[GitHub Releases](https://github.com/hyfdracula/balabala/releases/latest)** 下载最新 Release `.hap` 安装包（当前最新版：[BalaBala-v1.2.4-unsigned.hap](https://github.com/hyfdracula/balabala/releases/download/v1.2.4/BalaBala-v1.2.4-unsigned.hap)）。
 
-- **鸿蒙模拟器**：下载后直接执行 `hdc install -r BalaBala-v1.2.3-unsigned.hap` 即可安装。
+- **鸿蒙模拟器**：下载后直接执行 `hdc install -r BalaBala-v1.2.4-unsigned.hap` 即可安装。
 - **鸿蒙真机**：由于 HarmonyOS NEXT 不允许直接安装未签名包、且个人调试签名绑定设备 UDID 无法跨机复用，真机请使用你自己的华为开发者证书对 `.hap` 重签名后 `hdc install -r`，或直接按下方说明用 DevEco Studio 自动签名一键运行。
 
 ---

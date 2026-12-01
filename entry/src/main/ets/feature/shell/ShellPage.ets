@@ -1,6 +1,7 @@
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
@@ -30,6 +31,8 @@ export struct ShellPage {
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink('storyEntryOn') storyEntryOn: boolean = false;
   @StorageLink('swapSearchStoryBtn') swapSearchStoryBtn: boolean = false;
+  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripSide') smartGripSide: string = 'right';
 
   @State private tabIdx: number = 0;
   @State private tabSwitchTick: number = -1;
@@ -202,51 +205,88 @@ export struct ShellPage {
       .width('100%')
       .height('100%')
 
-      // 底部悬浮液态玻璃胶囊 + 搜索 / Story 快捷圆钮（方向感知依次跟随）
+      // 底部悬浮液态玻璃胶囊 + 搜索 / Story 快捷圆钮（支持智感握姿左右自适应切换）
       Row({ space: 10 }) {
-        if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
-          this.searchOrb(0)
-        }
-
-        Row() {
-          this.dockTabButton(0, '首页')
-          this.dockTabButton(1, '动态')
-          this.dockTabButton(2, '我的')
-        }
-        .width(this.resolvedCapsuleWidth())
-        .height(this.orbSize())
-        .padding({ left: 8, right: 8 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-        .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-        .border(Mat.glassRimBorder(this.hdsOn))
-        .shadow(Mat.glassFloatShadow(this.hdsOn))
-        .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-        .opacity(this.isDockCollapsed() ? 0 : 1)
-        .animation(this.dockPartAnim(0))
-
-        if (this.dockLayout === 'split') {
-          Blank()
-        }
-
-        if (this.storyEntryOn) {
-          if (this.swapSearchStoryBtn) {
-            if (this.dockLayout === 'split') {
+        if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
+          // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
+          if (this.storyEntryOn) {
+            if (this.swapSearchStoryBtn) {
+              this.storyOrb(0)
               this.searchOrb(1)
+            } else {
+              this.searchOrb(0)
+              this.storyOrb(1)
             }
-            this.storyOrb(2)
           } else {
-            this.storyOrb(1)
-            this.searchOrb(2)
+            this.searchOrb(0)
           }
+
+          if (this.dockLayout === 'split') {
+            Blank()
+          }
+
+          Row() {
+            this.dockTabButton(0, '首页')
+            this.dockTabButton(1, '动态')
+            this.dockTabButton(2, '我的')
+          }
+          .width(this.resolvedCapsuleWidth())
+          .height(this.orbSize())
+          .padding({ left: 8, right: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+          .border(Mat.glassRimBorder(this.hdsOn))
+          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+          .opacity(this.isDockCollapsed() ? 0 : 1)
+          .animation(this.dockPartAnim(2))
         } else {
-          this.searchOrb(1)
+          if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
+            this.searchOrb(0)
+          }
+
+          Row() {
+            this.dockTabButton(0, '首页')
+            this.dockTabButton(1, '动态')
+            this.dockTabButton(2, '我的')
+          }
+          .width(this.resolvedCapsuleWidth())
+          .height(this.orbSize())
+          .padding({ left: 8, right: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
+          .border(Mat.glassRimBorder(this.hdsOn))
+          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+          .opacity(this.isDockCollapsed() ? 0 : 1)
+          .animation(this.dockPartAnim(0))
+
+          if (this.dockLayout === 'split') {
+            Blank()
+          }
+
+          if (this.storyEntryOn) {
+            if (this.swapSearchStoryBtn) {
+              if (this.dockLayout === 'split') {
+                this.searchOrb(1)
+              }
+              this.storyOrb(2)
+            } else {
+              this.storyOrb(1)
+              this.searchOrb(2)
+            }
+          } else {
+            this.searchOrb(1)
+          }
         }
       }
       .width(this.dockLayout === 'split' ? '100%' : undefined)
       .padding(this.dockLayout === 'split' ? { left: Tokens.pagePad, right: Tokens.pagePad } : 0)
       .margin({ bottom: this.bottomInset + 10 })
       .alignItems(VerticalAlign.Center)
+      .animation(Motion.baseElastic())
     }
     .width('100%')
     .height('100%')
