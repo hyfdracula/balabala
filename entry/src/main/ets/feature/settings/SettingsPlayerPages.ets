@@ -11,6 +11,7 @@ import {
   SponsorCategoryMeta,
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
+import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil } from '../../core/net/NetUtil';
 import { AppSettings, PrefsStore, applyGesturePresetTo } from '../../core/storage/PrefsStore';
 import {
   OptionSheetContent,
@@ -63,11 +64,21 @@ const ASPECT_MODE_OPTS: PickOption[] = [
   { id: '1:1', label: '强制 1:1', desc: '按 1:1 方形画幅显示' }
 ];
 
+const FULLSCREEN_QN_OPTS: PickOption[] = [
+  { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
+  { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
+  { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },
+  { id: '112', label: '1080P+', desc: '进入全屏自动切至 1080P 高码率' },
+  { id: '80', label: '1080P', desc: '进入全屏自动切至 1080P 高清' },
+  { id: '64', label: '720P' }
+];
+
 const LOOP_MODE_OPTS: PickOption[] = [
   { id: 'pause', label: '播完暂停', desc: '当前视频结束后停止播放' },
   { id: 'single', label: '单集循环', desc: '重复循环播放当前视频' },
   { id: 'list', label: '列表连播', desc: '自动顺序播放下一分 P / 合集 / 播放列表 / 相关推荐' },
-  { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' }
+  { id: 'reverse', label: '倒序连播', desc: '按倒序自动播放上一集' },
+  { id: 'random', label: '随机连播', desc: '在分 P / 合集 / 播放列表中随机挑选下一集（对齐 PiliNara）' }
 ];
 
 const SMOOTH_OPTS: PickOption[] = [
@@ -88,7 +99,9 @@ const CDN_OPTS: PickOption[] = [
   { id: 'ali', label: '阿里云 CDN (ali)', desc: '优先走 upos-sz-mirrorali 节点' },
   { id: 'tx', label: '腾讯云 CDN (tx)', desc: '优先走 upos-sz-mirrorcos 节点' },
   { id: 'hw', label: '华为云 CDN (hw)', desc: '优先走 upos-sz-mirrorhw 节点' },
-  { id: 'bd', label: '百度云 CDN (bd)', desc: '优先走 upos-sz-mirrorbd 节点' }
+  { id: 'bd', label: '百度云 CDN (bd)', desc: '优先走 upos-sz-mirrorbd 节点' },
+  { id: 'akamai', label: '海外 Akamai', desc: '跨境/海外优先节点' },
+  { id: 'custom', label: '自定义 CDN 域名', desc: '手动填写任意 upos/镜像主机名' }
 ];
 
 const GESTURE_PRESET_OPTS: PickOption[] = [
@@ -178,6 +191,35 @@ export struct SettingsPlayerPage {
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
+  @State private cdnTesting: boolean = false;
+  @State private cdnResults: Record<string, CdnSpeedResult> = {};
+  @State private customCdnDraft: string = PrefsStore.settings().customCdnHost;
+
+  private async runCdnSpeedTest(): Promise<void> {
+    if (this.cdnTesting) {
+      return;
+    }
+    this.cdnTesting = true;
+    this.cdnResults = {};
+    Haptics.tap();
+    const tasks: Array<Promise<CdnSpeedResult>> = [];
+    for (let i = 0; i < CDN_PRESET_NODES.length; i++) {
+      const node: CdnNodeSpec = CDN_PRESET_NODES[i];
+      const host: string = node.id === 'custom' ? this.customCdnDraft.trim() : node.host;
+      if (host !== '') {
+        tasks.push(NetUtil.testCdnNode(node.id, host));
+      }
+    }
+    const done: CdnSpeedResult[] = await Promise.all(tasks);
+    const map: Record<string, CdnSpeedResult> = {};
+    for (let i = 0; i < done.length; i++) {
+      map[done[i].nodeId] = done[i];
+    }
+    this.cdnResults = map;
+    this.cdnTesting = false;
+    Haptics.success();
+    Toast.ok('CDN 节点延迟测速完成');
+  }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
@@ -314,6 +356,16 @@ export struct SettingsPlayerPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'fsQn') {
+      OptionSheetContent({
+        title: '全屏独立默认分辨率',
+        options: FULLSCREEN_QN_OPTS,
+        selectedId: String(this.cfg.fullscreenQuality),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.fullscreenQuality = Number(id); });
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.sheetKind === 'cellQn') {
       OptionSheetContent({
         title: '流量默认分辨率',
@@ -355,15 +407,90 @@ export struct SettingsPlayerPage {
         }
       })
     } else {
-      OptionSheetContent({
-        title: '播放线路（CDN）',
-        options: CDN_OPTS,
-        selectedId: this.cfg.cdnNode,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.cdnNode = id; });
-          this.sheetOpen = false;
+      // PiliNara CDN 线路选择 + 实时节点测速 + 自定义域名输入面板
+      Scroll() {
+        Column({ space: 10 }) {
+          Row() {
+            Text('播放线路（CDN 测速）')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+            Blank()
+            Text(this.cdnTesting ? '测速中...' : '一键全节点测速')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.cdnTesting ? Tokens.dim2 : Tokens.accent)
+              .onClick(() => { void this.runCdnSpeedTest(); })
+          }
+          .width('100%')
+
+          Row({ space: 8 }) {
+            TextInput({ text: this.customCdnDraft, placeholder: '自定义 CDN 域名（如 upos-sz-mirror08c.bilivideo.com）' })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(10)
+              .padding({ left: 10, right: 10 })
+              .onChange((v: string) => {
+                this.customCdnDraft = v;
+                this.save((c: AppSettings) => { c.customCdnHost = v.trim(); });
+              })
+          }
+          .width('100%')
+
+          ForEach(CDN_PRESET_NODES, (node: CdnNodeSpec) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(node.label)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(this.cfg.cdnNode === node.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.cfg.cdnNode === node.id ? Tokens.accent : Tokens.fg)
+                Text(node.desc)
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              if (this.cdnResults[node.id] !== undefined) {
+                Text(this.cdnResults[node.id].statusText)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.cdnResults[node.id].ok ? '#10B981' : Tokens.err)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+              }
+
+              if (this.cfg.cdnNode === node.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(15)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.cfg.cdnNode === node.id ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.save((c: AppSettings) => { c.cdnNode = node.id; });
+              this.sheetOpen = false;
+            })
+          }, (node: CdnNodeSpec) => node.id + '_' + (this.cdnResults[node.id]?.statusText ?? ''))
         }
-      })
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 520 })
+      .scrollBar(BarState.Off)
     }
   }
 
@@ -485,6 +612,41 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.autoPlayNext,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '切换视频重置倍速为 1.0x',
+                subtitle: '开启后每次切换新视频自动恢复原速（对齐 PiliNara）',
+                isOn: this.cfg.speedResetPerVideo,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '长按倍速上滑锁定',
+                subtitle: '长按加速期间手指上滑即可锁定当前倍速，松手不恢复原速',
+                isOn: this.cfg.longPressSlideUpLock,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '全屏右侧也显示锁屏按钮',
+                subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
+                isOn: this.cfg.fullscreenRightLock,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '本地高斯核高能进度条',
+                subtitle: '当 B 站官方高能曲线缺失时，根据弹幕时间密度自动生成高能波纹',
+                isOn: this.cfg.danmakuGaussianCurve,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuGaussianCurve = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '手动拖入空降片段时自动跳过',
+                subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
+                isOn: this.cfg.sponsorSeekAutoSkip,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -528,6 +690,14 @@ export struct SettingsPlayerPage {
                 valueText: qualityShortName(this.cfg.wifiQuality),
                 showArrow: false,
                 onTap: () => { this.openSheet('wifiQn'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '全屏独立默认分辨率',
+                subtitle: '横屏全屏播放时自动切换的清晰度（对齐 PiliNara）',
+                valueText: this.cfg.fullscreenQuality > 0 ? qualityShortName(this.cfg.fullscreenQuality) : '跟随默认',
+                showArrow: false,
+                onTap: () => { this.openSheet('fsQn'); }
               })
               SettingsDivider()
               SettingsLinkRow({

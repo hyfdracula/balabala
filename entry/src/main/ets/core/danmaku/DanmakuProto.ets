@@ -1,5 +1,5 @@
 import { taskpool, util } from '@kit.ArkTS';
-import { DanmakuItem } from '../../common/Types';
+import { DanmakuItem, VideoHighEnergy } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 
 /**
@@ -87,6 +87,7 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
       let mode: number = 1;
       let fontSize: number = 25;
       let colorNum: number = 0xffffff;
+      let senderHash: string = '';
       let content: string = '';
       let weight: number = 1;
 
@@ -120,6 +121,12 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
           const v: number[] = readVarint(bytes, p, elemEnd);
           colorNum = v[0] & 0xffffff;
           p = v[1];
+        } else if (fNum === 6 && fWire === 2) {
+          const sLen: number[] = readVarint(bytes, p, elemEnd);
+          const sStart: number = sLen[1];
+          const sEnd: number = Math.min(elemEnd, sStart + sLen[0]);
+          senderHash = decoder.decodeToString(bytes.subarray(sStart, sEnd));
+          p = sEnd;
         } else if (fNum === 7 && fWire === 2) {
           const sLen: number[] = readVarint(bytes, p, elemEnd);
           const sStart: number = sLen[1];
@@ -151,7 +158,8 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
           fontSize: fontSize > 0 ? fontSize : 25,
           colorHex: padHex,
           content: content,
-          weight: weight
+          weight: weight,
+          senderHash: senderHash
         });
       }
     } else {
@@ -206,5 +214,62 @@ export class BiliDanmakuApi {
       }
     );
     return res.ok;
+  }
+
+  /**
+   * PiliNara 本地高斯核高能弹幕密度曲线生成器：
+   * 当 B 站官方高能进度条接口缺失数据时，按已加载弹幕的时间戳分布做平滑高斯核密度估计。
+   */
+  static computeGaussianHighEnergy(danmakus: DanmakuItem[], durationSec: number): VideoHighEnergy | null {
+    if (danmakus.length < 8 || durationSec <= 5) {
+      return null;
+    }
+    const bins: number = Math.max(32, Math.min(80, Math.round(durationSec / 6)));
+    const stepSec: number = durationSec / bins;
+    const rawCounts: number[] = [];
+    for (let i = 0; i < bins; i++) {
+      rawCounts.push(0);
+    }
+    for (let i = 0; i < danmakus.length; i++) {
+      const sec: number = danmakus[i].progressMs / 1000;
+      const idx: number = Math.floor(sec / stepSec);
+      if (idx >= 0 && idx < bins) {
+        rawCounts[idx] += 1;
+      }
+    }
+    // 高斯核平滑（sigma = 1.6 bins，半宽 radius = 4）
+    const sigma: number = 1.6;
+    const radius: number = 4;
+    const weights: number[] = [];
+    for (let k = -radius; k <= radius; k++) {
+      weights.push(Math.exp(-(k * k) / (2 * sigma * sigma)));
+    }
+    const smoothed: number[] = [];
+    let maxVal: number = 0;
+    for (let i = 0; i < bins; i++) {
+      let acc: number = 0;
+      let wSum: number = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const j: number = i + k;
+        if (j >= 0 && j < bins) {
+          const w: number = weights[k + radius];
+          acc += rawCounts[j] * w;
+          wSum += w;
+        }
+      }
+      const v: number = wSum > 0 ? (acc / wSum) : 0;
+      smoothed.push(v);
+      if (v > maxVal) {
+        maxVal = v;
+      }
+    }
+    if (maxVal <= 0) {
+      return null;
+    }
+    const events: number[] = [];
+    for (let i = 0; i < smoothed.length; i++) {
+      events.push(Math.round((smoothed[i] / maxVal) * 100));
+    }
+    return { stepSec: stepSec, events: events };
   }
 }

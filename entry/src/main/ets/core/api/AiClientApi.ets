@@ -1,5 +1,6 @@
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { AiOutlinePart, AiSummaryItem, SubtitleCue } from '../../common/Types';
+import { util } from '@kit.ArkTS';
+import { AiChatMessage, AiOutlinePart, AiSummaryItem, SubtitleCue } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
 import { AppSettings } from '../storage/PrefsStore';
 
@@ -86,6 +87,13 @@ export interface AiTestResult {
   message: string;
 }
 
+export interface AiChatReplyResult {
+  ok: boolean;
+  content: string;
+  reasoning: string;
+  error: string;
+}
+
 interface ChatMessagePayload {
   role: string;
   content: string;
@@ -96,6 +104,8 @@ interface ChatCompletionRequest {
   messages: ChatMessagePayload[];
   temperature: number;
   max_tokens: number;
+  stream?: boolean;
+  reasoning_effort?: string;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -405,6 +415,200 @@ export class AiClientApi {
       };
     } catch (e) {
       return { ok: false, latencyMs: Date.now() - t0, message: '请求失败：' + String(e) };
+    }
+  }
+
+  /**
+   * PiliNara AI 字幕多轮流式对话引擎：
+   * - 将视频标题、简介与带时间戳的 CC/AI 字幕注入 system 上下文（无字幕时自动提示并基于标题简介作答）；
+   * - 通过 rcp HTTP SSE 流式实时回调正文与思考过程（兼容 DeepSeek R1 `reasoning_content` 与 `<think>` 标签）；
+   * - 支持 reasoning_effort 思考深度调节，非流式接口自动兼容解析。
+   */
+  static async streamSubtitleChat(
+    cfg: AppSettings,
+    title: string,
+    desc: string,
+    cues: SubtitleCue[],
+    history: AiChatMessage[],
+    onDelta: (contentSoFar: string, reasoningSoFar: string) => void
+  ): Promise<AiChatReplyResult> {
+    const endpoint: string = normalizeEndpoint(cfg.aiBaseUrl, '/chat/completions');
+    const apiKey: string = cfg.aiApiKey.trim();
+    const model: string = cfg.aiModel.trim();
+    if (endpoint === '' || apiKey === '' || model === '') {
+      return {
+        ok: false,
+        content: '',
+        reasoning: '',
+        error: '请先在「设置 / AI 总结」中配置兼容 OpenAI 的模型地址、模型名与 API Key'
+      };
+    }
+
+    const transcript: string = cues.length > 0
+      ? AiClientApi.formatSubtitlesPrompt(cues, 12000)
+      : '';
+    const sysPrompt: string = transcript !== ''
+      ? ('你是 B 站视频伴读助手。下面是用户正在观看的视频标题与带时间戳的字幕文稿，请紧扣视频内容回答问题，' +
+        '引用具体画面或观点时请在句中标注 `[mm:ss]` 时间戳方便用户点击跳转。\n\n视频标题：' + title +
+        (desc !== '' ? ('\n视频简介：' + desc.substring(0, 400)) : '') +
+        '\n\n字幕文稿：\n' + transcript)
+      : ('你是 B 站视频伴读助手。该视频暂无官方 CC/AI 字幕，请礼貌说明并基于视频标题与简介尽可能帮助用户。\n\n视频标题：' +
+        title + (desc !== '' ? ('\n视频简介：' + desc.substring(0, 600)) : ''));
+
+    const msgs: ChatMessagePayload[] = [{ role: 'system', content: sysPrompt }];
+    const startIdx: number = Math.max(0, history.length - 12);
+    for (let i = startIdx; i < history.length; i++) {
+      const m: AiChatMessage = history[i];
+      if (m.content.trim() !== '') {
+        msgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
+      }
+    }
+
+    const payload: ChatCompletionRequest = {
+      model: model,
+      messages: msgs,
+      temperature: 0.4,
+      max_tokens: 1800,
+      stream: true
+    };
+    if (cfg.aiThinkingEffort !== '' && cfg.aiThinkingEffort !== 'auto') {
+      payload.reasoning_effort = cfg.aiThinkingEffort;
+    }
+
+    let contentAcc: string = '';
+    let reasoningAcc: string = '';
+    let sseBuf: string = '';
+    let receivedSse: boolean = false;
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+
+    const extractThinkInline = (): void => {
+      const openIdx: number = contentAcc.indexOf('<think>');
+      if (openIdx >= 0) {
+        const closeIdx: number = contentAcc.indexOf('</think>');
+        if (closeIdx > openIdx) {
+          const thinkPart: string = contentAcc.substring(openIdx + 7, closeIdx).trim();
+          const before: string = contentAcc.substring(0, openIdx);
+          const after: string = contentAcc.substring(closeIdx + 8);
+          if (thinkPart !== '') {
+            reasoningAcc = reasoningAcc !== '' ? (reasoningAcc + '\n' + thinkPart) : thinkPart;
+          }
+          contentAcc = (before + after).trimStart();
+        }
+      }
+    };
+
+    const consumeSseLines = (chunkText: string): void => {
+      sseBuf += chunkText;
+      let nl: number = sseBuf.indexOf('\n');
+      while (nl >= 0) {
+        const line: string = sseBuf.substring(0, nl).trim();
+        sseBuf = sseBuf.substring(nl + 1);
+        if (line.startsWith('data:')) {
+          const dataStr: string = line.substring(5).trim();
+          if (dataStr !== '' && dataStr !== '[DONE]') {
+            receivedSse = true;
+            try {
+              const obj = JSON.parse(dataStr) as Record<string, Object>;
+              const choices = obj['choices'];
+              if (Array.isArray(choices) && choices.length > 0) {
+                const c0: Record<string, Object> | null = asObj(choices[0] as Object);
+                const delta: Record<string, Object> | null = c0 !== null ? asObj(c0['delta']) : null;
+                if (delta !== null) {
+                  const rPiece: string = asStr(delta['reasoning_content']);
+                  const cPiece: string = asStr(delta['content']);
+                  if (rPiece !== '') {
+                    reasoningAcc += rPiece;
+                  }
+                  if (cPiece !== '') {
+                    contentAcc += cPiece;
+                    extractThinkInline();
+                  }
+                  if (rPiece !== '' || cPiece !== '') {
+                    onDelta(contentAcc, reasoningAcc);
+                  }
+                }
+              }
+            } catch (_e) {
+            }
+          }
+        }
+        nl = sseBuf.indexOf('\n');
+      }
+    };
+
+    let sess: rcp.Session | null = null;
+    try {
+      sess = rcp.createSession({
+        requestConfiguration: {
+          transfer: { timeout: { connectMs: 12000, transferMs: 65000 } },
+          tracing: {
+            httpEventsHandler: {
+              onDataReceive: (incoming: ArrayBuffer): number => {
+                if (incoming.byteLength > 0) {
+                  const txt: string = decoder.decodeToString(new Uint8Array(incoming));
+                  consumeSseLines(txt);
+                }
+                return incoming.byteLength;
+              }
+            }
+          }
+        }
+      });
+      const req: rcp.Request = new rcp.Request(
+        endpoint,
+        'POST',
+        {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream, application/json',
+          'Authorization': 'Bearer ' + apiKey
+        },
+        JSON.stringify(payload)
+      );
+      const resp: rcp.Response = await sess.fetch(req);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        const errBody: string = resp.toString() ?? '';
+        return {
+          ok: false,
+          content: '',
+          reasoning: '',
+          error: 'HTTP ' + resp.statusCode + (errBody !== '' ? ('：' + errBody.substring(0, 100)) : '')
+        };
+      }
+      if (!receivedSse) {
+        const rawText: string = resp.toString() ?? '';
+        if (rawText.indexOf('data:') >= 0) {
+          consumeSseLines(rawText + '\n');
+        } else if (rawText.trim() !== '') {
+          try {
+            const root = JSON.parse(rawText) as Record<string, Object>;
+            const choices = root['choices'];
+            if (Array.isArray(choices) && choices.length > 0) {
+              const first: Record<string, Object> | null = asObj(choices[0] as Object);
+              const msg: Record<string, Object> | null = first !== null ? asObj(first['message']) : null;
+              if (msg !== null) {
+                reasoningAcc = asStr(msg['reasoning_content']).trim();
+                contentAcc = asStr(msg['content']).trim();
+                extractThinkInline();
+                onDelta(contentAcc, reasoningAcc);
+              }
+            }
+          } catch (_e) {
+          }
+        }
+      }
+      if (contentAcc.trim() === '' && reasoningAcc.trim() === '') {
+        return { ok: false, content: '', reasoning: '', error: '模型返回为空，请检查模型名称与额度' };
+      }
+      return { ok: true, content: contentAcc.trim(), reasoning: reasoningAcc.trim(), error: '' };
+    } catch (e) {
+      return { ok: false, content: contentAcc, reasoning: reasoningAcc, error: '请求异常：' + String(e) };
+    } finally {
+      if (sess !== null) {
+        try {
+          sess.close();
+        } catch (_e) {
+        }
+      }
     }
   }
 }

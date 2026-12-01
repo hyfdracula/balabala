@@ -40,19 +40,24 @@ import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, PlayerV2Meta, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
-import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { VideoCardView } from '../home/VideoCardView';
 
 const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1'];
-const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse'];
+const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
 const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60];
+const AI_SUB_TABS: SegmentOption[] = [
+  { id: 'summary', label: 'AI 总结' },
+  { id: 'chat', label: 'AI 字幕问答' }
+];
 
 function buildPlayerPanelTabs(cfg: AppSettings): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
@@ -153,16 +158,31 @@ export struct PlayerPage {
   @State private dmBlockBottom: boolean = false;
   @State private dmBlockColor: boolean = false;
   @State private dmMergeDup: boolean = true;
+  @State private dmMergeScaleOn: boolean = true;
+  @State private dmMergeThreshold: number = 2;
+  @State private dmMergeRate: number = 0.15;
   @State private dmBlockedWords: string[] = [];
+  @State private dmBlockedHashes: string[] = [];
   @State private dmBlockWordInput: string = '';
+  @State private dmRuleJsonInput: string = '';
+  @State private pickedDanmaku: DanmakuItem | null = null;
+  @State private speedLockedBySlide: boolean = false;
+  @State private longPressLockArmed: boolean = false;
   @State private sponsorSegments: SponsorSegment[] = [];
   @State private activeSponsorSeg: SponsorSegment | null = null;
   @State private subtitleTracks: SubtitleTrackMeta[] = [];
   @State private activeSubIdx: number = -1;
+  @State private secondarySubIdx: number = -1;
   @State private subtitleCues: SubtitleCue[] = [];
+  @State private secondarySubtitleCues: SubtitleCue[] = [];
   @State private subtitleOn: boolean = true;
   @State private subtitleFontSize: number = 14;
+  @State private secondarySubFontSize: number = 12;
+  @State private secondarySubOpacity: number = 0.85;
+  @State private subtitleSpacing: number = 4;
   @State private activeSubtitleText: string = '';
+  @State private activeSecondarySubText: string = '';
+  @State private aiSubMode: string = 'summary'; // 'summary' | 'chat'
   @State private viewPoints: VideoViewPoint[] = [];
   @State private highEnergy: VideoHighEnergy | null = null;
   @State private videoShot: VideoShotInfo | null = null;
@@ -242,6 +262,10 @@ export struct PlayerPage {
   private tripleHoldInterval: number = -1;
   private tripleHoldCompleteTimer: number = -1;
   private bypassNetworkHold: boolean = false;
+  private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
+  private pickedDmHideTimer: number = -1;
+  private longPressStartY: number = 0;
+  private portraitQualityBeforeFs: number = 0;
 
   aboutToAppear(): void {
     const cfg: AppSettings = PrefsStore.settings();
@@ -256,9 +280,16 @@ export struct PlayerPage {
     this.dmBlockBottom = cfg.danmakuBlockBottom;
     this.dmBlockColor = cfg.danmakuBlockColor;
     this.dmMergeDup = cfg.danmakuMergeDup;
+    this.dmMergeScaleOn = cfg.danmakuMergeScaleOn;
+    this.dmMergeThreshold = cfg.danmakuMergeThreshold;
+    this.dmMergeRate = cfg.danmakuMergeRate;
     this.dmBlockedWords = cfg.danmakuBlockedWords.slice();
+    this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
     this.subtitleOn = cfg.subtitleOn;
     this.subtitleFontSize = cfg.subtitleFontSize;
+    this.secondarySubFontSize = cfg.secondarySubFontSize;
+    this.secondarySubOpacity = cfg.secondarySubOpacity;
+    this.subtitleSpacing = cfg.subtitleSpacing;
     this.playLoopMode = cfg.playLoopMode;
     this.aspectMode = cfg.lockAspectRatio ? cfg.savedAspectRatio : 'fit';
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
@@ -329,10 +360,13 @@ export struct PlayerPage {
         if (this.playLoopMode === 'pause' || this.param.isLive === true) {
           return;
         }
-        const advanced: boolean = this.tryAdvanceNextEpisode(this.playLoopMode === 'reverse');
+        const advanced: boolean = this.tryAdvanceNextEpisode(this.playLoopMode);
         if (!advanced && PrefsStore.settings().autoPlayNext && this.related.length > 0) {
-          Toast.info('即将自动连播下一个视频');
-          this.switchToVideo(this.related[0]);
+          const pickIdx: number = this.playLoopMode === 'random'
+            ? Math.floor(Math.random() * this.related.length)
+            : 0;
+          Toast.info(this.playLoopMode === 'random' ? '随机连播推荐视频' : '即将自动连播下一个视频');
+          this.switchToVideo(this.related[pickIdx]);
         }
       },
       onError: (msg: string) => {
@@ -427,6 +461,10 @@ export struct PlayerPage {
   aboutToDisappear(): void {
     this.clearHideTimer();
     this.clearSleepTimer();
+    if (this.pickedDmHideTimer >= 0) {
+      clearTimeout(this.pickedDmHideTimer);
+      this.pickedDmHideTimer = -1;
+    }
     this.stopTripleCharge();
     this.releaseSystemVolume();
     AppStorage.setOrCreate('activeContinuePlay', undefined);
@@ -551,6 +589,9 @@ export struct PlayerPage {
     if (mode === 'reverse') {
       return '倒序连播';
     }
+    if (mode === 'random') {
+      return '随机连播';
+    }
     return '播完暂停';
   }
 
@@ -635,16 +676,109 @@ export struct PlayerPage {
     cfg.danmakuBlockBottom = this.dmBlockBottom;
     cfg.danmakuBlockColor = this.dmBlockColor;
     cfg.danmakuMergeDup = this.dmMergeDup;
+    cfg.danmakuMergeScaleOn = this.dmMergeScaleOn;
+    cfg.danmakuMergeThreshold = this.dmMergeThreshold;
+    cfg.danmakuMergeRate = this.dmMergeRate;
     cfg.danmakuBlockedWords = this.dmBlockedWords.slice();
+    cfg.danmakuBlockedHashes = this.dmBlockedHashes.slice();
     PrefsStore.saveSettings(cfg);
+  }
+
+  private showPickedDanmaku(dm: DanmakuItem): void {
+    this.pickedDanmaku = dm;
+    if (this.pickedDmHideTimer >= 0) {
+      clearTimeout(this.pickedDmHideTimer);
+    }
+    this.pickedDmHideTimer = setTimeout(() => {
+      this.pickedDmHideTimer = -1;
+      this.pickedDanmaku = null;
+    }, 4500);
+  }
+
+  private exportDanmakuRulesJson(): void {
+    const payload: Record<string, Object> = {};
+    payload['words'] = this.dmBlockedWords;
+    payload['hashes'] = this.dmBlockedHashes;
+    const raw: string = JSON.stringify(payload);
+    if (Format.copyText(raw)) {
+      Haptics.success();
+      Toast.ok('已复制弹幕屏蔽规则 JSON（词 ' + this.dmBlockedWords.length + ' · 用户 ' + this.dmBlockedHashes.length + '）');
+    }
+  }
+
+  private importDanmakuRulesJson(): void {
+    const raw: string = this.dmRuleJsonInput.trim();
+    if (raw === '') {
+      Toast.info('请先粘贴规则 JSON 或按行分隔的关键词/正则');
+      return;
+    }
+    let addedWords: number = 0;
+    let addedHashes: number = 0;
+    const nextWords: string[] = this.dmBlockedWords.slice();
+    const nextHashes: string[] = this.dmBlockedHashes.slice();
+    try {
+      const parsed: Object = JSON.parse(raw) as Object;
+      if (Array.isArray(parsed)) {
+        const arr: Object[] = parsed as Object[];
+        for (let i = 0; i < arr.length; i++) {
+          const s: string = String(arr[i]).trim();
+          if (s !== '' && nextWords.indexOf(s) < 0) {
+            nextWords.push(s);
+            addedWords += 1;
+          }
+        }
+      } else {
+        const obj: Record<string, Object> = parsed as Record<string, Object>;
+        const ws: Object | undefined = obj['words'];
+        if (Array.isArray(ws)) {
+          const arr: Object[] = ws as Object[];
+          for (let i = 0; i < arr.length; i++) {
+            const s: string = String(arr[i]).trim();
+            if (s !== '' && nextWords.indexOf(s) < 0) {
+              nextWords.push(s);
+              addedWords += 1;
+            }
+          }
+        }
+        const hs: Object | undefined = obj['hashes'];
+        if (Array.isArray(hs)) {
+          const arr: Object[] = hs as Object[];
+          for (let i = 0; i < arr.length; i++) {
+            const s: string = String(arr[i]).trim();
+            if (s !== '' && nextHashes.indexOf(s) < 0) {
+              nextHashes.push(s);
+              addedHashes += 1;
+            }
+          }
+        }
+      }
+    } catch (_e) {
+      const lines: string[] = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const s: string = lines[i].trim();
+        if (s !== '' && nextWords.indexOf(s) < 0) {
+          nextWords.push(s);
+          addedWords += 1;
+        }
+      }
+    }
+    this.dmBlockedWords = nextWords;
+    this.dmBlockedHashes = nextHashes;
+    this.dmRuleJsonInput = '';
+    this.saveDanmakuPrefs();
+    Haptics.success();
+    Toast.ok('已导入弹幕规则：+' + addedWords + ' 词，+' + addedHashes + ' 发送者');
   }
 
   private async selectSubtitleTrack(idx: number): Promise<void> {
     if (idx < 0 || idx >= this.subtitleTracks.length) {
       this.subtitleOn = false;
       this.activeSubIdx = -1;
+      this.secondarySubIdx = -1;
       this.subtitleCues = [];
+      this.secondarySubtitleCues = [];
       this.activeSubtitleText = '';
+      this.activeSecondarySubText = '';
       const cfg: AppSettings = PrefsStore.settings();
       cfg.subtitleOn = false;
       PrefsStore.saveSettings(cfg);
@@ -660,45 +794,141 @@ export struct PlayerPage {
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
     this.subtitleCues = cues;
     this.syncSubtitleAtMs(this.currentMs);
-    Toast.ok('字幕：' + track.lanDoc);
+    Toast.ok('主字幕：' + track.lanDoc);
   }
 
-  private syncSubtitleAtMs(ms: number): void {
-    if (!this.subtitleOn || this.subtitleCues.length === 0) {
-      if (this.activeSubtitleText !== '') {
-        this.activeSubtitleText = '';
-      }
+  private async selectSecondarySubtitleTrack(idx: number): Promise<void> {
+    if (idx < 0 || idx >= this.subtitleTracks.length || idx === this.activeSubIdx) {
+      this.secondarySubIdx = -1;
+      this.secondarySubtitleCues = [];
+      this.activeSecondarySubText = '';
+      Toast.info('已关闭副字幕');
       return;
     }
-    const sec: number = ms / 1000;
+    this.subtitleOn = true;
+    this.secondarySubIdx = idx;
+    const track: SubtitleTrackMeta = this.subtitleTracks[idx];
+    const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
+    this.secondarySubtitleCues = cues;
+    this.syncSubtitleAtMs(this.currentMs);
+    Toast.ok('双语副字幕：' + track.lanDoc);
+  }
+
+  private findCueTextAtSec(cues: SubtitleCue[], sec: number): string {
+    if (cues.length === 0) {
+      return '';
+    }
     let lo: number = 0;
-    let hi: number = this.subtitleCues.length - 1;
-    let found: string = '';
+    let hi: number = cues.length - 1;
     while (lo <= hi) {
       const mid: number = (lo + hi) >>> 1;
-      const cue: SubtitleCue = this.subtitleCues[mid];
+      const cue: SubtitleCue = cues[mid];
       if (sec < cue.fromSec) {
         hi = mid - 1;
       } else if (sec > cue.toSec) {
         lo = mid + 1;
       } else {
-        found = cue.content;
-        break;
+        return cue.content;
       }
     }
-    if (found !== this.activeSubtitleText) {
-      this.activeSubtitleText = found;
+    return '';
+  }
+
+  private syncSubtitleAtMs(ms: number): void {
+    if (!this.subtitleOn) {
+      if (this.activeSubtitleText !== '') {
+        this.activeSubtitleText = '';
+      }
+      if (this.activeSecondarySubText !== '') {
+        this.activeSecondarySubText = '';
+      }
+      return;
+    }
+    const sec: number = ms / 1000;
+    const primary: string = this.findCueTextAtSec(this.subtitleCues, sec);
+    if (primary !== this.activeSubtitleText) {
+      this.activeSubtitleText = primary;
+    }
+    const secondary: string = this.findCueTextAtSec(this.secondarySubtitleCues, sec);
+    if (secondary !== this.activeSecondarySubText) {
+      this.activeSecondarySubText = secondary;
     }
   }
 
-  private tryAdvanceNextEpisode(reverse: boolean): boolean {
-    const step: number = reverse ? -1 : 1;
-    // 1. 优先连播外部播放队列（稍后再看 / 收藏夹全部连播）
+  private formatSubStamp(sec: number, comma: boolean): string {
+    const totalMs: number = Math.max(0, Math.round(sec * 1000));
+    const h: number = Math.floor(totalMs / 3600000);
+    const m: number = Math.floor((totalMs % 3600000) / 60000);
+    const s: number = Math.floor((totalMs % 60000) / 1000);
+    const ms: number = totalMs % 1000;
+    const p2 = (n: number): string => n < 10 ? ('0' + n) : String(n);
+    const p3 = (n: number): string => n < 10 ? ('00' + n) : (n < 100 ? ('0' + n) : String(n));
+    return p2(h) + ':' + p2(m) + ':' + p2(s) + (comma ? ',' : '.') + p3(ms);
+  }
+
+  private exportSubtitles(fmt: 'srt' | 'vtt'): void {
+    if (this.subtitleCues.length === 0) {
+      Toast.info('当前视频暂无已加载的字幕可导出');
+      return;
+    }
+    const lines: string[] = [];
+    if (fmt === 'vtt') {
+      lines.push('WEBVTT');
+      lines.push('');
+    }
+    for (let i = 0; i < this.subtitleCues.length; i++) {
+      const c: SubtitleCue = this.subtitleCues[i];
+      if (fmt === 'srt') {
+        lines.push(String(i + 1));
+      }
+      lines.push(this.formatSubStamp(c.fromSec, fmt === 'srt') + ' --> ' + this.formatSubStamp(c.toSec, fmt === 'srt'));
+      lines.push(c.content);
+      lines.push('');
+    }
+    const text: string = lines.join('\n');
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx !== null) {
+      try {
+        const dir: string = ctx.filesDir + '/subtitles';
+        try {
+          fileIo.mkdirSync(dir);
+        } catch (_e) {
+        }
+        const path: string = dir + '/' + this.currentBvid + '_' + this.currentCid + '.' + fmt;
+        const fd = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        fileIo.writeSync(fd.fd, text);
+        fileIo.closeSync(fd.fd);
+      } catch (_e) {
+      }
+    }
+    Format.copyText(text);
+    Haptics.success();
+    Toast.ok('已保存并复制 ' + fmt.toUpperCase() + ' 字幕（共 ' + this.subtitleCues.length + ' 条）');
+  }
+
+  private pickNextIndex(cur: number, len: number, mode: string): number {
+    if (len <= 1) {
+      return -1;
+    }
+    if (mode === 'random') {
+      let r: number = Math.floor(Math.random() * len);
+      if (r === cur) {
+        r = (cur + 1) % len;
+      }
+      return r;
+    }
+    const step: number = mode === 'reverse' ? -1 : 1;
+    const next: number = cur + step;
+    return next >= 0 && next < len ? next : -1;
+  }
+
+  private tryAdvanceNextEpisode(mode: string): boolean {
+    // 1. 优先连播外部播放队列（稍后再看 / 收藏夹 / 离线文件夹连播）
     if (this.playlistItems.length > 1 && this.playlistIdx >= 0) {
-      const nextIdx: number = this.playlistIdx + step;
-      if (nextIdx >= 0 && nextIdx < this.playlistItems.length) {
+      const nextIdx: number = this.pickNextIndex(this.playlistIdx, this.playlistItems.length, mode);
+      if (nextIdx >= 0) {
         this.playlistIdx = nextIdx;
-        Toast.info('正在连播列表第 ' + (nextIdx + 1) + ' 项');
+        Toast.info((mode === 'random' ? '随机连播' : '正在连播') + '列表第 ' + (nextIdx + 1) + ' 项');
         this.switchToVideo(this.playlistItems[nextIdx]);
         return true;
       }
@@ -712,14 +942,14 @@ export struct PlayerPage {
           break;
         }
       }
-      const nextP: number = curP + step;
-      if (curP >= 0 && nextP >= 0 && nextP < this.detail.pages.length) {
+      const nextP: number = curP >= 0 ? this.pickNextIndex(curP, this.detail.pages.length, mode) : -1;
+      if (nextP >= 0) {
         const targetPart: VideoPagePart = this.detail.pages[nextP];
         if (this.detail.isBangumi === true && this.detail.seasonEpisodes !== undefined && nextP < this.detail.seasonEpisodes.length) {
           this.switchSeasonEpisode(this.detail.seasonEpisodes[nextP]);
           return true;
         }
-        Toast.info('自动连播 P' + targetPart.page);
+        Toast.info((mode === 'random' ? '随机连播' : '自动连播') + ' P' + targetPart.page);
         this.switchPart(targetPart);
         return true;
       }
@@ -733,8 +963,8 @@ export struct PlayerPage {
           break;
         }
       }
-      const nextE: number = curE + step;
-      if (curE >= 0 && nextE >= 0 && nextE < this.detail.seasonEpisodes.length) {
+      const nextE: number = curE >= 0 ? this.pickNextIndex(curE, this.detail.seasonEpisodes.length, mode) : -1;
+      if (nextE >= 0) {
         this.switchSeasonEpisode(this.detail.seasonEpisodes[nextE]);
         return true;
       }
@@ -942,7 +1172,15 @@ export struct PlayerPage {
     });
     void BiliVideoApi.fetchHighEnergy(cid).then((he: VideoHighEnergy | null) => {
       if (cid === this.currentCid) {
-        this.highEnergy = he;
+        if (he !== null && he.events.length > 0) {
+          this.highEnergy = he;
+        } else if (PrefsStore.settings().danmakuGaussianCurve && this.danmakus.length >= 6) {
+          const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : (this.detail !== null ? this.detail.duration : 0);
+          const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(this.danmakus, durSec);
+          if (localCurve !== null) {
+            this.highEnergy = localCurve;
+          }
+        }
       }
     });
     void BiliVideoApi.fetchVideoShot(bvid, cid).then((vs: VideoShotInfo | null) => {
@@ -1001,8 +1239,14 @@ export struct PlayerPage {
     this.activeSponsorSeg = null;
     this.subtitleTracks = [];
     this.activeSubIdx = -1;
+    this.secondarySubIdx = -1;
     this.subtitleCues = [];
+    this.secondarySubtitleCues = [];
     this.activeSubtitleText = '';
+    this.activeSecondarySubText = '';
+    this.pickedDanmaku = null;
+    this.speedLockedBySlide = false;
+    this.longPressLockArmed = false;
     this.viewPoints = [];
     this.highEnergy = null;
     this.videoShot = null;
@@ -1010,6 +1254,12 @@ export struct PlayerPage {
     this.videoTags = [];
     this.aiSummary = null;
     this.aiError = '';
+    if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
+      this.playbackSpeed = 1.0;
+      if (this.avCtrl !== null) {
+        this.avCtrl.setSpeed(1.0);
+      }
+    }
 
     // 优先复用 aboutToAppear 阶段已发出的预拉取任务，消除 Surface 等待与串行接口瀑布流
     let detail: VideoDetailModel | null = null;
@@ -1273,6 +1523,13 @@ export struct PlayerPage {
       const merged: DanmakuItem[] = this.danmakus.concat(segList);
       merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
       this.danmakus = merged;
+      if (this.highEnergy === null && PrefsStore.settings().danmakuGaussianCurve && merged.length >= 6) {
+        const durSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : (this.detail !== null ? this.detail.duration : 0);
+        const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(merged, durSec);
+        if (localCurve !== null) {
+          this.highEnergy = localCurve;
+        }
+      }
     }
   }
 
@@ -1342,8 +1599,24 @@ export struct PlayerPage {
     }
   }
 
-  private seekAndSync(targetMs: number): void {
-    const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : targetMs, targetMs));
+  private seekAndSync(targetMs: number, fromUserSeek: boolean = false): void {
+    let destMs: number = targetMs;
+    const cfg: AppSettings = PrefsStore.settings();
+    if (fromUserSeek && cfg.sponsorBlockOn && cfg.sponsorSeekAutoSkip && this.sponsorSegments.length > 0) {
+      const targetSec: number = destMs / 1000;
+      for (let i = 0; i < this.sponsorSegments.length; i++) {
+        const s: SponsorSegment = this.sponsorSegments[i];
+        const act: string = cfg.sponsorActions[s.category] ?? 'manual';
+        if (act === 'auto' && targetSec >= s.startSec && targetSec < s.endSec - 0.8) {
+          s.skipped = true;
+          destMs = s.endSec * 1000;
+          Haptics.soft();
+          Toast.info('拖入空降片段，已自动跳过：' + s.label);
+          break;
+        }
+      }
+    }
+    const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
     this.currentMs = clamped;
     this.danmakuSeekRev += 1;
     if (this.avCtrl !== null) {
@@ -1396,11 +1669,24 @@ export struct PlayerPage {
 
   private toggleFullscreen(): void {
     this.isFullscreen = !this.isFullscreen;
-    if (!this.isFullscreen) {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (this.isFullscreen) {
+      if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+        this.portraitQualityBeforeFs = this.currentQuality;
+        void this.switchQuality(cfg.fullscreenQuality);
+      }
+    } else {
       this.screenLocked = false;
       this.videoScale = 1.0;
       this.videoPanX = 0;
       this.videoPanY = 0;
+      if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+        const restoreQn: number = this.portraitQualityBeforeFs;
+        this.portraitQualityBeforeFs = 0;
+        void this.switchQuality(restoreQn);
+      } else {
+        this.portraitQualityBeforeFs = 0;
+      }
     }
     Haptics.soft();
     void SafeArea.setFullscreenPlayer(this.isFullscreen, this.isPortraitVideo());
@@ -1529,7 +1815,8 @@ export struct PlayerPage {
         filePath: outPath,
         sizeBytes: bytesRes.data.byteLength,
         durationSec: Math.floor(this.durationMs / 1000),
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        subtitleCuesJson: this.subtitleCues.length > 0 ? JSON.stringify(this.subtitleCues) : ''
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       Haptics.success();
@@ -2467,14 +2754,55 @@ export struct PlayerPage {
               this.dmMergeDup = !this.dmMergeDup;
               this.saveDanmakuPrefs();
             })
+            this.dmFilterChip('Pakku 放大合并字号', this.dmMergeScaleOn, () => {
+              this.dmMergeScaleOn = !this.dmMergeScaleOn;
+              this.saveDanmakuPrefs();
+            })
           }.width('100%')
+
+          if (this.dmMergeDup && this.dmMergeScaleOn) {
+            Row() {
+              Text('放大起效阈值').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+              Blank()
+              Text(this.dmMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: this.dmMergeThreshold, min: 2, max: 8, step: 1 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.dmMergeThreshold = Math.round(v);
+                this.saveDanmakuPrefs();
+              })
+
+            Row() {
+              Text('字号增长率').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+              Blank()
+              Text('+' + Math.round(this.dmMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: Math.round(this.dmMergeRate * 100), min: 5, max: 35, step: 5 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.dmMergeRate = v / 100;
+                this.saveDanmakuPrefs();
+              })
+          }
         }.width('100%')
 
-        // 关键词屏蔽
+        // 关键词 / 正则屏蔽 & 规则导入导出
         Column({ space: 8 }) {
-          Text('弹幕关键词屏蔽').fontSize(Tokens.fsFoot).fontColor(Tokens.dim).width('100%')
+          Row() {
+            Text('弹幕关键词 / 正则屏蔽').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
+            Blank()
+            Text('导出规则')
+              .fontSize(11)
+              .fontColor(Tokens.accent)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => { this.exportDanmakuRulesJson(); })
+          }.width('100%')
+
           Row({ space: 8 }) {
-            TextInput({ text: this.dmBlockWordInput, placeholder: '输入要屏蔽的弹幕词...' })
+            TextInput({ text: this.dmBlockWordInput, placeholder: '普通词或 /正则/i ...' })
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
@@ -2503,6 +2831,45 @@ export struct PlayerPage {
                 }
               })
           }.width('100%')
+
+          Row({ space: 8 }) {
+            TextInput({ text: this.dmRuleJsonInput, placeholder: '粘贴弹幕规则 JSON 批量导入...' })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 12, right: 12 })
+              .onChange((v: string) => { this.dmRuleJsonInput = v; })
+            Text('导入')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => { this.importDanmakuRulesJson(); })
+          }.width('100%')
+
+          if (this.dmBlockedHashes.length > 0) {
+            Row({ space: 8 }) {
+              Text('已点选屏蔽发送者：' + this.dmBlockedHashes.length + ' 人')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+              Blank()
+              Text('清空')
+                .fontSize(11)
+                .fontColor(Tokens.err)
+                .onClick(() => {
+                  Haptics.soft();
+                  this.dmBlockedHashes = [];
+                  this.saveDanmakuPrefs();
+                  Toast.ok('已清空弹幕发送者屏蔽列表');
+                })
+            }.width('100%')
+          }
 
           if (this.dmBlockedWords.length > 0) {
             Flex({ wrap: FlexWrap.Wrap }) {
@@ -2620,10 +2987,32 @@ export struct PlayerPage {
           })
         }.width('100%')
 
-        // 3. CC / AI 外挂字幕切换
+        // 3. CC / AI 外挂双语字幕切换与 SRT / VTT 导出
         if (this.subtitleTracks.length > 0) {
           Column({ space: 8 }) {
-            Text('CC / AI 外挂字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg).width('100%')
+            Row() {
+              Text('CC / AI 双语字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+              Blank()
+              if (this.subtitleCues.length > 0) {
+                Row({ space: 6 }) {
+                  Text('导出 SRT')
+                    .fontSize(11)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .onClick(() => { this.exportSubtitles('srt'); })
+                  Text('导出 VTT')
+                    .fontSize(11)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .onClick(() => { this.exportSubtitles('vtt'); })
+                }
+              }
+            }.width('100%')
+
             Flex({ wrap: FlexWrap.Wrap }) {
               Text('关闭字幕')
                 .fontSize(Tokens.fsCaption)
@@ -2634,7 +3023,7 @@ export struct PlayerPage {
                 .backgroundColor(!this.subtitleOn ? Tokens.accent : Tokens.surface2)
                 .onClick(() => { void this.selectSubtitleTrack(-1); })
               ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-                Text(tr.lanDoc)
+                Text('主 · ' + tr.lanDoc)
                   .fontSize(Tokens.fsCaption)
                   .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
@@ -2642,8 +3031,34 @@ export struct PlayerPage {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
                   .onClick(() => { void this.selectSubtitleTrack(tIdx); })
-              }, (tr: SubtitleTrackMeta) => tr.id + '_' + tr.lan)
+              }, (tr: SubtitleTrackMeta) => 'sub1_' + tr.id + '_' + tr.lan)
             }.width('100%')
+
+            if (this.subtitleTracks.length > 1 && this.subtitleOn) {
+              Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim2).width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                Text('关闭副轨')
+                  .fontSize(11.5)
+                  .fontColor(this.secondarySubIdx < 0 ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.secondarySubIdx < 0 ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => { void this.selectSecondarySubtitleTrack(-1); })
+                ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
+                  if (tIdx !== this.activeSubIdx) {
+                    Text('副 · ' + tr.lanDoc)
+                      .fontSize(11.5)
+                      .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .margin({ right: 8, bottom: 8 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                      .onClick(() => { void this.selectSecondarySubtitleTrack(tIdx); })
+                  }
+                }, (tr: SubtitleTrackMeta) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx)
+              }.width('100%')
+            }
           }.width('100%')
         }
 
@@ -2796,7 +3211,7 @@ export struct PlayerPage {
               .geometryTransition(Motion.geoId(this.param.geoId ?? ('v_' + this.param.bvid)), { follow: false })
           }
 
-          // 原生 60/120Hz 弹幕画布层（完整屏蔽类型 / 合并重复 / 关键词过滤）
+          // 原生 60/120Hz 弹幕画布层（Pakku 合并放大 / 正则 / 发送者哈希 / 点击命中）
           DanmakuOverlay({
             items: this.danmakus,
             isPlaying: this.isPlaying,
@@ -2813,7 +3228,12 @@ export struct PlayerPage {
             blockBottom: this.dmBlockBottom,
             blockColor: this.dmBlockColor,
             mergeDup: this.dmMergeDup,
-            blockedWords: this.dmBlockedWords
+            mergeScaleOn: this.dmMergeScaleOn,
+            mergeThreshold: this.dmMergeThreshold,
+            mergeRate: this.dmMergeRate,
+            blockedWords: this.dmBlockedWords,
+            blockedHashes: this.dmBlockedHashes,
+            hitBridge: this.dmHitBridge
           })
             .width('100%')
             .height('100%')
@@ -2821,31 +3241,61 @@ export struct PlayerPage {
             .opacity(this.controlsVisible ? 0.45 : 1.0)
             .animation({ duration: 160, curve: Curve.EaseOut })
 
-          // CC / AI 外挂双语字幕实时叠加层
-          if (this.subtitleOn && this.activeSubtitleText !== '' && !this.audioOnlyMode) {
-            Column() {
+          // CC / AI 外挂双语字幕实时叠加层（支持主/副双轨独立字号与透明度）
+          if (this.subtitleOn && (this.activeSubtitleText !== '' || this.activeSecondarySubText !== '') && !this.audioOnlyMode) {
+            Column({ space: this.subtitleSpacing }) {
               Blank()
-              Text(this.activeSubtitleText)
-                .fontSize(this.isFullscreen ? this.subtitleFontSize + 3 : this.subtitleFontSize)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .textAlign(TextAlign.Center)
-                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                .borderRadius(6)
-                .backgroundColor('#99000000')
-                .constraintSize({ maxWidth: '88%' })
-                .margin({ bottom: this.controlsVisible ? 48 : 14 })
+              if (this.activeSubtitleText !== '') {
+                Text(this.activeSubtitleText)
+                  .fontSize(this.isFullscreen ? this.subtitleFontSize + 3 : this.subtitleFontSize)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                  .borderRadius(6)
+                  .backgroundColor('#99000000')
+                  .constraintSize({ maxWidth: '88%' })
+              }
+              if (this.activeSecondarySubText !== '') {
+                Text(this.activeSecondarySubText)
+                  .fontSize(this.isFullscreen ? this.secondarySubFontSize + 2 : this.secondarySubFontSize)
+                  .fontWeight(FontWeight.Normal)
+                  .fontColor('#F2FFFFFF')
+                  .opacity(this.secondarySubOpacity)
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                  .borderRadius(6)
+                  .backgroundColor('#80000000')
+                  .constraintSize({ maxWidth: '86%' })
+              }
             }
             .width('100%')
             .height('100%')
+            .padding({ bottom: this.controlsVisible ? 48 : 14 })
             .alignItems(HorizontalAlign.Center)
             .hitTestBehavior(HitTestMode.None)
           }
 
-          // 全自定义手势交互层（锁屏时仅响应单击呼出解锁钮，杜绝误触）
+          // 全自定义手势交互层（锁屏时仅响应单击呼出解锁钮，杜绝误触；支持长按上滑锁定倍速与点选弹幕）
           Row()
             .width('100%')
             .height('100%')
+            .onTouch((ev: TouchEvent) => {
+              if (ev.touches.length === 0) {
+                return;
+              }
+              const y: number = ev.touches[0].y;
+              if (ev.type === TouchType.Down) {
+                this.longPressStartY = y;
+                this.longPressLockArmed = false;
+              } else if (ev.type === TouchType.Move && this.longPressBoosting && PrefsStore.settings().longPressSlideUpLock) {
+                const armed: boolean = (this.longPressStartY - y) >= 44;
+                if (armed !== this.longPressLockArmed) {
+                  this.longPressLockArmed = armed;
+                  Haptics.tick();
+                }
+              }
+            })
             .gesture(
               GestureGroup(GestureMode.Parallel,
                 GestureGroup(GestureMode.Exclusive,
@@ -2862,11 +3312,11 @@ export struct PlayerPage {
                       if (cfg.doubleTapAction === 'seek_10' && this.durationMs > 0) {
                         const tapX: number = e.fingerList.length > 0 ? e.fingerList[0].localX : (this.stageW * 0.5);
                         if (tapX < this.stageW * 0.33) {
-                          this.seekAndSync(this.currentMs - 10000);
+                          this.seekAndSync(this.currentMs - 10000, true);
                           Toast.info('快退 10 秒');
                           return;
                         } else if (tapX > this.stageW * 0.67) {
-                          this.seekAndSync(this.currentMs + 10000);
+                          this.seekAndSync(this.currentMs + 10000, true);
                           Toast.info('快进 10 秒');
                           return;
                         }
@@ -2878,7 +3328,18 @@ export struct PlayerPage {
                       this.scheduleAutoHideControls();
                     }),
                   TapGesture({ count: 1 })
-                    .onAction(() => {
+                    .onAction((e: GestureEvent) => {
+                      if (!this.screenLocked && this.danmakuOn && !this.audioOnlyMode && this.param.isLive !== true && e.fingerList.length > 0) {
+                        const tx: number = e.fingerList[0].localX;
+                        const ty: number = e.fingerList[0].localY - (this.controlsVisible ? 42 : 4);
+                        const hitDm: DanmakuItem | null = this.dmHitBridge.hitTest(tx, ty);
+                        if (hitDm !== null) {
+                          Haptics.tick();
+                          this.showPickedDanmaku(hitDm);
+                          return;
+                        }
+                      }
+                      this.pickedDanmaku = null;
                       this.toggleControls();
                     }),
                   LongPressGesture({ repeat: false, duration: PrefsStore.settings().longPressDelayMs })
@@ -2893,6 +3354,8 @@ export struct PlayerPage {
                       Haptics.long();
                       this.speedBeforeBoost = this.playbackSpeed;
                       this.longPressBoosting = true;
+                      this.longPressLockArmed = false;
+                      this.speedLockedBySlide = false;
                       this.playbackSpeed = cfg.longPressSpeed;
                       if (this.avCtrl !== null) {
                         this.avCtrl.setSpeed(cfg.longPressSpeed);
@@ -2900,10 +3363,18 @@ export struct PlayerPage {
                     })
                     .onActionEnd(() => {
                       if (this.longPressBoosting) {
+                        const lockNow: boolean = this.longPressLockArmed && PrefsStore.settings().longPressSlideUpLock;
                         this.longPressBoosting = false;
-                        this.playbackSpeed = this.speedBeforeBoost;
-                        if (this.avCtrl !== null) {
-                          this.avCtrl.setSpeed(this.speedBeforeBoost);
+                        this.longPressLockArmed = false;
+                        if (lockNow) {
+                          this.speedLockedBySlide = true;
+                          Haptics.success();
+                          Toast.ok('已锁定 ' + this.playbackSpeed + 'x 倍速');
+                        } else {
+                          this.playbackSpeed = this.speedBeforeBoost;
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setSpeed(this.speedBeforeBoost);
+                          }
                         }
                       }
                     }),
@@ -3033,7 +3504,7 @@ export struct PlayerPage {
                     .onActionEnd(() => {
                       if (this.dragMode === 'seek' && this.isDraggingSlider) {
                         this.isDraggingSlider = false;
-                        this.seekAndSync(this.dragPreviewMs);
+                        this.seekAndSync(this.dragPreviewMs, true);
                       }
                       if (this.dragMode === 'volume' && this.volPanelMounted) {
                         if (this.volPanelHideTimer >= 0) {
@@ -3174,19 +3645,132 @@ export struct PlayerPage {
           }
 
           if (this.longPressBoosting) {
+            Column({ space: 4 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.forward_end_fill'))
+                  .fontSize(14)
+                  .fontColor(['#FFFFFF'])
+                Text(this.longPressLockArmed
+                  ? ('松手锁定 ' + this.playbackSpeed + 'x 倍速')
+                  : (this.playbackSpeed + 'x 倍速播放中'))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+              }
+              if (PrefsStore.settings().longPressSlideUpLock) {
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.chevron_up'))
+                    .fontSize(11)
+                    .fontColor([this.longPressLockArmed ? Tokens.accent : '#CCFFFFFF'])
+                  Text(this.longPressLockArmed ? '已触发锁定区' : '上滑锁定倍速')
+                    .fontSize(10.5)
+                    .fontColor(this.longPressLockArmed ? Tokens.accent : '#CCFFFFFF')
+                }
+              }
+            }
+            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(this.longPressLockArmed ? '#CC111827' : '#B3000000')
+            .border({ width: this.longPressLockArmed ? 1 : 0, color: Tokens.accent })
+            .position({ x: '30%', y: 16 })
+          } else if (this.speedLockedBySlide) {
             Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                .fontSize(14)
-                .fontColor(['#FFFFFF'])
-              Text(this.playbackSpeed + 'x 倍速播放中')
-                .fontSize(Tokens.fsCaption)
+              SymbolGlyph($r('sys.symbol.lock_fill'))
+                .fontSize(12)
+                .fontColor([Tokens.accent])
+              Text('已锁定 ' + this.playbackSpeed + 'x · 点击恢复')
+                .fontSize(11)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
             }
-            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
             .borderRadius(Tokens.rPill)
-            .backgroundColor('#B3000000')
-            .position({ x: '34%', y: 18 })
+            .backgroundColor('#B8000000')
+            .position({ x: '30%', y: 16 })
+            .onClick(() => {
+              Haptics.soft();
+              this.speedLockedBySlide = false;
+              this.playbackSpeed = this.speedBeforeBoost;
+              if (this.avCtrl !== null) {
+                this.avCtrl.setSpeed(this.speedBeforeBoost);
+              }
+              Toast.info('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
+            })
+          }
+
+          // PiliNara 点选弹幕快捷操作浮条（复制 / 屏蔽词 / 屏蔽发送者）
+          if (this.pickedDanmaku !== null) {
+            Row({ space: 8 }) {
+              Text(this.pickedDanmaku.content)
+                .fontSize(11.5)
+                .fontColor('#FFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 110 })
+              Text('复制')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#4DFFFFFF')
+                .onClick(() => {
+                  if (this.pickedDanmaku !== null && Format.copyText(this.pickedDanmaku.content)) {
+                    Haptics.success();
+                    Toast.ok('已复制弹幕');
+                  }
+                  this.pickedDanmaku = null;
+                })
+              Text('屏蔽词')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#80EF4444')
+                .onClick(() => {
+                  if (this.pickedDanmaku !== null) {
+                    const kw: string = this.pickedDanmaku.content.trim();
+                    if (kw !== '' && this.dmBlockedWords.indexOf(kw) < 0) {
+                      const next: string[] = this.dmBlockedWords.slice();
+                      next.push(kw);
+                      this.dmBlockedWords = next;
+                      this.saveDanmakuPrefs();
+                      Haptics.soft();
+                      Toast.ok('已屏蔽该弹幕词');
+                    }
+                  }
+                  this.pickedDanmaku = null;
+                })
+              if (this.pickedDanmaku.senderHash !== undefined && this.pickedDanmaku.senderHash !== '') {
+                Text('屏蔽TA')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#99DC2626')
+                  .onClick(() => {
+                    if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
+                      const h: string = this.pickedDanmaku.senderHash;
+                      if (h !== '' && this.dmBlockedHashes.indexOf(h) < 0) {
+                        const next: string[] = this.dmBlockedHashes.slice();
+                        next.push(h);
+                        this.dmBlockedHashes = next;
+                        this.saveDanmakuPrefs();
+                        Haptics.soft();
+                        Toast.ok('已屏蔽该弹幕发送者');
+                      }
+                    }
+                    this.pickedDanmaku = null;
+                  })
+              }
+            }
+            .padding({ left: 12, right: 10, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#D9111827')
+            .border({ width: 0.5, color: '#40FFFFFF' })
+            .position({ x: 14, y: this.isFullscreen ? '18%' : 48 })
           }
 
           if (this.gestureHudText !== '') {
@@ -3256,7 +3840,7 @@ export struct PlayerPage {
             .alignItems(HorizontalAlign.Center)
           }
 
-          // 全屏防误触锁屏钮（左侧居中悬浮）
+          // 全屏防误触锁屏钮（左侧居中悬浮 + 可选右侧镜像锁屏钮）
           if (this.isFullscreen && this.controlsVisible) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
@@ -3275,6 +3859,27 @@ export struct PlayerPage {
               Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
               this.scheduleAutoHideControls();
             })
+
+            if (PrefsStore.settings().fullscreenRightLock) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
+                  .fontSize(18)
+                  .fontColor([this.screenLocked ? Tokens.accent : '#FFFFFF'])
+              }
+              .width(38)
+              .height(38)
+              .borderRadius(19)
+              .backgroundColor('#73000000')
+              .position({ x: '100%', y: '44%' })
+              .translate({ x: -54 })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.toggle(!this.screenLocked);
+                this.screenLocked = !this.screenLocked;
+                Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
+                this.scheduleAutoHideControls();
+              })
+            }
           }
 
           // PiliPlus 双指缩放还原按钮（或任意缩放超过 1.05x 时可一键复位）
@@ -3372,6 +3977,15 @@ export struct PlayerPage {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
+
+                if (this.isFullscreen && this.param.isLive !== true && this.danmakus.length > 0) {
+                  Text(Format.count(this.danmakus.length) + ' 弹幕')
+                    .fontSize(10.5)
+                    .fontColor('#D9FFFFFF')
+                    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#55000000')
+                }
 
                 if (this.param.isLive !== true) {
                   Text(this.danmakuOn ? '弹' : '弹关')
@@ -3519,7 +4133,7 @@ export struct PlayerPage {
                         this.dragPreviewMs = val;
                       } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
                         this.isDraggingSlider = false;
-                        this.seekAndSync(val);
+                        this.seekAndSync(val, true);
                         this.scheduleAutoHideControls();
                       }
                     })
@@ -3649,7 +4263,10 @@ export struct PlayerPage {
                         }
                       })
                     Column({ space: 2 }) {
-                      Text(this.detail !== null ? this.detail.ownerName : this.param.ownerName)
+                      Text(PrefsStore.formatUpName(
+                        this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
+                        this.detail !== null ? this.detail.ownerName : this.param.ownerName
+                      ))
                         .fontSize(Tokens.fsBody)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(Tokens.fg)
@@ -4162,7 +4779,7 @@ export struct PlayerPage {
                             })
                           Column({ space: 5 }) {
                             Row({ space: 5 }) {
-                              Text(c.uname)
+                              Text(PrefsStore.formatUpName(c.mid, c.uname))
                                 .fontSize(Tokens.fsCaption)
                                 .fontWeight(FontWeight.Medium)
                                 .fontColor(Tokens.dim)
@@ -4371,127 +4988,175 @@ export struct PlayerPage {
               .align(Alignment.Top)
               .scrollBar(BarState.Off)
             } else {
-              // AI 总结页签（零配置开箱即用，点击章节时间戳直接跳转！）
-              Scroll() {
-                Column({ space: 12 }) {
-                  if (this.aiLoading) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      AiFlowGlow({ radius: Tokens.rCard })
-                      Column({ space: 10 }) {
-                        LoadingProgress().width(30).height(30).color(Tokens.accent)
-                        Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
-                      }
-                      .width('100%')
-                      .padding({ top: 56, bottom: 56, left: 20, right: 20 })
-                      .alignItems(HorizontalAlign.Center)
+              // AI 总结 + AI 字幕流式多轮问答（对齐 PiliNara）
+              Column() {
+                Row() {
+                  SlidingSegment({
+                    options: AI_SUB_TABS,
+                    selected: this.aiSubMode,
+                    compact: true,
+                    onSelect: (id: string) => {
+                      this.aiSubMode = id;
                     }
-                    .width('100%')
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                    .clip(true)
-                  } else if (this.aiSummary !== null) {
-                    Column({ space: 8 }) {
-                      Row({ space: 6 }) {
-                        SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                          .fontSize(17)
-                          .fontColor([Tokens.accent])
-                        Text('一句话核心结论')
-                          .fontSize(Tokens.fsSub)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.fg)
-                      }
-                      Text(this.aiSummary.summary)
-                        .fontSize(Tokens.fsBody)
-                        .fontColor(Tokens.fg)
-                        .lineHeight(22)
-                    }
-                    .width('100%')
-                    .padding(14)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Tokens.accentTintCard)
-                    .border({ width: 1, color: Tokens.accentTintBorder })
-                    .alignItems(HorizontalAlign.Start)
-
-                    ForEach(this.aiSummary.outline, (part: AiOutlinePart, idx: number) => {
-                      Column({ space: 6 }) {
-                        Row({ space: 8 }) {
-                          Text(Format.duration(part.timestamp))
-                            .fontSize(11.5)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor(Tokens.accent)
-                            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.accentSoft)
-                          Text(part.title)
-                            .fontSize(Tokens.fsBody)
-                            .fontWeight(FontWeight.Bold)
-                            .fontColor(Tokens.fg)
-                            .layoutWeight(1)
-                        }
-                        .width('100%')
-
-                        ForEach(part.points, (pt: string, pi: number) => {
-                          Row({ space: 7 }) {
-                            Row()
-                              .width(4)
-                              .height(4)
-                              .borderRadius(2)
-                              .backgroundColor(Tokens.accent)
-                              .margin({ top: 8 })
-                            Text(pt)
-                              .fontSize(Tokens.fsFoot)
-                              .fontColor(Tokens.dim)
-                              .lineHeight(20)
-                              .layoutWeight(1)
-                          }
-                          .width('100%')
-                          .alignItems(VerticalAlign.Top)
-                        }, (_pt: string, pi: number) => idx + '_' + pi)
-                      }
-                      .width('100%')
-                      .padding(14)
-                      .borderRadius(Tokens.rCard)
-                      .backgroundColor(Mat.cardBg(this.hdsOn))
-                      .border(Mat.cardBorder(this.hdsOn))
-                      .alignItems(HorizontalAlign.Start)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                  })
+                  Blank()
+                  if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
+                    Text('重新总结')
+                      .fontSize(11)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
                       .onClick(() => {
-                        Haptics.tick();
-                        this.seekAndSync(part.timestamp * 1000);
-                        Toast.info('已跳转至 ' + Format.duration(part.timestamp));
+                        Haptics.tap();
+                        void this.loadAiSummary();
                       })
-                    }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
-                  } else {
-                    Column({ space: 12 }) {
-                      Text(this.aiError !== '' ? this.aiError : '点击下方按钮读取该视频的 AI 总结与章节时间轴')
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim2)
-                        .textAlign(TextAlign.Center)
-                      Text('立即获取 AI 总结')
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accentInk)
-                        .padding({ left: 20, right: 20, top: 10, bottom: 10 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accent)
-                        .onClick(() => {
-                          Haptics.tap();
-                          void this.loadAiSummary();
-                        })
-                    }
-                    .width('100%')
-                    .padding({ top: 64, bottom: 64, left: 24, right: 24 })
-                    .alignItems(HorizontalAlign.Center)
                   }
-                  Blank().height(this.bottomInset + 24)
                 }
                 .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10 })
+                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
+
+                if (this.aiSubMode === 'chat') {
+                  AiSubtitleChatView({
+                    bvid: this.currentBvid,
+                    title: this.detail !== null ? this.detail.title : this.param.title,
+                    desc: this.detail !== null ? this.detail.desc : '',
+                    subtitleCues: this.subtitleCues,
+                    onSeekSec: (sec: number) => {
+                      this.seekAndSync(sec * 1000, false);
+                      Toast.info('已跳转至 ' + Format.duration(sec));
+                    },
+                    onOpenSettings: () => {
+                      this.stack.pushPathByName('settings_ai', null);
+                    }
+                  })
+                    .layoutWeight(1)
+                    .width('100%')
+                } else {
+                  Scroll() {
+                    Column({ space: 12 }) {
+                      if (this.aiLoading) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          AiFlowGlow({ radius: Tokens.rCard })
+                          Column({ space: 10 }) {
+                            LoadingProgress().width(30).height(30).color(Tokens.accent)
+                            Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                          }
+                          .width('100%')
+                          .padding({ top: 56, bottom: 56, left: 20, right: 20 })
+                          .alignItems(HorizontalAlign.Center)
+                        }
+                        .width('100%')
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .clip(true)
+                      } else if (this.aiSummary !== null) {
+                        Column({ space: 8 }) {
+                          Row({ space: 6 }) {
+                            SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                              .fontSize(17)
+                              .fontColor([Tokens.accent])
+                            Text('一句话核心结论')
+                              .fontSize(Tokens.fsSub)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor(Tokens.fg)
+                          }
+                          Text(this.aiSummary.summary)
+                            .fontSize(Tokens.fsBody)
+                            .fontColor(Tokens.fg)
+                            .lineHeight(22)
+                        }
+                        .width('100%')
+                        .padding(14)
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Tokens.accentTintCard)
+                        .border({ width: 1, color: Tokens.accentTintBorder })
+                        .alignItems(HorizontalAlign.Start)
+
+                        ForEach(this.aiSummary.outline, (part: AiOutlinePart, idx: number) => {
+                          Column({ space: 6 }) {
+                            Row({ space: 8 }) {
+                              Text(Format.duration(part.timestamp))
+                                .fontSize(11.5)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(Tokens.accentSoft)
+                              Text(part.title)
+                                .fontSize(Tokens.fsBody)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Tokens.fg)
+                                .layoutWeight(1)
+                            }
+                            .width('100%')
+
+                            ForEach(part.points, (pt: string, pi: number) => {
+                              Row({ space: 7 }) {
+                                Row()
+                                  .width(4)
+                                  .height(4)
+                                  .borderRadius(2)
+                                  .backgroundColor(Tokens.accent)
+                                  .margin({ top: 8 })
+                                Text(pt)
+                                  .fontSize(Tokens.fsFoot)
+                                  .fontColor(Tokens.dim)
+                                  .lineHeight(20)
+                                  .layoutWeight(1)
+                              }
+                              .width('100%')
+                              .alignItems(VerticalAlign.Top)
+                            }, (_pt: string, pi: number) => idx + '_' + pi)
+                          }
+                          .width('100%')
+                          .padding(14)
+                          .borderRadius(Tokens.rCard)
+                          .backgroundColor(Mat.cardBg(this.hdsOn))
+                          .border(Mat.cardBorder(this.hdsOn))
+                          .alignItems(HorizontalAlign.Start)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                          .onClick(() => {
+                            Haptics.tick();
+                            this.seekAndSync(part.timestamp * 1000);
+                            Toast.info('已跳转至 ' + Format.duration(part.timestamp));
+                          })
+                        }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
+                      } else {
+                        Column({ space: 12 }) {
+                          Text(this.aiError !== '' ? this.aiError : '点击下方按钮读取该视频的 AI 总结与章节时间轴')
+                            .fontSize(Tokens.fsFoot)
+                            .fontColor(Tokens.dim2)
+                            .textAlign(TextAlign.Center)
+                          Text('立即获取 AI 总结')
+                            .fontSize(Tokens.fsBody)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 20, right: 20, top: 10, bottom: 10 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .onClick(() => {
+                              Haptics.tap();
+                              void this.loadAiSummary();
+                            })
+                        }
+                        .width('100%')
+                        .padding({ top: 64, bottom: 64, left: 24, right: 24 })
+                        .alignItems(HorizontalAlign.Center)
+                      }
+                      Blank().height(this.bottomInset + 24)
+                    }
+                    .width('100%')
+                    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6 })
+                  }
+                  .layoutWeight(1)
+                  .align(Alignment.Top)
+                  .scrollBar(BarState.Off)
+                }
               }
               .layoutWeight(1)
-              .align(Alignment.Top)
-              .scrollBar(BarState.Off)
+              .width('100%')
             }
           }
           .width('100%')

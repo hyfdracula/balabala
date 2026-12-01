@@ -1,9 +1,12 @@
 import displaySync from '@ohos.graphics.displaySync';
 import { DanmakuItem } from '../../common/Types';
+import { matchAnyPattern } from '../filter/HomeFilterEngine';
 
 interface ActiveDanmaku {
   item: DanmakuItem;
+  normKey: string;
   displayText: string;
+  mergeCount: number;
   lane: number;
   x: number;
   y: number;
@@ -11,14 +14,35 @@ interface ActiveDanmaku {
   speedPxPerSec: number;
   spawnedAtMs: number;
   durationMs: number;
+  baseFontPx: number;
   fontPx: number;
 }
 
+/** 供 PlayerPage 在点击画面时命中屏幕上正在飘过的弹幕（对齐 PiliNara 点选弹幕互动） */
+export class DanmakuHitBridge {
+  hitTest: (x: number, y: number) => DanmakuItem | null = () => null;
+}
+
+/** Pakku 风格弹幕聚类归一化：折叠重复标点、空格与长串 2333 / 哈哈哈哈 */
+function normalizePakkuKey(raw: string): string {
+  let s: string = raw.trim().toLowerCase();
+  if (s === '') {
+    return '';
+  }
+  s = s.replace(/[\s!！?？~～.。,，、·…]+/g, '');
+  s = s.replace(/哈{2,}/g, '哈哈');
+  s = s.replace(/23{2,}/g, '233');
+  s = s.replace(/6{3,}/g, '666');
+  s = s.replace(/w{3,}/g, 'www');
+  return s;
+}
+
 /**
- * 原生高帧率弹幕渲染层（CanvasRenderingContext2D + DisplaySync 锁屏刷新率，全面对齐 PiliPlus）：
+ * 原生高帧率弹幕渲染层（CanvasRenderingContext2D + DisplaySync 锁屏刷新率，全面对齐 PiliNara）：
  * - 支持滚动、顶部、底部三种核心弹幕模式；
- * - 支持实时屏蔽类型（滚动 / 顶部 / 底部 / 彩色）、屏蔽关键词与 6 秒内重复弹幕合并（×N）；
- * - 运动学防追尾轨道调度 + 细黑描边，任何亮暗视频画面都清晰易读。
+ * - 支持屏蔽类型（滚动 / 顶部 / 底部 / 彩色）、正则表达式屏蔽词、屏蔽发送者 midHash；
+ * - 支持 Pakku 风格相似弹幕合并（×N）并按重复次数平滑放大字号（阈值/增长率可调）；
+ * - 支持通过 DanmakuHitBridge 像素级命中点选屏幕上的弹幕进行复制/屏蔽。
  */
 @Component
 export struct DanmakuOverlay {
@@ -37,7 +61,12 @@ export struct DanmakuOverlay {
   @Prop blockBottom: boolean = false;
   @Prop blockColor: boolean = false;
   @Prop mergeDup: boolean = true;
+  @Prop mergeScaleOn: boolean = true;
+  @Prop mergeThreshold: number = 2;
+  @Prop mergeRate: number = 0.15;
   @Prop blockedWords: string[] = [];
+  @Prop blockedHashes: string[] = [];
+  hitBridge: DanmakuHitBridge | null = null;
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
@@ -54,6 +83,11 @@ export struct DanmakuOverlay {
 
   aboutToAppear(): void {
     this.mounted = true;
+    if (this.hitBridge !== null) {
+      this.hitBridge.hitTest = (tapX: number, tapY: number): DanmakuItem | null => {
+        return this.findDanmakuAt(tapX, tapY);
+      };
+    }
     this.sync = displaySync.create();
     try {
       this.sync.setExpectedFrameRateRange({ expected: 60, min: 30, max: 120 });
@@ -69,6 +103,9 @@ export struct DanmakuOverlay {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    if (this.hitBridge !== null) {
+      this.hitBridge.hitTest = () => null;
+    }
     if (this.sync !== null) {
       try {
         this.sync.stop();
@@ -80,6 +117,21 @@ export struct DanmakuOverlay {
     this.active = [];
     this.recentTexts.clear();
     this.recentCounts.clear();
+  }
+
+  private findDanmakuAt(tapX: number, tapY: number): DanmakuItem | null {
+    if (!this.dmEnabled || this.active.length === 0) {
+      return null;
+    }
+    for (let i = this.active.length - 1; i >= 0; i--) {
+      const a: ActiveDanmaku = this.active[i];
+      const topY: number = a.y - a.fontPx - 6;
+      const botY: number = a.y + 8;
+      if (tapX >= a.x - 8 && tapX <= a.x + a.width + 12 && tapY >= topY && tapY <= botY) {
+        return a.item;
+      }
+    }
+    return null;
   }
 
   private onPlayingChange(): void {
@@ -151,16 +203,25 @@ export struct DanmakuOverlay {
         return true;
       }
     }
-    if (this.blockedWords.length > 0) {
-      const low: string = item.content.toLowerCase();
-      for (let i = 0; i < this.blockedWords.length; i++) {
-        const kw: string = this.blockedWords[i].trim().toLowerCase();
-        if (kw !== '' && low.indexOf(kw) >= 0) {
-          return true;
-        }
+    if (this.blockedHashes.length > 0 && item.senderHash !== undefined && item.senderHash !== '') {
+      if (this.blockedHashes.indexOf(item.senderHash) >= 0) {
+        return true;
       }
     }
+    if (this.blockedWords.length > 0 && matchAnyPattern(item.content, this.blockedWords)) {
+      return true;
+    }
     return false;
+  }
+
+  private computeScaledFontPx(baseFontPx: number, count: number): number {
+    if (!this.mergeScaleOn || count < Math.max(2, this.mergeThreshold)) {
+      return baseFontPx;
+    }
+    const extra: number = count - Math.max(2, this.mergeThreshold) + 1;
+    const rate: number = Math.max(0.05, Math.min(0.6, this.mergeRate));
+    const scale: number = Math.min(1.7, 1 + Math.log2(extra + 1) * rate);
+    return Math.round(baseFontPx * scale);
   }
 
   private onFrame(timestampNs: number): void {
@@ -190,7 +251,7 @@ export struct DanmakuOverlay {
       return;
     }
     const baseFont: number = Math.round(16 * Math.max(0.7, Math.min(1.6, this.fontScale)));
-    const lineHeight: number = Math.round(baseFont * 1.45);
+    const lineHeight: number = Math.round(baseFont * 1.48);
     const areaRatio: number = Math.max(0.25, Math.min(1.0, this.displayArea));
     const maxLanes: number = Math.max(2, Math.floor((this.canvasH * areaRatio - 10) / lineHeight));
 
@@ -208,8 +269,8 @@ export struct DanmakuOverlay {
         continue;
       }
 
-      // 6 秒内重复弹幕合并：已有在屏相同文案则直接叠加 ×N 计数，拒绝满屏刷屏遮挡
-      const normKey: string = item.content.trim().toLowerCase();
+      // Pakku 风格 6 秒滑窗相似弹幕合并 + 重复次数字号平滑缩放
+      const normKey: string = normalizePakkuKey(item.content);
       if (this.mergeDup && normKey !== '') {
         const lastAt: number | undefined = this.recentTexts.get(normKey);
         if (lastAt !== undefined && Math.abs(this.currentMs - lastAt) < 6000) {
@@ -218,8 +279,15 @@ export struct DanmakuOverlay {
           this.recentCounts.set(normKey, nextCnt);
           this.recentTexts.set(normKey, this.currentMs);
           for (let j = this.active.length - 1; j >= 0; j--) {
-            if (this.active[j].item.content.trim().toLowerCase() === normKey) {
-              this.active[j].displayText = this.active[j].item.content + ' x' + nextCnt;
+            if (this.active[j].normKey === normKey) {
+              this.active[j].mergeCount = nextCnt;
+              this.active[j].displayText = this.active[j].item.content + ' ×' + nextCnt;
+              const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
+              if (nextFont !== this.active[j].fontPx) {
+                this.active[j].fontPx = nextFont;
+                this.ctx.font = 'bold ' + nextFont + 'vp sans-serif';
+                this.active[j].width = Math.max(32, this.ctx.measureText(this.active[j].displayText).width + 10);
+              }
               break;
             }
           }
@@ -227,7 +295,7 @@ export struct DanmakuOverlay {
         }
         this.recentTexts.set(normKey, this.currentMs);
         this.recentCounts.set(normKey, 1);
-        if (this.recentTexts.size > 160) {
+        if (this.recentTexts.size > 180) {
           this.recentTexts.clear();
           this.recentCounts.clear();
         }
@@ -251,7 +319,9 @@ export struct DanmakuOverlay {
           : (this.canvasH - 16 - lane * lineHeight);
         this.active.push({
           item: item,
+          normKey: normKey,
           displayText: item.content,
+          mergeCount: 1,
           lane: lane,
           x: Math.max(8, (this.canvasW - measuredW) * 0.5),
           y: y,
@@ -259,6 +329,7 @@ export struct DanmakuOverlay {
           speedPxPerSec: 0,
           spawnedAtMs: this.currentMs,
           durationMs: 3600,
+          baseFontPx: fontPx,
           fontPx: fontPx
         });
         spawnedThisFrame++;
@@ -271,7 +342,9 @@ export struct DanmakuOverlay {
         }
         this.active.push({
           item: item,
+          normKey: normKey,
           displayText: item.content,
+          mergeCount: 1,
           lane: lane,
           x: this.canvasW + 8,
           y: 12 + (lane + 1) * lineHeight,
@@ -279,6 +352,7 @@ export struct DanmakuOverlay {
           speedPxPerSec: speed,
           spawnedAtMs: this.currentMs,
           durationMs: 9000,
+          baseFontPx: fontPx,
           fontPx: fontPx
         });
         spawnedThisFrame++;

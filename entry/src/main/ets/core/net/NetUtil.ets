@@ -1,10 +1,37 @@
 import { connection } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
 import { AppCtx } from '../../common/AppCtx';
 import { PrefsStore } from '../storage/PrefsStore';
 
+export interface CdnNodeSpec {
+  id: string;
+  label: string;
+  host: string;
+  desc: string;
+}
+
+export interface CdnSpeedResult {
+  nodeId: string;
+  ok: boolean;
+  rttMs: number;
+  kbps: number;
+  statusText: string;
+}
+
+export const CDN_PRESET_NODES: CdnNodeSpec[] = [
+  { id: 'auto', label: '自动智能调度', host: '', desc: '规避限速 MCDN，优先原生地理最优 CDN' },
+  { id: 'ali', label: '阿里云 (mirrorali)', host: 'upos-sz-mirrorali.bilivideo.com', desc: '阿里云华南加速节点，高峰期稳定' },
+  { id: 'tx', label: '腾讯云 (mirrorcos)', host: 'upos-sz-mirrorcos.bilivideo.com', desc: '腾讯云 COS 节点，覆盖均衡' },
+  { id: 'hw', label: '华为云 (mirrorhw)', host: 'upos-sz-mirrorhw.bilivideo.com', desc: '华为云加速节点，电信联通友好' },
+  { id: 'bd', label: '百度云 (mirrorbd)', host: 'upos-sz-mirrorbd.bilivideo.com', desc: '百度云节点，北方宽带友好' },
+  { id: 'akamai', label: '海外 Akamai', host: 'upos-hz-mirrorakam.akamaized.net', desc: '海外/跨境线路首选节点' },
+  { id: 'mcdn', label: 'MCDN 运营商节点', host: '', desc: '保留 B 站默认运营商节点（免流卡可用）' },
+  { id: 'custom', label: '自定义 CDN 域名', host: '', desc: '填写任意自选 upos / 镜像 CDN 主机名' }
+];
+
 /**
- * 网络环境识别、CDN 线路调度与本地缓存空间统计工具。
+ * 网络环境识别、CDN 线路调度、节点测速与本地缓存空间统计工具（对齐 PiliNara cdn_node_store）。
  */
 export class NetUtil {
   /** 是否处于移动蜂窝数据网络（非 Wi-Fi） */
@@ -37,14 +64,15 @@ export class NetUtil {
   }
 
   /**
-   * 按用户选择的播放线路（auto / mcdn / ali / tx / hw / bd）与 B 站定向流量设置，
+   * 按用户选择的播放线路（auto / mcdn / ali / tx / hw / bd / akamai / custom）与 B 站定向流量设置，
    * 在 baseUrl 与 backupUrls 中智能挑选或重写最佳 CDN 节点。
    */
   static pickCdnUrl(
     baseUrl: string,
     backupUrls: string[],
     cdnNode: string,
-    directTraffic: boolean
+    directTraffic: boolean,
+    customHostOverride?: string
   ): string {
     if (baseUrl === '') {
       return '';
@@ -56,8 +84,20 @@ export class NetUtil {
       }
     }
 
-    // 仅在移动蜂窝数据下开启定向流量支持（或显式选 MCDN）时才优先使用 mcdn 节点，
-    // 避免 Wi-Fi 环境下误走 mcdn 触发 B 站 CDN 403 鉴权失败与 10 秒重试卡顿！
+    // 自定义 CDN 域名（对齐 PiliNara 自定义节点）
+    if (cdnNode === 'custom') {
+      const rawCustom: string = customHostOverride !== undefined && customHostOverride.trim() !== ''
+        ? customHostOverride
+        : PrefsStore.settings().customCdnHost;
+      const customHost: string = rawCustom.trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/.*$/, '');
+      if (customHost !== '') {
+        return baseUrl.replace(/https?:\/\/[^\/]+/, 'https://' + customHost);
+      }
+      return baseUrl;
+    }
+
     if (cdnNode === 'mcdn' || (directTraffic && cdnNode === 'auto' && NetUtil.isCellular())) {
       for (let i = 0; i < candidates.length; i++) {
         if (candidates[i].indexOf('mcdn.bilivideo') >= 0) {
@@ -68,7 +108,6 @@ export class NetUtil {
     }
 
     if (cdnNode === 'auto') {
-      // 自动模式在 Wi-Fi 下仅绕过易返回 403 或限速的 mcdn / pcdn 节点，保留原生的最优地理 CDN（含 akamaized / upos 镜像）
       for (let i = 0; i < candidates.length; i++) {
         const low: string = candidates[i].toLowerCase();
         if (low.indexOf('mcdn.bilivideo') < 0 && low.indexOf('szbdyd.com') < 0 && low.indexOf('.mcdn.') < 0) {
@@ -78,12 +117,12 @@ export class NetUtil {
       return baseUrl;
     }
 
-    // 定向匹配阿里云(ali) / 腾讯云(tx) / 华为云(hw) / 百度云(bd)
     const tokenMap: Record<string, string[]> = {
       'ali': ['mirrorali', 'upos-sz-mirrorali', 'ali'],
       'tx': ['mirrorcos', 'upos-sz-mirrorcos', 'tx'],
       'hw': ['mirrorhw', 'upos-sz-mirrorhw', 'hw'],
-      'bd': ['mirrorbd', 'upos-sz-mirrorbd', 'bd']
+      'bd': ['mirrorbd', 'upos-sz-mirrorbd', 'bd'],
+      'akamai': ['akamaized', 'mirrorakam']
     };
     const tokens: string[] | undefined = tokenMap[cdnNode];
     if (tokens !== undefined) {
@@ -95,19 +134,76 @@ export class NetUtil {
           }
         }
       }
-      // 候选列表中未直接命中时，对标准 upos 节点进行安全主机替换
       const hostMap: Record<string, string> = {
         'ali': 'upos-sz-mirrorali.bilivideo.com',
         'tx': 'upos-sz-mirrorcos.bilivideo.com',
         'hw': 'upos-sz-mirrorhw.bilivideo.com',
-        'bd': 'upos-sz-mirrorbd.bilivideo.com'
+        'bd': 'upos-sz-mirrorbd.bilivideo.com',
+        'akamai': 'upos-hz-mirrorakam.akamaized.net'
       };
       const targetHost: string | undefined = hostMap[cdnNode];
-      if (targetHost !== undefined && baseUrl.indexOf('upos-') >= 0) {
+      if (targetHost !== undefined) {
         return baseUrl.replace(/https?:\/\/[^\/]+/, 'https://' + targetHost);
       }
     }
     return baseUrl;
+  }
+
+  /**
+   * 实测单个 CDN 节点延迟与吞吐速度（对齐 PiliNara CDN 测速弹窗）：
+   * 若提供真实视频流 URL，则替换 host 后拉取前 256KB 分片测真实下载速率；否则对该节点执行 TLS+HTTP 握手测 TTFB。
+   */
+  static async testCdnNode(nodeId: string, host: string, sampleStreamUrl: string = ''): Promise<CdnSpeedResult> {
+    const cleanHost: string = host.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    if (cleanHost === '') {
+      return { nodeId: nodeId, ok: true, rttMs: 0, kbps: 0, statusText: '动态调度' };
+    }
+    const targetUrl: string = sampleStreamUrl !== ''
+      ? sampleStreamUrl.replace(/https?:\/\/[^\/]+/, 'https://' + cleanHost)
+      : ('https://' + cleanHost + '/');
+    let sess: rcp.Session | null = null;
+    const t0: number = Date.now();
+    try {
+      sess = rcp.createSession({
+        requestConfiguration: {
+          transfer: {
+            timeout: { connectMs: 4500, transferMs: 6500 }
+          }
+        }
+      });
+      const headers: rcp.RequestHeaders = {
+        'referer': 'https://www.bilibili.com/',
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      };
+      if (sampleStreamUrl !== '') {
+        headers['range'] = 'bytes=0-262143';
+      }
+      const req: rcp.Request = new rcp.Request(targetUrl, sampleStreamUrl !== '' ? 'GET' : 'HEAD', headers);
+      const res: rcp.Response = await sess.fetch(req);
+      const dtMs: number = Math.max(1, Date.now() - t0);
+      const bytes: number = res.body !== undefined ? res.body.byteLength : 0;
+      const kbps: number = bytes > 0 ? Math.round((bytes / 1024) / (dtMs / 1000)) : 0;
+      // HEAD 请求返回 200/403/404/959（B 站 upos CDN 根路径 WAF 响应）均说明 TCP+TLS 链路畅通
+      const reachable: boolean = sampleStreamUrl !== ''
+        ? (res.statusCode >= 200 && res.statusCode < 300)
+        : ((res.statusCode > 0 && res.statusCode < 500) || res.statusCode === 959);
+      if (!reachable) {
+        return { nodeId: nodeId, ok: false, rttMs: dtMs, kbps: 0, statusText: 'HTTP ' + res.statusCode };
+      }
+      const label: string = kbps > 0
+        ? (dtMs + ' ms · ' + (kbps >= 1024 ? ((kbps / 1024).toFixed(1) + ' MB/s') : (kbps + ' KB/s')))
+        : (dtMs + ' ms');
+      return { nodeId: nodeId, ok: true, rttMs: dtMs, kbps: kbps, statusText: label };
+    } catch (_e) {
+      return { nodeId: nodeId, ok: false, rttMs: 9999, kbps: 0, statusText: '超时/不可达' };
+    } finally {
+      if (sess !== null) {
+        try {
+          sess.close();
+        } catch (_e) {
+        }
+      }
+    }
   }
 
   private static calcDirBytes(dirPath: string): number {

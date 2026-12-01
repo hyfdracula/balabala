@@ -321,6 +321,7 @@ export interface DanmakuItem {
   colorHex: string;
   content: string;
   weight: number;
+  senderHash?: string;
 }
 
 export interface SponsorSegment {
@@ -368,6 +369,22 @@ export interface OfflineCacheItem {
   filePath: string;
   sizeBytes: number;
   durationSec: number;
+  createdAt: number;
+  folderId?: string;
+  subtitleCuesJson?: string;
+}
+
+export interface OfflineCacheFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: string; // 'user' | 'assistant'
+  content: string;
+  reasoning?: string;
   createdAt: number;
 }
 

@@ -1,6 +1,14 @@
 import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
-import { AiSummaryItem, OfflineCacheItem, SavedAccountEntry, VideoCardItem, VideoNoteItem } from '../../common/Types';
+import {
+  AiChatMessage,
+  AiSummaryItem,
+  OfflineCacheFolder,
+  OfflineCacheItem,
+  SavedAccountEntry,
+  VideoCardItem,
+  VideoNoteItem
+} from '../../common/Types';
 import { Haptics } from '../../common/Haptics';
 import { MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
@@ -123,15 +131,21 @@ export interface AppSettings {
   // 画质、引擎与线路
   defaultQuality: number; // 兼容旧字段（同步 wifiQuality）
   wifiQuality: number; // 120 | 116 | 112 | 80 | 64 | 32
+  fullscreenQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32（竖屏/全屏独立默认画质）
   cellularQuality: number; // 116 | 80 | 64 | 32 | 16
   storyQuality: number; // 80 | 64 | 32 | 16
   guest1080p: boolean;
   autoDowngradeStutter: boolean;
   smoothPriority: string; // 'auto' | 'on' | 'off'
   playerEngine: string; // 'auto' | 'dash_mpd' | 'direct_mp4'
-  cdnNode: string; // 'auto' | 'mcdn' | 'ali' | 'tx' | 'hw' | 'bd'
+  cdnNode: string; // 'auto' | 'mcdn' | 'ali' | 'tx' | 'hw' | 'bd' | 'custom'
+  customCdnHost: string; // 自定义 CDN 域名（PiliNara cdn_node_store）
   audioIgnoreCdn: boolean;
   biliDirectTraffic: boolean;
+  speedResetPerVideo: boolean; // 切视频重置为 1.0x
+  fullscreenRightLock: boolean; // 全屏右侧也显示锁屏钮
+  longPressSlideUpLock: boolean; // 长按倍速上滑锁定（PiliNara speed_lock_arrows）
+  sponsorSeekAutoSkip: boolean; // 手动拖动落入空降片段时自动跳过
 
   // 手势操控
   gesturePreset: string; // 'bili' | 'youtube' | 'minimal' | 'custom'
@@ -219,7 +233,7 @@ export interface AppSettings {
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
 
-  // 弹幕（对齐 PiliPlus 完整弹幕过滤与合并）
+  // 弹幕（全面对齐 PiliNara Pakku 合并缩放 / 正则屏蔽 / 本地高斯高能曲线）
   danmakuOn: boolean;
   danmakuOpacity: number;
   danmakuFontScale: number;
@@ -230,15 +244,25 @@ export interface AppSettings {
   danmakuBlockBottom: boolean;
   danmakuBlockColor: boolean;
   danmakuMergeDup: boolean;
+  danmakuMergeScaleOn: boolean; // Pakku 合并后按重复次数动态放大字号
+  danmakuMergeThreshold: number; // 触发字号放大的最少合并条数（默认 2）
+  danmakuMergeRate: number; // 合并放大步进系数（默认 0.15）
+  danmakuGaussianCurve: boolean; // 无官方高能曲线时按弹幕密度本地生成高斯高能进度条
   danmakuBlockedWords: string[];
+  danmakuBlockedHashes: string[]; // 点选弹幕屏蔽发送者 midHash 列表
 
-  // 字幕、播放循环与隐私（对齐 PiliPlus）
+  // 字幕、双语样式、播放循环与 AI 问答（对齐 PiliNara）
   subtitleOn: boolean;
   subtitleFontSize: number;
-  playLoopMode: string; // 'pause' | 'single' | 'list' | 'reverse'
+  secondarySubFontSize: number;
+  secondarySubOpacity: number;
+  subtitleSpacing: number;
+  playLoopMode: string; // 'pause' | 'single' | 'list' | 'reverse' | 'random'
   incognitoMode: boolean; // 无痕模式：播放视频不上报历史记录与心跳
   guestRcmdMode: boolean; // 游客推荐模式：首页推荐视为未登录拉取
   skipBangumiOpEd: boolean; // 自动跳过番剧片头片尾
+  aiThinkingEffort: string; // 'auto' | 'low' | 'medium' | 'high'
+  aiPromptPresets: string[];
 }
 
 export function defaultAppSettings(): AppSettings {
@@ -277,6 +301,7 @@ export function defaultAppSettings(): AppSettings {
 
     defaultQuality: 80,
     wifiQuality: 120,
+    fullscreenQuality: 0,
     cellularQuality: 80,
     storyQuality: 32,
     guest1080p: true,
@@ -284,8 +309,13 @@ export function defaultAppSettings(): AppSettings {
     smoothPriority: 'auto',
     playerEngine: 'auto',
     cdnNode: 'auto',
+    customCdnHost: '',
     audioIgnoreCdn: false,
     biliDirectTraffic: false,
+    speedResetPerVideo: true,
+    fullscreenRightLock: false,
+    longPressSlideUpLock: true,
+    sponsorSeekAutoSkip: true,
 
     gesturePreset: 'bili',
     doubleTapAction: 'play_pause',
@@ -373,14 +403,29 @@ export function defaultAppSettings(): AppSettings {
     danmakuBlockBottom: false,
     danmakuBlockColor: false,
     danmakuMergeDup: true,
+    danmakuMergeScaleOn: true,
+    danmakuMergeThreshold: 2,
+    danmakuMergeRate: 0.15,
+    danmakuGaussianCurve: true,
     danmakuBlockedWords: [],
+    danmakuBlockedHashes: [],
 
     subtitleOn: true,
     subtitleFontSize: 14,
+    secondarySubFontSize: 12,
+    secondarySubOpacity: 0.85,
+    subtitleSpacing: 4,
     playLoopMode: 'list',
     incognitoMode: false,
     guestRcmdMode: false,
-    skipBangumiOpEd: true
+    skipBangumiOpEd: true,
+    aiThinkingEffort: 'auto',
+    aiPromptPresets: [
+      '用 3 句话总结这个视频的核心结论',
+      '按时间轴列出视频里的关键要点 [mm:ss]',
+      '通俗易懂地解释视频中提到的专业术语',
+      '这个视频有哪些值得注意的细节或争议点？'
+    ]
   };
   return s;
 }
@@ -580,6 +625,7 @@ export class PrefsStore {
         out.appContinueOn = mergeBool('appContinueOn', def.appContinueOn);
 
         out.wifiQuality = mergeNum('wifiQuality', def.wifiQuality);
+        out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
         out.cellularQuality = mergeNum('cellularQuality', def.cellularQuality);
         out.storyQuality = mergeNum('storyQuality', def.storyQuality);
@@ -588,8 +634,13 @@ export class PrefsStore {
         out.smoothPriority = mergeStr('smoothPriority', def.smoothPriority);
         out.playerEngine = mergeStr('playerEngine', def.playerEngine);
         out.cdnNode = mergeStr('cdnNode', def.cdnNode);
+        out.customCdnHost = mergeStr('customCdnHost', def.customCdnHost);
         out.audioIgnoreCdn = mergeBool('audioIgnoreCdn', def.audioIgnoreCdn);
         out.biliDirectTraffic = mergeBool('biliDirectTraffic', def.biliDirectTraffic);
+        out.speedResetPerVideo = mergeBool('speedResetPerVideo', def.speedResetPerVideo);
+        out.fullscreenRightLock = mergeBool('fullscreenRightLock', def.fullscreenRightLock);
+        out.longPressSlideUpLock = mergeBool('longPressSlideUpLock', def.longPressSlideUpLock);
+        out.sponsorSeekAutoSkip = mergeBool('sponsorSeekAutoSkip', def.sponsorSeekAutoSkip);
 
         out.gesturePreset = mergeStr('gesturePreset', def.gesturePreset);
         out.doubleTapAction = mergeStr('doubleTapAction', def.doubleTapAction);
@@ -772,6 +823,10 @@ export class PrefsStore {
         out.danmakuBlockBottom = mergeBool('danmakuBlockBottom', def.danmakuBlockBottom);
         out.danmakuBlockColor = mergeBool('danmakuBlockColor', def.danmakuBlockColor);
         out.danmakuMergeDup = mergeBool('danmakuMergeDup', def.danmakuMergeDup);
+        out.danmakuMergeScaleOn = mergeBool('danmakuMergeScaleOn', def.danmakuMergeScaleOn);
+        out.danmakuMergeThreshold = Math.max(2, Math.min(20, Math.floor(mergeNum('danmakuMergeThreshold', def.danmakuMergeThreshold))));
+        out.danmakuMergeRate = Math.max(0.05, Math.min(0.6, mergeNum('danmakuMergeRate', def.danmakuMergeRate)));
+        out.danmakuGaussianCurve = mergeBool('danmakuGaussianCurve', def.danmakuGaussianCurve);
         const rawDmWords = parsed['danmakuBlockedWords'];
         if (Array.isArray(rawDmWords)) {
           const cleanWords: string[] = [];
@@ -783,13 +838,41 @@ export class PrefsStore {
           }
           out.danmakuBlockedWords = cleanWords;
         }
+        const rawDmHashes = parsed['danmakuBlockedHashes'];
+        if (Array.isArray(rawDmHashes)) {
+          const cleanHashes: string[] = [];
+          for (let i = 0; i < rawDmHashes.length; i++) {
+            const h: string = String(rawDmHashes[i] ?? '').trim();
+            if (h !== '' && cleanHashes.indexOf(h) < 0) {
+              cleanHashes.push(h);
+            }
+          }
+          out.danmakuBlockedHashes = cleanHashes;
+        }
 
         out.subtitleOn = mergeBool('subtitleOn', def.subtitleOn);
         out.subtitleFontSize = mergeNum('subtitleFontSize', def.subtitleFontSize);
+        out.secondarySubFontSize = mergeNum('secondarySubFontSize', def.secondarySubFontSize);
+        out.secondarySubOpacity = mergeNum('secondarySubOpacity', def.secondarySubOpacity);
+        out.subtitleSpacing = mergeNum('subtitleSpacing', def.subtitleSpacing);
         out.playLoopMode = mergeStr('playLoopMode', def.playLoopMode);
         out.incognitoMode = mergeBool('incognitoMode', def.incognitoMode);
         out.guestRcmdMode = mergeBool('guestRcmdMode', def.guestRcmdMode);
         out.skipBangumiOpEd = mergeBool('skipBangumiOpEd', def.skipBangumiOpEd);
+        out.aiThinkingEffort = mergeStr('aiThinkingEffort', def.aiThinkingEffort);
+        const rawPresets = parsed['aiPromptPresets'];
+        if (Array.isArray(rawPresets) && rawPresets.length > 0) {
+          const cleanP: string[] = [];
+          for (let i = 0; i < rawPresets.length; i++) {
+            const ps: string = String(rawPresets[i] ?? '').trim();
+            if (ps !== '') {
+              cleanP.push(ps);
+            }
+          }
+          if (cleanP.length > 0) {
+            out.aiPromptPresets = cleanP;
+          }
+        }
         return out;
       } catch (_e) {
       }
@@ -1545,5 +1628,96 @@ export class PrefsStore {
       }
     }
     PrefsStore.putStr('followed_mids_cache', JSON.stringify(merged));
+  }
+
+  // ===================== 离线缓存文件夹 & AI 字幕多轮对话持久化（对齐 PiliNara） =====================
+
+  static loadCacheFolders(): OfflineCacheFolder[] {
+    const raw: string = PrefsStore.getStr('offline_cache_folders', '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as OfflineCacheFolder[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static saveCacheFolders(folders: OfflineCacheFolder[]): void {
+    PrefsStore.putStr('offline_cache_folders', JSON.stringify(folders));
+  }
+
+  static createCacheFolder(name: string): OfflineCacheFolder[] {
+    const clean: string = name.trim();
+    const list: OfflineCacheFolder[] = PrefsStore.loadCacheFolders();
+    if (clean === '') {
+      return list;
+    }
+    list.push({ id: 'cf_' + Date.now(), name: clean, createdAt: Date.now() });
+    PrefsStore.saveCacheFolders(list);
+    return list;
+  }
+
+  static deleteCacheFolder(folderId: string): OfflineCacheFolder[] {
+    const list: OfflineCacheFolder[] = PrefsStore.loadCacheFolders().filter((f: OfflineCacheFolder) => f.id !== folderId);
+    PrefsStore.saveCacheFolders(list);
+    // 将原属该文件夹的缓存项归位至根目录
+    const caches: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    let changed: boolean = false;
+    for (let i = 0; i < caches.length; i++) {
+      if (caches[i].folderId === folderId) {
+        caches[i].folderId = '';
+        changed = true;
+      }
+    }
+    if (changed) {
+      PrefsStore.putStr('offline_caches', JSON.stringify(caches));
+    }
+    return list;
+  }
+
+  static moveOfflineCacheToFolder(bvid: string, cid: number, folderId: string): OfflineCacheItem[] {
+    const caches: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    for (let i = 0; i < caches.length; i++) {
+      if (caches[i].bvid === bvid && caches[i].cid === cid) {
+        caches[i].folderId = folderId;
+        break;
+      }
+    }
+    PrefsStore.putStr('offline_caches', JSON.stringify(caches));
+    return caches;
+  }
+
+  static loadAiChatHistory(bvid: string): AiChatMessage[] {
+    if (bvid === '') {
+      return [];
+    }
+    const raw: string = PrefsStore.getStr('ai_chat_' + bvid, '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as AiChatMessage[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static saveAiChatHistory(bvid: string, msgs: AiChatMessage[]): void {
+    if (bvid === '') {
+      return;
+    }
+    const trimmed: AiChatMessage[] = msgs.length > 40 ? msgs.slice(msgs.length - 40) : msgs;
+    PrefsStore.putStr('ai_chat_' + bvid, JSON.stringify(trimmed));
+  }
+
+  static clearAiChatHistory(bvid: string): void {
+    if (bvid === '') {
+      return;
+    }
+    PrefsStore.putStr('ai_chat_' + bvid, '[]');
   }
 }

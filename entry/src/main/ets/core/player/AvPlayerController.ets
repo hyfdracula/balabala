@@ -337,7 +337,7 @@ export class AvPlayerController {
       const pickedAudioOnly: VideoStreamTrack = bundle.dashAudios[0];
       const audioUrl: string = cfg.audioIgnoreCdn
         ? pickedAudioOnly.baseUrl
-        : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic);
+        : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
       await this.loadDirectUrlInternal(gen, audioUrl, startMs);
       return pickedAudioOnly;
     }
@@ -363,7 +363,7 @@ export class AvPlayerController {
       videoTrack = {
         id: pickedVideo.id,
         label: pickedVideo.label,
-        baseUrl: NetUtil.pickCdnUrl(pickedVideo.baseUrl, pickedVideo.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic),
+        baseUrl: NetUtil.pickCdnUrl(pickedVideo.baseUrl, pickedVideo.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost),
         backupUrls: pickedVideo.backupUrls,
         bandwidth: pickedVideo.bandwidth,
         mimeType: pickedVideo.mimeType,
@@ -380,7 +380,7 @@ export class AvPlayerController {
           label: pickedAudio.label,
           baseUrl: cfg.audioIgnoreCdn
             ? pickedAudio.baseUrl
-            : NetUtil.pickCdnUrl(pickedAudio.baseUrl, pickedAudio.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic),
+            : NetUtil.pickCdnUrl(pickedAudio.baseUrl, pickedAudio.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost),
           backupUrls: pickedAudio.backupUrls,
           bandwidth: pickedAudio.bandwidth,
           mimeType: pickedAudio.mimeType,

@@ -415,7 +415,7 @@ export class BiliVideoApi {
           }
         }
         const cfgCdn = PrefsStore.settings();
-        durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic);
+        durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
       }
     }
 
@@ -467,7 +467,7 @@ export class BiliVideoApi {
           }
         }
         const cfgCdn = PrefsStore.settings();
-        return NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic);
+        return NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
       }
     }
     return '';

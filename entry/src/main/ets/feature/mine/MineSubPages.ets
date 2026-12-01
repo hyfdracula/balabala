@@ -11,6 +11,7 @@ import {
   FavDetailRouteParam,
   FavFolderItem,
   MessageFeedItem,
+  OfflineCacheFolder,
   OfflineCacheItem,
   PlayerRouteParam,
   RelationUserItem,
@@ -1129,7 +1130,12 @@ export struct MessagesPage {
 }
 
 
-/** 个人资产页（AI 总结库 / 视频笔记库 / 离线缓存管理） */
+const OFFLINE_VIEW_TABS: SegmentOption[] = [
+  { id: 'all', label: '全部缓存' },
+  { id: 'folders', label: '文件夹' }
+];
+
+/** 个人资产页（AI 总结库 / 视频笔记库 / 离线缓存管理 + 文件夹视图与连播，对齐 PiliNara） */
 @Component
 export struct PersonalHubPage {
   @Consume('stack') stack: NavPathStack;
@@ -1141,6 +1147,13 @@ export struct PersonalHubPage {
   @State private summaries: AiSummaryItem[] = [];
   @State private notes: VideoNoteItem[] = [];
   @State private caches: OfflineCacheItem[] = [];
+  @State private cacheFolders: OfflineCacheFolder[] = [];
+  @State private offlineTab: string = 'all'; // 'all' | 'folders'
+  @State private activeFolderId: string = ''; // '' = 根目录/未归档列表，非空 = 正在查看指定文件夹
+  @State private newFolderDraft: string = '';
+  @State private createFolderOpen: boolean = false;
+  @State private movingCache: OfflineCacheItem | null = null;
+  @State private moveSheetOpen: boolean = false;
 
   aboutToAppear(): void {
     this.reload();
@@ -1150,6 +1163,167 @@ export struct PersonalHubPage {
     this.summaries = PrefsStore.loadAiSummaries();
     this.notes = PrefsStore.loadNotes();
     this.caches = PrefsStore.loadOfflineCaches();
+    this.cacheFolders = PrefsStore.loadCacheFolders();
+  }
+
+  private cachesInFolder(folderId: string): OfflineCacheItem[] {
+    const out: OfflineCacheItem[] = [];
+    for (let i = 0; i < this.caches.length; i++) {
+      const fid: string = this.caches[i].folderId ?? '';
+      if (fid === folderId) {
+        out.push(this.caches[i]);
+      }
+    }
+    return out;
+  }
+
+  private folderNameOf(folderId: string): string {
+    if (folderId === '') {
+      return '默认未归档';
+    }
+    for (let i = 0; i < this.cacheFolders.length; i++) {
+      if (this.cacheFolders[i].id === folderId) {
+        return this.cacheFolders[i].name;
+      }
+    }
+    return '离线文件夹';
+  }
+
+  private playCacheList(list: OfflineCacheItem[], startIdx: number): void {
+    if (list.length === 0) {
+      return;
+    }
+    const cards: VideoCardItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const c: OfflineCacheItem = list[i];
+      cards.push({
+        id: 'off_' + c.bvid + '_' + c.cid,
+        bvid: c.bvid,
+        aid: 0,
+        cid: c.cid,
+        title: c.title,
+        cover: c.cover,
+        ownerName: c.ownerName,
+        ownerMid: 0,
+        ownerFace: '',
+        viewCount: 0,
+        danmakuCount: 0,
+        likeCount: 0,
+        duration: c.durationSec,
+        pubdate: 0,
+        tname: '',
+        badgeText: c.qualityLabel,
+        isLive: false,
+        roomId: 0,
+        progressSec: 0
+      });
+    }
+    const idx: number = Math.max(0, Math.min(cards.length - 1, startIdx));
+    pushVideoFromCard(this.stack, cards[idx], cards, idx);
+  }
+
+  @Builder
+  createFolderSheet() {
+    Column({ space: 12 }) {
+      Text('新建离线缓存文件夹')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      TextInput({ text: this.newFolderDraft, placeholder: '输入文件夹名称（如：番剧、学习课程、音乐）' })
+        .width('100%')
+        .height(42)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .placeholderColor(Tokens.dim2)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .padding({ left: 12, right: 12 })
+        .onChange((v: string) => { this.newFolderDraft = v; })
+      Text('创建文件夹')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .onClick(() => {
+          const name: string = this.newFolderDraft.trim();
+          if (name === '') {
+            Toast.info('请输入文件夹名称');
+            return;
+          }
+          this.cacheFolders = PrefsStore.createCacheFolder(name);
+          this.newFolderDraft = '';
+          this.createFolderOpen = false;
+          Haptics.success();
+          Toast.ok('已创建文件夹「' + name + '」');
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  moveCacheSheet() {
+    Column({ space: 10 }) {
+      Text('归档至离线文件夹')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Row() {
+        Text('默认未归档')
+          .fontSize(Tokens.fsBody)
+          .fontColor(Tokens.fg)
+        Blank()
+        if (this.movingCache !== null && (this.movingCache.folderId ?? '') === '') {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(15).fontColor([Tokens.accent])
+        }
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Tokens.surface2)
+      .onClick(() => {
+        if (this.movingCache !== null) {
+          this.caches = PrefsStore.moveOfflineCacheToFolder(this.movingCache.bvid, this.movingCache.cid, '');
+          this.moveSheetOpen = false;
+          Haptics.tick();
+          Toast.ok('已移出文件夹');
+        }
+      })
+
+      ForEach(this.cacheFolders, (f: OfflineCacheFolder) => {
+        Row() {
+          SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([Tokens.accent]).margin({ right: 8 })
+          Text(f.name)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+          if (this.movingCache !== null && this.movingCache.folderId === f.id) {
+            SymbolGlyph($r('sys.symbol.checkmark')).fontSize(15).fontColor([Tokens.accent])
+          }
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          if (this.movingCache !== null) {
+            this.caches = PrefsStore.moveOfflineCacheToFolder(this.movingCache.bvid, this.movingCache.cid, f.id);
+            this.moveSheetOpen = false;
+            Haptics.success();
+            Toast.ok('已移入「' + f.name + '」');
+          }
+        })
+      }, (f: OfflineCacheFolder) => f.id)
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
   }
 
   private pageTitle(): string {
@@ -1295,62 +1469,252 @@ export struct PersonalHubPage {
             .scrollBar(BarState.Off)
           }
         } else {
-          if (this.caches.length === 0) {
-            EmptyStateView({
-              symbol: $r('sys.symbol.arrow_down_circle'),
-              title: '暂无离线缓存',
-              desc: '在视频播放页点击「缓存」即可保存至本机离线观看'
-            })
-          } else {
-            List({ space: 10 }) {
-              ForEach(this.caches, (c: OfflineCacheItem) => {
+          // 离线缓存管理（全部缓存 / 文件夹双视图 + 新建/移动/删除文件夹 + 连播此文件夹，对齐 PiliNara）
+          Column({ space: 8 }) {
+            Row({ space: 8 }) {
+              SlidingSegment({
+                options: OFFLINE_VIEW_TABS,
+                selected: this.offlineTab,
+                compact: true,
+                onSelect: (id: string) => {
+                  this.offlineTab = id;
+                  if (id === 'all') {
+                    this.activeFolderId = '';
+                  }
+                }
+              })
+              Blank()
+              if (this.offlineTab === 'folders' && this.activeFolderId === '') {
+                Text('+ 新建文件夹')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.createFolderOpen = true;
+                  })
+              } else if (this.caches.length > 0) {
+                Text(this.activeFolderId !== '' ? '连播此文件夹' : '全部连播')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => {
+                    Haptics.confirm();
+                    const list: OfflineCacheItem[] = this.activeFolderId !== ''
+                      ? this.cachesInFolder(this.activeFolderId)
+                      : this.caches;
+                    this.playCacheList(list, 0);
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 2 })
+
+            if (this.offlineTab === 'folders' && this.activeFolderId !== '') {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(14).fontColor([Tokens.accent])
+                Text('返回文件夹列表 · ' + this.folderNameOf(this.activeFolderId))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 4 })
+              .onClick(() => {
+                Haptics.tick();
+                this.activeFolderId = '';
+              })
+            }
+
+            if (this.offlineTab === 'folders' && this.activeFolderId === '') {
+              List({ space: 10 }) {
+                // 默认未归档文件夹
                 ListItem() {
                   Row({ space: 12 }) {
-                    Image(c.cover)
-                      .width(120)
-                      .height(72)
-                      .borderRadius(Tokens.rMd)
-                      .objectFit(ImageFit.Cover)
-                      .backgroundColor(Tokens.surface2)
-                    Column({ space: 4 }) {
-                      Text(c.title)
-                        .fontSize(Tokens.fsFoot)
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.folder_fill'))
+                        .fontSize(22)
+                        .fontColor([Tokens.dim])
+                    }
+                    .width(44)
+                    .height(44)
+                    .borderRadius(12)
+                    .backgroundColor(Tokens.surface2)
+
+                    Column({ space: 3 }) {
+                      Text('默认未归档')
+                        .fontSize(Tokens.fsBody)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.fg)
-                        .maxLines(2)
-                      Text(c.qualityLabel + ' · ' + Format.bytes(c.sizeBytes))
-                        .fontSize(11)
+                      Text(this.cachesInFolder('').length + ' 个离线视频')
+                        .fontSize(11.5)
                         .fontColor(Tokens.dim2)
                     }
                     .layoutWeight(1)
                     .alignItems(HorizontalAlign.Start)
 
-                    SymbolGlyph($r('sys.symbol.trash'))
-                      .fontSize(16)
-                      .fontColor([Tokens.dim2])
-                      .onClick(() => {
-                        Haptics.soft();
-                        this.caches = PrefsStore.deleteOfflineCache(c.bvid, c.cid);
-                        Toast.ok('已清理缓存记录');
-                      })
+                    SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([Tokens.dim2])
                   }
                   .width('100%')
-                  .padding(10)
+                  .padding(12)
                   .borderRadius(Tokens.rCard)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
                   .onClick(() => {
                     Haptics.tap();
-                    this.openByBvid(c.bvid, c.title, c.cover);
+                    this.offlineTab = 'all';
                   })
                 }
-              }, (c: OfflineCacheItem) => c.bvid + '_' + c.cid)
+
+                ForEach(this.cacheFolders, (f: OfflineCacheFolder) => {
+                  ListItem() {
+                    Row({ space: 12 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.folder_fill'))
+                          .fontSize(22)
+                          .fontColor([Tokens.accent])
+                      }
+                      .width(44)
+                      .height(44)
+                      .borderRadius(12)
+                      .backgroundColor(Tokens.accentSoft)
+
+                      Column({ space: 3 }) {
+                        Text(f.name)
+                          .fontSize(Tokens.fsBody)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.fg)
+                        Text(this.cachesInFolder(f.id).length + ' 个离线视频')
+                          .fontSize(11.5)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+
+                      SymbolGlyph($r('sys.symbol.trash'))
+                        .fontSize(15)
+                        .fontColor([Tokens.dim2])
+                        .padding(6)
+                        .onClick(() => {
+                          Haptics.soft();
+                          this.cacheFolders = PrefsStore.deleteCacheFolder(f.id);
+                          this.caches = PrefsStore.loadOfflineCaches();
+                          Toast.ok('已删除文件夹，视频已保留在全部缓存');
+                        })
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.activeFolderId = f.id;
+                    })
+                  }
+                }, (f: OfflineCacheFolder) => f.id + '_' + this.cachesInFolder(f.id).length)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .scrollBar(BarState.Off)
+            } else if ((this.activeFolderId !== '' ? this.cachesInFolder(this.activeFolderId) : this.caches).length === 0) {
+              EmptyStateView({
+                symbol: $r('sys.symbol.arrow_down_circle'),
+                title: this.activeFolderId !== '' ? '该文件夹暂无视频' : '暂无离线缓存',
+                desc: this.activeFolderId !== ''
+                  ? '在「全部缓存」中点击视频右侧文件夹图标即可归档移入'
+                  : '在视频播放页点击「缓存」即可保存至本机离线观看'
+              })
+            } else {
+              List({ space: 10 }) {
+                ForEach(
+                  this.activeFolderId !== '' ? this.cachesInFolder(this.activeFolderId) : this.caches,
+                  (c: OfflineCacheItem, cIdx: number) => {
+                    ListItem() {
+                      Row({ space: 10 }) {
+                        Image(c.cover)
+                          .width(116)
+                          .height(68)
+                          .borderRadius(Tokens.rMd)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                        Column({ space: 4 }) {
+                          Text(c.title)
+                            .fontSize(Tokens.fsFoot)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.fg)
+                            .maxLines(2)
+                          Text(
+                            c.qualityLabel + ' · ' + Format.bytes(c.sizeBytes) +
+                            ((c.folderId ?? '') !== '' ? (' · ' + this.folderNameOf(c.folderId ?? '')) : '')
+                          )
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+
+                        SymbolGlyph($r('sys.symbol.folder'))
+                          .fontSize(16)
+                          .fontColor([Tokens.accent])
+                          .padding(6)
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.movingCache = c;
+                            this.moveSheetOpen = true;
+                          })
+
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(16)
+                          .fontColor([Tokens.dim2])
+                          .padding(6)
+                          .onClick(() => {
+                            Haptics.soft();
+                            this.caches = PrefsStore.deleteOfflineCache(c.bvid, c.cid);
+                            Toast.ok('已清理缓存记录');
+                          })
+                      }
+                      .width('100%')
+                      .padding(10)
+                      .borderRadius(Tokens.rCard)
+                      .backgroundColor(Mat.cardBg(this.hdsOn))
+                      .border(Mat.cardBorder(this.hdsOn))
+                      .onClick(() => {
+                        Haptics.tap();
+                        const list: OfflineCacheItem[] = this.activeFolderId !== ''
+                          ? this.cachesInFolder(this.activeFolderId)
+                          : this.caches;
+                        this.playCacheList(list, cIdx);
+                      })
+                    }
+                  },
+                  (c: OfflineCacheItem) => c.bvid + '_' + c.cid + '_' + (c.folderId ?? '')
+                )
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .scrollBar(BarState.Off)
             }
-            .layoutWeight(1)
-            .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
-            .scrollBar(BarState.Off)
+
+            Row().width(0).height(0)
+              .bindSheet($$this.createFolderOpen, this.createFolderSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+                this.createFolderOpen = false;
+              }))
+            Row().width(0).height(0)
+              .bindSheet($$this.moveSheetOpen, this.moveCacheSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+                this.moveSheetOpen = false;
+              }))
           }
+          .layoutWeight(1)
+          .width('100%')
         }
       }
       .width('100%')
