@@ -435,39 +435,49 @@ export struct OptionSheetContent {
         .width('100%')
         .padding({ left: 4, bottom: 6 })
 
-      ForEach(this.options, (opt: PickOption) => {
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(opt.label)
-              .fontSize(Tokens.fsBody)
-              .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.selectedId === opt.id ? Tokens.accent : Tokens.fg)
-            if (opt.desc !== undefined && opt.desc !== '') {
-              Text(opt.desc)
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-            }
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(this.options, (opt: PickOption) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(opt.label)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(this.selectedId === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.selectedId === opt.id ? Tokens.accent : Tokens.fg)
+                if (opt.desc !== undefined && opt.desc !== '') {
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim2)
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
 
-          if (this.selectedId === opt.id) {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(17)
-              .fontColor([Tokens.accent])
-              .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
-          }
+              if (this.selectedId === opt.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(17)
+                  .fontColor([Tokens.accent])
+                  .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              Haptics.tick();
+              this.onPick(opt.id);
+            })
+          }, (opt: PickOption) => opt.id)
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(this.selectedId === opt.id ? Tokens.accentSoft : Tokens.surface2)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-        .onClick(() => {
-          Haptics.tick();
-          this.onPick(opt.id);
-        })
-      }, (opt: PickOption) => opt.id)
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 480 })
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 8, bottom: 26 })

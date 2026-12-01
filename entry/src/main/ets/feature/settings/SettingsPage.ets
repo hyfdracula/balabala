@@ -8,7 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
-import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, gesturePresetDisplayName, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   AnchorPopupOptions,
   OptionSheetContent,
@@ -33,7 +33,7 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon' },
   { title: '播放设置（分辨率/音质/直播画质/解码/缓冲/倍速/全屏/线路）', keywords: '播放 分辨率 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
   { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku' },
-  { title: '手势操控（双击/快进秒数/滑动/长按倍速/双指缩放/智能握感）', keywords: '手势 双击 快进 快退 秒数 亮度 音量 长按 倍速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
+  { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
   { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter' },
   { title: '动态与评论（默认排序/折叠行数/楼中楼楼主/隐藏评论/过滤规则）', keywords: '动态 评论 折叠 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
@@ -181,16 +181,7 @@ export struct SettingsPage {
   }
 
   private gesturePresetLabel(): string {
-    if (this.cfg.gesturePreset === 'youtube') {
-      return 'YouTube 风格';
-    }
-    if (this.cfg.gesturePreset === 'minimal') {
-      return '极简防误触';
-    }
-    if (this.cfg.gesturePreset === 'custom') {
-      return '自定义';
-    }
-    return 'Bilibili 经典';
+    return gesturePresetDisplayName(this.cfg.gesturePreset);
   }
 
   private filteredSearchItems(): SearchableSettingItem[] {
@@ -351,7 +342,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.14（HarmonyOS NEXT API 26 原生版）')
+      Text('BalaBala v1.2.15（HarmonyOS NEXT API 26 原生版）')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -830,6 +821,18 @@ export struct SettingsPage {
                       this.save((c: AppSettings) => { c.swapSearchStoryBtn = v; });
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.play_video'),
+                    title: '竖屏视频直进 Story 沉浸刷',
+                    subtitle: '点击首页竖屏比例视频时自动进入 Story 上下滑连刷模式',
+                    isOn: this.cfg.autoStoryForPortraitVideo,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_home', 600),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.autoStoryForPortraitVideo = v; });
+                    }
+                  })
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
@@ -1056,7 +1059,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.14',
+                    valueText: 'v1.2.15',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

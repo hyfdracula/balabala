@@ -5,7 +5,9 @@ import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { VideoCardItem } from '../../common/Types';
+import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
@@ -130,14 +132,16 @@ export struct MorphVideoCard {
     danmakuCount: 0, likeCount: 0, duration: 0, pubdate: 0,
     tname: '', badgeText: '', isLive: false, roomId: 0, progressSec: 0
   };
+  @Prop hideWatchLater: boolean = false;
   lookupIndex: (id: string) => number = () => 0;
   lookupDistanceVp: (id: string, fallback: number) => number = (_id: string, fb: number) => fb;
   onReportArea: (id: string, index: number, area: Area) => void = () => {};
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
-  onWatchLater: (item: VideoCardItem) => void = () => {};
-  onOpenUp: (item: VideoCardItem) => void = () => {};
-  onBlockUp: (item: VideoCardItem) => void = () => {};
+  onWatchLater: ((item: VideoCardItem) => void) | null = null;
+  onOpenUp: ((item: VideoCardItem) => void) | null = null;
+  onBlockUp: ((item: VideoCardItem) => void) | null = null;
 
+  @Consume('stack') stack: NavPathStack;
   @Consume('homeLayoutMode') layoutMode: string;
   @Consume('homeFeedWidth') feedWidthVp: number;
   @Consume('homeWinWidth') feedWinWidthVp: number;
@@ -240,19 +244,79 @@ export struct MorphVideoCard {
     return Motion.CARD_BLOOM_LIFT_VP;
   }
 
+  private triggerWatchLater(): void {
+    if (this.onWatchLater !== null) {
+      this.onWatchLater(this.item);
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再加入稍后再看');
+      return;
+    }
+    void BiliVideoApi.addWatchLater(this.item.bvid).then((ok: boolean) => {
+      if (ok) {
+        Haptics.success();
+        Toast.ok('已加入稍后再看');
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        Toast.err('加入稍后再看失败');
+      }
+    });
+  }
+
+  private triggerOpenUp(): void {
+    if (this.onOpenUp !== null) {
+      this.onOpenUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      const up: UpSpaceRouteParam = {
+        mid: this.item.ownerMid,
+        name: this.item.ownerName,
+        face: this.item.ownerFace
+      };
+      this.stack.pushPathByName('up_space', up);
+    }
+  }
+
+  private triggerBlockUp(): void {
+    if (this.onBlockUp !== null) {
+      this.onBlockUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      PrefsStore.addLocalBlockedUp(this.item.ownerMid, this.item.ownerName);
+      Toast.ok('已加入本地无限黑名单：「' + this.item.ownerName + '」');
+    }
+  }
+
   @Builder
   moreMenuBuilder() {
     Column({ space: 2 }) {
-      if (!this.item.isLive && this.item.bvid !== '') {
+      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
         this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
           this.menuOpen = false;
-          this.onWatchLater(this.item);
+          this.triggerWatchLater();
+        })
+      }
+      if (!this.item.isLive && this.item.bvid !== '') {
+        this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+          this.menuOpen = false;
+          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+          this.stack.pushPathByName('story', sp);
+        })
+        this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+          this.menuOpen = false;
+          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+            Haptics.success();
+            Toast.ok('已复制视频链接');
+          }
         })
       }
       if (this.item.ownerMid > 0) {
         this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
           this.menuOpen = false;
-          this.onOpenUp(this.item);
+          this.triggerOpenUp();
         })
         this.menuActionRow(
           $r('sys.symbol.star_fill'),
@@ -266,11 +330,11 @@ export struct MorphVideoCard {
         )
         this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
           this.menuOpen = false;
-          this.onBlockUp(this.item);
+          this.triggerBlockUp();
         })
       }
     }
-    .width(172)
+    .width(176)
     .padding(6)
   }
 
@@ -565,11 +629,13 @@ export struct VideoCardView {
   @Prop entered: boolean = true;
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
+  @Prop hideWatchLater: boolean = false;
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
-  onWatchLater: (item: VideoCardItem) => void = () => {};
-  onOpenUp: (item: VideoCardItem) => void = () => {};
-  onBlockUp: (item: VideoCardItem) => void = () => {};
+  onWatchLater: ((item: VideoCardItem) => void) | null = null;
+  onOpenUp: ((item: VideoCardItem) => void) | null = null;
+  onBlockUp: ((item: VideoCardItem) => void) | null = null;
 
+  @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -603,19 +669,79 @@ export struct VideoCardView {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
   }
 
+  private triggerWatchLater(): void {
+    if (this.onWatchLater !== null) {
+      this.onWatchLater(this.item);
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再加入稍后再看');
+      return;
+    }
+    void BiliVideoApi.addWatchLater(this.item.bvid).then((ok: boolean) => {
+      if (ok) {
+        Haptics.success();
+        Toast.ok('已加入稍后再看');
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      } else {
+        Toast.err('加入稍后再看失败');
+      }
+    });
+  }
+
+  private triggerOpenUp(): void {
+    if (this.onOpenUp !== null) {
+      this.onOpenUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      const up: UpSpaceRouteParam = {
+        mid: this.item.ownerMid,
+        name: this.item.ownerName,
+        face: this.item.ownerFace
+      };
+      this.stack.pushPathByName('up_space', up);
+    }
+  }
+
+  private triggerBlockUp(): void {
+    if (this.onBlockUp !== null) {
+      this.onBlockUp(this.item);
+      return;
+    }
+    if (this.item.ownerMid > 0) {
+      PrefsStore.addLocalBlockedUp(this.item.ownerMid, this.item.ownerName);
+      Toast.ok('已加入本地无限黑名单：「' + this.item.ownerName + '」');
+    }
+  }
+
   @Builder
   moreMenuBuilder() {
     Column({ space: 2 }) {
-      if (!this.item.isLive && this.item.bvid !== '') {
+      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
         this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
           this.menuOpen = false;
-          this.onWatchLater(this.item);
+          this.triggerWatchLater();
+        })
+      }
+      if (!this.item.isLive && this.item.bvid !== '') {
+        this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+          this.menuOpen = false;
+          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+          this.stack.pushPathByName('story', sp);
+        })
+        this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+          this.menuOpen = false;
+          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+            Haptics.success();
+            Toast.ok('已复制视频链接');
+          }
         })
       }
       if (this.item.ownerMid > 0) {
         this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
           this.menuOpen = false;
-          this.onOpenUp(this.item);
+          this.triggerOpenUp();
         })
         this.menuActionRow(
           $r('sys.symbol.star_fill'),
@@ -629,11 +755,11 @@ export struct VideoCardView {
         )
         this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
           this.menuOpen = false;
-          this.onBlockUp(this.item);
+          this.triggerBlockUp();
         })
       }
     }
-    .width(172)
+    .width(176)
     .padding(6)
   }
 
@@ -802,11 +928,11 @@ export struct VideoCardView {
 
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                  .fontSize(14)
+                  .fontSize(15)
                   .fontColor([Tokens.dim2])
               }
-              .width(24)
-              .height(24)
+              .width(28)
+              .height(28)
               .borderRadius(Tokens.rPill)
               .onClick(() => {
                 Haptics.tap();
@@ -849,6 +975,13 @@ export struct VideoCardView {
       .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
       .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            Haptics.long();
+            this.menuOpen = true;
+          })
+      )
       .onClick(() => {
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
@@ -897,11 +1030,11 @@ export struct VideoCardView {
 
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                .fontSize(14)
+                .fontSize(15)
                 .fontColor([Tokens.dim2])
             }
-            .width(24)
-            .height(24)
+            .width(28)
+            .height(28)
             .borderRadius(Tokens.rPill)
             .onClick(() => {
               Haptics.tap();
@@ -946,6 +1079,13 @@ export struct VideoCardView {
       .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
       .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            Haptics.long();
+            this.menuOpen = true;
+          })
+      )
       .onClick(() => {
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
@@ -973,36 +1113,34 @@ export struct VideoCardView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
 
-            if (this.columns < 3) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                  .fontSize(13)
-                  .fontColor([Tokens.dim2])
-              }
-              .width(22)
-              .height(22)
-              .borderRadius(Tokens.rPill)
-              .onClick(() => {
-                Haptics.tap();
-                this.menuOpen = true;
-              })
-              .bindPopup(
-                this.menuOpen,
-                Mat.popupOpts(
-                  this.hdsOn,
-                  () => {
-                    this.moreMenuBuilder();
-                  },
-                  Placement.BottomRight,
-                  { x: 0, y: 4 },
-                  (visible: boolean) => {
-                    this.menuOpen = visible;
-                  },
-                  16,
-                  Motion.popupMenuTransition(this.motionMode, true)
-                )
-              )
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+                .fontSize(this.columns >= 3 ? 11.5 : 14)
+                .fontColor([Tokens.dim2])
             }
+            .width(this.columns >= 3 ? 18 : 26)
+            .height(this.columns >= 3 ? 18 : 26)
+            .borderRadius(Tokens.rPill)
+            .onClick(() => {
+              Haptics.tap();
+              this.menuOpen = true;
+            })
+            .bindPopup(
+              this.menuOpen,
+              Mat.popupOpts(
+                this.hdsOn,
+                () => {
+                  this.moreMenuBuilder();
+                },
+                Placement.BottomRight,
+                { x: 0, y: 4 },
+                (visible: boolean) => {
+                  this.menuOpen = visible;
+                },
+                16,
+                Motion.popupMenuTransition(this.motionMode, true)
+              )
+            )
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)

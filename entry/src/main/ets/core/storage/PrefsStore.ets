@@ -174,21 +174,27 @@ export interface AppSettings {
   sponsorSeekAutoSkip: boolean; // 手动拖动落入空降片段时自动跳过
 
   // 手势操控
-  gesturePreset: string; // 'bili' | 'youtube' | 'minimal' | 'custom'
+  gesturePreset: string; // 'bili' | 'piliplus' | 'pilinara' | 'bilipai' | 'biliyou' | 'youtube' | 'onehand' | 'speed3x' | 'minimal' | 'custom'
   doubleTapAction: string; // 'play_pause' | 'seek_10' | 'none'
+  doubleTapStackSeek: boolean; // 连续双击累加快进/快退（-10s -> -20s -> -30s）
   slideSeekOn: boolean;
   slideSeekRange: string; // 'full' | '60' | '90' | '180'
+  slideSeekCancelUp: boolean; // 横滑调节进度时上滑取消跳转
   verticalGestureMode: string; // 'left_bright_right_vol' | 'left_vol_right_bright' | 'off'
   leftSlideBrightness: boolean;
   rightSlideVolume: boolean;
+  centerSwipeFullscreen: string; // 'up_enter' | 'down_enter' | 'off'
+  swipeFullscreenOnRelease: boolean; // PiliNara 松手触发全屏切换（拉回取消）
   centerPlayBtn: boolean;
   hiddenBottomProgress: boolean;
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
-  longPressDelayMs: number; // 300 | 500 | 800
+  longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
+  longPressSlideSpeed: boolean; // 长按倍速时左右滑动切换 0.5x~3.0x
   pinchZoomOn: boolean;
   pinchZoomMode: string; // 'free' | 'piliplus'
   smartGripOn: boolean;
+  smartGripInvertVert: boolean; // 智感握姿自动将大拇指侧映射为音量滑动
 
   // 空降助手
   sponsorBlockOn: boolean;
@@ -205,6 +211,8 @@ export interface AppSettings {
   immersiveCoverAutoPlay: boolean;
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
+  autoStoryForPortraitVideo: boolean; // 竖屏视频直进 Story 沉浸连刷
+  storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
   homeFilter: HomeFilterConfig;
 
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
@@ -388,19 +396,25 @@ export function defaultAppSettings(): AppSettings {
 
     gesturePreset: 'bili',
     doubleTapAction: 'play_pause',
+    doubleTapStackSeek: true,
     slideSeekOn: true,
     slideSeekRange: 'full',
+    slideSeekCancelUp: true,
     verticalGestureMode: 'left_bright_right_vol',
     leftSlideBrightness: true,
     rightSlideVolume: true,
+    centerSwipeFullscreen: 'up_enter',
+    swipeFullscreenOnRelease: true,
     centerPlayBtn: true,
     hiddenBottomProgress: true,
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
+    longPressSlideSpeed: true,
     pinchZoomOn: true,
     pinchZoomMode: 'free',
     smartGripOn: false,
+    smartGripInvertVert: false,
 
     sponsorBlockOn: true,
     sponsorAutoSkip: true,
@@ -415,6 +429,8 @@ export function defaultAppSettings(): AppSettings {
     immersiveCoverAutoPlay: false,
     storyEntryOn: false,
     swapSearchStoryBtn: false,
+    autoStoryForPortraitVideo: false,
+    storyDanmakuOn: false,
     homeFilter: defaultHomeFilterConfig(),
 
     dynShowUpBar: true,
@@ -516,46 +532,233 @@ export function defaultAppSettings(): AppSettings {
   return s;
 }
 
+export function gesturePresetDisplayName(preset: string): string {
+  if (preset === 'piliplus') {
+    return 'PiliPlus 全能';
+  }
+  if (preset === 'pilinara') {
+    return 'PiliNara 防误触精修';
+  }
+  if (preset === 'bilipai') {
+    return 'BiliPai 现代跟手';
+  }
+  if (preset === 'biliyou') {
+    return 'BiliYou 精准长视频';
+  }
+  if (preset === 'youtube') {
+    return 'YouTube 风格';
+  }
+  if (preset === 'onehand') {
+    return '单手智感握持';
+  }
+  if (preset === 'speed3x') {
+    return '极速刷片 3x';
+  }
+  if (preset === 'minimal') {
+    return '极简防误触';
+  }
+  if (preset === 'custom') {
+    return '自定义';
+  }
+  return 'Bilibili 经典';
+}
+
 export function applyGesturePresetTo(cfg: AppSettings, preset: string): void {
   cfg.gesturePreset = preset;
   if (preset === 'bili') {
     cfg.doubleTapAction = 'play_pause';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
     cfg.slideSeekOn = true;
     cfg.slideSeekRange = 'full';
+    cfg.slideSeekCancelUp = true;
     cfg.verticalGestureMode = 'left_bright_right_vol';
     cfg.leftSlideBrightness = true;
     cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = true;
     cfg.centerPlayBtn = true;
     cfg.hiddenBottomProgress = true;
     cfg.longPressBoostOn = true;
     cfg.longPressSpeed = 2.0;
     cfg.longPressDelayMs = 500;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
     cfg.pinchZoomOn = true;
     cfg.pinchZoomMode = 'free';
-  } else if (preset === 'youtube') {
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'piliplus') {
     cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
     cfg.slideSeekOn = true;
     cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
     cfg.verticalGestureMode = 'left_bright_right_vol';
     cfg.leftSlideBrightness = true;
     cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'down_enter';
+    cfg.swipeFullscreenOnRelease = true;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 2.0;
+    cfg.longPressDelayMs = 400;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'piliplus';
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'pilinara') {
+    cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = true;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 2.0;
+    cfg.longPressDelayMs = 450;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'piliplus';
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'bilipai') {
+    cfg.doubleTapAction = 'play_pause';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = false;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 2.0;
+    cfg.longPressDelayMs = 350;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'free';
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'biliyou') {
+    cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '60';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'off';
+    cfg.swipeFullscreenOnRelease = true;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 2.0;
+    cfg.longPressDelayMs = 450;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = false;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'free';
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'youtube') {
+    cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = false;
     cfg.centerPlayBtn = true;
     cfg.hiddenBottomProgress = true;
     cfg.longPressBoostOn = true;
     cfg.longPressSpeed = 2.0;
     cfg.longPressDelayMs = 300;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
     cfg.pinchZoomOn = true;
     cfg.pinchZoomMode = 'piliplus';
+    cfg.smartGripInvertVert = false;
+  } else if (preset === 'onehand') {
+    cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 10;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = true;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 2.0;
+    cfg.longPressDelayMs = 350;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'piliplus';
+    cfg.smartGripOn = true;
+    cfg.smartGripInvertVert = true;
+  } else if (preset === 'speed3x') {
+    cfg.doubleTapAction = 'seek_10';
+    cfg.doubleTapSeekSec = 15;
+    cfg.doubleTapStackSeek = true;
+    cfg.slideSeekOn = true;
+    cfg.slideSeekRange = '90';
+    cfg.slideSeekCancelUp = true;
+    cfg.verticalGestureMode = 'left_bright_right_vol';
+    cfg.leftSlideBrightness = true;
+    cfg.rightSlideVolume = true;
+    cfg.centerSwipeFullscreen = 'up_enter';
+    cfg.swipeFullscreenOnRelease = true;
+    cfg.centerPlayBtn = true;
+    cfg.hiddenBottomProgress = true;
+    cfg.longPressBoostOn = true;
+    cfg.longPressSpeed = 3.0;
+    cfg.longPressDelayMs = 300;
+    cfg.longPressSlideUpLock = true;
+    cfg.longPressSlideSpeed = true;
+    cfg.pinchZoomOn = true;
+    cfg.pinchZoomMode = 'piliplus';
+    cfg.smartGripInvertVert = false;
   } else if (preset === 'minimal') {
     cfg.doubleTapAction = 'play_pause';
+    cfg.doubleTapStackSeek = false;
     cfg.slideSeekOn = false;
+    cfg.slideSeekCancelUp = false;
     cfg.verticalGestureMode = 'off';
     cfg.leftSlideBrightness = false;
     cfg.rightSlideVolume = false;
+    cfg.centerSwipeFullscreen = 'off';
+    cfg.swipeFullscreenOnRelease = true;
     cfg.centerPlayBtn = false;
     cfg.hiddenBottomProgress = false;
     cfg.longPressBoostOn = false;
+    cfg.longPressSlideUpLock = false;
+    cfg.longPressSlideSpeed = false;
     cfg.pinchZoomOn = false;
+    cfg.smartGripInvertVert = false;
   }
 }
 
@@ -756,19 +959,25 @@ export class PrefsStore {
 
         out.gesturePreset = mergeStr('gesturePreset', def.gesturePreset);
         out.doubleTapAction = mergeStr('doubleTapAction', def.doubleTapAction);
+        out.doubleTapStackSeek = mergeBool('doubleTapStackSeek', def.doubleTapStackSeek);
         out.slideSeekOn = mergeBool('slideSeekOn', def.slideSeekOn);
         out.slideSeekRange = mergeStr('slideSeekRange', def.slideSeekRange);
+        out.slideSeekCancelUp = mergeBool('slideSeekCancelUp', def.slideSeekCancelUp);
         out.verticalGestureMode = mergeStr('verticalGestureMode', def.verticalGestureMode);
         out.leftSlideBrightness = mergeBool('leftSlideBrightness', def.leftSlideBrightness);
         out.rightSlideVolume = mergeBool('rightSlideVolume', def.rightSlideVolume);
+        out.centerSwipeFullscreen = mergeStr('centerSwipeFullscreen', def.centerSwipeFullscreen);
+        out.swipeFullscreenOnRelease = mergeBool('swipeFullscreenOnRelease', def.swipeFullscreenOnRelease);
         out.centerPlayBtn = mergeBool('centerPlayBtn', def.centerPlayBtn);
         out.hiddenBottomProgress = mergeBool('hiddenBottomProgress', def.hiddenBottomProgress);
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
+        out.longPressSlideSpeed = mergeBool('longPressSlideSpeed', def.longPressSlideSpeed);
         out.pinchZoomOn = mergeBool('pinchZoomOn', def.pinchZoomOn);
         out.pinchZoomMode = mergeStr('pinchZoomMode', def.pinchZoomMode);
         out.smartGripOn = mergeBool('smartGripOn', def.smartGripOn);
+        out.smartGripInvertVert = mergeBool('smartGripInvertVert', def.smartGripInvertVert);
 
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
@@ -800,6 +1009,8 @@ export class PrefsStore {
         out.immersiveCoverAutoPlay = mergeBool('immersiveCoverAutoPlay', def.immersiveCoverAutoPlay);
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
+        out.autoStoryForPortraitVideo = mergeBool('autoStoryForPortraitVideo', def.autoStoryForPortraitVideo);
+        out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
 
         const rawFilter = parsed['homeFilter'];
         if (rawFilter !== undefined && rawFilter !== null && typeof rawFilter === 'object') {

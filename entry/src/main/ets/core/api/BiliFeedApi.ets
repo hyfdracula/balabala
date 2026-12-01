@@ -107,6 +107,18 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
   const owner: Record<string, Object> | null = asObj(raw['owner']);
   const stat: Record<string, Object> | null = asObj(raw['stat']);
   const rcmdReason: Record<string, Object> | null = asObj(raw['rcmd_reason']);
+  const dim: Record<string, Object> | null = asObj(raw['dimension']);
+  let dimW: number | undefined = undefined;
+  let dimH: number | undefined = undefined;
+  if (dim !== null) {
+    const rw: number = asNum(dim['width']);
+    const rh: number = asNum(dim['height']);
+    const rot: number = asNum(dim['rotate']);
+    if (rw > 0 && rh > 0) {
+      dimW = rot === 1 ? rh : rw;
+      dimH = rot === 1 ? rw : rh;
+    }
+  }
   const badge: string = rcmdReason !== null ? asStr(rcmdReason['content']) : '';
   const isCharge: boolean = raw['is_upower_exclusive'] === true ||
     badge.indexOf('充电专属') >= 0 ||
@@ -133,6 +145,8 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     isLive: false,
     roomId: 0,
     progressSec: 0,
+    width: dimW,
+    height: dimH,
     isChargeOnly: isCharge
   };
   return item;
@@ -221,6 +235,8 @@ export class BiliFeedApi {
         isLive: false,
         roomId: 0,
         progressSec: 0,
+        width: cardGoto === 'vertical_av' ? 720 : undefined,
+        height: cardGoto === 'vertical_av' ? 1280 : undefined,
         isChargeOnly: isChargeApp
       });
     }

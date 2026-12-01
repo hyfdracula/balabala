@@ -6,7 +6,7 @@ import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { BangumiCardItem, PlayerRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BangumiCardItem, PlayerRouteParam, StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -757,6 +757,15 @@ export struct HomeTabPage {
 
   private openVideo(item: VideoCardItem, geoId: string): void {
     if (this.isSwipeClickBlocked()) {
+      return;
+    }
+    if (PrefsStore.settings().autoStoryForPortraitVideo &&
+      !item.isLive &&
+      item.width !== undefined &&
+      item.height !== undefined &&
+      item.height > item.width * 1.05) {
+      const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
+      this.stack.pushPathByName('story', sp);
       return;
     }
     const param: PlayerRouteParam = {

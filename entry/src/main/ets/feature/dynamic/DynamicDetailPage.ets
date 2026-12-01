@@ -877,22 +877,69 @@ export struct DynamicDetailPage {
                 // 关联视频卡片
                 if (this.dyn.videoBvid !== '' && this.dyn.videoCover !== '') {
                   Column({ space: 8 }) {
-                    Stack({ alignContent: Alignment.BottomEnd }) {
+                    Stack({ alignContent: Alignment.TopStart }) {
                       Image(this.dyn.videoCover)
                         .width('100%')
                         .aspectRatio(1.77)
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
-                      if (this.dyn.videoDurationText !== '') {
-                        Text(this.dyn.videoDurationText)
-                          .fontSize(10.5)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(6)
-                          .backgroundColor('#99000000')
-                          .margin({ right: 8, bottom: 8 })
+
+                      Column() {
+                        Row() {
+                          Blank()
+                          Row({ space: 4 }) {
+                            SymbolGlyph($r('sys.symbol.clock'))
+                              .fontSize(12)
+                              .fontColor(['#FFFFFF'])
+                            Text('稍后再看')
+                              .fontSize(10.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                          }
+                          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#8C000000')
+                          .onClick(() => {
+                            Haptics.tap();
+                            if (!BiliHttp.hasLoginCookie()) {
+                              Toast.info('请先登录 B 站账号后再加入稍后再看');
+                              return;
+                            }
+                            void BiliVideoApi.addWatchLater(this.dyn.videoBvid).then((ok: boolean) => {
+                              if (ok) {
+                                Haptics.success();
+                                Toast.ok('已加入稍后再看');
+                                AppStorage.setOrCreate('mineAssetsTick', Date.now());
+                              } else {
+                                Toast.err('加入稍后再看失败');
+                              }
+                            });
+                          })
+                        }
+                        .width('100%')
+                        .hitTestBehavior(HitTestMode.Transparent)
+
+                        Blank()
+
+                        if (this.dyn.videoDurationText !== '') {
+                          Row() {
+                            Blank()
+                            Text(this.dyn.videoDurationText)
+                              .fontSize(10.5)
+                              .fontColor('#FFFFFF')
+                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                              .borderRadius(6)
+                              .backgroundColor('#99000000')
+                          }
+                          .width('100%')
+                          .hitTestBehavior(HitTestMode.None)
+                        }
                       }
+                      .width('100%')
+                      .aspectRatio(1.77)
+                      .padding(8)
+                      .hitTestBehavior(HitTestMode.Transparent)
                     }
                     .width('100%')
 

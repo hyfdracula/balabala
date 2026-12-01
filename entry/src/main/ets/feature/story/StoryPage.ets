@@ -1,4 +1,3 @@
-import { HdsNavDestination } from '@kit.UIDesignKit';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -9,6 +8,7 @@ import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   CommentItem,
+  DanmakuItem,
   PlayStreamBundle,
   PlayerRouteParam,
   StoryRouteParam,
@@ -18,9 +18,21 @@ import {
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+
+const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
+
+interface StoryHeartBurst {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  flying: boolean;
+}
 
 /**
  * 沉浸式竖屏连刷 Story 模式（全面修复手机端可用性）：
@@ -48,12 +60,26 @@ export struct StoryPage {
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
   @State private isSeeking: boolean = false;
+  @State private isPanSeeking: boolean = false;
+  @State private panSeekCancelArmed: boolean = false;
   @State private seekPreviewMs: number = 0;
   @State private likedIds: string[] = [];
   @State private stageW: number = 390;
   @State private stageH: number = 844;
   @State private videoW: number = 9;
   @State private videoH: number = 16;
+
+  // 竖屏长按倍速 / 上滑锁定 / 左右调速
+  @State private playbackSpeed: number = 1.0;
+  @State private longPressBoosting: boolean = false;
+  @State private longPressLockArmed: boolean = false;
+  @State private speedLockedBySlide: boolean = false;
+
+  // 竖屏弹幕叠层 & 双击飘心动画
+  @State private storyDanmakuOn: boolean = false;
+  @State private danmakus: DanmakuItem[] = [];
+  @State private danmakuSeekRev: number = 0;
+  @State private heartBursts: StoryHeartBurst[] = [];
 
   // Story 评论抽屉
   @State private commentSheetOpen: boolean = false;
@@ -66,9 +92,18 @@ export struct StoryPage {
   private swiperCtrl: SwiperController = new SwiperController();
   private surfaceReady: boolean = false;
   private sessionSeq: number = 0;
+  private currentCid: number = 0;
   private loadingFeed: boolean = false;
   private singleTapTimer: number = -1;
   private pageActive: boolean = true;
+  private lastTouchX: number = 195;
+  private lastTouchY: number = 420;
+  private longPressStartX: number = 0;
+  private longPressStartY: number = 0;
+  private longPressBaseIdx: number = 2;
+  private speedBeforeBoost: number = 1.0;
+  private panStartMs: number = 0;
+  private heartSeq: number = 0;
 
   private clearSingleTapTimer(): void {
     if (this.singleTapTimer >= 0) {
@@ -77,10 +112,48 @@ export struct StoryPage {
     }
   }
 
+  private spawnHeartAt(x: number, y: number): void {
+    const id: number = ++this.heartSeq;
+    const angle: number = ((id % 5) - 2) * 8;
+    const burst: StoryHeartBurst = {
+      id: id,
+      x: Math.max(48, Math.min(this.stageW - 48, x)),
+      y: Math.max(120, Math.min(this.stageH - 180, y)),
+      angle: angle,
+      flying: false
+    };
+    const next: StoryHeartBurst[] = this.heartBursts.slice();
+    next.push(burst);
+    this.heartBursts = next;
+    setTimeout(() => {
+      if (!this.pageActive) {
+        return;
+      }
+      const updated: StoryHeartBurst[] = [];
+      for (let i = 0; i < this.heartBursts.length; i++) {
+        const b: StoryHeartBurst = this.heartBursts[i];
+        if (b.id === id) {
+          updated.push({ id: b.id, x: b.x, y: b.y, angle: b.angle, flying: true });
+        } else {
+          updated.push(b);
+        }
+      }
+      this.heartBursts = updated;
+    }, 24);
+    setTimeout(() => {
+      if (!this.pageActive) {
+        return;
+      }
+      this.heartBursts = this.heartBursts.filter((b: StoryHeartBurst) => b.id !== id);
+    }, 760);
+  }
+
   private handleStageTap(): void {
     if (this.singleTapTimer >= 0) {
-      // 220ms 内再次点击判定为双击点赞，取消单击暂停
+      // 220ms 内再次点击判定为双击点赞 + 飘心动画，取消单击暂停
       this.clearSingleTapTimer();
+      Haptics.confirm();
+      this.spawnHeartAt(this.lastTouchX, this.lastTouchY);
       this.toggleLikeCurrent(true);
       return;
     }
@@ -95,9 +168,44 @@ export struct StoryPage {
     }, 220);
   }
 
+  private toggleStoryDanmaku(): void {
+    this.storyDanmakuOn = !this.storyDanmakuOn;
+    Haptics.toggle(this.storyDanmakuOn);
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.storyDanmakuOn = this.storyDanmakuOn;
+    PrefsStore.saveSettings(cfg);
+    Toast.info(this.storyDanmakuOn ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
+    if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
+      void this.loadDanmakuFor(this.currentCid, this.sessionSeq);
+    }
+  }
+
+  private async loadDanmakuFor(cid: number, seq: number): Promise<void> {
+    if (cid <= 0) {
+      return;
+    }
+    const list: DanmakuItem[] = await BiliDanmakuApi.fetchSegment(cid, 1);
+    if (seq !== this.sessionSeq || !this.pageActive) {
+      return;
+    }
+    this.danmakus = list;
+    this.danmakuSeekRev += 1;
+  }
+
+  private resetStorySpeed(): void {
+    this.speedLockedBySlide = false;
+    this.longPressBoosting = false;
+    this.longPressLockArmed = false;
+    this.playbackSpeed = 1.0;
+    if (this.avCtrl !== null) {
+      this.avCtrl.setSpeed(1.0);
+    }
+  }
+
   aboutToAppear(): void {
     SafeArea.syncSystemBar(true, '#000000');
     void SafeArea.setKeepScreenOn(true);
+    this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
 
     this.avCtrl = new AvPlayerController({
       onStateChange: (st: string) => {
@@ -108,7 +216,7 @@ export struct StoryPage {
         }
       },
       onTimeUpdate: (ms: number) => {
-        if (!this.isSeeking) {
+        if (!this.isSeeking && !this.isPanSeeking) {
           this.currentMs = ms;
         }
       },
@@ -219,6 +327,12 @@ export struct StoryPage {
     this.isBuffering = true;
     this.playError = '';
     this.currentMs = 0;
+    this.danmakus = [];
+    this.danmakuSeekRev += 1;
+    this.currentCid = item.cid;
+    if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
+      this.resetStorySpeed();
+    }
     this.durationMs = item.duration * 1000;
     if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
       this.videoW = item.width;
@@ -249,10 +363,22 @@ export struct StoryPage {
       this.playError = '无法获取该视频播放参数';
       return;
     }
+    this.currentCid = cid;
+    if (this.storyDanmakuOn) {
+      void this.loadDanmakuFor(cid, seq);
+    }
     const storyQn: number = PrefsStore.settings().storyQuality;
     const stream: PlayStreamBundle | null = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
     if (seq !== this.sessionSeq || this.avCtrl === null) {
       return;
+    }
+    // 优先采用 DASH 视频流真实宽高，确保横屏视频绝不被错误裁成 9:16 竖屏拉伸
+    if (stream !== null && stream.dashVideos.length > 0) {
+      const tr = stream.dashVideos[0];
+      if (tr.width > 0 && tr.height > 0) {
+        this.videoW = tr.width;
+        this.videoH = tr.height;
+      }
     }
     const directMp4: string = stream !== null ? stream.durlFallbackUrl : '';
     this.avCtrl.setMetadata(item.title, item.ownerName, item.cover, this.durationMs);
@@ -426,6 +552,24 @@ export struct StoryPage {
 
       Column({ space: 4 }) {
         Stack({ alignContent: Alignment.Center }) {
+          Text(this.storyDanmakuOn ? '弹' : '弹关')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.storyDanmakuOn ? Tokens.accent : '#FFFFFF')
+        }
+        .width(46)
+        .height(46)
+        .borderRadius(23)
+        .backgroundColor(this.storyDanmakuOn ? '#801F0F16' : '#59000000')
+        .border({ width: this.storyDanmakuOn ? 1 : 0, color: Tokens.accent })
+        Text(this.storyDanmakuOn ? '弹幕开' : '弹幕')
+          .fontSize(11)
+          .fontColor(this.storyDanmakuOn ? Tokens.accent : '#FFFFFF')
+      }
+      .onClick(() => { this.toggleStoryDanmaku(); })
+
+      Column({ space: 4 }) {
+        Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.clock'))
             .fontSize(21)
             .fontColor(['#FFFFFF'])
@@ -571,7 +715,7 @@ export struct StoryPage {
   }
 
   build() {
-    HdsNavDestination() {
+    NavDestination() {
       Stack({ alignContent: Alignment.Center }) {
         // 底层单一复用的 XComponent 硬件播放舞台（按视频真实分辨率自适应，零拉伸）
         XComponent({
@@ -585,6 +729,37 @@ export struct StoryPage {
             const sid: string = this.xController.getXComponentSurfaceId();
             void this.onSurfaceReady(sid);
           })
+
+        // 竖屏 60/120Hz 原生弹幕叠加层（仅覆盖顶部 36% 区域，不遮挡人物主体与底部文案）
+        if (this.storyDanmakuOn && this.danmakus.length > 0) {
+          DanmakuOverlay({
+            items: this.danmakus,
+            isPlaying: this.isPlaying,
+            dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
+            seekRevision: this.danmakuSeekRev,
+            currentMs: this.currentMs,
+            playbackSpeed: this.playbackSpeed,
+            opacityLevel: PrefsStore.settings().danmakuOpacity,
+            fontScale: Math.max(0.85, PrefsStore.settings().danmakuFontScale * 0.92),
+            displayArea: 0.36,
+            speedScale: PrefsStore.settings().danmakuSpeed,
+            lineHeightScale: PrefsStore.settings().danmakuLineHeight,
+            blockScroll: PrefsStore.settings().danmakuBlockScroll,
+            blockTop: PrefsStore.settings().danmakuBlockTop,
+            blockBottom: true,
+            blockColor: PrefsStore.settings().danmakuBlockColor,
+            mergeDup: PrefsStore.settings().danmakuMergeDup,
+            mergeScaleOn: PrefsStore.settings().danmakuMergeScaleOn,
+            mergeThreshold: PrefsStore.settings().danmakuMergeThreshold,
+            mergeRate: PrefsStore.settings().danmakuMergeRate,
+            blockedWords: PrefsStore.settings().danmakuBlockedWords,
+            blockedHashes: PrefsStore.settings().danmakuBlockedHashes
+          })
+            .width('100%')
+            .height('100%')
+            .padding({ top: this.topInset + 56 })
+            .hitTestBehavior(HitTestMode.None)
+        }
 
         // 上下滑动翻页控制层（透明手势 + 封面/文案叠层）
         if (this.items.length > 0) {
@@ -602,11 +777,148 @@ export struct StoryPage {
                     .backgroundColor('#000000')
                 }
 
-                // 单击播放/暂停、双击点赞透明热区（必须显式绘制 1% 透明底确保 ArkUI 完整命中，兼容 Swiper 上下滑动）
+                // 全屏竖屏交互热区：单击暂停、双击飘心点赞、长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)，丝滑兼容 Swiper 上下切视频
                 Row()
                   .width('100%')
                   .height('100%')
                   .backgroundColor('#01000000')
+                  .onTouch((ev: TouchEvent) => {
+                    if (ev.touches.length === 0) {
+                      return;
+                    }
+                    const tx: number = ev.touches[0].x;
+                    const ty: number = ev.touches[0].y;
+                    if (ev.type === TouchType.Down) {
+                      this.lastTouchX = tx;
+                      this.lastTouchY = ty;
+                      this.longPressStartX = tx;
+                      this.longPressStartY = ty;
+                      this.longPressLockArmed = false;
+                    } else if (ev.type === TouchType.Move && this.longPressBoosting) {
+                      const armed: boolean = (this.longPressStartY - ty) >= 44;
+                      if (armed !== this.longPressLockArmed) {
+                        this.longPressLockArmed = armed;
+                        Haptics.tick();
+                      }
+                      const step: number = Math.round((tx - this.longPressStartX) / 52);
+                      const nextIdx: number = Math.max(0, Math.min(STORY_SPEEDS.length - 1, this.longPressBaseIdx + step));
+                      const nextSp: number = STORY_SPEEDS[nextIdx];
+                      if (nextSp !== this.playbackSpeed) {
+                        this.playbackSpeed = nextSp;
+                        if (this.avCtrl !== null) {
+                          this.avCtrl.setSpeed(nextSp);
+                        }
+                        Haptics.tick();
+                      }
+                    }
+                  })
+                  .gesture(
+                    GestureGroup(GestureMode.Parallel,
+                      LongPressGesture({ repeat: false, duration: 320 })
+                        .onAction(() => {
+                          if (!this.isPlaying || this.playError !== '') {
+                            return;
+                          }
+                          this.clearSingleTapTimer();
+                          Haptics.long();
+                          if (!this.speedLockedBySlide) {
+                            this.speedBeforeBoost = this.playbackSpeed;
+                          }
+                          this.longPressBoosting = true;
+                          this.longPressLockArmed = false;
+                          this.speedLockedBySlide = false;
+                          const startSp: number = this.playbackSpeed > this.speedBeforeBoost ? this.playbackSpeed : 2.0;
+                          let bIdx: number = 2;
+                          for (let i = 0; i < STORY_SPEEDS.length; i++) {
+                            if (STORY_SPEEDS[i] === startSp) {
+                              bIdx = i;
+                              break;
+                            }
+                          }
+                          this.longPressBaseIdx = bIdx;
+                          this.playbackSpeed = startSp;
+                          if (this.avCtrl !== null) {
+                            this.avCtrl.setSpeed(startSp);
+                          }
+                        })
+                        .onActionEnd(() => {
+                          if (this.longPressBoosting) {
+                            const lockNow: boolean = this.longPressLockArmed;
+                            this.longPressBoosting = false;
+                            this.longPressLockArmed = false;
+                            if (lockNow) {
+                              this.speedLockedBySlide = true;
+                              Haptics.success();
+                              Toast.ok('已锁定 ' + this.playbackSpeed + 'x 倍速');
+                            } else {
+                              this.speedLockedBySlide = false;
+                              this.playbackSpeed = this.speedBeforeBoost;
+                              if (this.avCtrl !== null) {
+                                this.avCtrl.setSpeed(this.speedBeforeBoost);
+                              }
+                            }
+                          }
+                        })
+                        .onActionCancel(() => {
+                          if (this.longPressBoosting) {
+                            this.longPressBoosting = false;
+                            this.longPressLockArmed = false;
+                            this.speedLockedBySlide = false;
+                            this.playbackSpeed = this.speedBeforeBoost;
+                            if (this.avCtrl !== null) {
+                              this.avCtrl.setSpeed(this.speedBeforeBoost);
+                            }
+                          }
+                        }),
+                      PanGesture({ direction: PanDirection.Horizontal, distance: 16 })
+                        .onActionStart(() => {
+                          if (this.longPressBoosting || this.durationMs <= 0) {
+                            return;
+                          }
+                          this.clearSingleTapTimer();
+                          this.isPanSeeking = true;
+                          this.panSeekCancelArmed = false;
+                          this.panStartMs = this.currentMs;
+                          this.seekPreviewMs = this.currentMs;
+                        })
+                        .onActionUpdate((e: GestureEvent) => {
+                          if (!this.isPanSeeking || this.durationMs <= 0) {
+                            return;
+                          }
+                          const cancelNow: boolean = e.offsetY <= -48;
+                          if (cancelNow !== this.panSeekCancelArmed) {
+                            this.panSeekCancelArmed = cancelNow;
+                            Haptics.tick();
+                          }
+                          if (!this.panSeekCancelArmed) {
+                            const spanMs: number = Math.min(this.durationMs, 90000);
+                            const deltaMs: number = (e.offsetX / Math.max(200, this.stageW)) * spanMs;
+                            this.seekPreviewMs = Math.max(0, Math.min(this.durationMs, this.panStartMs + deltaMs));
+                          }
+                        })
+                        .onActionEnd(() => {
+                          if (!this.isPanSeeking) {
+                            return;
+                          }
+                          const cancelled: boolean = this.panSeekCancelArmed;
+                          this.isPanSeeking = false;
+                          this.panSeekCancelArmed = false;
+                          if (cancelled) {
+                            Toast.info('已取消进度跳转');
+                          } else {
+                            this.currentMs = this.seekPreviewMs;
+                            this.danmakuSeekRev += 1;
+                            if (this.avCtrl !== null) {
+                              this.avCtrl.seekTo(this.seekPreviewMs);
+                            }
+                          }
+                        })
+                        .onActionCancel(() => {
+                          this.isPanSeeking = false;
+                          this.panSeekCancelArmed = false;
+                        })
+                    )
+                  )
                   .onClick(() => {
                     this.handleStageTap();
                   })
@@ -699,7 +1011,7 @@ export struct StoryPage {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .lineHeight(21)
 
-                      Text(Format.count(item.viewCount) + '播放 · ' + Format.duration(item.duration) + ' · 单击暂停 · 上下滑切换')
+                      Text(Format.count(item.viewCount) + '播放 · ' + Format.duration(item.duration) + ' · 长按倍速 · 横滑进度')
                         .fontSize(11.5)
                         .fontColor('#B3FFFFFF')
                     }
@@ -718,11 +1030,11 @@ export struct StoryPage {
                   // 底部可拖动进度条
                   if (idx === this.currentIndex && this.durationMs > 0) {
                     Row({ space: 8 }) {
-                      Text(Format.durationMs(this.isSeeking ? this.seekPreviewMs : this.currentMs))
+                      Text(Format.durationMs((this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs))
                         .fontSize(10.5)
                         .fontColor('#CCFFFFFF')
                       Slider({
-                        value: this.isSeeking ? this.seekPreviewMs : this.currentMs,
+                        value: (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
                         min: 0,
                         max: Math.max(1000, this.durationMs),
                         style: SliderStyle.OutSet
@@ -739,6 +1051,7 @@ export struct StoryPage {
                           } else {
                             this.isSeeking = false;
                             this.currentMs = val;
+                            this.danmakuSeekRev += 1;
                             if (this.avCtrl !== null) {
                               this.avCtrl.seekTo(val);
                             }
@@ -784,11 +1097,112 @@ export struct StoryPage {
           LoadingProgress().width(36).height(36).color('#FFFFFF')
         }
 
+        // 双击点赞飘心特效层
+        ForEach(this.heartBursts, (hb: StoryHeartBurst) => {
+          SymbolGlyph($r('sys.symbol.heart_fill'))
+            .fontSize(82)
+            .fontColor(['#FB7299'])
+            .position({ x: hb.x - 41, y: hb.y - 41 })
+            .rotate({ z: 1, angle: hb.angle })
+            .scale({ x: hb.flying ? 1.38 : 0.45, y: hb.flying ? 1.38 : 0.45 })
+            .translate({ y: hb.flying ? -84 : 0 })
+            .opacity(hb.flying ? 0 : 1)
+            .animation({ duration: 640, curve: Curve.EaseOut })
+            .hitTestBehavior(HitTestMode.None)
+        }, (hb: StoryHeartBurst) => 'hb_' + hb.id)
+
+        // 全屏横滑进度 / 上滑取消预览 HUD
+        if (this.isPanSeeking || this.isSeeking) {
+          Column({ space: 5 }) {
+            if (this.panSeekCancelArmed) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(15)
+                  .fontColor(['#F87171'])
+                Text('松手取消跳转 · 保持原进度')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FCA5A5')
+              }
+            } else {
+              Text(Format.durationMs(this.seekPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+              if (this.isPanSeeking) {
+                Text('左右滑快退/快进 · 上滑取消')
+                  .fontSize(11)
+                  .fontColor('#B3FFFFFF')
+              }
+            }
+          }
+          .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(this.panSeekCancelArmed ? '#D92B0F14' : '#C4000000')
+          .border({ width: this.panSeekCancelArmed ? 1 : 0.5, color: this.panSeekCancelArmed ? '#EF4444' : '#33FFFFFF' })
+          .hitTestBehavior(HitTestMode.None)
+        }
+
+        // 顶部倍速调速/锁速 HUD 浮层
+        if (this.longPressBoosting) {
+          Column({ space: 5 }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.forward_end_fill'))
+                .fontSize(14)
+                .fontColor(['#FFFFFF'])
+              Text(this.longPressLockArmed
+                ? ('松手锁定 ' + this.playbackSpeed + 'x 倍速')
+                : (this.playbackSpeed + 'x 倍速播放中'))
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+            }
+            Row({ space: 8 }) {
+              ForEach(STORY_SPEEDS, (sp: number) => {
+                Text(sp + 'x')
+                  .fontSize(11)
+                  .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.playbackSpeed === sp ? Tokens.accent : '#A6FFFFFF')
+              }, (sp: number) => 'ssp_' + sp)
+            }
+            Text(this.longPressLockArmed ? '已触发锁定区' : '左右滑调速 · 上滑锁定')
+              .fontSize(10.5)
+              .fontColor(this.longPressLockArmed ? Tokens.accent : '#CCFFFFFF')
+          }
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(this.longPressLockArmed ? '#CC111827' : '#BF000000')
+          .border({ width: this.longPressLockArmed ? 1 : 0.5, color: this.longPressLockArmed ? Tokens.accent : '#38FFFFFF' })
+          .alignItems(HorizontalAlign.Center)
+          .position({ x: '24%', y: this.topInset + 56 })
+          .hitTestBehavior(HitTestMode.None)
+        } else if (this.speedLockedBySlide) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.lock_fill'))
+              .fontSize(12)
+              .fontColor([Tokens.accent])
+            Text('已锁定 ' + this.playbackSpeed + 'x · 点击恢复')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+          }
+          .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#BF000000')
+          .border({ width: 0.5, color: '#38FFFFFF' })
+          .position({ x: '28%', y: this.topInset + 56 })
+          .onClick(() => {
+            Haptics.soft();
+            this.resetStorySpeed();
+            Toast.info('已恢复 1.0x 原速');
+          })
+        }
+
         if (this.isBuffering && this.playError === '') {
           LoadingProgress().width(34).height(34).color('#FFFFFF').hitTestBehavior(HitTestMode.None)
         }
 
-        // 左上角悬浮返回 + Story 标签
+        // 左上角悬浮返回圆钮 + 轻感磨砂 Story 胶囊
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.chevron_left'))
@@ -799,6 +1213,7 @@ export struct StoryPage {
           .height(38)
           .borderRadius(19)
           .backgroundColor('#66000000')
+          .border({ width: 0.5, color: '#33FFFFFF' })
           .onClick(() => {
             Haptics.tap();
             this.pageActive = false;
@@ -809,9 +1224,13 @@ export struct StoryPage {
           })
 
           Text('Story 竖屏连刷')
-            .fontSize(Tokens.fsSub)
+            .fontSize(Tokens.fsFoot)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#66000000')
+            .border({ width: 0.5, color: '#33FFFFFF' })
         }
         .position({ x: 16, y: this.topInset + 10 })
         .alignItems(VerticalAlign.Center)
@@ -837,6 +1256,7 @@ export struct StoryPage {
     }
     .hideTitleBar(true)
     .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor('#000000')
     .onShown(() => {
       this.pageActive = true;

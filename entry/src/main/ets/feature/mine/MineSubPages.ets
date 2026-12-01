@@ -22,7 +22,7 @@ import {
   WhisperChatRouteParam,
   WhisperSessionItem
 } from '../../common/Types';
-import { BiliUserApi, HistoryPageResult } from '../../core/api/BiliUserApi';
+import { BiliUserApi, FavFolderPageResult, HistoryPageResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
@@ -232,6 +232,7 @@ export struct WatchLaterPage {
                       item: item,
                       columns: 1,
                       entered: true,
+                      hideWatchLater: true,
                       onOpen: (v: VideoCardItem) => {
                         const list: VideoCardItem[] = this.visibleItems();
                         pushVideoFromCard(this.stack, v, list, idx);
@@ -695,76 +696,77 @@ export struct FavoritesPage {
           if (this.folders.length === 0) {
             EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '暂无收藏夹' })
           } else {
-            Scroll() {
-              Grid() {
-                ForEach(this.folders, (f: FavFolderItem) => {
-                  GridItem() {
-                    Column({ space: 6 }) {
-                      Stack({ alignContent: Alignment.BottomEnd }) {
-                        if (f.cover !== '') {
-                          Image(f.cover)
-                            .width('100%')
-                            .aspectRatio(1.65)
-                            .borderRadius(Tokens.rMd)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                        } else {
-                          Stack({ alignContent: Alignment.Center }) {
-                            SymbolGlyph($r('sys.symbol.play_square'))
-                              .fontSize(26)
-                              .fontColor([Tokens.dim2])
-                          }
+            Grid() {
+              ForEach(this.folders, (f: FavFolderItem) => {
+                GridItem() {
+                  Column({ space: 6 }) {
+                    Stack({ alignContent: Alignment.BottomEnd }) {
+                      if (f.cover !== '') {
+                        Image(f.cover)
                           .width('100%')
                           .aspectRatio(1.65)
                           .borderRadius(Tokens.rMd)
+                          .objectFit(ImageFit.Cover)
                           .backgroundColor(Tokens.surface2)
+                      } else {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.play_square'))
+                            .fontSize(26)
+                            .fontColor([Tokens.dim2])
                         }
-                        Text(f.mediaCount + ' 个视频')
-                          .fontSize(10.5)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(6)
-                          .backgroundColor('#99000000')
-                          .margin({ right: 6, bottom: 6 })
-                      }
-                      .width('100%')
-
-                      Text(f.title)
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width('100%')
-                        .padding({ left: 4, right: 4, bottom: 4 })
+                        .aspectRatio(1.65)
+                        .borderRadius(Tokens.rMd)
+                        .backgroundColor(Tokens.surface2)
+                      }
+                      Text(f.mediaCount + ' 个视频')
+                        .fontSize(10.5)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .borderRadius(6)
+                        .backgroundColor('#99000000')
+                        .margin({ right: 6, bottom: 6 })
                     }
                     .width('100%')
-                    .padding(6)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      const p: FavDetailRouteParam = {
-                        mediaId: f.id,
-                        title: f.title,
-                        cover: f.cover,
-                        mediaCount: f.mediaCount
-                      };
-                      this.stack.pushPathByName('fav_detail', p);
-                    })
+
+                    Text(f.title)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                      .padding({ left: 4, right: 4, bottom: 4 })
                   }
-                }, (f: FavFolderItem) => String(f.id))
-              }
-              .columnsTemplate('1fr 1fr')
-              .columnsGap(10)
-              .rowsGap(10)
-              .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 24 })
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                  .padding(6)
+                  .borderRadius(Tokens.rCard)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    const p: FavDetailRouteParam = {
+                      mediaId: f.id,
+                      title: f.title,
+                      cover: f.cover,
+                      mediaCount: f.mediaCount
+                    };
+                    this.stack.pushPathByName('fav_detail', p);
+                  })
+                }
+              }, (f: FavFolderItem) => String(f.id))
             }
+            .columnsTemplate('1fr 1fr')
+            .columnsGap(10)
+            .rowsGap(10)
             .layoutWeight(1)
+            .width('100%')
+            .align(Alignment.TopStart)
+            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 24 })
             .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
           }
         } else {
           Column() {
@@ -892,6 +894,10 @@ export struct FavDetailPage {
   @State private keyword: string = '';
   @State private sortOrder: string = 'mtime';
   @State private loading: boolean = true;
+  @State private loadingMore: boolean = false;
+  @State private loadingAll: boolean = false;
+  @State private hasMore: boolean = false;
+  @State private totalCount: number = 0;
   @State private batchMode: boolean = false;
   @State private selectedAids: number[] = [];
   @State private editSheetOpen: boolean = false;
@@ -901,37 +907,90 @@ export struct FavDetailPage {
   @State private moveSheetOpen: boolean = false;
   @State private targetFolders: FavFolderItem[] = [];
   private pageNum: number = 1;
+  private pageAlive: boolean = true;
 
   aboutToAppear(): void {
+    this.pageAlive = true;
     this.folderTitle = this.param.title !== '' ? this.param.title : '收藏夹';
     this.editTitleDraft = this.folderTitle;
+    this.totalCount = this.param.mediaCount;
     void this.load(true);
   }
 
+  aboutToDisappear(): void {
+    this.pageAlive = false;
+    this.loadingAll = false;
+  }
+
   private async load(reset: boolean): Promise<void> {
+    if (!reset && (this.loading || this.loadingMore || !this.hasMore)) {
+      return;
+    }
     if (reset) {
       this.pageNum = 1;
       this.loading = true;
+      this.loadingMore = false;
+      this.loadingAll = false;
+      this.hasMore = true;
+    } else {
+      this.loadingMore = true;
     }
-    const list: VideoCardItem[] = await BiliUserApi.fetchFavFolderVideos(
+    const res: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(
       this.param.mediaId,
       this.pageNum,
       this.keyword,
-      this.sortOrder
+      this.sortOrder,
+      40
     );
+    if (!this.pageAlive) {
+      return;
+    }
+    if (res.totalCount > 0) {
+      this.totalCount = res.totalCount;
+    }
     if (reset) {
-      this.items = list;
+      this.items = res.items;
     } else {
-      const next: VideoCardItem[] = this.items.slice();
-      for (let i = 0; i < list.length; i++) {
-        next.push(list[i]);
+      const seen: Set<string> = new Set<string>();
+      const next: VideoCardItem[] = [];
+      for (let i = 0; i < this.items.length; i++) {
+        const key: string = this.items[i].bvid !== '' ? this.items[i].bvid : String(this.items[i].aid);
+        seen.add(key);
+        next.push(this.items[i]);
+      }
+      for (let i = 0; i < res.items.length; i++) {
+        const key: string = res.items[i].bvid !== '' ? res.items[i].bvid : String(res.items[i].aid);
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(res.items[i]);
+        }
       }
       this.items = next;
     }
-    if (list.length > 0) {
+    this.hasMore = res.hasMore && res.items.length > 0;
+    if (res.items.length > 0) {
       this.pageNum += 1;
     }
     this.loading = false;
+    this.loadingMore = false;
+  }
+
+  private async loadAllRemaining(): Promise<void> {
+    if (this.loadingAll || !this.hasMore) {
+      return;
+    }
+    Haptics.tap();
+    this.loadingAll = true;
+    let guard: number = 0;
+    while (this.pageAlive && this.loadingAll && this.hasMore && guard < 60) {
+      guard += 1;
+      await this.load(false);
+    }
+    this.loadingAll = false;
+    if (this.pageAlive && !this.hasMore) {
+      Haptics.success();
+      Toast.ok('已加载全部 ' + this.items.length + ' 个收藏视频');
+    }
   }
 
   private removeOne(item: VideoCardItem): void {
@@ -1125,7 +1184,9 @@ export struct FavDetailPage {
   pageTopBar() {
     SubPageHeader({
       title: this.folderTitle,
-      subtitle: this.param.mediaCount + ' 个内容',
+      subtitle: this.keyword.trim() === ''
+        ? ('已载 ' + this.items.length + ' / ' + Math.max(this.totalCount, this.items.length) + ' 个视频')
+        : ('筛选结果 ' + this.items.length + ' 个'),
       onBack: () => {
         this.stack.pop();
       }
@@ -1283,11 +1344,55 @@ export struct FavDetailPage {
                 .alignItems(VerticalAlign.Center)
               }
             }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
+
+            ListItem() {
+              Row({ space: 10 }) {
+                if (this.loadingMore || this.loadingAll) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                  Text('正在加载更多收藏视频（已载 ' + this.items.length + ' 个）...')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                } else if (this.hasMore) {
+                  Text('加载更多')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      void this.load(false);
+                    })
+                  Text('一键加载全部')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .onClick(() => {
+                      void this.loadAllRemaining();
+                    })
+                } else {
+                  Text('已展示全部 ' + this.items.length + ' 个视频')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ top: 10, bottom: this.bottomInset + 20 })
+            }
           }
           .layoutWeight(1)
           .width('100%')
           .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
+          .onReachEnd(() => {
+            if (this.hasMore && !this.loading && !this.loadingMore) {
+              void this.load(false);
+            }
+          })
         }
 
         if (this.batchMode) {

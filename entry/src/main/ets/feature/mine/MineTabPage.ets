@@ -18,6 +18,7 @@ import {
 } from '../../common/Types';
 import { BiliAuthApi, emptyAccountProfile } from '../../core/api/BiliAuthApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
@@ -614,45 +615,44 @@ export struct MineTabPage {
               }
             })
 
-            // 2. 首屏上半区 2+2 Bento 高频快捷区（彻底消除底栏遮挡！）
+            // 2. 首屏上半区 2+2 统一高频快捷区（统一无底块大气图标 + 磨砂胶囊风格）
             Column({ space: 9 }) {
-              // Row 1：稍后再看（第一视觉焦点）+ 离线缓存
+              // Row 1：稍后再看 + 离线缓存（与下方 AI 总结 / 视频笔记完全统一风格，大气 25vp 图标）
               Row({ space: 9 }) {
-                // 稍后再看主卡
-                Row({ space: 10 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.clock_fill'))
-                      .fontSize(20)
-                      .fontColor(['#FFFFFF'])
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.clock_fill'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 120), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 25,
+                    slotSize: 27
+                  })
+                  Text('稍后再看')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  if (this.profile.isLogin) {
+                    Row({ space: 2 }) {
+                      Text(String(this.watchLaterCount))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .contentTransition(Motion.numTransitionIfPos(this.watchLaterCount))
+                      Text('个')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                    }
+                  } else {
+                    Text('登录')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
                   }
-                  .width(38)
-                  .height(38)
-                  .borderRadius(19)
-                  .backgroundColor(Tokens.accent)
-
-                  Column({ space: 3 }) {
-                    Text('稍后再看')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                    Text(this.profile.isLogin ? (this.watchLaterCount + ' 个待看视频') : '登录后同步队列')
-                      .fontSize(11.5)
-                      .fontColor(Tokens.dim)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-
-                  SymbolGlyph($r('sys.symbol.chevron_right'))
-                    .fontSize(13)
-                    .fontColor([Tokens.accent])
                 }
                 .layoutWeight(1)
-                .padding({ left: 12, right: 10, top: 14, bottom: 14 })
+                .padding({ left: 13, right: 12, top: 15, bottom: 15 })
                 .borderRadius(Tokens.rCard)
-                .backgroundColor(Tokens.accentTintCard)
-                .border({ width: 1, color: Tokens.accentTintBorder })
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
                 .shadow(Mat.cardShadow(this.hdsOn))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
@@ -660,36 +660,31 @@ export struct MineTabPage {
                   this.stack.pushPathByName('watch_later', null);
                 })
 
-                // 离线缓存主卡
-                Row({ space: 10 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                      .fontSize(20)
-                      .fontColor(['#FFFFFF'])
-                  }
-                  .width(38)
-                  .height(38)
-                  .borderRadius(19)
-                  .backgroundColor(this.themeDark ? '#475569' : '#4B5563')
-
-                  Column({ space: 3 }) {
-                    Text('离线缓存')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                    Text(this.offlineCount > 0
-                      ? (this.offlineCount + ' 个 · ' + Format.bytes(this.offlineBytes))
-                      : '暂无缓存视频')
-                      .fontSize(11.5)
+                Row({ space: 8 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.arrow_down_circle'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 140), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 25,
+                    slotSize: 27
+                  })
+                  Text('离线缓存')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Blank()
+                  Row({ space: 2 }) {
+                    Text(String(this.offlineCount))
+                      .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.dim2)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .contentTransition(Motion.numTransitionIfPos(this.offlineCount))
+                    Text('个')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
                   }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
                 }
                 .layoutWeight(1)
-                .padding({ left: 12, right: 10, top: 14, bottom: 14 })
+                .padding({ left: 13, right: 12, top: 15, bottom: 15 })
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
@@ -701,16 +696,17 @@ export struct MineTabPage {
                 })
               }
               .width('100%')
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row1', n); })
 
-              // Row 2：AI 总结 + 视频笔记（紧凑双胶囊 + 纯色无底块图标二段 180° 旋正 + 严格正整数翻滚）
+              // Row 2：AI 总结 + 视频笔记（同款统一风格 + 大气 25vp 图标）
               Row({ space: 9 }) {
                 Row({ space: 8 }) {
                   VividSpinIcon({
                     symbol: $r('sys.symbol.wand_and_stars'),
                     entered: this.entered,
                     cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 180), Motion.BASE_DELAY_PRIMARY),
-                    glyphSize: 20,
-                    slotSize: 22
+                    glyphSize: 25,
+                    slotSize: 27
                   })
                   Text('AI 总结')
                     .fontSize(Tokens.fsBody)
@@ -728,7 +724,7 @@ export struct MineTabPage {
                   }
                 }
                 .layoutWeight(1)
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .padding({ left: 13, right: 12, top: 15, bottom: 15 })
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
@@ -744,8 +740,8 @@ export struct MineTabPage {
                     symbol: $r('sys.symbol.square_and_pencil'),
                     entered: this.entered,
                     cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row2', 200), Motion.BASE_DELAY_PRIMARY),
-                    glyphSize: 20,
-                    slotSize: 22
+                    glyphSize: 25,
+                    slotSize: 27
                   })
                   Text('视频笔记')
                     .fontSize(Tokens.fsBody)
@@ -763,7 +759,7 @@ export struct MineTabPage {
                   }
                 }
                 .layoutWeight(1)
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .padding({ left: 13, right: 12, top: 15, bottom: 15 })
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(Mat.cardBorder(this.hdsOn))
@@ -837,6 +833,36 @@ export struct MineTabPage {
                               .borderRadius(5)
                               .backgroundColor('#99000000')
                               .position({ x: 112, y: 66 })
+                          }
+
+                          // 快捷加入稍后再看角标（一键入队）
+                          if (!item.isLive && item.bvid !== '') {
+                            Stack({ alignContent: Alignment.Center }) {
+                              SymbolGlyph($r('sys.symbol.clock'))
+                                .fontSize(12)
+                                .fontColor(['#FFFFFF'])
+                            }
+                            .width(24)
+                            .height(24)
+                            .borderRadius(12)
+                            .backgroundColor('#80000000')
+                            .position({ x: 126, y: 6 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              if (!BiliHttp.hasLoginCookie()) {
+                                Toast.info('请先登录 B 站账号后再加入稍后再看');
+                                return;
+                              }
+                              void BiliVideoApi.addWatchLater(item.bvid).then((ok: boolean) => {
+                                if (ok) {
+                                  Haptics.success();
+                                  Toast.ok('已加入稍后再看');
+                                  AppStorage.setOrCreate('mineAssetsTick', Date.now());
+                                } else {
+                                  Toast.err('加入稍后再看失败');
+                                }
+                              });
+                            })
                           }
 
                           // 高对比度进度条（深色半透明底槽 + 主题色进度）
@@ -1033,9 +1059,11 @@ export struct MineTabPage {
                       })
                     }, (folder: FavFolderItem) => String(folder.id) + '_' + folder.cover)
                   }
+                  .constraintSize({ minWidth: '100%' })
+                  .justifyContent(FlexAlign.Start)
                 }
                 .scrollable(ScrollDirection.Horizontal)
-                .align(Alignment.Start)
+                .align(Alignment.TopStart)
                 .scrollBar(BarState.Off)
                 .width('100%')
               }

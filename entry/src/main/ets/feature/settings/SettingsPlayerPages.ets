@@ -12,7 +12,7 @@ import {
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
 import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil } from '../../core/net/NetUtil';
-import { AppSettings, PrefsStore, applyGesturePresetTo } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import {
   OptionSheetContent,
   PickOption,
@@ -105,9 +105,21 @@ const CDN_OPTS: PickOption[] = [
 ];
 
 const GESTURE_PRESET_OPTS: PickOption[] = [
-  { id: 'bili', label: 'Bilibili 经典', desc: '双击播放/暂停，左亮右音，长按 2x，整段横滑' },
-  { id: 'youtube', label: 'YouTube 风格', desc: '双击左右快退/快进 10 秒，长按 0.3s 触发 2x' },
-  { id: 'minimal', label: '极简防误触', desc: '仅保留单击控条与双击播放/暂停，关闭滑动与缩放' }
+  { id: 'bili', label: 'Bilibili 经典', desc: '双击播放/暂停，左亮右音，中区上滑全屏，长按 2x，整段横滑' },
+  { id: 'piliplus', label: 'PiliPlus 全能', desc: '三区双击 ±10s 累加，中区下滑进全屏，长按上滑锁速+左右调速，PiliPlus 缩放' },
+  { id: 'pilinara', label: 'PiliNara 防误触精修', desc: '三区双击累加，中区上滑全屏松手触发防误触，横滑上滑取消，长按锁速/调速' },
+  { id: 'bilipai', label: 'BiliPai 现代跟手', desc: '双击暂停，中区上滑即刻全屏，0.35s 极速长按 2x + 左右调速，90s 精准横滑' },
+  { id: 'biliyou', label: 'BiliYou 精准长视频', desc: '三区双击 ±10s，固定 60s 精细横滑 + 上滑取消，关闭中区全屏杜绝误触' },
+  { id: 'youtube', label: 'YouTube 风格', desc: '三区双击累加 ±10s，中区上滑全屏，0.3s 极速长按 2x，90s 横滑' },
+  { id: 'onehand', label: '单手智感握持（BalaBala 专属）', desc: '联动鸿蒙智感握姿，大拇指侧竖滑直接调音量、对侧调亮度，单手全操控' },
+  { id: 'speed3x', label: '极速刷片 3x', desc: '三区双击 ±15s 累加，0.3s 极速长按直冲 3.0x + 上滑锁速 + 左右调速' },
+  { id: 'minimal', label: '极简防误触', desc: '仅保留单击控条与双击播放/暂停，关闭所有滑动、长按与双指缩放' }
+];
+
+const CENTER_SWIPE_FS_OPTS: PickOption[] = [
+  { id: 'up_enter', label: '上滑进入全屏 / 下滑退出全屏', desc: '主流直觉风格（PiliNara / BiliPai / YouTube）' },
+  { id: 'down_enter', label: '下滑进入全屏 / 下滑退出全屏', desc: 'PiliPlus 经典单向顺手风格' },
+  { id: 'off', label: '关闭中区竖滑全屏', desc: '整屏保持左/右二分，避免误触全屏（BiliYou 风格）' }
 ];
 
 const DBL_TAP_OPTS: PickOption[] = [
@@ -185,9 +197,12 @@ const BUFFER_DUR_OPTS: PickOption[] = [
 ];
 
 const LONG_DELAY_OPTS: PickOption[] = [
-  { id: '300', label: '0.3 秒' },
-  { id: '500', label: '0.5 秒' },
-  { id: '800', label: '0.8 秒' }
+  { id: '300', label: '0.3 秒（极速）' },
+  { id: '350', label: '0.35 秒（跟手）' },
+  { id: '400', label: '0.4 秒（PiliPlus）' },
+  { id: '450', label: '0.45 秒（均衡）' },
+  { id: '500', label: '0.5 秒（经典）' },
+  { id: '800', label: '0.8 秒（防误触）' }
 ];
 
 const PINCH_MODE_OPTS: PickOption[] = [
@@ -1077,29 +1092,33 @@ export struct SettingsGesturePage {
   }
 
   private presetName(): string {
-    if (this.cfg.gesturePreset === 'youtube') {
-      return 'YouTube 风格';
-    }
-    if (this.cfg.gesturePreset === 'minimal') {
-      return '极简防误触';
-    }
-    if (this.cfg.gesturePreset === 'custom') {
-      return '自定义';
-    }
-    return 'Bilibili 经典';
+    return gesturePresetDisplayName(this.cfg.gesturePreset);
   }
 
   @Builder
   gestureSheet() {
     if (this.sheetKind === 'preset') {
       OptionSheetContent({
-        title: '手势方案',
+        title: '手势方案（集各家之长）',
         options: GESTURE_PRESET_OPTS,
         selectedId: this.cfg.gesturePreset,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { applyGesturePresetTo(c, id); }, false);
+          if (id === 'onehand') {
+            SmartGrip.setEnabled(true);
+          }
           this.sheetOpen = false;
           Toast.ok('已应用「' + optLabel(GESTURE_PRESET_OPTS, id) + '」方案');
+        }
+      })
+    } else if (this.sheetKind === 'centerFs') {
+      OptionSheetContent({
+        title: '中区竖滑进退全屏',
+        options: CENTER_SWIPE_FS_OPTS,
+        selectedId: this.cfg.centerSwipeFullscreen,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.centerSwipeFullscreen = id; });
+          this.sheetOpen = false;
         }
       })
     } else if (this.sheetKind === 'dblTap') {
@@ -1216,6 +1235,14 @@ export struct SettingsGesturePage {
                 disabled: this.cfg.doubleTapAction !== 'seek_10',
                 onTap: () => { this.openSheet('dblSeekSec'); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '双击连续累加跳转',
+                subtitle: '0.85 秒内连续双击自动累加（-10s → -20s → -30s）并显示侧边角标',
+                isOn: this.cfg.doubleTapStackSeek,
+                disabled: this.cfg.doubleTapAction !== 'seek_10',
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapStackSeek = v; }); }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -1241,6 +1268,30 @@ export struct SettingsGesturePage {
                 onTap: () => { this.openSheet('seekRange'); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                title: '横滑进度上滑取消跳转',
+                subtitle: '横滑拖进度时手指向上滑出即可安全取消，松手回到原进度',
+                isOn: this.cfg.slideSeekCancelUp,
+                disabled: !this.cfg.slideSeekOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekCancelUp = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '中区竖滑进退全屏',
+                subtitle: '画面中间 1/3 区域上下滑动快速进入/退出全屏',
+                valueText: optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen),
+                showArrow: false,
+                onTap: () => { this.openSheet('centerFs'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '松手触发全屏切换（PiliNara 防误触）',
+                subtitle: '开启后滑到阈值松手才切换，中途拉回即可取消，告别误触',
+                isOn: this.cfg.swipeFullscreenOnRelease,
+                disabled: this.cfg.centerSwipeFullscreen === 'off',
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swipeFullscreenOnRelease = v; }); }
+              })
+              SettingsDivider()
               SettingsLinkRow({
                 title: '竖向滑动手势',
                 subtitle: '上下滑动的动作分配（改它不影响手势方案）',
@@ -1251,14 +1302,14 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '左侧滑动调节亮度',
-                subtitle: '画面左半屏上下滑动调节亮度',
+                subtitle: '画面左侧区域上下滑动调节亮度',
                 isOn: this.cfg.leftSlideBrightness,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.leftSlideBrightness = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
                 title: '右侧滑动调节音量',
-                subtitle: '画面右半屏上下滑动调节媒体音量',
+                subtitle: '画面右侧区域上下滑动调节媒体音量',
                 isOn: this.cfg.rightSlideVolume,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
               })
@@ -1302,10 +1353,26 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsLinkRow({
                 title: '长按触发延迟',
-                valueText: (this.cfg.longPressDelayMs / 1000).toFixed(1) + ' 秒',
+                valueText: (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒',
                 showArrow: false,
                 disabled: !this.cfg.longPressBoostOn,
                 onTap: () => { this.openSheet('longDelay'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '长按上滑锁定倍速',
+                subtitle: '长按加速时手指向上滑动并松手即可保持当前倍速',
+                isOn: this.cfg.longPressSlideUpLock,
+                disabled: !this.cfg.longPressBoostOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '长按左右滑动实时调速',
+                subtitle: '长按加速不松手左右滑动，在 0.5x ~ 3.0x 间丝滑切换并带触感刻度',
+                isOn: this.cfg.longPressSlideSpeed,
+                disabled: !this.cfg.longPressBoostOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideSpeed = v; }); }
               })
               SettingsDivider()
               SettingsToggleRow({
@@ -1343,6 +1410,14 @@ export struct SettingsGesturePage {
                   SmartGrip.setEnabled(v);
                 }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '单手智感自适应亮/音侧',
+                subtitle: '大拇指握持侧上下滑直接调节音量，对侧调节亮度，无需跨屏够边',
+                isOn: this.cfg.smartGripInvertVert,
+                disabled: !this.cfg.smartGripOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartGripInvertVert = v; }); }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -1352,11 +1427,23 @@ export struct SettingsGesturePage {
 
             SettingsGroupTitle({ label: '手势说明' })
             Column({ space: 5 }) {
+              Text('当前方案：' + this.presetName()).fontSize(12).fontWeight(FontWeight.Medium).fontColor(Tokens.accent)
               Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
-              Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction) + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
-              Text('横向滑动：' + (this.cfg.slideSeekOn ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + '）') : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('竖向滑动：左亮度（' + (this.cfg.leftSlideBrightness ? '开' : '关') + '）/ 右音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）').fontSize(12).fontColor(Tokens.dim)
-              Text('长按画面：' + (this.cfg.longPressBoostOn ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(1) + ' 秒（松手恢复）') : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
+                + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
+                + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
+              Text('横向滑动：' + (this.cfg.slideSeekOn
+                ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '') + '）')
+                : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('竖向滑动：左亮度（' + (this.cfg.leftSlideBrightness ? '开' : '关') + '）/ 右音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）'
+                + (this.cfg.smartGripOn && this.cfg.smartGripInvertVert ? ' · 智感随拇指切换' : '')).fontSize(12).fontColor(Tokens.dim)
+              Text('中区竖滑：' + optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen)
+                + (this.cfg.centerSwipeFullscreen !== 'off' && this.cfg.swipeFullscreenOnRelease ? '（松手触发）' : '')).fontSize(12).fontColor(Tokens.dim)
+              Text('长按画面：' + (this.cfg.longPressBoostOn
+                ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒'
+                  + (this.cfg.longPressSlideUpLock ? ' · 上滑锁定' : '')
+                  + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
+                : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + (this.cfg.pinchZoomOn ? '1x~4x 缩放画面（缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
             }
             .width('100%')
