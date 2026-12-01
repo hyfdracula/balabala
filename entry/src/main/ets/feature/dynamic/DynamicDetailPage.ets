@@ -60,6 +60,10 @@ export struct DynamicDetailPage {
   @State private subTarget: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
   @State private subLoading: boolean = false;
+  @State private subLoadingMore: boolean = false;
+  @State private subHasMore: boolean = true;
+  @State private expandedCommentIds: string[] = [];
+  private subPage: number = 1;
 
   // 转发动态半模态
   @State private repostSheetOpen: boolean = false;
@@ -284,37 +288,113 @@ export struct DynamicDetailPage {
     });
   }
 
+  private isLongCommentText(text: string): boolean {
+    if (text.length > 160) {
+      return true;
+    }
+    let nl: number = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 10) {
+        nl += 1;
+        if (nl >= 5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isCommentExpanded(key: string): boolean {
+    return this.expandedCommentIds.indexOf(key) >= 0;
+  }
+
+  private toggleCommentExpanded(key: string): void {
+    Haptics.tick();
+    const idx: number = this.expandedCommentIds.indexOf(key);
+    if (idx >= 0) {
+      const next: string[] = this.expandedCommentIds.slice();
+      next.splice(idx, 1);
+      this.expandedCommentIds = next;
+    } else {
+      this.expandedCommentIds = this.expandedCommentIds.concat([key]);
+    }
+  }
+
   private openSubReplies(c: CommentItem): void {
     Haptics.tap();
     this.subTarget = c;
     this.subReplies = c.subReplies.slice();
+    this.subPage = 1;
+    this.subHasMore = true;
+    this.subLoadingMore = false;
     this.subLoading = true;
     this.subSheetOpen = true;
+    const targetRpid: string = c.rpid;
     void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1).then((list: CommentItem[]) => {
-      if (list.length > 0) {
-        this.subReplies = list;
+      if (this.subTarget !== null && this.subTarget.rpid === targetRpid) {
+        if (list.length > 0) {
+          this.subReplies = list;
+        }
+        this.subHasMore = list.length >= 10;
+        this.subLoading = false;
       }
-      this.subLoading = false;
     });
+  }
+
+  private async loadMoreSubReplies(): Promise<void> {
+    if (this.subTarget === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
+      return;
+    }
+    const root: CommentItem = this.subTarget;
+    this.subLoadingMore = true;
+    const nextPage: number = this.subPage + 1;
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    if (this.subTarget !== null && this.subTarget.rpid === root.rpid) {
+      if (more.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.subReplies.length; i++) {
+          seen.add(this.subReplies[i].rpid);
+        }
+        const merged: CommentItem[] = this.subReplies.slice();
+        let added: number = 0;
+        for (let i = 0; i < more.length; i++) {
+          if (!seen.has(more[i].rpid)) {
+            seen.add(more[i].rpid);
+            merged.push(more[i]);
+            added += 1;
+          }
+        }
+        this.subReplies = merged;
+        this.subPage = nextPage;
+        this.subHasMore = added > 0 && more.length >= 10;
+      } else {
+        this.subHasMore = false;
+      }
+    }
+    this.subLoadingMore = false;
   }
 
   @Builder
   subReplyDrawer() {
-    Column({ space: 10 }) {
+    Column({ space: 0 }) {
+      // 紧凑顶栏：不重复展示楼主原评，释放全部可视区给楼中楼回复滚动浏览
       Row({ space: 8 }) {
         Column({ space: 2 }) {
-          Text('评论详情')
+          Text(this.subTarget !== null ? ('回复 @' + this.subTarget.uname) : '全部回复')
             .fontSize(Tokens.fsSection)
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subTarget !== null) {
             Text('共 ' + Math.max(this.subTarget.replyCount, this.subReplies.length) + ' 条回复')
               .fontSize(11)
               .fontColor(Tokens.dim2)
           }
         }
+        .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-        Blank()
+
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -329,50 +409,22 @@ export struct DynamicDetailPage {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 20, bottom: 4 })
-
-      if (this.subTarget !== null) {
-        Row({ space: 10 }) {
-          Image(this.subTarget.avatar)
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface2)
-          Column({ space: 4 }) {
-            Row({ space: 6 }) {
-              Text(this.subTarget.uname)
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.fg)
-              if (this.subTarget.level > 0) {
-                Text('LV' + this.subTarget.level)
-                  .fontSize(9.5)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                  .borderRadius(4)
-                  .backgroundColor(Tokens.levelBg)
-              }
-            }
-            Text(this.subTarget.content)
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .lineHeight(20)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 8, bottom: 12 })
-        .alignItems(VerticalAlign.Top)
-        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
-      }
+      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
       if (this.subLoading && this.subReplies.length === 0) {
         Column() {
           LoadingProgress().width(26).height(26).color(Tokens.accent)
         }
         .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.subReplies.length === 0) {
+        Column() {
+          Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+        }
+        .layoutWeight(1)
+        .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 12 }) {
@@ -395,24 +447,58 @@ export struct DynamicDetailPage {
                       .fontSize(10.5)
                       .fontColor(Tokens.dim2)
                   }
-                  Text(c.content)
-                    .fontSize(Tokens.fsBody)
-                    .fontColor(Tokens.fg)
-                    .lineHeight(20)
+                  RichEmoteText({
+                    content: c.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20,
+                    maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded('dsub_' + c.rpid) ? 6 : 0
+                  })
+                  if (this.isLongCommentText(c.content)) {
+                    Text(this.isCommentExpanded('dsub_' + c.rpid) ? '收起' : '展开全文')
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ top: 2, bottom: 2 })
+                      .onClick(() => {
+                        this.toggleCommentExpanded('dsub_' + c.rpid);
+                      })
+                  }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+              .padding({ left: 16, right: 16, top: 4, bottom: 4 })
               .alignItems(VerticalAlign.Top)
             }
           }, (c: CommentItem) => c.rpid)
+
+          ListItem() {
+            Row() {
+              if (this.subLoadingMore) {
+                LoadingProgress().width(18).height(18).color(Tokens.accent)
+              } else if (!this.subHasMore) {
+                Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+              }
+            }
+            .width('100%')
+            .height(36)
+            .justifyContent(FlexAlign.Center)
+          }
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ bottom: 16 })
+        .padding({ top: 10, bottom: 16 })
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onReachEnd(() => {
+          void this.loadMoreSubReplies();
+        })
       }
     }
     .width('100%')
@@ -883,8 +969,20 @@ export struct DynamicDetailPage {
                             content: c.content,
                             fontSizeVal: Tokens.fsBody,
                             fontColorVal: Tokens.fg,
-                            lineHeightVal: 20
+                            lineHeightVal: 20,
+                            maxLinesVal: this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid) ? 6 : 0
                           })
+
+                          if (this.isLongCommentText(c.content)) {
+                            Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                              .padding({ top: 2, bottom: 2 })
+                              .onClick(() => {
+                                this.toggleCommentExpanded(c.rpid);
+                              })
+                          }
 
                           if (c.images !== undefined && c.images.length > 0) {
                             Row({ space: 6 }) {
