@@ -1,5 +1,6 @@
 import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
+import { DiagLog } from '../../common/DiagLog';
 import { PrefsStore } from '../storage/PrefsStore';
 import { md5Hex } from './Md5';
 
@@ -380,19 +381,25 @@ export class BiliHttp {
       }
       const txt: string | null = res.toString();
       if (txt === null || txt === '') {
+        DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
       const parsed = JSON.parse(txt) as Record<string, Object>;
       const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
       const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
+      if (!ok) {
+        DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
+      }
       return {
-        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        ok: ok,
         statusCode: res.statusCode,
         code: codeNum,
         message: msg,
         raw: parsed
       };
     } catch (e) {
+      DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
       return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
   }
@@ -431,19 +438,25 @@ export class BiliHttp {
       BiliHttp.captureResponseCookies(res);
       const txt: string | null = res.toString();
       if (txt === null || txt === '') {
+        DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
       const parsed = JSON.parse(txt) as Record<string, Object>;
       const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
       const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
+      if (!ok) {
+        DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
+      }
       return {
-        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        ok: ok,
         statusCode: res.statusCode,
         code: codeNum,
         message: msg,
         raw: parsed
       };
     } catch (e) {
+      DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
       return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
   }
@@ -472,19 +485,25 @@ export class BiliHttp {
       BiliHttp.captureResponseCookies(res);
       const txt: string | null = res.toString();
       if (txt === null || txt === '') {
+        DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
       const parsed = JSON.parse(txt) as Record<string, Object>;
       const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
       const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
+      if (!ok) {
+        DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
+      }
       return {
-        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        ok: ok,
         statusCode: res.statusCode,
         code: codeNum,
         message: msg,
         raw: parsed
       };
     } catch (e) {
+      DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
       return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
   }
@@ -603,19 +622,25 @@ export class BiliHttp {
       BiliHttp.captureResponseCookies(res);
       const txt: string | null = res.toString();
       if (txt === null || txt === '') {
+        DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
       const parsed = JSON.parse(txt) as Record<string, Object>;
       const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
       const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
+      const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;
+      if (!ok) {
+        DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' code=' + String(codeNum) + ' ' + msg);
+      }
       return {
-        ok: res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0,
+        ok: ok,
         statusCode: res.statusCode,
         code: codeNum,
         message: msg,
         raw: parsed
       };
     } catch (e) {
+      DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
       return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
   }

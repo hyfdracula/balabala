@@ -40,7 +40,8 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist' },
-  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav' }
+  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav' },
+  { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback' }
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
@@ -342,7 +343,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.2.21')
+      Text('BalaBala v1.2.22')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -1059,9 +1060,18 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.2.21',
+                    valueText: 'v1.2.22',
                     onTap: () => {
                       this.aboutSheetOpen = true;
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.message_fill'),
+                    title: '问题反馈与建议',
+                    subtitle: '提交 Bug、功能建议、附带截图/录屏与脱敏运行日志',
+                    onTap: () => {
+                      this.stack.pushPathByName('settings_feedback', null);
                     }
                   })
                   SettingsDivider()

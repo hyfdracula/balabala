@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
+import { DiagLog } from '../common/DiagLog';
 import { Haptics } from '../common/Haptics';
 import { SafeArea } from '../common/SafeArea';
 import { applyAccentColor, applyTheme, isApplyingColorMode, THEME_AUTO } from '../common/Theme';
@@ -20,6 +21,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, TAG, 'EntryAbility onCreate');
     AppCtx.bindAbility(this.context);
     PrefsStore.init(this.context);
+    DiagLog.installObservers();
+    DiagLog.record('APP', 'onCreate');
     BiliHttp.initCookies();
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
@@ -41,6 +44,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    DiagLog.record('APP', 'onForeground');
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
     }
@@ -141,6 +145,7 @@ export default class EntryAbility extends UIAbility {
       windowStage.loadContent('pages/Index', (err) => {
         if (err.code) {
           hilog.error(0x0000, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));
+          DiagLog.record('ERR', 'loadContent code=' + String(err.code) + ' ' + err.message);
           return;
         }
         AppCtx.bindWindow(win);
@@ -150,10 +155,12 @@ export default class EntryAbility extends UIAbility {
       });
     } catch (err) {
       hilog.error(0x0000, TAG, 'window setup failed: %{public}s', JSON.stringify(err));
+      DiagLog.record('ERR', 'window setup: ' + String(err));
     }
   }
 
   onDestroy(): void {
+    DiagLog.record('APP', 'onDestroy');
     Adaptive.detach();
     SafeArea.detach();
     AppCtx.clearWindow();

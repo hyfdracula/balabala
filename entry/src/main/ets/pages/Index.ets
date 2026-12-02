@@ -47,6 +47,7 @@ import {
   SettingsHomeFilterPage
 } from '../feature/settings/SettingsFilterAiPages';
 import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
+import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
   SettingsGesturePage,
@@ -333,6 +334,8 @@ struct Index {
       SettingsBlacklistPage()
     } else if (name === 'settings_webdav') {
       SettingsWebDavPage()
+    } else if (name === 'settings_feedback') {
+      SettingsFeedbackPage()
     } else if (name === 'story') {
       StoryPage({ param: param !== null && param !== undefined ? (param as StoryRouteParam) : {} })
     } else if (name === 'watch_later') {

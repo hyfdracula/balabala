@@ -5,6 +5,7 @@ import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { PiPWindow } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppCtx } from '../../common/AppCtx';
+import { DiagLog } from '../../common/DiagLog';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
@@ -288,6 +289,7 @@ export class AvPlayerController {
           }
         }
       } catch (e) {
+        DiagLog.record('PLAYER', 'createAVPlayer failed: ' + String(e));
         this.callbacks.onError('初始化原生播放器失败: ' + String(e));
       } finally {
         this.createPromise = null;
@@ -589,9 +591,11 @@ export class AvPlayerController {
       return;
     }
     this.clearUpgradeTimer();
+    DiagLog.record('PLAYER', 'error stage=' + String(this.fallbackStage) + ' qn=' + String(this.activeQualityId) + ' msg=' + msg);
     // Stage 1 兜底：若直连 CDN DASH 异常，无缝切至带 backupUrls 故障转移的短连接反代 DASH
     if (this.fallbackStage < 1 && this.fallbackProxyBundle !== null && this.fallbackProxyLadder.length > 0) {
       this.fallbackStage = 1;
+      DiagLog.record('PLAYER', 'fallback -> stage1 proxy-dash');
       const b: PlayStreamBundle = this.fallbackProxyBundle;
       const ladder: VideoStreamTrack[] = this.fallbackProxyLadder;
       const a: VideoStreamTrack | null = this.fallbackProxyAudio;
@@ -606,6 +610,7 @@ export class AvPlayerController {
     // Stage 2 兜底：回退同源 MP4 直链
     if (this.fallbackStage < 2 && this.fallbackDirectUrl !== '') {
       this.fallbackStage = 2;
+      DiagLog.record('PLAYER', 'fallback -> stage2 direct-mp4');
       const url: string = this.fallbackDirectUrl;
       this.fallbackDirectUrl = '';
       this.activeVideoLadder = [];
@@ -613,6 +618,7 @@ export class AvPlayerController {
       void this.loadDirectUrlInternal(gen, url, this.pendingSeekMs);
       return;
     }
+    DiagLog.record('PLAYER', 'unrecovered error: ' + msg);
     this.callbacks.onError(msg);
   }
 
