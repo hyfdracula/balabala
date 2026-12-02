@@ -3,6 +3,7 @@ import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
+import { NetUtil } from '../net/NetUtil';
 
 function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;')
@@ -79,7 +80,7 @@ export function buildBiliDashMpdMulti(
     'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.2S" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
-    '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true">\n';
+    '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true" startWithSAP="1">\n';
 
   for (let i = 0; i < videoTracks.length; i++) {
     const vt: VideoStreamTrack = videoTracks[i];
@@ -95,7 +96,7 @@ export function buildBiliDashMpdMulti(
       'codecs="' + xmlEscape(vCodecs) + '">\n' +
       '        <BaseURL>' + xmlEscape(vBase) + '</BaseURL>\n';
     if (vt.indexRange !== '') {
-      mpd += '        <SegmentBase indexRange="' + xmlEscape(vt.indexRange) + '">\n';
+      mpd += '        <SegmentBase indexRange="' + xmlEscape(vt.indexRange) + '" indexRangeExact="true">\n';
       if (vt.initRange !== '') {
         mpd += '          <Initialization range="' + xmlEscape(vt.initRange) + '"/>\n';
       }
@@ -109,12 +110,12 @@ export function buildBiliDashMpdMulti(
     const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
     const aCodecs: string = selectedAudio.codecs !== '' ? selectedAudio.codecs : 'mp4a.40.2';
     const aBase: string = audioBaseUrlOverride !== '' ? audioBaseUrlOverride : selectedAudio.baseUrl;
-    mpd += '    <AdaptationSet mimeType="' + xmlEscape(aMime) + '" contentType="audio" segmentAlignment="true">\n' +
+    mpd += '    <AdaptationSet mimeType="' + xmlEscape(aMime) + '" contentType="audio" segmentAlignment="true" startWithSAP="1">\n' +
       '      <Representation id="a_' + selectedAudio.id + '" bandwidth="' + selectedAudio.bandwidth + '" ' +
       'codecs="' + xmlEscape(aCodecs) + '">\n' +
       '        <BaseURL>' + xmlEscape(aBase) + '</BaseURL>\n';
     if (selectedAudio.indexRange !== '') {
-      mpd += '        <SegmentBase indexRange="' + xmlEscape(selectedAudio.indexRange) + '">\n';
+      mpd += '        <SegmentBase indexRange="' + xmlEscape(selectedAudio.indexRange) + '" indexRangeExact="true">\n';
       if (selectedAudio.initRange !== '') {
         mpd += '          <Initialization range="' + xmlEscape(selectedAudio.initRange) + '"/>\n';
       }
@@ -163,6 +164,8 @@ interface DashProxySession {
   mpdXml: string;
   videoTargets: ProxyTrackTarget[];
   audioTarget: ProxyTrackTarget | null;
+  primaryHit: boolean;
+  backupHit: boolean;
 }
 
 const TCP_SEND_SLICE: number = 65536;
@@ -190,6 +193,7 @@ export class LocalMpdServer {
   private headCacheOrder: string[] = [];
   private seq: number = 0;
   private started: boolean = false;
+  private startPromise: Promise<void> | null = null;
 
   static shared(): LocalMpdServer {
     if (LocalMpdServer.instance === null) {
@@ -198,9 +202,64 @@ export class LocalMpdServer {
     return LocalMpdServer.instance;
   }
 
+  lastSessionId(): number {
+    return this.seq;
+  }
+
+  /** 返回指定代理会话的实际命中来源：primary（主链成功） / backup（主链失败由备链救回） / none */
+  getSessionProxyOutcome(sid: number): string {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess === undefined) {
+      return 'none';
+    }
+    if (sess.backupHit) {
+      return 'backup';
+    }
+    if (sess.primaryHit) {
+      return 'primary';
+    }
+    return 'none';
+  }
+
   /** 应用冷启动或点击卡片瞬间提前拉起本机回环服务与 rcp 连接池 */
   async warmUp(): Promise<void> {
     this.getMediaSession();
+    await this.ensureStarted();
+  }
+
+  /** 检测本机 127.0.0.1 监听套接字是否仍然存活（防止后台切回后被系统回收导致 ECONNREFUSED） */
+  async ensureHealthy(): Promise<void> {
+    if (!this.started || this.port <= 0 || this.server === null) {
+      await this.ensureStarted();
+      return;
+    }
+    try {
+      const st: socket.SocketStateBase = await this.server.getState();
+      if (!st.isBound || st.isClose) {
+        await this.restart();
+      }
+    } catch (_e) {
+      await this.restart();
+    }
+  }
+
+  /** 强制重建本机回环监听套接字 */
+  async restart(): Promise<void> {
+    const oldSrv: socket.TCPSocketServer | null = this.server;
+    this.server = null;
+    this.started = false;
+    this.port = 0;
+    if (oldSrv !== null) {
+      try {
+        oldSrv.off('connect');
+        oldSrv.off('error');
+      } catch (_oe) {
+      }
+      try {
+        await oldSrv.close();
+      } catch (_ce) {
+      }
+    }
     await this.ensureStarted();
   }
 
@@ -246,8 +305,8 @@ export class LocalMpdServer {
           transfer: {
             autoRedirect: true,
             timeout: {
-              connectMs: 7000,
-              inactivityMs: 25000
+              connectMs: 3500,
+              inactivityMs: 9000
             }
           }
         }
@@ -262,7 +321,7 @@ export class LocalMpdServer {
       'user-agent': BILI_WEB_UA,
       'accept': '*/*'
     };
-    const ck: string = BiliHttp.cookieHeader();
+    const ck: string = BiliHttp.cookieHeader().replace(/[\r\n]+/g, '').trim();
     if (ck !== '') {
       hdrs['cookie'] = ck;
     }
@@ -360,7 +419,9 @@ export class LocalMpdServer {
     this.registerSession(sid, {
       mpdXml: mpdXml,
       videoTargets: [],
-      audioTarget: null
+      audioTarget: null,
+      primaryHit: false,
+      backupHit: false
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -438,7 +499,9 @@ export class LocalMpdServer {
     this.registerSession(sid, {
       mpdXml: mpdXml,
       videoTargets: vTargets,
-      audioTarget: aTarget
+      audioTarget: aTarget,
+      primaryHit: false,
+      backupHit: false
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -461,7 +524,9 @@ export class LocalMpdServer {
     this.registerSession(sid, {
       mpdXml: mpdXml,
       videoTargets: [],
-      audioTarget: null
+      audioTarget: null,
+      primaryHit: false,
+      backupHit: false
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
   }
@@ -558,13 +623,14 @@ export class LocalMpdServer {
 
   private async proxySegmentWithFailover(
     conn: socket.TCPSocketConnection,
+    sess: DashProxySession,
     target: ProxyTrackTarget,
     rangeHdr: string,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<void> {
     const urls: string[] = [target.primaryUrl];
-    for (let i = 0; i < target.backupUrls.length && urls.length < 3; i++) {
+    for (let i = 0; i < target.backupUrls.length && urls.length < 4; i++) {
       const bu: string = target.backupUrls[i];
       if (bu !== '' && urls.indexOf(bu) < 0) {
         urls.push(bu);
@@ -579,8 +645,19 @@ export class LocalMpdServer {
         isConnDead,
         setActiveCancel
       );
-      if (wroteHeaders || isConnDead()) {
+      if (wroteHeaders) {
+        if (ui === 0) {
+          sess.primaryHit = true;
+        } else {
+          sess.backupHit = true;
+        }
         return;
+      }
+      if (isConnDead()) {
+        return;
+      }
+      if (ui === 0) {
+        NetUtil.reportHostFailure(urls[0]);
       }
     }
     if (!isConnDead()) {
@@ -591,7 +668,27 @@ export class LocalMpdServer {
     }
   }
 
-  /** 返回 true 表示已向客户端写出 HTTP 响应头（无需再尝试备用 URL） */
+  private isRejectedErrorHeader(hm: Record<string, string>, rangeHdr: string): boolean {
+    const ct: string = (hm['content-type'] ?? '').toLowerCase();
+    if (ct.startsWith('text/') || ct.indexOf('html') >= 0 || ct.indexOf('json') >= 0 ||
+      ct.indexOf('xml') >= 0) {
+      return true;
+    }
+    const contentRange: string = hm['content-range'] ?? '';
+    const contentLength: string = hm['content-length'] ?? '';
+    if (rangeHdr !== '' && contentRange === '') {
+      if (contentLength === '0') {
+        return true;
+      }
+      const cl: number = Number(contentLength !== '' ? contentLength : '0');
+      if (cl > 0 && cl < 4096 && !ct.startsWith('video/') && !ct.startsWith('audio/')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 返回 true 表示已向客户端写出有效媒体 HTTP 响应头（遇到 4xx/5xx 或文本错误页则立即中止以便故障转移到备用 CDN） */
   private async proxySingleUpstream(
     conn: socket.TCPSocketConnection,
     targetUrl: string,
@@ -603,6 +700,7 @@ export class LocalMpdServer {
     const sess: rcp.Session = this.getMediaSession();
     let aborted: boolean = false;
     let headersSent: boolean = false;
+    let upstreamStatus: number = 0;
     let sendChain: Promise<void> = Promise.resolve();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
@@ -625,13 +723,16 @@ export class LocalMpdServer {
       if (aborted || isConnDead() || buf.byteLength === 0) {
         return;
       }
-      const bytes: Uint8Array = new Uint8Array(buf);
       sendChain = sendChain.then(async () => {
         if (aborted || isConnDead()) {
           return;
         }
         try {
-          await this.sendBytesChunked(conn, bytes);
+          if (buf.byteLength <= TCP_SEND_SLICE) {
+            await conn.send({ data: buf });
+          } else {
+            await this.sendBytesChunked(conn, new Uint8Array(buf));
+          }
         } catch (_se) {
           cancelUpstream();
         }
@@ -639,17 +740,34 @@ export class LocalMpdServer {
     };
 
     const events: rcp.HttpEventsHandler = {
+      onStatusCodeReceive: (code: number) => {
+        upstreamStatus = code;
+        if (code >= 400) {
+          cancelUpstream();
+        }
+      },
       onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
         if (aborted || isConnDead() || headersSent) {
+          return;
+        }
+        if (upstreamStatus >= 400) {
+          cancelUpstream();
+          return;
+        }
+        if (upstreamStatus >= 300 && upstreamStatus < 400) {
           return;
         }
         const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
         if (hm['location'] !== undefined && hm['location'] !== '' && hm['content-range'] === undefined) {
           return;
         }
-        headersSent = true;
+        if (this.isRejectedErrorHeader(hm, rangeHdr)) {
+          cancelUpstream();
+          return;
+        }
         const contentRange: string = hm['content-range'] ?? '';
         const contentLength: string = hm['content-length'] ?? '';
+        headersSent = true;
         const contentType: string = hm['content-type'] ?? defaultMime;
         const statusLine: string = contentRange !== '' ? '206 Partial Content' : '200 OK';
         let respHdr: string =
@@ -669,7 +787,7 @@ export class LocalMpdServer {
       },
       onDataReceive: (incomingData: ArrayBuffer): number => {
         const len: number = incomingData.byteLength;
-        if (aborted || isConnDead() || len === 0) {
+        if (aborted || upstreamStatus >= 400 || isConnDead() || len === 0) {
           return len;
         }
         if (!headersSent) {
@@ -728,39 +846,47 @@ export class LocalMpdServer {
         return;
       }
     }
-    try {
-      const sess: rcp.Session = this.getMediaSession();
-      let req: rcp.Request = new rcp.Request(target.primaryUrl, 'HEAD', this.buildUpstreamHeaders(rangeHdr));
-      let resp: rcp.Response = await sess.fetch(req);
-      let hm: Record<string, string> = this.normalizeHeaderMap(resp.headers);
-      let uLen: string = hm['content-length'] ?? '';
-      if (resp.statusCode < 200 || resp.statusCode >= 300 || uLen === '') {
-        req = new rcp.Request(target.primaryUrl, 'GET', this.buildUpstreamHeaders('bytes=0-0'));
-        resp = await sess.fetch(req);
-        hm = this.normalizeHeaderMap(resp.headers);
-        const cr: string = hm['content-range'] ?? '';
-        const sl: number = cr.indexOf('/');
-        if (sl > 0) {
-          uLen = cr.substring(sl + 1).trim();
-        }
+    const urls: string[] = [target.primaryUrl];
+    for (let i = 0; i < target.backupUrls.length && urls.length < 4; i++) {
+      const bu: string = target.backupUrls[i];
+      if (bu !== '' && urls.indexOf(bu) < 0) {
+        urls.push(bu);
       }
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');
-        return;
-      }
-      let hdr: string =
-        'HTTP/1.1 200 OK\r\n' +
-        'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +
-        'Accept-Ranges: bytes\r\n' +
-        'Access-Control-Allow-Origin: *\r\n';
-      if (uLen !== '') {
-        hdr += 'Content-Length: ' + uLen + '\r\n';
-      }
-      hdr += 'Connection: close\r\n\r\n';
-      await this.sendBytesChunked(conn, enc.encodeInto(hdr));
-    } catch (_he) {
-      await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');
     }
+    const sess: rcp.Session = this.getMediaSession();
+    for (let ui = 0; ui < urls.length; ui++) {
+      try {
+        let req: rcp.Request = new rcp.Request(urls[ui], 'HEAD', this.buildUpstreamHeaders(rangeHdr));
+        let resp: rcp.Response = await sess.fetch(req);
+        let hm: Record<string, string> = this.normalizeHeaderMap(resp.headers);
+        let uLen: string = hm['content-length'] ?? '';
+        if (resp.statusCode < 200 || resp.statusCode >= 300 || uLen === '') {
+          req = new rcp.Request(urls[ui], 'GET', this.buildUpstreamHeaders('bytes=0-0'));
+          resp = await sess.fetch(req);
+          hm = this.normalizeHeaderMap(resp.headers);
+          const cr: string = hm['content-range'] ?? '';
+          const sl: number = cr.indexOf('/');
+          if (sl > 0) {
+            uLen = cr.substring(sl + 1).trim();
+          }
+        }
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          let hdr: string =
+            'HTTP/1.1 200 OK\r\n' +
+            'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +
+            'Accept-Ranges: bytes\r\n' +
+            'Access-Control-Allow-Origin: *\r\n';
+          if (uLen !== '') {
+            hdr += 'Content-Length: ' + uLen + '\r\n';
+          }
+          hdr += 'Connection: close\r\n\r\n';
+          await this.sendBytesChunked(conn, enc.encodeInto(hdr));
+          return;
+        }
+      } catch (_he) {
+      }
+    }
+    await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');
   }
 
   private async handleSingleRequest(
@@ -846,6 +972,9 @@ export class LocalMpdServer {
           if (rangeHdr !== '') {
             const hit: boolean = await this.tryServeFromHeadCache(conn, target.head, rangeHdr, isConnDead);
             if (hit) {
+              if (sess !== undefined) {
+                sess.primaryHit = true;
+              }
               return;
             }
           }
@@ -855,7 +984,9 @@ export class LocalMpdServer {
             return;
           }
 
-          await this.proxySegmentWithFailover(conn, target, rangeHdr, isConnDead, setActiveCancel);
+          if (sess !== undefined) {
+            await this.proxySegmentWithFailover(conn, sess, target, rangeHdr, isConnDead, setActiveCancel);
+          }
           return;
         }
       }
@@ -872,86 +1003,107 @@ export class LocalMpdServer {
   }
 
   private async ensureStarted(): Promise<void> {
-    if (this.started && this.port > 0) {
+    if (this.started && this.port > 0 && this.server !== null) {
       return;
     }
-    try {
-      const srv: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
-      await srv.listen({ address: '127.0.0.1', port: 0, family: 1 });
-      const addr: socket.NetAddress = await srv.getLocalAddress();
-      this.server = srv;
-      this.port = addr.port !== undefined ? addr.port : 0;
-      this.started = this.port > 0;
+    if (this.startPromise !== null) {
+      await this.startPromise;
+      return;
+    }
+    this.startPromise = (async () => {
+      try {
+        const srv: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
+        await srv.listen({ address: '127.0.0.1', port: 0, family: 1 });
+        const addr: socket.NetAddress = await srv.getLocalAddress();
+        this.server = srv;
+        this.port = addr.port !== undefined ? addr.port : 0;
+        this.started = this.port > 0;
 
-      srv.on('connect', (conn: socket.TCPSocketConnection) => {
-        let connDead: boolean = false;
-        let handled: boolean = false;
-        let reqBuf: string = '';
-        let activeCancel: (() => void) | null = null;
-        const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
-
-        const markDead = (): void => {
-          connDead = true;
-          if (activeCancel !== null) {
-            const fn: () => void = activeCancel;
-            activeCancel = null;
-            try {
-              fn();
-            } catch (_e) {
-            }
-          }
-        };
-
-        conn.on('close', () => {
-          markDead();
-        });
-        conn.on('error', () => {
-          markDead();
-        });
-
-        conn.on('message', (info: socket.SocketMessageInfo) => {
-          if (connDead || handled) {
-            return;
+        srv.on('error', () => {
+          if (this.server === srv) {
+            this.started = false;
+            this.port = 0;
+            this.server = null;
           }
           try {
-            reqBuf += decoder.decodeToString(new Uint8Array(info.message));
-          } catch (_de) {
-            return;
-          }
-          const sepIdx: number = reqBuf.indexOf('\r\n\r\n');
-          if (sepIdx >= 0) {
-            handled = true;
-            const oneReq: string = reqBuf.substring(0, sepIdx);
-            reqBuf = '';
-            void this.handleSingleRequest(
-              conn,
-              oneReq,
-              () => connDead,
-              (fn: (() => void) | null) => {
-                activeCancel = fn;
-              }
-            ).finally(() => {
-              if (!connDead) {
-                markDead();
-                try {
-                  void conn.close().catch(() => {});
-                } catch (_ce) {
-                }
-              }
-            });
-          } else if (reqBuf.length > 32768) {
-            handled = true;
-            markDead();
-            try {
-              void conn.close().catch(() => {});
-            } catch (_ce) {
-            }
+            void srv.close().catch(() => {});
+          } catch (_ce) {
           }
         });
-      });
-    } catch (_e) {
-      this.started = false;
-      this.port = 0;
-    }
+        srv.on('connect', (conn: socket.TCPSocketConnection) => {
+          let connDead: boolean = false;
+          let handled: boolean = false;
+          let reqBuf: string = '';
+          let activeCancel: (() => void) | null = null;
+          const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+
+          const markDead = (): void => {
+            connDead = true;
+            if (activeCancel !== null) {
+              const fn: () => void = activeCancel;
+              activeCancel = null;
+              try {
+                fn();
+              } catch (_e) {
+              }
+            }
+          };
+
+          conn.on('close', () => {
+            markDead();
+          });
+          conn.on('error', () => {
+            markDead();
+          });
+
+          conn.on('message', (info: socket.SocketMessageInfo) => {
+            if (connDead || handled) {
+              return;
+            }
+            try {
+              reqBuf += decoder.decodeToString(new Uint8Array(info.message));
+            } catch (_de) {
+              return;
+            }
+            const sepIdx: number = reqBuf.indexOf('\r\n\r\n');
+            if (sepIdx >= 0) {
+              handled = true;
+              const oneReq: string = reqBuf.substring(0, sepIdx);
+              reqBuf = '';
+              void this.handleSingleRequest(
+                conn,
+                oneReq,
+                () => connDead,
+                (fn: (() => void) | null) => {
+                  activeCancel = fn;
+                }
+              ).finally(() => {
+                if (!connDead) {
+                  markDead();
+                  try {
+                    void conn.close().catch(() => {});
+                  } catch (_ce) {
+                  }
+                }
+              });
+            } else if (reqBuf.length > 32768) {
+              handled = true;
+              markDead();
+              try {
+                void conn.close().catch(() => {});
+              } catch (_ce) {
+              }
+            }
+          });
+        });
+      } catch (_e) {
+        this.started = false;
+        this.port = 0;
+        this.server = null;
+      } finally {
+        this.startPromise = null;
+      }
+    })();
+    await this.startPromise;
   }
 }

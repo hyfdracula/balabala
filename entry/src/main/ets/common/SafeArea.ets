@@ -1,6 +1,7 @@
 import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
-import { KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
+import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
+import { hdrCapability } from '@kit.ArkGraphics2D';
 import { AppCtx } from './AppCtx';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
@@ -19,6 +20,66 @@ export class SafeArea {
   private static appliedBarBg: string = '';
   private static darkTokenSeq: number = 0;
   private static activeDarkTokens: Set<string> = new Set<string>();
+  private static wideGamutActive: boolean = false;
+  private static wideGamutTokens: Set<string> = new Set<string>();
+
+  /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
+  static isDisplayHdrSupported(): boolean {
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const formats: Array<hdrCapability.HDRFormat> = disp.hdrFormats;
+      if (Array.isArray(formats)) {
+        for (let i = 0; i < formats.length; i++) {
+          const fmt: hdrCapability.HDRFormat = formats[i];
+          if (fmt === hdrCapability.HDRFormat.VIDEO_HLG ||
+            fmt === hdrCapability.HDRFormat.VIDEO_HDR10 ||
+            fmt === hdrCapability.HDRFormat.VIDEO_HDR_VIVID) {
+            return true;
+          }
+        }
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  static enterWideGamut(token: string): void {
+    if (token !== '') {
+      SafeArea.wideGamutTokens.add(token);
+    }
+    void SafeArea.syncWideGamutAsync();
+  }
+
+  static leaveWideGamut(token: string): void {
+    if (token !== '') {
+      SafeArea.wideGamutTokens.delete(token);
+    }
+    void SafeArea.syncWideGamutAsync();
+  }
+
+  private static async syncWideGamutAsync(): Promise<void> {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    const wantWide: boolean = SafeArea.wideGamutTokens.size > 0;
+    if (wantWide === SafeArea.wideGamutActive) {
+      return;
+    }
+    try {
+      if (wantWide) {
+        const supported: boolean = await SafeArea.mainWin.isWindowSupportWideGamut();
+        if (!supported) {
+          return;
+        }
+        await SafeArea.mainWin.setWindowColorSpace(window.ColorSpace.WIDE_GAMUT);
+        SafeArea.wideGamutActive = true;
+      } else {
+        await SafeArea.mainWin.setWindowColorSpace(window.ColorSpace.DEFAULT);
+        SafeArea.wideGamutActive = false;
+      }
+    } catch (_e) {
+    }
+  }
 
   static newDarkToken(prefix: string): string {
     SafeArea.darkTokenSeq += 1;
@@ -140,16 +201,32 @@ export class SafeArea {
     const sysTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const cutTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_CUTOUT);
     const rawTop: number = SafeArea.toVp(win, Math.max(sysTop, cutTop));
-    const topVp: number = rawTop <= 0 ? 40 : Math.min(72, Math.max(28, Math.ceil(rawTop)));
+    const prevTop: number | undefined = AppStorage.get<number>('topInset');
+    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 28 && prevTop <= 72
+      ? Math.ceil(prevTop)
+      : 40;
+    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(72, Math.max(28, Math.ceil(rawTop)));
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
     const rawBot: number = SafeArea.toVp(win, Math.max(sysBot, navBot));
-    const botVp: number = rawBot <= 0 ? 20 : Math.min(44, Math.max(12, Math.ceil(rawBot)));
+    const prevBot: number | undefined = AppStorage.get<number>('bottomInset');
+    const safePrevBot: number = prevBot !== undefined && Number.isFinite(prevBot) && prevBot >= 12 && prevBot <= 44
+      ? Math.ceil(prevBot)
+      : 20;
+    const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(44, Math.max(12, Math.ceil(rawBot)));
 
     AppStorage.setOrCreate('topInset', topVp);
     AppStorage.setOrCreate('bottomInset', botVp);
-    SafeArea.persistInsets(topVp, botVp);
+    if (rawTop > 0 || rawBot > 0) {
+      SafeArea.persistInsets(topVp, botVp);
+    }
+  }
+
+  static refreshCurrentInsets(): void {
+    if (SafeArea.mainWin !== null) {
+      SafeArea.refreshInsets(SafeArea.mainWin);
+    }
   }
 
   static attach(win: window.Window): void {
@@ -172,6 +249,9 @@ export class SafeArea {
     if (SafeArea.hasPendingBar) {
       SafeArea.syncSystemBar(SafeArea.lastDark, SafeArea.lastBg);
     }
+    if (SafeArea.wideGamutTokens.size > 0) {
+      void SafeArea.syncWideGamutAsync();
+    }
   }
 
   static detach(): void {
@@ -183,6 +263,7 @@ export class SafeArea {
       SafeArea.avoidBound = false;
     }
     SafeArea.barApplied = false;
+    SafeArea.wideGamutActive = false;
     SafeArea.mainWin = null;
   }
 
@@ -207,7 +288,7 @@ export class SafeArea {
     SafeArea.barApplied = true;
     SafeArea.appliedBarDark = effectiveDark;
     SafeArea.appliedBarBg = SafeArea.lastBg;
-    const contentColor: string = effectiveDark ? '#FFFFFF' : '#18191C';
+    const contentColor: string = effectiveDark ? '#FFFFFF' : '#000000';
     const props: window.SystemBarProperties = {
       statusBarColor: '#00000000',
       statusBarContentColor: contentColor,
@@ -236,6 +317,7 @@ export class SafeArea {
       await SafeArea.mainWin.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
       await SafeArea.mainWin.setWindowKeepScreenOn(fullscreen);
       if (!fullscreen) {
+        SafeArea.refreshInsets(SafeArea.mainWin);
         await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
       }
     } catch (_e) {

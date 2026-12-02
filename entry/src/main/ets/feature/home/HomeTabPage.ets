@@ -58,6 +58,7 @@ const RANK_PARTITIONS: IntOption[] = [
 
 const LIVE_AREAS: IntOption[] = [
   { id: 0, label: '推荐' },
+  { id: -1, label: '关注' },
   { id: 2, label: '网游' },
   { id: 3, label: '手游' },
   { id: 6, label: '单机' },
@@ -90,6 +91,7 @@ export struct HomeTabPage {
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('appForegroundTick') @Watch('onAppForeground') appForegroundTick: number = 0;
+  @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
   @StorageLink('homeActiveTab') @Watch('onExternalHomeTab') syncedHomeTab: string = 'rcmd';
   @StorageLink('homeHotSub') @Watch('onExternalHotSub') syncedHotSub: string = 'popular';
@@ -119,6 +121,7 @@ export struct HomeTabPage {
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
   @State private loadingMore: boolean = false;
+  @State private followLiveHasMore: boolean = false;
   @State private errorMsg: string = '';
   @State private scrolled: boolean = false;
   @State private hdrEntered: boolean = true;
@@ -217,6 +220,14 @@ export struct HomeTabPage {
   private onAppForeground(): void {
     if (this.activeTab === 'rcmd' && PrefsStore.settings().enterAutoRefresh) {
       void this.loadChannel(true, false);
+    }
+  }
+
+  private onAuthRefresh(): void {
+    this.tabItemsCache.delete('live_-1');
+    if (this.activeTab === 'live' && this.liveAreaId === -1) {
+      this.setFeedItems([], false);
+      void this.loadChannel(true, true);
     }
   }
 
@@ -396,6 +407,9 @@ export struct HomeTabPage {
   }
 
   private supportsLoadMore(): boolean {
+    if (this.activeTab === 'live' && this.liveAreaId === -1) {
+      return this.followLiveHasMore && this.items.length > 0;
+    }
     return this.activeTab === 'rcmd'
       || (this.activeTab === 'hot' && this.hotSub === 'popular')
       || this.activeTab === 'bangumi'
@@ -466,6 +480,8 @@ export struct HomeTabPage {
       }
     } else if (tabAtStart === 'rank') {
       res = isRefresh ? await BiliFeedApi.fetchRanking(ridAtStart) : { items: [], error: '' };
+    } else if (areaAtStart === -1) {
+      res = await BiliFeedApi.fetchFollowingLive(this.pageNum, 29);
     } else {
       res = await BiliFeedApi.fetchLiveByArea(areaAtStart, this.pageNum, 24);
     }
@@ -477,6 +493,9 @@ export struct HomeTabPage {
     this.loading = false;
     this.refreshing = false;
     this.loadingMore = false;
+    if (tabAtStart === 'live' && areaAtStart === -1) {
+      this.followLiveHasMore = res.items.length >= 20;
+    }
 
     if (res.items.length > 0) {
       if (isRefresh) {
@@ -523,8 +542,13 @@ export struct HomeTabPage {
       }
       this.pageNum += 1;
       this.errorMsg = '';
-    } else if (isRefresh && this.items.length === 0) {
-      this.errorMsg = res.error !== '' ? res.error : '暂时没有获取到内容';
+    } else if (isRefresh) {
+      if (tabAtStart === 'live' && areaAtStart === -1) {
+        this.setFeedItems([], false);
+        this.errorMsg = res.error;
+      } else if (this.items.length === 0) {
+        this.errorMsg = res.error !== '' ? res.error : '暂时没有获取到内容';
+      }
     }
   }
 
@@ -609,8 +633,11 @@ export struct HomeTabPage {
   private onExternalLiveArea(): void {
     if (this.syncedLiveAreaId !== this.liveAreaId) {
       this.liveAreaId = this.syncedLiveAreaId;
-      this.setFeedItems([], false);
-      void this.loadChannel(true, true);
+      if (this.activeTab === 'live') {
+        this.errorMsg = '';
+        this.setFeedItems([], false);
+        void this.loadChannel(true, true);
+      }
     }
   }
 
@@ -881,12 +908,32 @@ export struct HomeTabPage {
               .width('100%')
               .padding({ top: 110, bottom: 110 })
               .alignItems(HorizontalAlign.Center)
+            } else if (this.activeTab === 'live' && this.liveAreaId === -1 && this.errorMsg === 'NEED_LOGIN' && this.items.length === 0) {
+              EmptyStateView({
+                symbol: $r('sys.symbol.person_fill'),
+                title: '登录后查看关注 UP 的直播',
+                desc: '登录 B 站账号即可查看关注的开播直播间',
+                actionLabel: '去登录',
+                onAction: () => {
+                  this.stack.pushPathByName('login', null);
+                }
+              })
             } else if (this.errorMsg !== '' && (this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0)) {
               EmptyStateView({
                 symbol: $r('sys.symbol.wifi_slash'),
                 title: '加载失败',
                 desc: this.errorMsg,
                 actionLabel: '重试',
+                onAction: () => {
+                  void this.loadChannel(true, true);
+                }
+              })
+            } else if (this.activeTab === 'live' && this.liveAreaId === -1 && this.items.length === 0) {
+              EmptyStateView({
+                symbol: $r('sys.symbol.play_video'),
+                title: '当前关注的 UP 主暂未开播',
+                desc: '关注的 UP 开播后会第一时间显示在这里',
+                actionLabel: '刷新看看',
                 onAction: () => {
                   void this.loadChannel(true, true);
                 }

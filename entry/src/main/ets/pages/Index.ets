@@ -77,7 +77,7 @@ struct Index {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
-  @StorageLink('bigImg') bigImg: string = '';
+  @StorageLink('bigImg') @Watch('onBigImgChange') bigImg: string = '';
   @StorageLink('bigImgGeoId') bigImgGeoId: string = '';
   @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
@@ -92,6 +92,7 @@ struct Index {
 
   private themeSwapSeq: number = 0;
   private themeSwapTimers: number[] = [];
+  private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
@@ -102,6 +103,7 @@ struct Index {
 
   aboutToDisappear(): void {
     SmartGrip.dispose();
+    SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
   }
@@ -131,6 +133,14 @@ struct Index {
       }
     }
     return false;
+  }
+
+  private onBigImgChange(): void {
+    if (this.bigImg !== '') {
+      SafeArea.enterDarkSurface(this.bigImgDarkToken);
+    } else {
+      SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
+    }
   }
 
   private onBigImgCloseReq(): void {
@@ -200,6 +210,7 @@ struct Index {
         return;
       }
       bumpThemeRevNow();
+      SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     }, 76);
     this.themeSwapTimers.push(t2);
 
@@ -224,6 +235,7 @@ struct Index {
       this.themeVeilOn = false;
       this.themeVeilOpacity = 0;
       this.releaseThemeSnap();
+      SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     }, 430);
     this.themeSwapTimers.push(t4);
   }

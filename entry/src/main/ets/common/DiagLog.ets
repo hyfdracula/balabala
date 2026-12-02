@@ -211,6 +211,7 @@ export class DiagLog {
         ' | motion=' + s.motionMode +
         ' | player=' + s.playerEngine + '/' + s.preferVideoCodec +
         '/wifi=' + String(s.wifiQuality) + '/cell=' + String(s.cellularQuality) +
+        '/hdr=' + (s.hdrPlayEnabled ? '1' : '0') +
         '/cdn=' + cdnTag + '/fast=' + (s.smartFastStart ? '1' : '0') +
         '/buf=' + String(s.bufferDurationSec) + 's' +
         '/bg=' + (s.bgPlay ? '1' : '0') + '/pip=' + (s.autoPip ? '1' : '0') +

@@ -16,6 +16,7 @@ import {
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage, UpSpaceInfo } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
@@ -322,6 +323,30 @@ export struct UpSpacePage {
     this.stack.pushPathByName('relations', p);
   }
 
+  private openUpLiveRoom(): void {
+    if (this.info === null || (this.info.liveRoomId ?? 0) <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const rid: number = this.info.liveRoomId ?? 0;
+    const upName: string = this.rawUpName();
+    const upFace: string = this.info.face !== '' ? this.info.face : this.param.face;
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: rid,
+      cid: rid,
+      title: (this.info.liveTitle !== undefined && this.info.liveTitle !== '') ? this.info.liveTitle : (upName + ' 的直播间'),
+      cover: (this.info.liveCover !== undefined && this.info.liveCover !== '') ? this.info.liveCover : upFace,
+      ownerName: upName,
+      ownerMid: this.param.mid,
+      ownerFace: upFace,
+      duration: 0,
+      isLive: true,
+      roomId: rid
+    };
+    this.stack.pushPathByName('player', p);
+  }
+
   @Builder
   pageTopBar() {
     SubPageHeader({
@@ -343,12 +368,35 @@ export struct UpSpacePage {
             // 资料卡片
               Column({ space: 10 }) {
                 Row({ space: 12 }) {
-                  Image(this.info !== null && this.info.face !== '' ? this.info.face : this.param.face)
-                    .width(56)
-                    .height(56)
-                    .borderRadius(28)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
+                  Stack({ alignContent: Alignment.Bottom }) {
+                    Image(this.info !== null && this.info.face !== '' ? this.info.face : this.param.face)
+                      .width(56)
+                      .height(56)
+                      .borderRadius(28)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                      .border({
+                        width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
+                        color: Tokens.accent
+                      })
+                    if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+                      Text('直播中')
+                        .fontSize(9)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accent)
+                        .offset({ y: 4 })
+                    }
+                  }
+                  .width(56)
+                  .height(60)
+                  .onClick(() => {
+                    if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+                      this.openUpLiveRoom();
+                    }
+                  })
 
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
@@ -448,6 +496,38 @@ export struct UpSpacePage {
                     })
                 }
                 .width('100%')
+
+                if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+                  Row({ space: 8 }) {
+                    Row()
+                      .width(7)
+                      .height(7)
+                      .borderRadius(3.5)
+                      .backgroundColor(Tokens.accent)
+                    Text('正在直播')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.accent)
+                    Text((this.info.liveTitle !== undefined && this.info.liveTitle !== '') ? this.info.liveTitle : '点击进入直播间')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                    Text('进入 >')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                  }
+                  .width('100%')
+                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.accentSoft)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    this.openUpLiveRoom();
+                  })
+                }
 
                 if (this.info !== null && this.info.sign !== '') {
                   Text(this.info.sign)
@@ -666,6 +746,9 @@ export struct UpSpacePage {
                     columns: 1,
                     entered: true,
                     onOpen: (v: VideoCardItem) => {
+                      if (!v.isLive && v.bvid !== '') {
+                        PlayPreloadCache.warmVideo(v.bvid, v.cid);
+                      }
                       const p: PlayerRouteParam = {
                         bvid: v.bvid,
                         aid: v.aid,

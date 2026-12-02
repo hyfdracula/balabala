@@ -75,18 +75,18 @@ export struct GlassSymbolButton {
   }
 
   private rimBorder(): BorderOptions {
-    if (Mat.useNativeGlass(this.hdsOn, this.inMaterialScope)) {
+    if (Mat.useNativeGlass(this.hdsOn, this.inMaterialScope, this.materialQuality)) {
       const none: BorderOptions = { width: 0, color: Color.Transparent };
       return none;
     }
     if (this.pressing && Motion.isFlagship(this.motionMode) && this.hdsOn) {
       const lit: BorderOptions = {
         width: 1.2,
-        color: Tokens.accent
+        color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
       };
       return lit;
     }
-    return Mat.floatingBorder(this.hdsOn, this.inMaterialScope);
+    return Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality);
   }
 
   build() {
@@ -95,14 +95,18 @@ export struct GlassSymbolButton {
         if (this.replaceTrigger >= 0) {
           SymbolGlyph(this.symbol)
             .fontSize(this.iconSize)
-            .fontColor([this.accentTint ? Tokens.accent : Tokens.fg])
+            .fontColor([this.accentTint
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
             .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode))
         } else {
           SymbolGlyph(this.symbol)
             .fontSize(this.iconSize)
-            .fontColor([this.accentTint ? Tokens.accent : Tokens.fg])
+            .fontColor([this.accentTint
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode))
         }
@@ -110,11 +114,11 @@ export struct GlassSymbolButton {
       .width(this.btnSize)
       .height(this.btnSize)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
+      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
       .border(this.rimBorder())
-      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
-      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
+      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
 
       if (this.badgeCount > 0) {
         Text(this.badgeText())
@@ -178,7 +182,7 @@ export struct FloatingTitlePill {
           Text(this.title)
             .fontSize(this.subtitle !== '' ? 14.5 : 16)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
+            .fontColor(Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ maxWidth: this.maxWidthVp - (this.trailingSymbol !== undefined ? 40 : 28) })
@@ -186,7 +190,7 @@ export struct FloatingTitlePill {
           if (this.trailingSymbol !== undefined) {
             SymbolGlyph(this.trailingSymbol)
               .fontSize(12)
-              .fontColor([Tokens.dim])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -203,7 +207,7 @@ export struct FloatingTitlePill {
             Text(this.subtitle)
               .fontSize(10.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.dim)
+              .fontColor(Mat.floatingSubFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: this.maxWidthVp - 34 })
@@ -217,11 +221,11 @@ export struct FloatingTitlePill {
     .padding({ left: 15, right: 15 })
     .constraintSize({ maxWidth: this.maxWidthVp })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
-    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
-    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
-    .systemMaterial(Mat.titlePill(this.hdsOn, this.clickable, this.inMaterialScope))
+    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.titlePill(this.hdsOn, this.clickable, this.inMaterialScope, this.themeDark, this.materialQuality))
     .alignItems(VerticalAlign.Center)
     .clickEffect(this.clickable ? { level: ClickEffectLevel.LIGHT, scale: 0.95 } : null)
     .onClick(() => {
@@ -254,22 +258,26 @@ export struct FloatingTextPill {
       if (this.leadingSymbol !== undefined) {
         SymbolGlyph(this.leadingSymbol)
           .fontSize(13)
-          .fontColor([this.accentText ? Tokens.accent : Tokens.fg])
+          .fontColor([this.accentText
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
       }
       Text(this.label)
         .fontSize(Tokens.fsFoot)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.accentText ? Tokens.accent : Tokens.fg)
+        .fontColor(this.accentText
+          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
         .maxLines(1)
     }
     .height(40)
     .padding({ left: 14, right: 14 })
     .borderRadius(Tokens.rPill)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
-    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
-    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
-    .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
+    .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {

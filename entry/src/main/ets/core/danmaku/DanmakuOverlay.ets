@@ -18,9 +18,11 @@ interface ActiveDanmaku {
   fontPx: number;
 }
 
-/** 供 PlayerPage 在点击画面时命中屏幕上正在飘过的弹幕（对齐 PiliNara 点选弹幕互动） */
+/** 供 PlayerPage 在点击画面时命中屏幕上正在飘过的弹幕，并支持直播弹幕实时直推（对齐 PiliNara） */
 export class DanmakuHitBridge {
   hitTest: (x: number, y: number) => DanmakuItem | null = () => null;
+  pushLive: (item: DanmakuItem) => void = () => {};
+  clearLive: () => void = () => {};
 }
 
 /** Pakku 风格弹幕聚类归一化：折叠重复标点、空格与长串 2333 / 哈哈哈哈 */
@@ -47,6 +49,7 @@ function normalizePakkuKey(raw: string): string {
 @Component
 export struct DanmakuOverlay {
   @Prop items: DanmakuItem[] = [];
+  @Prop isLive: boolean = false;
   @Prop @Watch('onPlayingChange') isPlaying: boolean = false;
   @Prop @Watch('onEnabledChange') dmEnabled: boolean = true;
   @Prop @Watch('onSeekRevision') seekRevision: number = 0;
@@ -80,6 +83,8 @@ export struct DanmakuOverlay {
   private cursorIdx: number = 0;
   private lastFrameNs: number = 0;
   private lastVideoMs: number = 0;
+  private liveClockMs: number = 0;
+  private pendingLive: DanmakuItem[] = [];
   private mounted: boolean = false;
 
   aboutToAppear(): void {
@@ -87,6 +92,23 @@ export struct DanmakuOverlay {
     if (this.hitBridge !== null) {
       this.hitBridge.hitTest = (tapX: number, tapY: number): DanmakuItem | null => {
         return this.findDanmakuAt(tapX, tapY);
+      };
+      this.hitBridge.pushLive = (item: DanmakuItem): void => {
+        if (!this.mounted || !this.dmEnabled) {
+          return;
+        }
+        this.pendingLive.push(item);
+        if (this.pendingLive.length > 80) {
+          this.pendingLive.splice(0, this.pendingLive.length - 80);
+        }
+      };
+      this.hitBridge.clearLive = (): void => {
+        this.pendingLive = [];
+        this.active = [];
+        this.recentTexts.clear();
+        this.recentCounts.clear();
+        this.liveClockMs = 0;
+        this.clearCanvas();
       };
     }
     this.sync = displaySync.create();
@@ -106,6 +128,8 @@ export struct DanmakuOverlay {
     this.mounted = false;
     if (this.hitBridge !== null) {
       this.hitBridge.hitTest = () => null;
+      this.hitBridge.pushLive = () => {};
+      this.hitBridge.clearLive = () => {};
     }
     if (this.sync !== null) {
       try {
@@ -116,6 +140,7 @@ export struct DanmakuOverlay {
       this.sync = null;
     }
     this.active = [];
+    this.pendingLive = [];
     this.recentTexts.clear();
     this.recentCounts.clear();
   }
@@ -142,6 +167,7 @@ export struct DanmakuOverlay {
   private onEnabledChange(): void {
     if (!this.dmEnabled) {
       this.active = [];
+      this.pendingLive = [];
       this.clearCanvas();
     }
     this.updateLoopState();
@@ -235,6 +261,13 @@ export struct DanmakuOverlay {
     }
     this.lastFrameNs = timestampNs;
 
+    if (this.isLive) {
+      this.liveClockMs += dtSec * 1000;
+      this.spawnPendingLive(this.liveClockMs);
+      this.stepAndRender(dtSec, this.liveClockMs);
+      return;
+    }
+
     if (Math.abs(this.currentMs - this.lastVideoMs) > 2500) {
       this.active = [];
       this.recentTexts.clear();
@@ -244,7 +277,29 @@ export struct DanmakuOverlay {
     this.lastVideoMs = this.currentMs;
 
     this.spawnDueDanmakus();
-    this.stepAndRender(dtSec);
+    this.stepAndRender(dtSec, this.currentMs);
+  }
+
+  private spawnPendingLive(nowMs: number): void {
+    if (this.pendingLive.length === 0) {
+      return;
+    }
+    const baseFont: number = Math.round(16 * Math.max(0.7, Math.min(1.6, this.fontScale)));
+    const lhScale: number = Math.max(1.1, Math.min(2.4, this.lineHeightScale));
+    const lineHeight: number = Math.round(baseFont * lhScale);
+    const areaRatio: number = Math.max(0.25, Math.min(1.0, this.displayArea));
+    const maxLanes: number = Math.max(2, Math.floor((this.canvasH * areaRatio - 10) / lineHeight));
+
+    let spawnedThisFrame: number = 0;
+    while (this.pendingLive.length > 0 && spawnedThisFrame < 6) {
+      const item: DanmakuItem | undefined = this.pendingLive.shift();
+      if (item === undefined) {
+        break;
+      }
+      if (this.spawnSingleDanmaku(item, nowMs, baseFont, lineHeight, maxLanes)) {
+        spawnedThisFrame++;
+      }
+    }
   }
 
   private spawnDueDanmakus(): void {
@@ -267,99 +322,110 @@ export struct DanmakuOverlay {
       if (this.currentMs - item.progressMs > 1200) {
         continue;
       }
-      if (this.isBlocked(item)) {
-        continue;
-      }
-
-      // Pakku 风格 6 秒滑窗相似弹幕合并 + 重复次数字号平滑缩放
-      const normKey: string = normalizePakkuKey(item.content);
-      if (this.mergeDup && normKey !== '') {
-        const lastAt: number | undefined = this.recentTexts.get(normKey);
-        if (lastAt !== undefined && Math.abs(this.currentMs - lastAt) < 6000) {
-          const prevCnt: number = this.recentCounts.get(normKey) ?? 1;
-          const nextCnt: number = prevCnt + 1;
-          this.recentCounts.set(normKey, nextCnt);
-          this.recentTexts.set(normKey, this.currentMs);
-          for (let j = this.active.length - 1; j >= 0; j--) {
-            if (this.active[j].normKey === normKey) {
-              this.active[j].mergeCount = nextCnt;
-              this.active[j].displayText = this.active[j].item.content + ' ×' + nextCnt;
-              const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
-              if (nextFont !== this.active[j].fontPx) {
-                this.active[j].fontPx = nextFont;
-                this.ctx.font = 'bold ' + nextFont + 'vp sans-serif';
-                this.active[j].width = Math.max(32, this.ctx.measureText(this.active[j].displayText).width + 10);
-              }
-              break;
-            }
-          }
-          continue;
-        }
-        this.recentTexts.set(normKey, this.currentMs);
-        this.recentCounts.set(normKey, 1);
-        if (this.recentTexts.size > 180) {
-          this.recentTexts.clear();
-          this.recentCounts.clear();
-        }
-      }
-
-      if (this.active.length >= 60) {
-        continue;
-      }
-
-      const fontPx: number = item.fontSize <= 18 ? Math.max(12, baseFont - 2) : baseFont;
-      this.ctx.font = 'bold ' + fontPx + 'vp sans-serif';
-      const measuredW: number = Math.max(32, this.ctx.measureText(item.content).width + 8);
-
-      if (item.mode === 4 || item.mode === 5) {
-        const lane: number = this.pickFixedLane(item.mode, maxLanes);
-        if (lane < 0) {
-          continue;
-        }
-        const y: number = item.mode === 5
-          ? (12 + (lane + 1) * lineHeight)
-          : (this.canvasH - 16 - lane * lineHeight);
-        this.active.push({
-          item: item,
-          normKey: normKey,
-          displayText: item.content,
-          mergeCount: 1,
-          lane: lane,
-          x: Math.max(8, (this.canvasW - measuredW) * 0.5),
-          y: y,
-          width: measuredW,
-          speedPxPerSec: 0,
-          spawnedAtMs: this.currentMs,
-          durationMs: 3600,
-          baseFontPx: fontPx,
-          fontPx: fontPx
-        });
-        spawnedThisFrame++;
-      } else {
-        const speed: number = (this.canvasW + measuredW) / (6.8 / Math.max(0.5, this.speedScale)) *
-          Math.max(0.5, this.playbackSpeed);
-        const lane: number = this.pickScrollLane(maxLanes, speed);
-        if (lane < 0) {
-          continue;
-        }
-        this.active.push({
-          item: item,
-          normKey: normKey,
-          displayText: item.content,
-          mergeCount: 1,
-          lane: lane,
-          x: this.canvasW + 8,
-          y: 12 + (lane + 1) * lineHeight,
-          width: measuredW,
-          speedPxPerSec: speed,
-          spawnedAtMs: this.currentMs,
-          durationMs: 9000,
-          baseFontPx: fontPx,
-          fontPx: fontPx
-        });
+      if (this.spawnSingleDanmaku(item, this.currentMs, baseFont, lineHeight, maxLanes)) {
         spawnedThisFrame++;
       }
     }
+  }
+
+  private spawnSingleDanmaku(
+    item: DanmakuItem,
+    nowMs: number,
+    baseFont: number,
+    lineHeight: number,
+    maxLanes: number
+  ): boolean {
+    if (this.isBlocked(item)) {
+      return false;
+    }
+
+    // Pakku 风格 6 秒滑窗相似弹幕合并 + 重复次数字号平滑缩放
+    const normKey: string = normalizePakkuKey(item.content);
+    if (this.mergeDup && normKey !== '') {
+      const lastAt: number | undefined = this.recentTexts.get(normKey);
+      if (lastAt !== undefined && Math.abs(nowMs - lastAt) < 6000) {
+        const prevCnt: number = this.recentCounts.get(normKey) ?? 1;
+        const nextCnt: number = prevCnt + 1;
+        this.recentCounts.set(normKey, nextCnt);
+        this.recentTexts.set(normKey, nowMs);
+        for (let j = this.active.length - 1; j >= 0; j--) {
+          if (this.active[j].normKey === normKey) {
+            this.active[j].mergeCount = nextCnt;
+            this.active[j].displayText = this.active[j].item.content + ' ×' + nextCnt;
+            const nextFont: number = this.computeScaledFontPx(this.active[j].baseFontPx, nextCnt);
+            if (nextFont !== this.active[j].fontPx) {
+              this.active[j].fontPx = nextFont;
+              this.ctx.font = 'bold ' + nextFont + 'vp sans-serif';
+              this.active[j].width = Math.max(32, this.ctx.measureText(this.active[j].displayText).width + 10);
+            }
+            break;
+          }
+        }
+        return false;
+      }
+      this.recentTexts.set(normKey, nowMs);
+      this.recentCounts.set(normKey, 1);
+      if (this.recentTexts.size > 180) {
+        this.recentTexts.clear();
+        this.recentCounts.clear();
+      }
+    }
+
+    if (this.active.length >= 60) {
+      return false;
+    }
+
+    const fontPx: number = item.fontSize <= 18 ? Math.max(12, baseFont - 2) : baseFont;
+    this.ctx.font = 'bold ' + fontPx + 'vp sans-serif';
+    const measuredW: number = Math.max(32, this.ctx.measureText(item.content).width + 8);
+
+    if (item.mode === 4 || item.mode === 5) {
+      const lane: number = this.pickFixedLane(item.mode, maxLanes);
+      if (lane < 0) {
+        return false;
+      }
+      const y: number = item.mode === 5
+        ? (12 + (lane + 1) * lineHeight)
+        : (this.canvasH - 16 - lane * lineHeight);
+      this.active.push({
+        item: item,
+        normKey: normKey,
+        displayText: item.content,
+        mergeCount: 1,
+        lane: lane,
+        x: Math.max(8, (this.canvasW - measuredW) * 0.5),
+        y: y,
+        width: measuredW,
+        speedPxPerSec: 0,
+        spawnedAtMs: nowMs,
+        durationMs: 3600,
+        baseFontPx: fontPx,
+        fontPx: fontPx
+      });
+      return true;
+    }
+    const speedFactor: number = this.isLive ? 1.0 : Math.max(0.5, this.playbackSpeed);
+    const speed: number = (this.canvasW + measuredW) / (6.8 / Math.max(0.5, this.speedScale)) * speedFactor;
+    const lane: number = this.pickScrollLane(maxLanes, speed);
+    if (lane < 0) {
+      return false;
+    }
+    this.active.push({
+      item: item,
+      normKey: normKey,
+      displayText: item.content,
+      mergeCount: 1,
+      lane: lane,
+      x: this.canvasW + 8,
+      y: 12 + (lane + 1) * lineHeight,
+      width: measuredW,
+      speedPxPerSec: speed,
+      spawnedAtMs: nowMs,
+      durationMs: 9000,
+      baseFontPx: fontPx,
+      fontPx: fontPx
+    });
+    return true;
   }
 
   private pickScrollLane(maxLanes: number, speed: number): number {
@@ -410,7 +476,7 @@ export struct DanmakuOverlay {
     return -1;
   }
 
-  private stepAndRender(dtSec: number): void {
+  private stepAndRender(dtSec: number, clockMs: number): void {
     this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
     this.ctx.globalAlpha = Math.max(0.15, Math.min(1.0, this.opacityLevel));
     this.ctx.lineWidth = 2.4;
@@ -426,7 +492,7 @@ export struct DanmakuOverlay {
           continue;
         }
       } else {
-        if (this.currentMs - a.spawnedAtMs > a.durationMs) {
+        if (clockMs - a.spawnedAtMs > a.durationMs) {
           continue;
         }
       }

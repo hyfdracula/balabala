@@ -96,8 +96,8 @@ export struct SettingsHeader {
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsBody)
-            .fontColor(Tokens.fg)
-            .placeholderColor(Tokens.dim2)
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
             .backgroundColor(Color.Transparent)
             .defaultFocus(true)
             .onChange((v: string) => {
@@ -106,7 +106,7 @@ export struct SettingsHeader {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(14)
-              .fontColor([Tokens.dim2])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
           }
           .width(26)
           .height(26)
@@ -121,11 +121,11 @@ export struct SettingsHeader {
         .height(40)
         .padding({ left: 14, right: 10 })
         .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-        .border(Mat.floatingBorder(this.hdsOn, true))
-        .shadow(Mat.floatingShadow(this.hdsOn, true))
-        .systemMaterial(Mat.capsule(this.hdsOn, true))
+        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
         .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
         .alignItems(VerticalAlign.Center)
       } else {
@@ -485,6 +485,15 @@ export struct OptionSheetContent {
 }
 
 export function qualityShortName(qn: number): string {
+  if (qn === 127) {
+    return '8K';
+  }
+  if (qn === 126) {
+    return '杜比视界';
+  }
+  if (qn === 125) {
+    return 'HDR';
+  }
   if (qn === 120) {
     return '4K';
   }
@@ -496,6 +505,9 @@ export function qualityShortName(qn: number): string {
   }
   if (qn === 80) {
     return '1080P';
+  }
+  if (qn === 74) {
+    return '720P60';
   }
   if (qn === 64) {
     return '720P';

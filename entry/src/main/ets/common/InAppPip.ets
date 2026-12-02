@@ -1,5 +1,6 @@
 import { Haptics } from './Haptics';
 import { Motion } from './Motion';
+import { SafeArea } from './SafeArea';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { InAppPipPayload, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
@@ -52,6 +53,9 @@ export struct InAppPipOverlay {
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
   @State private controlsShown: boolean = true;
+  @State private isHdrActive: boolean = false;
+
+  private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
 
   private xController: XComponentController = new XComponentController();
   private avCtrl: AvPlayerController | null = null;
@@ -135,6 +139,8 @@ export struct InAppPipOverlay {
     }
     this.isPlaying = false;
     this.isBuffering = false;
+    this.isHdrActive = false;
+    SafeArea.leaveWideGamut(this.wideGamutToken);
   }
 
   private async startPlayback(p: InAppPipPayload): Promise<void> {
@@ -172,6 +178,15 @@ export struct InAppPipOverlay {
       },
       onError: () => {
         this.isBuffering = false;
+      },
+      onHdrStateChange: (isHdr: boolean) => {
+        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
+        this.isHdrActive = allow;
+        if (allow) {
+          SafeArea.enterWideGamut(this.wideGamutToken);
+        } else {
+          SafeArea.leaveWideGamut(this.wideGamutToken);
+        }
       }
     });
     this.avCtrl = ctrl;
@@ -269,6 +284,7 @@ export struct InAppPipOverlay {
         })
           .width('100%')
           .height('100%')
+          .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
           .onLoad(() => {
             this.surfaceId = this.xController.getXComponentSurfaceId();
             if (this.payload !== undefined) {

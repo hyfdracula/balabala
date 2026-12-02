@@ -67,6 +67,12 @@ export function qualityLabelOf(qn: number): string {
   if (qn === 127) {
     return '8K 超高清';
   }
+  if (qn === 126) {
+    return '杜比视界';
+  }
+  if (qn === 125) {
+    return 'HDR 真彩';
+  }
   if (qn === 120) {
     return '4K 超清';
   }
@@ -79,6 +85,9 @@ export function qualityLabelOf(qn: number): string {
   if (qn === 80) {
     return '1080P 高清';
   }
+  if (qn === 74) {
+    return '720P 60帧';
+  }
   if (qn === 64) {
     return '720P 高清';
   }
@@ -89,6 +98,68 @@ export function qualityLabelOf(qn: number): string {
     return '360P 流畅';
   }
   return qn + 'P';
+}
+
+export function qualityBadgeText(qn: number): string {
+  if (qn === 127) {
+    return '8K';
+  }
+  if (qn === 126) {
+    return '杜比视界';
+  }
+  if (qn === 125) {
+    return 'HDR';
+  }
+  if (qn === 120) {
+    return '4K';
+  }
+  if (qn === 116) {
+    return '1080P60';
+  }
+  if (qn === 112) {
+    return '1080P+';
+  }
+  if (qn === 80) {
+    return '1080P';
+  }
+  if (qn === 74) {
+    return '720P60';
+  }
+  if (qn === 64) {
+    return '720P';
+  }
+  if (qn === 32) {
+    return '480P';
+  }
+  if (qn === 16) {
+    return '360P';
+  }
+  return qn + 'P';
+}
+
+export function isHdrQuality(qn: number): boolean {
+  return qn === 125 || qn === 126;
+}
+
+export function isHdrCodec(codecs: string): boolean {
+  const low: string = codecs.toLowerCase().trim();
+  if (low.startsWith('dvh1') || low.startsWith('dvhe') || low.startsWith('dav1')) {
+    return true;
+  }
+  if (low.startsWith('hev1.2.') || low.startsWith('hvc1.2.')) {
+    return true;
+  }
+  if (low.startsWith('av01.')) {
+    const parts: string[] = low.split('.');
+    if (parts.length >= 4 && (parts[3] === '10' || parts[3] === '12')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isHdrTrack(track: VideoStreamTrack): boolean {
+  return isHdrQuality(track.id) || isHdrCodec(track.codecs);
 }
 
 function parseDashTrack(raw: Record<string, Object>): VideoStreamTrack | null {
@@ -343,19 +414,21 @@ export class BiliVideoApi {
   }
 
   static async fetchPlayUrl(bvid: string, cid: number, qn: number = 80): Promise<PlayStreamBundle | null> {
-    const tryLook: string = PrefsStore.settings().guest1080p ? '1' : '0';
+    const reqParams: Record<string, string> = {
+      'bvid': bvid,
+      'cid': String(cid),
+      'qn': String(qn),
+      'fnval': '4048',
+      'fnver': '0',
+      'fourk': '1',
+      'web_location': '1315873'
+    };
+    if (!BiliHttp.hasLoginCookie() && PrefsStore.settings().guest1080p) {
+      reqParams['try_look'] = '1';
+    }
     const res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/player/wbi/playurl',
-      {
-        'bvid': bvid,
-        'cid': String(cid),
-        'qn': String(qn),
-        'fnval': '4048',
-        'fnver': '0',
-        'fourk': '1',
-        'try_look': tryLook,
-        'web_location': '1315873'
-      }
+      reqParams
     );
     if (!res.ok || res.raw === null) {
       return null;
@@ -434,11 +507,15 @@ export class BiliVideoApi {
       durlUrl = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, qn);
     }
 
+    const rawTimelength: number = asNum(d['timelength']);
+    const dashDurSec: number = dash !== null ? asNum(dash['duration']) : 0;
+    const resolvedDurationMs: number = rawTimelength > 0 ? rawTimelength : (dashDurSec > 0 ? dashDurSec * 1000 : 0);
+
     return {
       quality: asNum(d['quality'], qn),
       acceptQuality: acceptQ,
       acceptDescription: acceptDesc,
-      durationMs: asNum(d['timelength']),
+      durationMs: resolvedDurationMs,
       dashVideos: dashVideos,
       dashAudios: dashAudios,
       durlFallbackUrl: durlUrl
@@ -1080,19 +1157,55 @@ export class BiliVideoApi {
     return cues;
   }
 
-  /** 拉取 B 站官方高能进度条曲线（PBP） */
-  static async fetchHighEnergy(cid: number): Promise<VideoHighEnergy | null> {
+  /** 拉取 B 站官方高能进度条曲线（PBP，兼容新版 r=loader 封装与旧版直出结构） */
+  static async fetchHighEnergy(cid: number, aid: number = 0, bvid: string = ''): Promise<VideoHighEnergy | null> {
     if (cid <= 0) {
       return null;
     }
+    let effectiveAid: number = aid > 0 ? Math.floor(aid) : 0;
+    if (effectiveAid <= 0 && bvid !== '') {
+      effectiveAid = bvToAv(bvid);
+    }
+    const params: Record<string, string> = { 'cid': String(cid) };
+    if (effectiveAid > 0) {
+      params['r'] = 'loader';
+      params['aid'] = String(effectiveAid);
+      if (bvid !== '') {
+        params['bvid'] = bvid;
+      }
+    }
     const res: HttpJsonResult = await BiliHttp.getJson(
       'https://bvc.bilivideo.com/pbp/data',
-      { 'cid': String(cid) }
+      params
     );
-    if (res.raw === null) {
+    if (!res.ok || res.raw === null) {
       return null;
     }
-    const eventsWrap: Record<string, Object> | null = asObj(res.raw['events']);
+    // 新版 r=loader 返回 { modules: [{ name: 'pbp', params: { data: { step_sec, events: { default: [...] } } } }] }
+    let pbpData: Record<string, Object> | null = res.raw;
+    const rawModules = res.raw['modules'];
+    if (Array.isArray(rawModules)) {
+      pbpData = null;
+      for (let i = 0; i < rawModules.length; i++) {
+        const mod: Record<string, Object> | null = asObj(rawModules[i] as Object);
+        if (mod !== null && asStr(mod['name']) === 'pbp') {
+          const modParams: Record<string, Object> | null = asObj(mod['params']);
+          const innerData: Record<string, Object> | null = modParams !== null ? asObj(modParams['data']) : null;
+          if (innerData !== null) {
+            pbpData = innerData;
+          }
+          break;
+        }
+      }
+    }
+    if (pbpData === null) {
+      return null;
+    }
+    const stepSec: number = asNum(pbpData['step_sec'], 0);
+    if (!Number.isFinite(stepSec) || stepSec <= 0) {
+      return null;
+    }
+    const eventsWrap: Record<string, Object> | null = asObj(pbpData['events']);
     const rawDefault = eventsWrap !== null ? eventsWrap['default'] : undefined;
     if (!Array.isArray(rawDefault) || rawDefault.length < 4) {
       return null;
@@ -1100,7 +1213,7 @@ export class BiliVideoApi {
     const vals: number[] = [];
     let maxV: number = 0;
     for (let i = 0; i < rawDefault.length; i++) {
-      const v: number = asNum(rawDefault[i] as Object, 0);
+      const v: number = Math.max(0, asNum(rawDefault[i] as Object, 0));
       vals.push(v);
       if (v > maxV) {
         maxV = v;
@@ -1109,14 +1222,15 @@ export class BiliVideoApi {
     if (maxV <= 0) {
       return null;
     }
-    // 归一化至 0..1 区间，便于直接绘制高能折线
+    // 归一化至 0..1 区间，便于按 stepSec 与真实时长精确重采样
     const norm: number[] = [];
     for (let i = 0; i < vals.length; i++) {
       norm.push(vals[i] / maxV);
     }
     return {
-      stepSec: asNum(res.raw['step_sec'], 2),
-      events: norm
+      stepSec: stepSec,
+      events: norm,
+      source: 'pbp'
     };
   }
 

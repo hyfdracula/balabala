@@ -45,6 +45,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     DiagLog.record('APP', 'onForeground');
+    SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
     }
@@ -70,7 +71,11 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
-    if (isApplyingColorMode() || mode !== THEME_AUTO) {
+    if (isApplyingColorMode()) {
+      return;
+    }
+    if (mode !== THEME_AUTO) {
+      SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
       return;
     }
     if (newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ||
@@ -78,6 +83,7 @@ export default class EntryAbility extends UIAbility {
       const isDark: boolean = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
       AppStorage.setOrCreate('sysDark', isDark);
       AppStorage.setOrCreate('sysConfigTick', Date.now());
+      SafeArea.syncSystemBar(isDark, Tokens.bg, true);
     }
   }
 
@@ -135,10 +141,10 @@ export default class EntryAbility extends UIAbility {
         }),
         win.setWindowSystemBarEnable(['status']).catch((e: BusinessError) => {
           hilog.error(0x0000, TAG, 'barEnable failed: %{public}s', JSON.stringify(e));
-        }),
-        SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg)
+        })
       ];
       await Promise.all(initTasks);
+      await SafeArea.syncSystemBarAsync(Tokens.isDark, Tokens.bg, true);
       SafeArea.refreshInsets(win);
       Adaptive.attach(win);
 
@@ -150,6 +156,7 @@ export default class EntryAbility extends UIAbility {
         }
         AppCtx.bindWindow(win);
         SafeArea.attach(win);
+        SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
         Adaptive.attach(win);
         SafeArea.setKeyboardResize(win);
       });

@@ -2,6 +2,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { Format } from '../../common/Format';
 import {
   DynamicFeedItem,
+  DynamicLiveUpItem,
   DynamicUpItem,
   FansMedalItem,
   FavFolderItem,
@@ -64,6 +65,11 @@ export interface FavFolderPageResult {
   totalCount: number;
 }
 
+export interface DynamicPortalResult {
+  ups: DynamicUpItem[];
+  liveUps: DynamicLiveUpItem[];
+}
+
 export interface UpSpaceInfo {
   mid: number;
   name: string;
@@ -74,6 +80,10 @@ export interface UpSpaceInfo {
   following: number;
   follower: number;
   vipLabel: string;
+  liveStatus?: number;
+  liveRoomId?: number;
+  liveTitle?: string;
+  liveCover?: string;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -125,6 +135,11 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
   let videoCover: string = '';
   let videoDurText: string = '';
   let videoPlayText: string = '';
+  let liveRoomId: number = 0;
+  let liveTitle: string = '';
+  let liveCover: string = '';
+  let liveArea: string = '';
+  let liveStatus: number = 0;
 
   if (dyn !== null) {
     const desc: Record<string, Object> | null = asObj(dyn['desc']);
@@ -145,6 +160,35 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
         if (aStat !== null) {
           videoPlayText = asStr(aStat['play']);
         }
+      }
+      const liveRcmd: Record<string, Object> | null = asObj(major['live_rcmd']);
+      if (liveRcmd !== null) {
+        let playInfo: Record<string, Object> | null = asObj(liveRcmd['live_play_info']);
+        if (playInfo === null) {
+          const rawContent: string = asStr(liveRcmd['content']);
+          if (rawContent !== '') {
+            try {
+              const parsedContent: Record<string, Object> = JSON.parse(rawContent) as Record<string, Object>;
+              playInfo = asObj(parsedContent['live_play_info']);
+            } catch (_e) {
+            }
+          }
+        }
+        if (playInfo !== null) {
+          liveRoomId = asNum(playInfo['room_id']);
+          liveTitle = asStr(playInfo['title']);
+          liveCover = Format.imgUrl(asStr(playInfo['cover']), 720);
+          liveArea = asStr(playInfo['area_name']);
+          liveStatus = asNum(playInfo['live_status'], 1);
+        }
+      }
+      const liveObj: Record<string, Object> | null = asObj(major['live']);
+      if (liveRoomId <= 0 && liveObj !== null) {
+        liveRoomId = asNum(liveObj['id']);
+        liveTitle = asStr(liveObj['title']);
+        liveCover = Format.imgUrl(asStr(liveObj['cover']), 720);
+        liveArea = asStr(liveObj['desc_first']);
+        liveStatus = asNum(liveObj['live_state'], 1);
       }
       const draw: Record<string, Object> | null = asObj(major['draw']);
       if (draw !== null) {
@@ -278,7 +322,12 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
     origVideoTitle: origVideoTitle,
     origVideoCover: origVideoCover,
     isGoods: isGoods,
-    isChargeOnly: isChargeOnly
+    isChargeOnly: isChargeOnly,
+    liveRoomId: liveRoomId,
+    liveTitle: liveTitle,
+    liveCover: liveCover,
+    liveArea: liveArea,
+    liveStatus: liveStatus
   };
 }
 
@@ -324,47 +373,140 @@ interface DynRemovePayload {
  * 动态流、关注 UP 列表、我的历史/稍后再看/收藏夹（含首个视频真实封面自动拉取）、追番、消息与 UP 主空间接口。
  */
 export class BiliUserApi {
-  static async fetchDynamicUpList(): Promise<DynamicUpItem[]> {
+  static async fetchDynamicPortal(): Promise<DynamicPortalResult> {
     await BiliHttp.ensureBuvid();
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
       { 'up_list_more': '1', 'web_location': '333.1365' },
       { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' }
     );
-    if (!res.ok || res.raw === null) {
-      return [];
-    }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
-    const list = data !== null ? data['up_list'] : undefined;
-    if (!Array.isArray(list)) {
-      return [];
-    }
-    const out: DynamicUpItem[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const obj: Record<string, Object> | null = asObj(list[i] as Object);
-      if (obj === null) {
-        continue;
+    const liveUps: DynamicLiveUpItem[] = [];
+    const liveByMid: Map<number, DynamicLiveUpItem> = new Map<number, DynamicLiveUpItem>();
+    const ups: DynamicUpItem[] = [];
+
+    if (res.ok && res.raw !== null) {
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const liveUsersObj: Record<string, Object> | null = data !== null ? asObj(data['live_users']) : null;
+      const liveRaw = liveUsersObj !== null ? liveUsersObj['items'] : undefined;
+      if (Array.isArray(liveRaw)) {
+        for (let i = 0; i < liveRaw.length; i++) {
+          const obj: Record<string, Object> | null = asObj(liveRaw[i] as Object);
+          if (obj === null) {
+            continue;
+          }
+          const mid: number = asNum(obj['mid']);
+          let roomId: number = asNum(obj['room_id']);
+          if (roomId <= 0) {
+            const jumpUrl: string = asStr(obj['jump_url']);
+            const m: RegExpMatchArray | null = jumpUrl.match(/live\.bilibili\.com\/(\d+)/);
+            if (m !== null && m.length > 1) {
+              roomId = asNum(m[1]);
+            }
+          }
+          if (roomId <= 0) {
+            continue;
+          }
+          const entry: DynamicLiveUpItem = {
+            mid: mid,
+            uname: asStr(obj['uname']),
+            face: Format.imgUrl(asStr(obj['face']), 120),
+            roomId: roomId,
+            title: Format.stripHtml(asStr(obj['title'])),
+            cover: Format.imgUrl(asStr(obj['face']), 120)
+          };
+          liveUps.push(entry);
+          if (mid > 0) {
+            liveByMid.set(mid, entry);
+          }
+        }
       }
-      const mid: number = asNum(obj['mid']);
-      if (mid <= 0) {
-        continue;
+
+      const list = data !== null ? data['up_list'] : undefined;
+      if (Array.isArray(list)) {
+        for (let i = 0; i < list.length; i++) {
+          const obj: Record<string, Object> | null = asObj(list[i] as Object);
+          if (obj === null) {
+            continue;
+          }
+          const mid: number = asNum(obj['mid']);
+          if (mid <= 0) {
+            continue;
+          }
+          const liveHit: DynamicLiveUpItem | undefined = liveByMid.get(mid);
+          ups.push({
+            mid: mid,
+            uname: asStr(obj['uname']),
+            face: Format.imgUrl(asStr(obj['face']), 120),
+            hasUpdate: obj['has_update'] === true,
+            isLive: liveHit !== undefined,
+            roomId: liveHit !== undefined ? liveHit.roomId : 0,
+            liveTitle: liveHit !== undefined ? liveHit.title : ''
+          });
+        }
       }
-      out.push({
-        mid: mid,
-        uname: asStr(obj['uname']),
-        face: Format.imgUrl(asStr(obj['face']), 120),
-        hasUpdate: obj['has_update'] === true,
-        isLive: obj['is_reserve_recall'] === true
-      });
     }
-    if (out.length > 0) {
+
+    // 若动态 portal 未返回开播列表，使用直播关注接口兜底一次，确保动态页顶部可见正在直播的关注 UP
+    if (liveUps.length === 0 && BiliHttp.hasLoginCookie()) {
+      const fRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_LIVE_BASE + '/xlive/web-ucenter/user/following',
+        { 'page': '1', 'page_size': '29', 'ignoreRecord': '1', 'hit_ab': 'true' },
+        { 'referer': 'https://live.bilibili.com/' }
+      );
+      if (fRes.ok && fRes.raw !== null) {
+        const fd: Record<string, Object> | null = asObj(fRes.raw['data']);
+        const flist = fd !== null ? fd['list'] : undefined;
+        if (Array.isArray(flist)) {
+          for (let i = 0; i < flist.length; i++) {
+            const obj: Record<string, Object> | null = asObj(flist[i] as Object);
+            if (obj === null || asNum(obj['live_status']) !== 1) {
+              continue;
+            }
+            const roomId: number = asNum(obj['roomid'] ?? obj['room_id']);
+            const mid: number = asNum(obj['uid']);
+            if (roomId <= 0) {
+              continue;
+            }
+            const entry: DynamicLiveUpItem = {
+              mid: mid,
+              uname: asStr(obj['uname']),
+              face: Format.imgUrl(asStr(obj['face']), 120),
+              roomId: roomId,
+              title: Format.stripHtml(asStr(obj['title'])),
+              cover: Format.imgUrl(asStr(obj['room_cover'] ?? obj['cover'] ?? obj['face']), 480)
+            };
+            liveUps.push(entry);
+            if (mid > 0) {
+              liveByMid.set(mid, entry);
+            }
+          }
+          if (liveUps.length > 0 && ups.length > 0) {
+            for (let i = 0; i < ups.length; i++) {
+              const hit: DynamicLiveUpItem | undefined = liveByMid.get(ups[i].mid);
+              if (hit !== undefined) {
+                ups[i].isLive = true;
+                ups[i].roomId = hit.roomId;
+                ups[i].liveTitle = hit.title;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (ups.length > 0) {
       const mids: number[] = [];
-      for (let i = 0; i < out.length; i++) {
-        mids.push(out[i].mid);
+      for (let i = 0; i < ups.length; i++) {
+        mids.push(ups[i].mid);
       }
       PrefsStore.saveFollowedMids(mids);
     }
-    return out;
+    return { ups: ups, liveUps: liveUps };
+  }
+
+  static async fetchDynamicUpList(): Promise<DynamicUpItem[]> {
+    const portal: DynamicPortalResult = await BiliUserApi.fetchDynamicPortal();
+    return portal.ups;
   }
 
   static async fetchDynamicFeed(
@@ -1038,6 +1180,7 @@ export class BiliUserApi {
           const lvObj: Record<string, Object> | null = asObj(card['level_info']);
           const vipObj: Record<string, Object> | null = asObj(card['vip']);
           const vipLab: Record<string, Object> | null = vipObj !== null ? asObj(vipObj['label']) : null;
+          const liveObj: Record<string, Object> | null = ad !== null ? asObj(ad['live']) : null;
           return {
             mid: mid,
             name: asStr(card['name']),
@@ -1047,7 +1190,11 @@ export class BiliUserApi {
             isFollowed: asNum(card['relation']) === 2 || asNum(card['relation']) === 6,
             following: s !== null ? asNum(s['following']) : asNum(card['attention']),
             follower: s !== null ? asNum(s['follower']) : asNum(card['fans']),
-            vipLabel: vipLab !== null ? asStr(vipLab['text']) : ''
+            vipLabel: vipLab !== null ? asStr(vipLab['text']) : '',
+            liveStatus: liveObj !== null ? asNum(liveObj['liveStatus']) : 0,
+            liveRoomId: liveObj !== null ? asNum(liveObj['roomid']) : 0,
+            liveTitle: liveObj !== null ? Format.stripHtml(asStr(liveObj['title'])) : '',
+            liveCover: liveObj !== null ? Format.imgUrl(asStr(liveObj['cover']), 480) : ''
           };
         }
       }
@@ -1057,6 +1204,7 @@ export class BiliUserApi {
     }
     const vip: Record<string, Object> | null = d !== null ? asObj(d['vip']) : null;
     const vipLabel: Record<string, Object> | null = vip !== null ? asObj(vip['label']) : null;
+    const liveRoom: Record<string, Object> | null = d !== null ? asObj(d['live_room']) : null;
     return {
       mid: mid,
       name: d !== null ? asStr(d['name']) : '',
@@ -1066,7 +1214,11 @@ export class BiliUserApi {
       isFollowed: d !== null && d['is_followed'] === true,
       following: s !== null ? asNum(s['following']) : 0,
       follower: s !== null ? asNum(s['follower']) : 0,
-      vipLabel: vipLabel !== null ? asStr(vipLabel['text']) : ''
+      vipLabel: vipLabel !== null ? asStr(vipLabel['text']) : '',
+      liveStatus: liveRoom !== null ? asNum(liveRoom['liveStatus']) : 0,
+      liveRoomId: liveRoom !== null ? asNum(liveRoom['roomid']) : 0,
+      liveTitle: liveRoom !== null ? Format.stripHtml(asStr(liveRoom['title'])) : '',
+      liveCover: liveRoom !== null ? Format.imgUrl(asStr(liveRoom['cover']), 480) : ''
     };
   }
 

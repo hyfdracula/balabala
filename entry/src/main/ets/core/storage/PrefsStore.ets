@@ -150,8 +150,9 @@ export interface AppSettings {
 
   // 画质、音质、引擎与线路
   defaultQuality: number; // 兼容旧字段（同步 wifiQuality）
-  wifiQuality: number; // 120 | 116 | 112 | 80 | 64 | 32
-  fullscreenQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32（竖屏/全屏独立默认画质）
+  wifiQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32
+  fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
+  hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
   cellularQuality: number; // 116 | 80 | 64 | 32 | 16
   storyQuality: number; // 80 | 64 | 32 | 16
   wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
@@ -374,6 +375,7 @@ export function defaultAppSettings(): AppSettings {
     defaultQuality: 80,
     wifiQuality: 120,
     fullscreenQuality: 0,
+    hdrPlayEnabled: true,
     cellularQuality: 80,
     storyQuality: 32,
     wifiAudioQuality: 30280,
@@ -938,6 +940,7 @@ export class PrefsStore {
 
         out.wifiQuality = mergeNum('wifiQuality', def.wifiQuality);
         out.fullscreenQuality = mergeNum('fullscreenQuality', def.fullscreenQuality);
+        out.hdrPlayEnabled = mergeBool('hdrPlayEnabled', def.hdrPlayEnabled);
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
         out.cellularQuality = mergeNum('cellularQuality', def.cellularQuality);
         out.storyQuality = mergeNum('storyQuality', def.storyQuality);

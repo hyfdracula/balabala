@@ -50,6 +50,10 @@ export class BiliHttp {
   private static ensureSession(): rcp.Session {
     if (BiliHttp.session === null) {
       BiliHttp.session = rcp.createSession({
+        connectionConfiguration: {
+          maxConnectionsPerHost: 12,
+          maxTotalConnections: 32
+        },
         requestConfiguration: {
           transfer: {
             timeout: {
@@ -411,7 +415,13 @@ export class BiliHttp {
   ): Promise<HttpJsonResult> {
     await BiliHttp.ensureBuvid();
     const signed: Record<string, string> = await BiliHttp.signWbiParams(params);
-    return BiliHttp.getJson(urlOrPath, signed, extraHeaders);
+    const res: HttpJsonResult = await BiliHttp.getJson(urlOrPath, signed, extraHeaders);
+    if (!res.ok && res.code === -352) {
+      await BiliHttp.getWbiMixinKey(true);
+      const retrySigned: Record<string, string> = await BiliHttp.signWbiParams(params);
+      return BiliHttp.getJson(urlOrPath, retrySigned, extraHeaders);
+    }
+    return res;
   }
 
   static async postFormJson(

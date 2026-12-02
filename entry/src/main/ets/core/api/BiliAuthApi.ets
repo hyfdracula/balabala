@@ -248,6 +248,9 @@ export class BiliAuthApi {
     }
     profile.isLogin = true;
     profile.mid = Number(data['mid'] ?? 0);
+    if (profile.mid > 0 && BiliHttp.cookieMid() !== Math.floor(profile.mid)) {
+      BiliHttp.setCookiePair('DedeUserID', String(Math.floor(profile.mid)));
+    }
     profile.uname = String(data['uname'] ?? '');
     profile.face = Format.imgUrl(String(data['face'] ?? ''), 160);
     profile.coins = Number(data['money'] ?? 0);

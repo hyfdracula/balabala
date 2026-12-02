@@ -21,6 +21,7 @@ import {
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 
@@ -193,6 +194,7 @@ export struct DynamicDetailPage {
       return;
     }
     Haptics.tap();
+    PlayPreloadCache.warmVideo(bvid, 0);
     const p: PlayerRouteParam = {
       bvid: bvid,
       aid: aid,

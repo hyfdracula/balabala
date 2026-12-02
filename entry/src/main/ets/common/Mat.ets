@@ -15,9 +15,11 @@ export class Mat {
   private static overlayCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
+  private static cachedDark: boolean = false;
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
+  private static hwLowCompute: boolean | undefined = undefined;
 
   static invalidate(): void {
     Mat.barCache = undefined;
@@ -29,9 +31,13 @@ export class Mat {
     Mat.cachedQuality = '';
   }
 
-  private static syncQualityCache(): string {
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
-    if (q !== Mat.cachedQuality) {
+  private static resolveQuality(quality: string = ''): string {
+    return quality !== '' ? quality : (AppStorage.get<string>('materialQuality') ?? 'exquisite');
+  }
+
+  private static syncCache(dark: boolean = Tokens.isDark, quality: string = ''): string {
+    const q: string = Mat.resolveQuality(quality);
+    if (q !== Mat.cachedQuality || dark !== Mat.cachedDark) {
       Mat.barCache = undefined;
       Mat.capsuleCache = undefined;
       Mat.titlePillCache = undefined;
@@ -39,8 +45,20 @@ export class Mat {
       Mat.overlayCache = undefined;
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
+      Mat.cachedDark = dark;
     }
     return q;
+  }
+
+  private static isLowComputeLevel(): boolean {
+    if (Mat.hwLowCompute === undefined) {
+      try {
+        Mat.hwLowCompute = uiMaterial.getGlobalMaterialLevel() === uiMaterial.MaterialLevel.SMOOTH;
+      } catch (_e) {
+        Mat.hwLowCompute = false;
+      }
+    }
+    return Mat.hwLowCompute === true;
   }
 
   private static checkHwImmersive(): boolean {
@@ -67,11 +85,11 @@ export class Mat {
   }
 
   /** 当前是否应走 API 26 原生硬件沉浸光感（沉浸光感开 + 设备支持 + 非流畅纯简档） */
-  static useNativeGlass(on: boolean, inScope: boolean = true): boolean {
+  static useNativeGlass(on: boolean, inScope: boolean = true, quality: string = ''): boolean {
     if (!on || !inScope || !Mat.isNativeSupported()) {
       return false;
     }
-    const q: string = Mat.syncQualityCache();
+    const q: string = Mat.resolveQuality(quality);
     return q !== 'smooth';
   }
 
@@ -89,18 +107,22 @@ export class Mat {
 
   private static make(
     style: uiMaterial.ImmersiveStyle,
-    tintColor: string,
+    tintColor: string | undefined,
     interactive: boolean,
     applyShadow: boolean,
-    lightColor?: string
+    lightColor?: string,
+    colorInvert: boolean = false
   ): uiMaterial.Material {
     try {
       const opts: uiMaterial.ImmersiveOptions = {
         style: style,
-        materialColor: tintColor,
         applyShadow: applyShadow,
-        interactive: interactive
+        interactive: interactive,
+        colorInvert: colorInvert
       };
+      if (tintColor !== undefined) {
+        opts.materialColor = tintColor;
+      }
       if (lightColor !== undefined) {
         const light: uiMaterial.LightEffectOptions = { color: lightColor };
         opts.lightEffect = light;
@@ -111,177 +133,218 @@ export class Mat {
     }
   }
 
-  static bar(): uiMaterial.Material {
-    Mat.syncQualityCache();
+  static bar(dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    Mat.syncCache(dark, quality);
     if (Mat.barCache === undefined) {
       Mat.barCache = Mat.make(
         uiMaterial.ImmersiveStyle.REGULAR,
-        Tokens.isDark ? '#8C121620' : '#A6FFFFFF',
+        dark ? '#8C121620' : '#A6FFFFFF',
         false,
         false,
-        Tokens.isDark ? '#66FFFFFF' : '#CCFFFFFF'
+        dark ? '#66FFFFFF' : '#CCFFFFFF',
+        false
       );
     }
     return Mat.barCache as uiMaterial.Material;
   }
 
-  /** 顶部/底部可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感） */
-  static capsule(on: boolean, inScope: boolean = true): uiMaterial.Material {
-    if (!Mat.useNativeGlass(on, inScope)) {
+  /** 顶部/底部可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感 + 随底色自动黑白反色） */
+  static capsule(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncQualityCache();
+    const q: string = Mat.syncCache(dark, quality);
     if (Mat.capsuleCache === undefined) {
       const isSoft: boolean = q === 'soft';
+      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
+        ? (dark ? '#2B161B26' : '#33FFFFFF')
+        : undefined;
       Mat.capsuleCache = Mat.make(
         isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        Tokens.isDark
-          ? (isSoft ? '#3D161B26' : '#29161B26')
-          : (isSoft ? '#45FFFFFF' : '#29FFFFFF'),
+        tint,
         true,
         true,
-        Tokens.isDark ? '#99FFFFFF' : '#FFFFFFFF'
+        dark ? '#99FFFFFF' : '#FFFFFFFF',
+        true
       );
     }
     return Mat.capsuleCache as uiMaterial.Material;
   }
 
-  /** 顶部非交互/展示型悬浮标题胶囊（轻盈通透折射，不压暗底部文字） */
-  static titlePill(on: boolean, interactive: boolean = false, inScope: boolean = true): uiMaterial.Material {
+  /** 顶部非交互/展示型悬浮标题胶囊（轻盈通透折射 + 随底色自动黑白反色） */
+  static titlePill(on: boolean, interactive: boolean = false, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
     if (interactive) {
-      return Mat.capsule(on, inScope);
+      return Mat.capsule(on, inScope, dark, quality);
     }
-    if (!Mat.useNativeGlass(on, inScope)) {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncQualityCache();
+    const q: string = Mat.syncCache(dark, quality);
     if (Mat.titlePillCache === undefined) {
       const isSoft: boolean = q === 'soft';
+      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
+        ? (dark ? '#2E161B26' : '#36FFFFFF')
+        : undefined;
       Mat.titlePillCache = Mat.make(
         isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        Tokens.isDark
-          ? (isSoft ? '#40161B26' : '#2B161B26')
-          : (isSoft ? '#4AFFFFFF' : '#2EFFFFFF'),
+        tint,
         false,
         true,
-        Tokens.isDark ? '#8CFFFFFF' : '#FFFFFFFF'
+        dark ? '#8CFFFFFF' : '#FFFFFFFF',
+        true
       );
     }
     return Mat.titlePillCache as uiMaterial.Material;
   }
 
-  /** 底部悬浮主导航胶囊（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感） */
-  static dockCapsule(on: boolean, inScope: boolean = true): uiMaterial.Material {
-    if (!Mat.useNativeGlass(on, inScope)) {
+  /** 底部悬浮主导航胶囊（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感 + 随底色自动黑白反色） */
+  static dockCapsule(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncQualityCache();
+    const q: string = Mat.syncCache(dark, quality);
     if (Mat.dockCapsuleCache === undefined) {
       const isSoft: boolean = q === 'soft';
+      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
+        ? (dark ? '#33141A26' : '#38FFFFFF')
+        : undefined;
       Mat.dockCapsuleCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
-        Tokens.isDark
-          ? (isSoft ? '#4D141A26' : '#33141A26')
-          : (isSoft ? '#52FFFFFF' : '#33FFFFFF'),
+        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        tint,
         true,
         true,
-        Tokens.isDark ? '#99FFFFFF' : '#FFFFFFFF'
+        dark ? '#99FFFFFF' : '#FFFFFFFF',
+        true
       );
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
   }
 
-  static overlay(glass: boolean): uiMaterial.Material {
-    if (!Mat.useNativeGlass(glass, true)) {
+  static overlay(glass: boolean, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
-    Mat.syncQualityCache();
+    Mat.syncCache(dark, quality);
     if (Mat.overlayCache === undefined) {
       Mat.overlayCache = Mat.make(
         uiMaterial.ImmersiveStyle.THIN,
-        Tokens.isDark ? '#38141A26' : '#3BFFFFFF',
+        dark ? '#38141A26' : '#3BFFFFFF',
         false,
         true,
-        Tokens.isDark ? '#73FFFFFF' : '#F2FFFFFF'
+        dark ? '#73FFFFFF' : '#F2FFFFFF',
+        false
       );
     }
     return Mat.overlayCache as uiMaterial.Material;
   }
 
-  static thick(glass: boolean): uiMaterial.Material {
-    if (!Mat.useNativeGlass(glass, true)) {
+  static thick(glass: boolean, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
-    Mat.syncQualityCache();
+    Mat.syncCache(dark, quality);
     if (Mat.thickCache === undefined) {
       Mat.thickCache = Mat.make(
         uiMaterial.ImmersiveStyle.ULTRA_THICK,
-        Tokens.isDark ? '#EB1C2333' : '#F5FFFFFF',
+        dark ? '#EB1C2333' : '#F5FFFFFF',
         true,
         true,
-        Tokens.isDark ? '#8CFFFFFF' : '#FFFFFFFF'
+        dark ? '#8CFFFFFF' : '#FFFFFFFF',
+        false
       );
     }
     return Mat.thickCache as uiMaterial.Material;
   }
 
+  /** 悬浮胶囊/圆钮主文字色：原生沉浸光感下返回系统可自动反色资源，否则按当前深浅主题返回静态令牌 */
+  static floatingFg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
+      return $r('sys.color.font_primary');
+    }
+    return dark ? '#F2F4F8' : '#18191C';
+  }
+
+  /** 悬浮胶囊/圆钮次级文字色：原生沉浸光感下返回系统可自动反色资源 */
+  static floatingSubFg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
+      return $r('sys.color.font_secondary');
+    }
+    return dark ? '#A0A9B8' : '#61666D';
+  }
+
+  /** 悬浮胶囊/圆钮主图标色：原生沉浸光感下返回系统可自动反色资源 */
+  static floatingIcon(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
+      return $r('sys.color.icon_primary');
+    }
+    return dark ? '#F2F4F8' : '#18191C';
+  }
+
+  /** 悬浮胶囊/圆钮次级图标色：原生沉浸光感下返回系统可自动反色资源 */
+  static floatingSubIcon(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
+      return $r('sys.color.icon_secondary');
+    }
+    return dark ? '#A0A9B8' : '#61666D';
+  }
+
   /** 悬浮胶囊/圆钮底色：原生沉浸光感开启时必须完全透明，避免遮挡材质层 */
-  static floatingBg(glass: boolean, inScope: boolean = true): ResourceColor {
-    if (Mat.useNativeGlass(glass, inScope)) {
+  static floatingBg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
       return Color.Transparent;
     }
     if (!glass) {
-      return Tokens.surface;
+      return dark ? (Tokens.pureBlackDark ? '#0E1016' : '#171B24') : '#FFFFFF';
     }
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    const q: string = Mat.resolveQuality(quality);
     if (q === 'smooth') {
-      return Tokens.isDark ? '#D9161B26' : '#EBFFFFFF';
+      return dark ? '#D9161B26' : '#EBFFFFFF';
     }
     return Color.Transparent;
   }
 
   /** 悬浮胶囊/圆钮模糊回退：原生沉浸光感开启时返回 undefined，严格杜绝重复叠加模糊 */
-  static floatingEffect(glass: boolean, inScope: boolean = true, dense: boolean = false): BackgroundEffectOptions | undefined {
-    if (Mat.useNativeGlass(glass, inScope)) {
+  static floatingEffect(glass: boolean, inScope: boolean = true, dense: boolean = false, dark: boolean = Tokens.isDark, quality: string = ''): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
       return undefined;
     }
     if (!glass) {
       return undefined;
     }
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    const q: string = Mat.resolveQuality(quality);
     if (q === 'smooth') {
       return undefined;
     }
-    return Mat.glassEffect(true, dense);
+    return Mat.glassEffect(true, dense, dark, q);
   }
 
   /** 悬浮胶囊/圆钮描边：原生沉浸光感自带光学折射高光环，不再叠加硬边框 */
-  static floatingBorder(glass: boolean, inScope: boolean = true): BorderOptions {
-    if (Mat.useNativeGlass(glass, inScope)) {
+  static floatingBorder(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): BorderOptions {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
       const none: BorderOptions = { width: 0, color: Color.Transparent };
       return none;
     }
-    return Mat.glassRimBorder(glass);
+    return Mat.glassRimBorder(glass, dark);
   }
 
   /** 悬浮胶囊/圆钮阴影：原生沉浸光感开启 applyShadow 时返回 undefined，杜绝双重阴影 */
-  static floatingShadow(glass: boolean, inScope: boolean = true): ShadowOptions | undefined {
-    if (Mat.useNativeGlass(glass, inScope)) {
+  static floatingShadow(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ShadowOptions | undefined {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
       return undefined;
     }
     if (!glass) {
-      return Mat.floatShadow(false);
+      return Mat.floatShadow(false, dark);
     }
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+    const q: string = Mat.resolveQuality(quality);
     if (q === 'smooth') {
-      return Mat.floatShadow(false);
+      return Mat.floatShadow(false, dark);
     }
-    return Mat.glassFloatShadow(true);
+    return Mat.glassFloatShadow(true, dark);
   }
 
   /** 页面内悬浮玻璃材质（支持 精美/轻柔/流畅 三档实时切换） */
-  static glassEffect(glass: boolean, dense: boolean = false): BackgroundEffectOptions {
-    const q: string = AppStorage.get<string>('materialQuality') ?? 'exquisite';
+  static glassEffect(glass: boolean, dense: boolean = false, dark: boolean = Tokens.isDark, quality: string = ''): BackgroundEffectOptions {
+    const q: string = Mat.resolveQuality(quality);
     if (!glass || q === 'smooth') {
       const off: BackgroundEffectOptions = { radius: 0, color: Color.Transparent };
       return off;
@@ -289,11 +352,11 @@ export class Mat {
     const isSoft: boolean = q === 'soft';
     const opts: BackgroundEffectOptions = {
       radius: isSoft ? (dense ? 18 : 14) : (dense ? 30 : 22),
-      saturation: isSoft ? (Tokens.isDark ? 1.18 : 1.12) : (Tokens.isDark ? 1.45 : 1.35),
-      brightness: Tokens.isDark ? 0.96 : 1.02,
+      saturation: isSoft ? (dark ? 1.18 : 1.12) : (dark ? 1.45 : 1.35),
+      brightness: dark ? 0.96 : 1.02,
       color: dense
-        ? (Tokens.isDark ? (isSoft ? '#88141A26' : '#6E141A26') : (isSoft ? '#A6FFFFFF' : '#85FFFFFF'))
-        : (Tokens.isDark ? (isSoft ? '#5A161B26' : '#42161B26') : (isSoft ? '#78FFFFFF' : '#52FFFFFF')),
+        ? (dark ? (isSoft ? '#88141A26' : '#6E141A26') : (isSoft ? '#A6FFFFFF' : '#85FFFFFF'))
+        : (dark ? (isSoft ? '#5A161B26' : '#42161B26') : (isSoft ? '#78FFFFFF' : '#52FFFFFF')),
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
@@ -326,25 +389,25 @@ export class Mat {
     return Mat.headerBarEffect(false, false);
   }
 
-  static glassRimBorder(glass: boolean): BorderOptions {
+  static glassRimBorder(glass: boolean, dark: boolean = Tokens.isDark): BorderOptions {
     const b: BorderOptions = {
       width: 1,
-      color: glass ? (Tokens.isDark ? '#4DFFFFFF' : '#CCFFFFFF') : Tokens.line
+      color: glass ? (dark ? '#4DFFFFFF' : '#CCFFFFFF') : (dark ? '#262D3B' : '#E4E8F0')
     };
     return b;
   }
 
-  static glassFloatShadow(glass: boolean): ShadowOptions {
+  static glassFloatShadow(glass: boolean, dark: boolean = Tokens.isDark): ShadowOptions {
     if (glass) {
       const s: ShadowOptions = {
         radius: 20,
-        color: Tokens.isDark ? '#52000000' : '#1C1C2C4D',
+        color: dark ? '#52000000' : '#1C1C2C4D',
         offsetX: 0,
         offsetY: 6
       };
       return s;
     }
-    return Mat.floatShadow(false);
+    return Mat.floatShadow(false, dark);
   }
 
   static cardBg(glass: boolean): string {
@@ -380,11 +443,11 @@ export class Mat {
     return empty;
   }
 
-  static floatShadow(glass: boolean): ShadowOptions {
+  static floatShadow(glass: boolean, dark: boolean = Tokens.isDark): ShadowOptions {
     if (glass) {
       const s: ShadowOptions = {
         radius: 24,
-        color: Tokens.popShadow,
+        color: dark ? '#45000000' : '#1C1C2C4D',
         offsetX: 0,
         offsetY: 8
       };
@@ -392,7 +455,7 @@ export class Mat {
     }
     const flat: ShadowOptions = {
       radius: 8,
-      color: Tokens.isDark ? '#24000000' : '#10101828',
+      color: dark ? '#24000000' : '#10101828',
       offsetX: 0,
       offsetY: 2
     };

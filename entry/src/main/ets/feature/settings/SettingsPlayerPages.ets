@@ -1,6 +1,7 @@
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -27,6 +28,9 @@ import {
 } from './SettingsWidgets';
 
 const WIFI_QN_OPTS: PickOption[] = [
+  { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 HDR/4K）' },
+  { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
   { id: '112', label: '1080P+', desc: '高码率高清画质' },
@@ -68,6 +72,9 @@ const ASPECT_MODE_OPTS: PickOption[] = [
 
 const FULLSCREEN_QN_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
+  { id: '127', label: '8K 超高清', desc: '进入全屏自动切至 8K 超高清' },
+  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界' },
+  { id: '125', label: 'HDR 真彩', desc: '进入全屏自动切至 HDR 真彩' },
   { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
   { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },
   { id: '112', label: '1080P+', desc: '进入全屏自动切至 1080P 高码率' },
@@ -208,8 +215,8 @@ const LONG_DELAY_OPTS: PickOption[] = [
 ];
 
 const PINCH_MODE_OPTS: PickOption[] = [
-  { id: 'free', label: '自由缩放（1~4x · 可平移）', desc: '缩放后可单指平移，退出全屏自动复位' },
-  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩放后屏幕显示一键「还原」胶囊按钮' }
+  { id: 'free', label: '自由缩放（0.25x~4x · 可平移）', desc: '支持缩小 4 倍至放大 4 倍，放大后可单指平移，退出全屏自动复位' },
+  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后，屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
 const SPONSOR_ACTION_OPTS: PickOption[] = [
@@ -843,7 +850,16 @@ export struct SettingsPlayerPage {
                 title: '本地高斯核高能进度条',
                 subtitle: '当 B 站官方高能曲线缺失时，根据弹幕时间密度自动生成高能波纹',
                 isOn: this.cfg.danmakuGaussianCurve,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuGaussianCurve = v; }); }
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.danmakuGaussianCurve = v;
+                    if (v && c.danmakuHighEnergyMode === 'off') {
+                      c.danmakuHighEnergyMode = 'auto';
+                    } else if (!v && c.danmakuHighEnergyMode === 'gaussian') {
+                      c.danmakuHighEnergyMode = 'official';
+                    }
+                  });
+                }
               })
               SettingsDivider()
               SettingsToggleRow({
@@ -902,6 +918,15 @@ export struct SettingsPlayerPage {
                 subtitle: '开播优先以 480P/360P 极速出首帧，起播稳定后无缝切至目标高画质',
                 isOn: this.cfg.smartFastStart,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: 'HDR 高动态范围播放',
+                subtitle: SafeArea.isDisplayHdrSupported()
+                  ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮'
+                  : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 片源并由系统映射为 SDR',
+                isOn: this.cfg.hdrPlayEnabled,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
               })
               SettingsDivider()
               SettingsLinkRow({
@@ -1379,7 +1404,7 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '双指缩放',
-                subtitle: '全屏播放时双指捏合缩放画面，缩放后可拖动平移',
+                subtitle: '播放时双指捏合缩放画面（0.25x~4x，缩小/放大各 4 倍），放大后可单指拖动平移',
                 isOn: this.cfg.pinchZoomOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
               })
@@ -1446,7 +1471,7 @@ export struct SettingsGesturePage {
                   + (this.cfg.longPressSlideUpLock ? ' · 上滑锁定' : '')
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '1x~4x 缩放画面（缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，放大后单指平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
             }
             .width('100%')
             .padding(14)

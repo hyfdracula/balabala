@@ -13,15 +13,17 @@ import {
   CommentItem,
   DynamicDetailRouteParam,
   DynamicFeedItem,
+  DynamicLiveUpItem,
   DynamicUpItem,
   PlayerRouteParam,
   UploadedDynPic,
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliUserApi, DynamicFeedPage } from '../../core/api/BiliUserApi';
+import { BiliUserApi, DynamicFeedPage, DynamicPortalResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 
@@ -50,6 +52,7 @@ export struct DynamicTabPage {
   @StorageLink('dynResetUpTick') @Watch('onExternalResetUp') dynResetUpTick: number = 0;
 
   @State private loggedIn: boolean = false;
+  @State private liveUps: DynamicLiveUpItem[] = [];
   @State private upList: DynamicUpItem[] = [];
   @State private selectedUpIdx: number = 0; // 0 = 全部关注, 1..N = upList[idx-1]
   @State private selectedMid: number = 0;
@@ -199,6 +202,7 @@ export struct DynamicTabPage {
     this.loggedIn = BiliHttp.hasLoginCookie();
     this.syncTopBarState();
     if (!this.loggedIn) {
+      this.liveUps = [];
       this.upList = [];
       this.items = [];
       this.loading = false;
@@ -206,9 +210,47 @@ export struct DynamicTabPage {
       return;
     }
     this.loading = true;
-    const ups: DynamicUpItem[] = await BiliUserApi.fetchDynamicUpList();
-    this.upList = ups;
+    const portal: DynamicPortalResult = await BiliUserApi.fetchDynamicPortal();
+    this.liveUps = portal.liveUps;
+    this.upList = portal.ups;
     await this.loadFeed(true);
+  }
+
+  private async refreshPortalAndFeed(): Promise<void> {
+    if (!BiliHttp.hasLoginCookie()) {
+      this.refreshing = false;
+      return;
+    }
+    const pair = await Promise.all([
+      BiliUserApi.fetchDynamicPortal(),
+      this.loadFeed(true)
+    ]);
+    const portal: DynamicPortalResult = pair[0];
+    this.liveUps = portal.liveUps;
+    if (portal.ups.length > 0) {
+      this.upList = portal.ups;
+    }
+  }
+
+  private openLiveRoom(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
+    if (roomId <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: roomId,
+      cid: roomId,
+      title: title !== '' ? title : (upName + ' 的直播间'),
+      cover: cover !== '' ? cover : upFace,
+      ownerName: upName,
+      ownerMid: upMid,
+      ownerFace: upFace,
+      duration: 0,
+      isLive: true,
+      roomId: roomId
+    };
+    this.stack.pushPathByName('player', p);
   }
 
   private chunkImages(imgs: string[]): string[][] {
@@ -277,7 +319,9 @@ export struct DynamicTabPage {
         uname: cloned[nextIdx - 1].uname,
         face: cloned[nextIdx - 1].face,
         hasUpdate: false,
-        isLive: cloned[nextIdx - 1].isLive
+        isLive: cloned[nextIdx - 1].isLive,
+        roomId: cloned[nextIdx - 1].roomId,
+        liveTitle: cloned[nextIdx - 1].liveTitle
       };
       this.upList = cloned;
     }
@@ -298,6 +342,7 @@ export struct DynamicTabPage {
     if (bvid === '') {
       return;
     }
+    PlayPreloadCache.warmVideo(bvid, 0);
     const p: PlayerRouteParam = {
       bvid: bvid,
       aid: aid,
@@ -355,7 +400,14 @@ export struct DynamicTabPage {
             origText: cur.origText,
             origVideoBvid: cur.origVideoBvid,
             origVideoTitle: cur.origVideoTitle,
-            origVideoCover: cur.origVideoCover
+            origVideoCover: cur.origVideoCover,
+            isGoods: cur.isGoods,
+            isChargeOnly: cur.isChargeOnly,
+            liveRoomId: cur.liveRoomId,
+            liveTitle: cur.liveTitle,
+            liveCover: cur.liveCover,
+            liveArea: cur.liveArea,
+            liveStatus: cur.liveStatus
           };
           this.items = cloned;
         }
@@ -953,6 +1005,62 @@ export struct DynamicTabPage {
         })
       }
 
+      // 直播开播动态卡片（点击直达直播间）
+      if ((item.liveRoomId ?? 0) > 0) {
+        Column({ space: 6 }) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Image((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
+              .width('100%')
+              .aspectRatio(1.77)
+              .borderRadius(Tokens.rMd)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+
+            Row({ space: 6 }) {
+              Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+              if (item.liveArea !== undefined && item.liveArea !== '') {
+                Text(item.liveArea)
+                  .fontSize(10.5)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#88000000')
+              }
+            }
+            .padding(8)
+          }
+          .width('100%')
+
+          if (item.liveTitle !== undefined && item.liveTitle !== '') {
+            Text(item.liveTitle)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          this.openLiveRoom(
+            item.liveRoomId ?? 0,
+            item.liveTitle ?? '',
+            item.liveCover ?? '',
+            item.authorName,
+            item.authorMid,
+            item.authorFace
+          );
+        })
+      }
+
       // 图文图片网格（一镜到底看大图）
       if (item.images.length === 1) {
         Image(item.images[0])
@@ -1131,6 +1239,95 @@ export struct DynamicTabPage {
             Column({ space: 12 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
+              // 顶部关注开播直播横滑栏（点击直达关注 UP 的直播间）
+              if (this.dynShowUpBar && this.liveUps.length > 0) {
+                Column({ space: 6 }) {
+                  Row({ space: 6 }) {
+                    Row()
+                      .width(7)
+                      .height(7)
+                      .borderRadius(3.5)
+                      .backgroundColor(Tokens.accent)
+                    Text('正在直播 (' + this.liveUps.length + ')')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                    Blank()
+                    Text('全部关注直播 >')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.accent)
+                      .onClick(() => {
+                        Haptics.tap();
+                        AppStorage.setOrCreate('homeActiveTab', 'live');
+                        AppStorage.setOrCreate('homeLiveAreaId', -1);
+                        this.shellTab = 0;
+                      })
+                  }
+                  .width('100%')
+                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+
+                  Scroll() {
+                    Row({ space: 10 }) {
+                      ForEach(this.liveUps, (lu: DynamicLiveUpItem) => {
+                        Row({ space: 9 }) {
+                          Stack({ alignContent: Alignment.Bottom }) {
+                            Image(lu.face)
+                              .width(42)
+                              .height(42)
+                              .borderRadius(21)
+                              .objectFit(ImageFit.Cover)
+                              .backgroundColor(Tokens.surface2)
+                              .border({ width: 2, color: Tokens.accent })
+                            Text('直播')
+                              .fontSize(8.5)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor('#FFFFFF')
+                              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                              .borderRadius(Tokens.rPill)
+                              .backgroundColor(Tokens.accent)
+                              .offset({ y: 3 })
+                          }
+                          .width(42)
+                          .height(46)
+
+                          Column({ space: 2 }) {
+                            Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(lu.mid, lu.uname) : lu.uname)
+                              .fontSize(Tokens.fsCaption)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor(Tokens.fg)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            if (lu.title !== '') {
+                              Text(lu.title)
+                                .fontSize(11)
+                                .fontColor(Tokens.dim)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            }
+                          }
+                          .alignItems(HorizontalAlign.Start)
+                          .constraintSize({ maxWidth: 132 })
+                        }
+                        .padding({ left: 10, right: 12, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rMd)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                        .onClick(() => {
+                          this.openLiveRoom(lu.roomId, lu.title, lu.cover, lu.uname, lu.mid, lu.face);
+                        })
+                      }, (lu: DynamicLiveUpItem) => 'dlive_' + lu.roomId)
+                    }
+                    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 2 })
+                  }
+                  .scrollable(ScrollDirection.Horizontal)
+                  .align(Alignment.Start)
+                  .scrollBar(BarState.Off)
+                  .width('100%')
+                }
+                .width('100%')
+              }
+
               // 顶部关注 UP 主横滑栏（受「动态评论 / 显示 UP 列表」控制）
               if (this.dynShowUpBar && this.upList.length > 0) {
                 Scroll(this.upScroller) {
@@ -1289,7 +1486,7 @@ export struct DynamicTabPage {
         }
         .onRefreshing(() => {
           Haptics.soft();
-          void this.loadFeed(true);
+          void this.refreshPortalAndFeed();
         })
         .width('100%')
         .height('100%')

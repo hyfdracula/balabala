@@ -125,6 +125,17 @@ export interface DynamicUpItem {
   face: string;
   hasUpdate: boolean;
   isLive: boolean;
+  roomId?: number;
+  liveTitle?: string;
+}
+
+export interface DynamicLiveUpItem {
+  mid: number;
+  uname: string;
+  face: string;
+  roomId: number;
+  title: string;
+  cover: string;
 }
 
 export interface DynamicFeedItem {
@@ -156,6 +167,11 @@ export interface DynamicFeedItem {
   origVideoCover: string;
   isGoods?: boolean;
   isChargeOnly?: boolean;
+  liveRoomId?: number;
+  liveTitle?: string;
+  liveCover?: string;
+  liveArea?: string;
+  liveStatus?: number;
 }
 
 export interface CommentItem {
@@ -227,6 +243,8 @@ export interface VideoShotInfo {
 export interface VideoHighEnergy {
   stepSec: number;
   events: number[];
+  source?: string; // 'pbp' | 'gaussian'
+  durationSec?: number;
 }
 
 export interface BangumiCardItem {

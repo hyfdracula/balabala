@@ -16,6 +16,7 @@ import {
 import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
@@ -179,6 +180,7 @@ export struct SearchPage {
     const bv = clean.match(/BV1[0-9A-Za-z]{9}/);
     if (bv !== null && bv.length > 0) {
       Haptics.success();
+      PlayPreloadCache.warmVideo(bv[0], 0);
       const p: PlayerRouteParam = {
         bvid: bv[0], aid: 0, cid: 0, title: bv[0], cover: '',
         ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
@@ -192,6 +194,7 @@ export struct SearchPage {
       if (aidNum > 0) {
         Haptics.success();
         const convertedBv: string = avToBv(aidNum);
+        PlayPreloadCache.warmVideo(convertedBv, 0);
         const p: PlayerRouteParam = {
           bvid: convertedBv, aid: aidNum, cid: 0, title: 'av' + aidNum, cover: '',
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0
@@ -354,6 +357,9 @@ export struct SearchPage {
   }
 
   private openVideo(item: VideoCardItem, geoId: string): void {
+    if (!item.isLive && item.bvid !== '') {
+      PlayPreloadCache.warmVideo(item.bvid, item.cid);
+    }
     const param: PlayerRouteParam = {
       bvid: item.bvid,
       aid: item.aid,
@@ -411,15 +417,15 @@ export struct SearchPage {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.magnifyingglass'))
           .fontSize(16)
-          .fontColor([Tokens.dim2])
+          .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
 
         TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
           .id('balabala_search_input')
           .layoutWeight(1)
           .height(38)
           .fontSize(Tokens.fsBody)
-          .fontColor(Tokens.fg)
-          .placeholderColor(Tokens.dim2)
+          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
           .backgroundColor(Color.Transparent)
           .enterKeyType(EnterKeyType.Search)
           .defaultFocus(this.autoFocusInput)
@@ -440,7 +446,7 @@ export struct SearchPage {
         if (this.query !== '') {
           SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
             .fontSize(16)
-            .fontColor([Tokens.dim2])
+            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
             .onClick(() => {
               Haptics.tap();
               this.query = '';
@@ -453,11 +459,11 @@ export struct SearchPage {
       .height(40)
       .padding({ left: 12, right: 12 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-      .border(Mat.floatingBorder(this.hdsOn, true))
-      .shadow(Mat.floatingShadow(this.hdsOn, true))
-      .systemMaterial(Mat.capsule(this.hdsOn, true))
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
       .alignItems(VerticalAlign.Center)
 
       FloatingTextPill({

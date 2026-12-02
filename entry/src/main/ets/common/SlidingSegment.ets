@@ -79,14 +79,14 @@ export struct SlidingSegment {
 
   private trackBg(): ResourceColor {
     if (this.floatingGlass) {
-      return Mat.floatingBg(this.hdsOn, this.inMaterialScope);
+      return Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality);
     }
     return this.themeDark ? '#20FFFFFF' : '#100F172A';
   }
 
   private trackBorder(): BorderOptions {
     if (this.floatingGlass) {
-      return Mat.floatingBorder(this.hdsOn, this.inMaterialScope);
+      return Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality);
     }
     const b: BorderOptions = {
       width: 0.5,
@@ -120,7 +120,11 @@ export struct SlidingSegment {
             Text(opt.label)
               .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
               .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.selected === opt.id ? Tokens.accentInk : (this.floatingGlass ? Tokens.fg : Tokens.dim))
+              .fontColor(this.selected === opt.id
+                ? Tokens.accentInk
+                : (this.floatingGlass
+                  ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
+                  : (this.themeDark ? '#A0A9B8' : '#61666D')))
               .padding({
                 left: this.hPad(),
                 right: this.hPad(),
@@ -128,7 +132,9 @@ export struct SlidingSegment {
                 bottom: this.vPad()
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(!this.thumbReady && this.selected === opt.id ? Tokens.accent : Color.Transparent)
+              .backgroundColor(!this.thumbReady && this.selected === opt.id
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Color.Transparent)
               .scale({
                 x: this.pressingId === opt.id && this.selected !== opt.id ? 0.93 : 1,
                 y: this.pressingId === opt.id && this.selected !== opt.id ? 0.93 : 1
@@ -179,10 +185,10 @@ export struct SlidingSegment {
       .padding(4)
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
-      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false) : undefined)
+      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality) : undefined)
       .border(this.trackBorder())
-      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope) : undefined)
-      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope) : Mat.empty())
+      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : Mat.empty())
       .opacity(this.disabled ? 0.6 : 1)
     } else if (this.floatingGlass) {
       Row({ space: 2 }) {
@@ -190,8 +196,12 @@ export struct SlidingSegment {
           Text(opt.label)
             .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
             .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.fg)
-            .backgroundColor(this.selected === opt.id ? Tokens.accent : Color.Transparent)
+            .fontColor(this.selected === opt.id
+              ? Tokens.accentInk
+              : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+            .backgroundColor(this.selected === opt.id
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Color.Transparent)
             .borderRadius(Tokens.rPill)
             .padding({
               left: this.hPad(),
@@ -212,11 +222,11 @@ export struct SlidingSegment {
       }
       .padding(4)
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false))
-      .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope))
-      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope))
-      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope))
+      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
+      .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
       .alignItems(VerticalAlign.Center)
     } else {
       Row({ space: 2 }) {

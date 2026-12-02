@@ -714,6 +714,167 @@ export class BiliFeedApi {
     return { items: out, error: '' };
   }
 
+  /** 拉取我关注的正在开播 UP 主直播间列表（优先 /xlive/web-ucenter/user/following，首屏空时以动态 portal + 批量状态兜底） */
+  static async fetchFollowingLive(page: number = 1, pageSize: number = 29): Promise<FeedResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { items: [], error: 'NEED_LOGIN' };
+    }
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_LIVE_BASE + '/xlive/web-ucenter/user/following',
+      {
+        'page': String(page),
+        'page_size': String(pageSize),
+        'ignoreRecord': '1',
+        'hit_ab': 'true'
+      },
+      { 'referer': 'https://live.bilibili.com/' }
+    );
+    const out: VideoCardItem[] = [];
+    const seenRooms: Set<number> = new Set<number>();
+    if (res.ok && res.raw !== null) {
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const rawList = data !== null ? data['list'] : undefined;
+      if (Array.isArray(rawList)) {
+        for (let i = 0; i < rawList.length; i++) {
+          const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
+          if (obj === null) {
+            continue;
+          }
+          const liveStatus: number = asNum(obj['live_status']);
+          if (liveStatus !== 1) {
+            continue;
+          }
+          const roomId: number = asNum(obj['roomid'] ?? obj['room_id']);
+          if (roomId <= 0 || seenRooms.has(roomId)) {
+            continue;
+          }
+          seenRooms.add(roomId);
+          const watched: Record<string, Object> | null = asObj(obj['watched_show']);
+          const rawCover: string = asStr(obj['room_cover'] ?? obj['cover'] ?? obj['keyframe'] ?? obj['face']);
+          const areaName: string = asStr(obj['area_name_v2'] ?? obj['area_name'] ?? obj['parent_area_name']);
+          out.push({
+            id: 'live_f_' + roomId + '_' + page,
+            bvid: '',
+            aid: roomId,
+            cid: roomId,
+            title: Format.stripHtml(asStr(obj['title'])),
+            cover: Format.imgUrl(rawCover, 480),
+            ownerName: asStr(obj['uname']),
+            ownerMid: asNum(obj['uid']),
+            ownerFace: Format.imgUrl(asStr(obj['face']), 100),
+            viewCount: watched !== null ? asNum(watched['num']) : asNum(obj['online']),
+            danmakuCount: 0,
+            likeCount: 0,
+            duration: 0,
+            pubdate: 0,
+            tname: areaName,
+            badgeText: '关注直播',
+            isLive: true,
+            roomId: roomId,
+            progressSec: 0
+          });
+        }
+      }
+    }
+    if (out.length > 0 || page > 1) {
+      return { items: out, error: '' };
+    }
+
+    // 兜底：从动态 portal 的 live_users 拉取关注开播 UP，并用 get_status_info_by_uids 补全封面与分区
+    const portalRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
+      { 'up_list_more': '1', 'web_location': '333.1365' },
+      { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' }
+    );
+    if (!portalRes.ok || portalRes.raw === null) {
+      if (!res.ok) {
+        return { items: [], error: res.message !== '' ? res.message : '加载关注直播失败' };
+      }
+      return { items: [], error: '' };
+    }
+    const pData: Record<string, Object> | null = asObj(portalRes.raw['data']);
+    const liveUsers: Record<string, Object> | null = pData !== null ? asObj(pData['live_users']) : null;
+    const items = liveUsers !== null ? liveUsers['items'] : undefined;
+    if (!Array.isArray(items) || items.length === 0) {
+      return { items: [], error: '' };
+    }
+    const uids: number[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const o: Record<string, Object> | null = asObj(items[i] as Object);
+      const mid: number = o !== null ? asNum(o['mid']) : 0;
+      if (mid > 0) {
+        uids.push(mid);
+      }
+    }
+    let statusMap: Record<string, Object> | null = null;
+    if (uids.length > 0) {
+      const qsParts: string[] = [];
+      for (let i = 0; i < uids.length && i < 40; i++) {
+        qsParts.push('uids[]=' + String(uids[i]));
+      }
+      const stRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_LIVE_BASE + '/room/v1/Room/get_status_info_by_uids?' + qsParts.join('&'),
+        undefined,
+        { 'referer': 'https://live.bilibili.com/' }
+      );
+      if (stRes.ok && stRes.raw !== null) {
+        statusMap = asObj(stRes.raw['data']);
+      }
+    }
+    for (let i = 0; i < items.length; i++) {
+      const o: Record<string, Object> | null = asObj(items[i] as Object);
+      if (o === null) {
+        continue;
+      }
+      const mid: number = asNum(o['mid']);
+      const st: Record<string, Object> | null = statusMap !== null ? asObj(statusMap[String(mid)]) : null;
+      let roomId: number = asNum(o['room_id']);
+      if (roomId <= 0 && st !== null) {
+        roomId = asNum(st['room_id']);
+      }
+      if (roomId <= 0) {
+        const jumpUrl: string = asStr(o['jump_url']);
+        const m: RegExpMatchArray | null = jumpUrl.match(/live\.bilibili\.com\/(\d+)/);
+        if (m !== null && m.length > 1) {
+          roomId = asNum(m[1]);
+        }
+      }
+      if (roomId <= 0 || seenRooms.has(roomId)) {
+        continue;
+      }
+      seenRooms.add(roomId);
+      const rawCover: string = st !== null
+        ? asStr(st['cover_from_user'] ?? st['keyframe'] ?? o['face'])
+        : asStr(o['face']);
+      const title: string = asStr(o['title']) !== ''
+        ? asStr(o['title'])
+        : (st !== null ? asStr(st['title']) : (asStr(o['uname']) + ' 的直播间'));
+      out.push({
+        id: 'live_f_' + roomId + '_1',
+        bvid: '',
+        aid: roomId,
+        cid: roomId,
+        title: Format.stripHtml(title),
+        cover: Format.imgUrl(rawCover, 480),
+        ownerName: asStr(o['uname']),
+        ownerMid: mid,
+        ownerFace: Format.imgUrl(asStr(o['face']), 100),
+        viewCount: st !== null ? asNum(st['online']) : 0,
+        danmakuCount: 0,
+        likeCount: 0,
+        duration: 0,
+        pubdate: 0,
+        tname: st !== null ? asStr(st['area_v2_name'] ?? st['area_name']) : '',
+        badgeText: '关注直播',
+        isLive: true,
+        roomId: roomId,
+        progressSec: 0
+      });
+    }
+    return { items: out, error: '' };
+  }
+
   /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（对齐 PiliPlus 番剧频道） */
   static async fetchBangumiIndex(seasonType: number = 1, page: number = 1, pageSize: number = 21): Promise<BangumiCardItem[]> {
     const res: HttpJsonResult = await BiliHttp.getJson(

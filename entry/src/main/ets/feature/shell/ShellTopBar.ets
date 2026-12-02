@@ -49,6 +49,7 @@ const RANK_PARTITIONS: IntOption[] = [
 
 const LIVE_AREAS: IntOption[] = [
   { id: 0, label: '推荐' },
+  { id: -1, label: '关注' },
   { id: 2, label: '网游' },
   { id: 3, label: '手游' },
   { id: 6, label: '单机' },
@@ -217,10 +218,14 @@ export struct ShellTopBar {
                 Text(opt.label)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(this.homeBangumiType === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.homeBangumiType === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .fontColor(this.homeBangumiType === opt.id
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.homeBangumiType === opt.id ? Tokens.accent : Color.Transparent)
+                  .backgroundColor(this.homeBangumiType === opt.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Color.Transparent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
                     if (this.homeBangumiType !== opt.id) {
@@ -235,11 +240,11 @@ export struct ShellTopBar {
           .scrollBar(BarState.Off)
           .padding(3)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-          .border(Mat.floatingBorder(this.hdsOn, true))
-          .shadow(Mat.floatingShadow(this.hdsOn, true))
-          .systemMaterial(Mat.capsule(this.hdsOn, true))
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -251,10 +256,14 @@ export struct ShellTopBar {
                 Text(opt.label)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(this.homeRankRid === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.homeRankRid === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .fontColor(this.homeRankRid === opt.id
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.homeRankRid === opt.id ? Tokens.accent : Color.Transparent)
+                  .backgroundColor(this.homeRankRid === opt.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Color.Transparent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
                     if (this.homeRankRid !== opt.id) {
@@ -270,11 +279,11 @@ export struct ShellTopBar {
           .width('100%')
           .padding(3)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-          .border(Mat.floatingBorder(this.hdsOn, true))
-          .shadow(Mat.floatingShadow(this.hdsOn, true))
-          .systemMaterial(Mat.capsule(this.hdsOn, true))
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -286,10 +295,14 @@ export struct ShellTopBar {
                 Text(opt.label)
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(this.homeLiveAreaId === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.homeLiveAreaId === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .fontColor(this.homeLiveAreaId === opt.id
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.homeLiveAreaId === opt.id ? Tokens.accent : Color.Transparent)
+                  .backgroundColor(this.homeLiveAreaId === opt.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Color.Transparent)
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                   .onClick(() => {
                     if (this.homeLiveAreaId !== opt.id) {
@@ -305,11 +318,11 @@ export struct ShellTopBar {
           .width('100%')
           .padding(3)
           .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false))
-          .border(Mat.floatingBorder(this.hdsOn, true))
-          .shadow(Mat.floatingShadow(this.hdsOn, true))
-          .systemMaterial(Mat.capsule(this.hdsOn, true))
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)

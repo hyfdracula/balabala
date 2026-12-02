@@ -232,8 +232,8 @@ export class BiliDanmakuApi {
     }
     for (let i = 0; i < danmakus.length; i++) {
       const sec: number = danmakus[i].progressMs / 1000;
-      const idx: number = Math.floor(sec / stepSec);
-      if (idx >= 0 && idx < bins) {
+      if (sec >= 0 && sec <= durationSec) {
+        const idx: number = Math.min(bins - 1, Math.floor(sec / stepSec));
         rawCounts[idx] += 1;
       }
     }
@@ -271,6 +271,6 @@ export class BiliDanmakuApi {
       const norm: number = Math.max(0, Math.min(1, smoothed[i] / maxVal));
       events.push(Math.round(norm * 1000) / 1000);
     }
-    return { stepSec: stepSec, events: events };
+    return { stepSec: stepSec, events: events, source: 'gaussian', durationSec: durationSec };
   }
 }

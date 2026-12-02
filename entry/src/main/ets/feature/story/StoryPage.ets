@@ -116,8 +116,10 @@ export struct StoryPage {
   @State private dmComposeOpen: boolean = false;
   @State private dmDraft: string = '';
   @State private firstFrameReady: boolean = false;
+  @State private isHdrActive: boolean = false;
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('story');
+  private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
   private commentPage: number = 1;
   private commentOid: string = '';
   private subPage: number = 1;
@@ -167,13 +169,13 @@ export struct StoryPage {
       if (this.firstFrameReady || this.currentMs > 100 || this.playError !== '') {
         return;
       }
-      // 8 秒仍未出首帧则自动切换同源 MP4 直链自愈，彻底杜绝无限转圈
+      // 8 秒仍未出首帧则重建干净实例并自动切换同源 MP4 直链自愈，彻底杜绝无限转圈
       void BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(storyQn, 64)).then((mp4: string) => {
         if (seq !== this.sessionSeq || !this.pageActive || this.avCtrl === null || this.firstFrameReady) {
           return;
         }
         if (mp4 !== '') {
-          void this.avCtrl.loadDirectUrl(mp4, 0, this.pageActive);
+          void this.avCtrl.loadDirectUrl(mp4, 0, this.pageActive, true);
         } else {
           this.isBuffering = false;
           this.playError = '加载超时，点击重试';
@@ -241,7 +243,7 @@ export struct StoryPage {
       this.singleTapTimer = -1;
       Haptics.tap();
       if (this.playError !== '') {
-        void this.playItemAt(this.currentIndex);
+        void this.playItemAt(this.currentIndex, true);
       } else if (this.avCtrl !== null) {
         this.avCtrl.togglePlayPause();
       }
@@ -326,6 +328,10 @@ export struct StoryPage {
         }
       },
       onError: (msg: string) => {
+        if (!this.pageActive) {
+          return;
+        }
+        this.clearStallWatchdog();
         this.isBuffering = false;
         this.isPlaying = false;
         this.playError = msg !== '' ? msg : '视频流加载失败';
@@ -335,8 +341,19 @@ export struct StoryPage {
           this.videoW = w;
           this.videoH = h;
         }
+      },
+      onHdrStateChange: (isHdr: boolean) => {
+        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
+        this.isHdrActive = allow;
+        if (allow && this.pageActive) {
+          SafeArea.enterWideGamut(this.wideGamutToken);
+        } else {
+          SafeArea.leaveWideGamut(this.wideGamutToken);
+        }
       }
     });
+    // 与 XComponent 挂载并行获取热池 AVPlayer，减少 Story 首条起播等待
+    void this.avCtrl.ensureCreated();
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
       this.items = this.param.initialItems.slice();
@@ -361,6 +378,7 @@ export struct StoryPage {
     this.clearStallWatchdog();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
+    SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(true);
@@ -408,13 +426,15 @@ export struct StoryPage {
     }
   }
 
-  private async playItemAt(idx: number): Promise<void> {
+  private async playItemAt(idx: number, forceFresh: boolean = false): Promise<void> {
     if (idx < 0 || idx >= this.items.length || this.avCtrl === null || !this.surfaceReady) {
       return;
     }
     const seq: number = ++this.sessionSeq;
     const item: VideoCardItem = this.items[idx];
     this.clearStallWatchdog();
+    // 立即作废旧视频在途 prepare/error 回调并静音，杜绝切条或重试期间旧流报错串扰当前视频
+    this.avCtrl.abortCurrentLoad();
     this.firstFrameReady = false;
     this.isBuffering = true;
     this.playError = '';
@@ -434,8 +454,8 @@ export struct StoryPage {
     let bvid: string = item.bvid;
     let cid: number = item.cid;
     const storyQn: number = PrefsStore.settings().storyQuality;
-    // 优先消费点击瞬间或上一条已预热的流任务，免去串行等待
-    const warm: WarmVideoEntry | null = bvid !== '' ? PlayPreloadCache.take(bvid, cid) : null;
+    // 手动重试跳过预热缓存重新拉取最新签名流地址；正常连刷优先消费已预热任务免等待
+    const warm: WarmVideoEntry | null = (!forceFresh && bvid !== '') ? PlayPreloadCache.take(bvid, cid) : null;
     let stream: PlayStreamBundle | null = null;
     if (warm !== null) {
       if (cid <= 0 && warm.detailTask !== null) {
@@ -501,17 +521,34 @@ export struct StoryPage {
       }
     }
     const directMp4: string = stream !== null ? stream.durlFallbackUrl : '';
+    const resolvedBvid: string = bvid;
+    const resolvedCid: number = cid;
+    const mp4FallbackResolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
+    this.playError = '';
+    this.isBuffering = true;
     this.avCtrl.setMetadata(item.title, item.ownerName, item.cover, this.durationMs);
-    this.armStallWatchdog(seq, bvid, cid, storyQn);
+    this.armStallWatchdog(seq, resolvedBvid, resolvedCid, storyQn);
     if (stream !== null && (stream.dashVideos.length > 0 || directMp4 !== '')) {
-      await this.avCtrl.playBundle(stream, storyQn, directMp4, 0, this.pageActive, false, false);
+      // 480P 及以下单轨直出免切轨抖动，同时挂载三级按需 MP4 懒兜底；手动重试强制重建干净 AVPlayer
+      await this.avCtrl.playBundle(
+        stream,
+        storyQn,
+        directMp4,
+        0,
+        this.pageActive,
+        false,
+        false,
+        storyQn > 32,
+        mp4FallbackResolver,
+        forceFresh
+      );
     } else {
-      const fbMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, storyQn);
+      const fbMp4: string = await BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
       if (seq !== this.sessionSeq || this.avCtrl === null) {
         return;
       }
       if (fbMp4 !== '') {
-        await this.avCtrl.loadDirectUrl(fbMp4, 0, this.pageActive);
+        await this.avCtrl.loadDirectUrl(fbMp4, 0, this.pageActive, forceFresh);
       } else {
         this.clearStallWatchdog();
         this.isBuffering = false;
@@ -1893,6 +1930,7 @@ export struct StoryPage {
         })
           .width(this.storyRenderBox().w)
           .height(this.storyRenderBox().h)
+          .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
           .onLoad(() => {
             const sid: string = this.xController.getXComponentSurfaceId();
             void this.onSurfaceReady(sid);
@@ -2137,7 +2175,7 @@ export struct StoryPage {
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.accent)
                           .onClick(() => {
-                            void this.playItemAt(this.currentIndex);
+                            void this.playItemAt(this.currentIndex, true);
                           })
                         if (this.currentIndex + 1 < this.items.length) {
                           Text('下一条')
@@ -2312,7 +2350,7 @@ export struct StoryPage {
             this.currentIndex = idx;
             Haptics.soft();
             if (this.avCtrl !== null) {
-              this.avCtrl.pause();
+              this.avCtrl.abortCurrentLoad();
             }
             void this.playItemAt(idx);
           })
@@ -2491,9 +2529,13 @@ export struct StoryPage {
     .onShown(() => {
       this.pageActive = true;
       SafeArea.enterDarkSurface(this.darkBarToken);
+      if (this.isHdrActive) {
+        SafeArea.enterWideGamut(this.wideGamutToken);
+      }
     })
     .onHidden(() => {
       this.pageActive = false;
+      SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       if (this.avCtrl !== null) {
         this.avCtrl.silenceAndPauseNow(false);

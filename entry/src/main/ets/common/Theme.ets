@@ -60,7 +60,7 @@ export function applyPureBlackDark(enable: boolean): void {
   if (Tokens.isDark) {
     Tokens.applyDark(true);
     Mat.invalidate();
-    SafeArea.syncSystemBar(true, Tokens.bg);
+    SafeArea.syncSystemBar(true, Tokens.bg, true);
     AppStorage.setOrCreate('themeBg', Tokens.bg);
     try {
       const win: window.Window | null = AppCtx.windowOrNull();
@@ -132,7 +132,7 @@ export function applyTheme(
   }
   Tokens.applyDark(dark);
   Mat.invalidate();
-  SafeArea.syncSystemBar(dark, Tokens.bg);
+  SafeArea.syncSystemBar(dark, Tokens.bg, true);
   AppStorage.setOrCreate('themeBg', Tokens.bg);
   AppStorage.setOrCreate('themeDark', dark);
   AppStorage.setOrCreate('accentColor', Tokens.accent);
