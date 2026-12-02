@@ -87,9 +87,9 @@ const UP_TAB_OPTIONS: PickOption[] = [
 
 const HOME_SWIPE_OPTIONS: PickOption[] = [
   { id: 'off', label: '关闭横滑切频道', desc: '彻底杜绝首页滑动误切，仅通过顶部标签点击切换' },
-  { id: 'normal', label: '标准灵敏度（92vp）', desc: '较短水平拖动即可切换频道' },
-  { id: 'anti', label: '防误触（130vp · 默认）', desc: '需横向滑动超过 1/3 屏宽且严格水平才切频道' },
-  { id: 'strong', label: '强防误触（175vp）', desc: '需横向大幅拖动接近半屏才切换，刷流零误触' }
+  { id: 'normal', label: '标准灵敏度（72vp）', desc: '水平滑过阈值即触发振动并立即切换频道' },
+  { id: 'anti', label: '防误触（96vp · 默认）', desc: '需横向滑动约 1/4 屏宽且水平主导，触发振动即切频道' },
+  { id: 'strong', label: '强防误触（132vp）', desc: '需横向滑动超过 1/3 屏宽才触发振动并切换，刷流零误触' }
 ];
 
 /**

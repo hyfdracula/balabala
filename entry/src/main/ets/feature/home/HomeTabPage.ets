@@ -141,7 +141,8 @@ export struct HomeTabPage {
   private horizontalSwiping: boolean = false;
   private lastHorizontalSwipeAt: number = 0;
   private panStartFromEdge: boolean = false;
-  private swipeCueFiredDir: number = 0;
+  private swipeCommitted: boolean = false;
+  private verticalScrollLocked: boolean = false;
   private heroTouchActive: boolean = false;
   private lastHeroTouchAt: number = 0;
   private lastHeroSwipeAt: number = 0;
@@ -553,12 +554,12 @@ export struct HomeTabPage {
   }
 
   private resolveSwipeMinDist(swipeMode: string): number {
-    const ratio: number = swipeMode === 'normal' ? 0.19 : (swipeMode === 'strong' ? 0.34 : 0.25);
-    const floorVp: number = swipeMode === 'normal' ? 68 : (swipeMode === 'strong' ? 128 : 92);
+    const ratio: number = swipeMode === 'normal' ? 0.20 : (swipeMode === 'strong' ? 0.35 : 0.26);
+    const floorVp: number = swipeMode === 'normal' ? 72 : (swipeMode === 'strong' ? 132 : 96);
     return Math.max(floorVp, Math.round(this.winWidthVp * ratio));
   }
 
-  private switchTabByDelta(delta: number): void {
+  private switchTabByDelta(delta: number): boolean {
     let curIdx: number = 0;
     for (let i = 0; i < HOME_TABS.length; i++) {
       if (HOME_TABS[i].id === this.activeTab) {
@@ -568,9 +569,11 @@ export struct HomeTabPage {
     }
     const nextIdx: number = curIdx + delta;
     if (nextIdx >= 0 && nextIdx < HOME_TABS.length) {
-      Haptics.tick();
+      Haptics.tap();
       this.switchTab(HOME_TABS[nextIdx].id);
+      return true;
     }
+    return false;
   }
 
   private onExternalHomeTab(): void {
@@ -1155,7 +1158,8 @@ export struct HomeTabPage {
           PanGesture({ direction: PanDirection.Horizontal, distance: 24 })
             .onActionStart((event: GestureEvent) => {
               this.panStartFromEdge = false;
-              this.swipeCueFiredDir = 0;
+              this.swipeCommitted = false;
+              this.verticalScrollLocked = false;
               if (event.fingerList !== undefined && event.fingerList.length > 0) {
                 const startX: number = event.fingerList[0].globalX;
                 if (startX < 28 || startX > (this.winWidthVp - 28)) {
@@ -1170,12 +1174,19 @@ export struct HomeTabPage {
               }
             })
             .onActionUpdate((event: GestureEvent) => {
-              if (this.panStartFromEdge || this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480) {
-                this.horizontalSwiping = false;
+              if (this.swipeCommitted || this.verticalScrollLocked || this.panStartFromEdge ||
+                this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480) {
+                if (!this.swipeCommitted) {
+                  this.horizontalSwiping = false;
+                }
                 return;
               }
               const absX: number = Math.abs(event.offsetX);
               const absY: number = Math.abs(event.offsetY);
+              if (!this.horizontalSwiping && absY >= 22 && absY > absX * 1.15) {
+                this.verticalScrollLocked = true;
+                return;
+              }
               if (absX >= 32 && absX > absY * 1.55) {
                 this.horizontalSwiping = true;
                 this.lastHorizontalSwipeAt = Date.now();
@@ -1184,25 +1195,31 @@ export struct HomeTabPage {
               if (swipeMode === 'off') {
                 return;
               }
+              // 取消提前提示振动：划过实际切页阈值时同步触发一次振动并立即切换频道
               const minDist: number = this.resolveSwipeMinDist(swipeMode);
-              const cueDist: number = Math.max(44, Math.round(minDist * 0.58));
               const dir: number = event.offsetX < 0 ? 1 : (event.offsetX > 0 ? -1 : 0);
-              if (dir !== 0 && absX >= cueDist && absX > absY * 1.65 && this.hasAdjacentTab(dir)) {
-                if (this.swipeCueFiredDir !== dir) {
-                  this.swipeCueFiredDir = dir;
-                  Haptics.tap();
+              if (dir !== 0 && absX >= minDist && absX > absY * 1.85 && this.hasAdjacentTab(dir)) {
+                if (this.switchTabByDelta(dir)) {
+                  this.swipeCommitted = true;
+                  this.horizontalSwiping = true;
+                  this.lastHorizontalSwipeAt = Date.now();
                 }
-              } else if (this.swipeCueFiredDir !== 0 && absX < cueDist * 0.72) {
-                this.swipeCueFiredDir = 0;
               }
             })
             .onActionEnd((event: GestureEvent) => {
               const wasEdge: boolean = this.panStartFromEdge;
               const wasHero: boolean = this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 480;
+              const wasCommitted: boolean = this.swipeCommitted;
+              const wasVerticalLocked: boolean = this.verticalScrollLocked;
               this.panStartFromEdge = false;
               this.horizontalSwiping = false;
-              this.swipeCueFiredDir = 0;
-              if (wasEdge || wasHero) {
+              this.swipeCommitted = false;
+              this.verticalScrollLocked = false;
+              if (wasCommitted) {
+                this.lastHorizontalSwipeAt = Date.now();
+                return;
+              }
+              if (wasEdge || wasHero || wasVerticalLocked) {
                 return;
               }
               const absX: number = Math.abs(event.offsetX);
@@ -1211,12 +1228,12 @@ export struct HomeTabPage {
               if (absX >= 32 && absX > absY * 1.55) {
                 this.lastHorizontalSwipeAt = Date.now();
               }
-              // 读取「首页横滑防误触阈值」设置（关闭 / 标准 / 防误触 / 强防误触），划过一大半触发提示振动后继续划动即翻页
+              // 快速轻甩兜底：若滑动速度极快在抬手前未命中 onActionUpdate 距离阈值，抬手时同步振动并切换
               const swipeMode: string = PrefsStore.settings().homeSwipeMode;
               if (swipeMode === 'off') {
                 return;
               }
-              const flingFloorVp: number = swipeMode === 'normal' ? 54 : (swipeMode === 'strong' ? 98 : 72);
+              const flingFloorVp: number = swipeMode === 'normal' ? 58 : (swipeMode === 'strong' ? 104 : 76);
               const minDist: number = this.resolveSwipeMinDist(swipeMode);
               const passedDist: boolean = absX >= minDist && absX > absY * 1.85;
               const passedFastFling: boolean = absX >= flingFloorVp && absX > absY * 2.2 && absVx >= 1000;
@@ -1231,7 +1248,8 @@ export struct HomeTabPage {
             .onActionCancel(() => {
               this.panStartFromEdge = false;
               this.horizontalSwiping = false;
-              this.swipeCueFiredDir = 0;
+              this.swipeCommitted = false;
+              this.verticalScrollLocked = false;
             })
         )
       }
