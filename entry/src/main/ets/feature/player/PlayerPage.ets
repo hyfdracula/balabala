@@ -367,7 +367,21 @@ export struct PlayerPage {
     }
   }
 
+  private deferredServicesBooted: boolean = false;
+
+  private ensureDeferredPlayerServices(): void {
+    if (this.deferredServicesBooted || !this.pageActive) {
+      return;
+    }
+    this.deferredServicesBooted = true;
+    this.initSystemVolume();
+    if (PrefsStore.settings().bgPlay && this.avCtrl !== null) {
+      void this.avCtrl.enableBackgroundAudio(true);
+    }
+  }
+
   private flushPendingSecondaryLoads(): void {
+    this.ensureDeferredPlayerServices();
     if (this.secondaryFallbackTimer >= 0) {
       clearTimeout(this.secondaryFallbackTimer);
       this.secondaryFallbackTimer = -1;
@@ -593,12 +607,8 @@ export struct PlayerPage {
     void this.avCtrl.ensureCreated();
 
     void SafeArea.setKeepScreenOn(true);
-    SafeArea.refreshCurrentInsets();
     SafeArea.enterDarkSurface(this.darkBarToken);
-    this.initSystemVolume();
-    if (PrefsStore.settings().bgPlay) {
-      void this.avCtrl.enableBackgroundAudio(true);
-    }
+    // 将 AudioKit 音量监听与后台音频保活 IPC 延后至首帧后启动，缩短进页到 XComponent 挂载耗时
     this.castUnsub = CastManager.shared().subscribe((snap: CastStateSnapshot) => {
       this.castState = snap;
     });
@@ -636,6 +646,9 @@ export struct PlayerPage {
   }
 
   private initSystemVolume(): void {
+    if (this.volManager !== null) {
+      return;
+    }
     try {
       const vm: audio.AudioVolumeManager = audio.getAudioManager().getVolumeManager();
       this.volManager = vm;
@@ -2265,8 +2278,12 @@ export struct PlayerPage {
         detail = await dt;
       }
     } else if (preferredCid > 0) {
-      // cid 已知时，详情与播放流完全并行拉取，不串行阻塞
-      streamTask = BiliVideoApi.fetchPlayUrl(bvid, preferredCid, this.currentQuality);
+      // cid 已知时，详情与播放流完全并行拉取，拿到流瞬间立即预热首段字节
+      const reqQn: number = this.currentQuality;
+      streamTask = BiliVideoApi.fetchPlayUrl(bvid, preferredCid, reqQn).then((b: PlayStreamBundle | null) => {
+        PlayPreloadCache.prewarmBundle(b, reqQn, true);
+        return b;
+      });
       if (preferFastDirect) {
         mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, preferredCid, Math.min(this.currentQuality, 64));
       }
@@ -2321,7 +2338,11 @@ export struct PlayerPage {
     // - 游客态或 <= 720P 场景：直走 C++ 原生同源 MP4 直链（零本机回环代理开销、零丢包、首帧秒开），同时后台保留 DASH 轨道用于清晰度切换；
     // - 登录 1080P/4K 场景：直走零缓冲 Keep-Alive 本机反代 DASH 流，绝不阻塞等待兜底 MP4。
     if (streamTask === null) {
-      streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, this.currentQuality);
+      const reqQn2: number = this.currentQuality;
+      streamTask = BiliVideoApi.fetchPlayUrl(bvid, activeCid, reqQn2).then((b: PlayStreamBundle | null) => {
+        PlayPreloadCache.prewarmBundle(b, reqQn2, true);
+        return b;
+      });
     }
     if (preferFastDirect && mp4Task === null) {
       mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, activeCid, Math.min(this.currentQuality, 64));
@@ -5713,6 +5734,9 @@ export struct PlayerPage {
                           if (this.volPanelHideTimer >= 0) {
                             clearTimeout(this.volPanelHideTimer);
                             this.volPanelHideTimer = -1;
+                          }
+                          if (!this.sysVolReady) {
+                            this.initSystemVolume();
                           }
                           if (this.sysVolReady) {
                             const curVol: number = this.readFreshSystemVolume();

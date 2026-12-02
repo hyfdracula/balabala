@@ -12,6 +12,7 @@ import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { AvPlayerController } from '../core/player/AvPlayerController';
+import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
 const TAG: string = 'BalaBala';
@@ -45,6 +46,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     DiagLog.record('APP', 'onForeground');
+    LocalMpdServer.shared().markNeedsHealthCheck();
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());

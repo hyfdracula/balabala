@@ -998,11 +998,13 @@ export class BiliUserApi {
       }
       const upper: Record<string, Object> | null = asObj(obj['upper']);
       const cntInfo: Record<string, Object> | null = asObj(obj['cnt_info']);
+      const ugc: Record<string, Object> | null = asObj(obj['ugc']);
+      const favCid: number = ugc !== null ? asNum(ugc['first_cid']) : asNum(obj['cid']);
       out.push({
         id: 'fav_' + mediaId + '_' + (bvid !== '' ? bvid : String(aid)) + '_p' + page + '_' + i,
         bvid: bvid,
         aid: aid,
-        cid: 0,
+        cid: favCid,
         title: asStr(obj['title']),
         cover: Format.imgUrl(asStr(obj['cover']), 480),
         ownerName: upper !== null ? asStr(upper['name']) : '',

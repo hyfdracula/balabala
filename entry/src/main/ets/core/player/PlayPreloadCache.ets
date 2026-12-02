@@ -1,10 +1,9 @@
 import { SafeArea } from '../../common/SafeArea';
 import { PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
-import { BiliVideoApi, isHdrTrack } from '../api/BiliVideoApi';
+import { BiliVideoApi, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
-import { AvPlayerController } from './AvPlayerController';
-import { LocalMpdServer } from './DashMpdBuilder';
+import { computeAudioPrewarmEnd, computeVideoPrewarmEnd, LocalMpdServer } from './DashMpdBuilder';
 
 export interface WarmVideoEntry {
   bvid: string;
@@ -20,59 +19,150 @@ const CACHE_TTL_MS: number = 90000;
 const MAX_CACHE_SIZE: number = 6;
 
 function matchesCodecPref(codecs: string, prefer: string): boolean {
-  const low: string = codecs.toLowerCase();
+  const low: string = codecs.toLowerCase().trim();
   if (prefer === 'hevc') {
-    return low.startsWith('hev') || low.startsWith('hvc');
+    return low.startsWith('hev') || low.startsWith('hvc') || low.startsWith('dvh1') || low.startsWith('dvhe');
   }
   if (prefer === 'av1') {
-    return low.startsWith('av01') || low.startsWith('av1');
+    return low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
   }
   return low.startsWith('avc');
 }
 
-function pickInitialTrackForWarm(tracks: VideoStreamTrack[], targetQn: number, cfg: AppSettings): VideoStreamTrack | null {
+function codecScoreForWarm(codecs: string, prefer: string, hdrCandidate: boolean): number {
+  if (matchesCodecPref(codecs, prefer)) {
+    return 100;
+  }
+  const low: string = codecs.toLowerCase().trim();
+  const isHevcLike: boolean = low.startsWith('hev') || low.startsWith('hvc') ||
+    low.startsWith('dvh1') || low.startsWith('dvhe');
+  const isAv1Like: boolean = low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
+  if (hdrCandidate) {
+    if (isHevcLike) {
+      return 85;
+    }
+    if (isAv1Like) {
+      return 60;
+    }
+    return 40;
+  }
+  if (low.startsWith('avc')) {
+    return 80;
+  }
+  if (isHevcLike) {
+    return 70;
+  }
+  if (isAv1Like) {
+    return 50;
+  }
+  return 30;
+}
+
+function codecFamilyForWarm(codecs: string): string {
+  const low: string = codecs.toLowerCase().trim();
+  if (low.startsWith('dvh1') || low.startsWith('dvhe') || low.startsWith('dav1')) {
+    return 'dv';
+  }
+  if (low.startsWith('hev1.2.') || low.startsWith('hvc1.2.')) {
+    return 'hevc10';
+  }
+  if (low.startsWith('hev') || low.startsWith('hvc')) {
+    return 'hevc';
+  }
+  if (low.startsWith('av01.')) {
+    const parts: string[] = low.split('.');
+    if (parts.length >= 4 && (parts[3] === '10' || parts[3] === '12')) {
+      return 'av1_10';
+    }
+    return 'av1';
+  }
+  if (low.startsWith('av1')) {
+    return 'av1';
+  }
+  return 'avc';
+}
+
+function pickInitialTrackForWarm(
+  tracks: VideoStreamTrack[],
+  targetQn: number,
+  cfg: AppSettings,
+  allowFastStart: boolean
+): VideoStreamTrack | null {
   if (tracks.length === 0) {
     return null;
   }
-  let target: VideoStreamTrack | null = null;
-  for (let i = 0; i < tracks.length; i++) {
-    if (tracks[i].id === targetQn && matchesCodecPref(tracks[i].codecs, cfg.preferVideoCodec)) {
-      target = tracks[i];
-      break;
+  const isCell: boolean = NetUtil.isCellular();
+  let effectiveQn: number = targetQn;
+  const allowAutoHdr: boolean = cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() &&
+    !isCell && cfg.smoothPriority !== 'on';
+  if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125) {
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].id === 125) {
+        effectiveQn = 125;
+        break;
+      }
     }
   }
-  if (target === null) {
-    target = tracks[0];
-    for (let i = 0; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
-      if (t.id <= targetQn && (t.id > target.id || (t.id === target.id && matchesCodecPref(t.codecs, cfg.preferVideoCodec)))) {
+
+  let target: VideoStreamTrack | null = null;
+  let exactScore: number = -1;
+  for (let i = 0; i < tracks.length; i++) {
+    const t: VideoStreamTrack = tracks[i];
+    if (t.id === effectiveQn) {
+      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t));
+      if (sc > exactScore) {
+        exactScore = sc;
         target = t;
       }
     }
   }
-  if (cfg.smartFastStart && target.id > 32 && !isHdrTrack(target)) {
-    // 低清秒开开启时预热 480P 或 360P 首帧轨
-    let q480: VideoStreamTrack | null = null;
-    let q360: VideoStreamTrack | null = null;
-    const targetLow: string = target.codecs.toLowerCase();
-    const wantHevc: boolean = targetLow.startsWith('hev') || targetLow.startsWith('hvc');
-    const wantAv1: boolean = targetLow.startsWith('av01') || targetLow.startsWith('av1');
+  if (target === null) {
+    const avoidHdr: boolean = !cfg.hdrPlayEnabled && !isHdrQuality(effectiveQn);
+    let bestScore: number = -1;
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      const tl: string = t.codecs.toLowerCase();
-      const sameFam: boolean = wantHevc
-        ? (tl.startsWith('hev') || tl.startsWith('hvc'))
-        : (wantAv1 ? (tl.startsWith('av01') || tl.startsWith('av1')) : tl.startsWith('avc'));
-      if (!sameFam || t.id >= target.id) {
+      if (t.id > effectiveQn || (avoidHdr && isHdrTrack(t))) {
         continue;
       }
-      if (t.id === 32 && q480 === null) {
+      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t));
+      if (target === null || t.id > target.id || (t.id === target.id && sc > bestScore)) {
+        target = t;
+        bestScore = sc;
+      }
+    }
+  }
+  if (target === null) {
+    target = tracks[0];
+    for (let i = 1; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (t.id < target.id || (t.id === target.id &&
+        codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t)) >
+        codecScoreForWarm(target.codecs, cfg.preferVideoCodec, isHdrTrack(target)))) {
+        target = t;
+      }
+    }
+  }
+
+  if (allowFastStart && cfg.smartFastStart && target.id > 32 && !isHdrTrack(target)) {
+    const targetFam: string = codecFamilyForWarm(target.codecs);
+    let q480: VideoStreamTrack | null = null;
+    let q360: VideoStreamTrack | null = null;
+    let lowestBelow: VideoStreamTrack | null = null;
+    for (let i = 0; i < tracks.length; i++) {
+      const t: VideoStreamTrack = tracks[i];
+      if (t.id >= target.id || isHdrTrack(t) || codecFamilyForWarm(t.codecs) !== targetFam) {
+        continue;
+      }
+      if (lowestBelow === null || t.id < lowestBelow.id) {
+        lowestBelow = t;
+      }
+      if (t.id === 32 && (q480 === null || t.bandwidth < q480.bandwidth)) {
         q480 = t;
-      } else if (t.id === 16 && q360 === null) {
+      } else if (t.id === 16 && (q360 === null || t.bandwidth < q360.bandwidth)) {
         q360 = t;
       }
     }
-    if (NetUtil.isCellular()) {
+    if (isCell) {
       if (q360 !== null) {
         return q360;
       }
@@ -87,17 +177,11 @@ function pickInitialTrackForWarm(tracks: VideoStreamTrack[], targetQn: number, c
         return q360;
       }
     }
+    if (lowestBelow !== null) {
+      return lowestBelow;
+    }
   }
   return target;
-}
-
-function parseRangeEndVal(rangeStr: string): number {
-  const dash: number = rangeStr.indexOf('-');
-  if (dash < 0) {
-    return 0;
-  }
-  const n: number = Number(rangeStr.substring(dash + 1).trim());
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
 function pickAudioTrackForWarm(tracks: VideoStreamTrack[], targetQn: number): VideoStreamTrack | null {
@@ -121,8 +205,8 @@ function pickAudioTrackForWarm(tracks: VideoStreamTrack[], targetQn: number): Vi
 /**
  * 点击瞬间零等待预热引擎（对齐官方 B 站 / 抖音秒开链路）：
  * 1. 用户点击视频卡片瞬间（路由转场动画开始前）即并发发出 detail + playurl；
- * 2. playurl 返回瞬间立即经由 rcp HTTP/2 连接池并行预拉取「视频首段 384KB + 音频首段 96KB」到本机内存缓存；
- * 3. HiStreamer 起播时的 4 次串行请求（视频 sidx、音频 sidx、视频首分片、音频首分片）全部在 < 2ms 内从本机 RAM 命中！
+ * 2. playurl 返回瞬间立即经由 rcp HTTP/2 热连接池并行流式预拉取「视频首段 256~512KB + 音频首段 64KB」到本机 RAM；
+ * 3. 转场完毕 AVPlayer.prepare() 发起时，MPD + 视频/音频 init + sidx + 首分片全部 < 1ms 从本机 RAM 命中并支持前缀无缝拼接！
  */
 export class PlayPreloadCache {
   private static entries: Map<string, WarmVideoEntry> = new Map<string, WarmVideoEntry>();
@@ -132,11 +216,10 @@ export class PlayPreloadCache {
     return cid > 0 ? (bvid + '_' + cid) : bvid;
   }
 
-  private static prewarmBundleHead(bundle: PlayStreamBundle | null, targetQn: number): void {
+  /** 对已拿到的 PlayStreamBundle 立即启动视频首段 + 音频首段流式 RAM 预热（与 AvPlayerController 选轨逻辑严格对齐） */
+  static prewarmBundle(bundle: PlayStreamBundle | null, targetQn: number, allowFastStart: boolean = true): void {
     void LocalMpdServer.shared().warmUp();
-    // 仅当已切换至本机代理模式时，利用转场间隙并发预拉取精确 init+sidx（约 2~16KB，零带宽抢占）并预热 CDN TLS/HTTP2 连接；
-    // 直连模式下绝不额外拉取媒体字节，避免与原生 C++ HiStreamer 争抢起播带宽
-    if (bundle === null || bundle.dashVideos.length === 0 || !AvPlayerController.isProxyDashPreferred()) {
+    if (bundle === null || bundle.dashVideos.length === 0) {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
@@ -147,20 +230,44 @@ export class PlayPreloadCache {
     if (cfg.smoothPriority === 'on' && effQn > 64) {
       effQn = 64;
     }
-    const vTrack: VideoStreamTrack | null = pickInitialTrackForWarm(bundle.dashVideos, effQn, cfg);
+    const vTrack: VideoStreamTrack | null = pickInitialTrackForWarm(bundle.dashVideos, effQn, cfg, allowFastStart);
     if (vTrack !== null) {
-      const vUrl: string = NetUtil.pickCdnUrl(vTrack.baseUrl, vTrack.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
-      const vEnd: number = Math.max(parseRangeEndVal(vTrack.initRange), parseRangeEndVal(vTrack.indexRange));
-      LocalMpdServer.shared().prewarmTrackUrl(vUrl, vTrack.mimeType !== '' ? vTrack.mimeType : 'video/mp4', vEnd > 0 ? vEnd : 4095);
+      const vOrdered: string[] = NetUtil.buildOrderedCdnUrls(
+        vTrack.baseUrl,
+        vTrack.backupUrls,
+        cfg.cdnNode,
+        cfg.biliDirectTraffic,
+        cfg.customCdnHost
+      );
+      if (vOrdered.length > 0) {
+        LocalMpdServer.shared().prewarmTrackUrl(
+          vOrdered[0],
+          vTrack.mimeType !== '' ? vTrack.mimeType : 'video/mp4',
+          computeVideoPrewarmEnd(vTrack),
+          vOrdered.slice(1)
+        );
+      }
     }
     const aQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
     const aTrack: VideoStreamTrack | null = pickAudioTrackForWarm(bundle.dashAudios, aQn);
     if (aTrack !== null) {
-      const aUrl: string = cfg.audioIgnoreCdn
-        ? aTrack.baseUrl
-        : NetUtil.pickCdnUrl(aTrack.baseUrl, aTrack.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
-      const aEnd: number = Math.max(parseRangeEndVal(aTrack.initRange), parseRangeEndVal(aTrack.indexRange));
-      LocalMpdServer.shared().prewarmTrackUrl(aUrl, aTrack.mimeType !== '' ? aTrack.mimeType : 'audio/mp4', aEnd > 0 ? aEnd : 4095);
+      const aOrdered: string[] = cfg.audioIgnoreCdn
+        ? [aTrack.baseUrl].concat(aTrack.backupUrls)
+        : NetUtil.buildOrderedCdnUrls(
+            aTrack.baseUrl,
+            aTrack.backupUrls,
+            cfg.cdnNode,
+            cfg.biliDirectTraffic,
+            cfg.customCdnHost
+          );
+      if (aOrdered.length > 0) {
+        LocalMpdServer.shared().prewarmTrackUrl(
+          aOrdered[0],
+          aTrack.mimeType !== '' ? aTrack.mimeType : 'audio/mp4',
+          computeAudioPrewarmEnd(aTrack),
+          aOrdered.slice(1)
+        );
+      }
     }
   }
 
@@ -179,6 +286,7 @@ export class PlayPreloadCache {
       cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && qn === 120) {
       qn = 125;
     }
+    const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
     const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
     const now: number = Date.now();
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key);
@@ -186,7 +294,7 @@ export class PlayPreloadCache {
       return existing;
     }
 
-    // 同步预启动 127.0.0.1 MPD 监听端口
+    // 同步预启动 127.0.0.1 MPD 监听端口与 rcp HTTP/2 会话
     void LocalMpdServer.shared().warmUp();
 
     let detailTask: Promise<VideoDetailModel | null> | null = includeDetail ? BiliVideoApi.fetchDetail(cleanBv) : null;
@@ -195,7 +303,7 @@ export class PlayPreloadCache {
 
     if (cid > 0) {
       streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
-        PlayPreloadCache.prewarmBundleHead(bundle, qn);
+        PlayPreloadCache.prewarmBundle(bundle, qn, allowFast);
         return bundle;
       });
       if (cfg.playerEngine === 'direct_mp4') {
@@ -208,7 +316,7 @@ export class PlayPreloadCache {
       streamTask = detailTask.then((d: VideoDetailModel | null) => {
         if (d !== null && d.cid > 0) {
           return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
-            PlayPreloadCache.prewarmBundleHead(bundle, qn);
+            PlayPreloadCache.prewarmBundle(bundle, qn, allowFast);
             return bundle;
           });
         }
@@ -249,7 +357,7 @@ export class PlayPreloadCache {
       return;
     }
     const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
-    PlayPreloadCache.prewarmBundleHead(stream, qn);
+    PlayPreloadCache.prewarmBundle(stream, qn, qn > 32);
     const entry: WarmVideoEntry = {
       bvid: cleanBv,
       cid: cid,

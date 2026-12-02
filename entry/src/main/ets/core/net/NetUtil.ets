@@ -36,6 +36,9 @@ export const CDN_PRESET_NODES: CdnNodeSpec[] = [
 export class NetUtil {
   private static badHostUntil: Map<string, number> = new Map<string, number>();
   private static readonly BAD_HOST_TTL_MS: number = 5 * 60 * 1000;
+  private static lastFastHost: string = '';
+  private static lastFastHostAt: number = 0;
+  private static readonly FAST_HOST_TTL_MS: number = 10 * 60 * 1000;
 
   static extractHost(url: string): string {
     const m = url.match(/^https?:\/\/([^\/]+)/i);
@@ -49,6 +52,35 @@ export class NetUtil {
       return;
     }
     NetUtil.badHostUntil.set(host, Date.now() + NetUtil.BAD_HOST_TTL_MS);
+    if (NetUtil.lastFastHost === host) {
+      NetUtil.lastFastHost = '';
+      NetUtil.lastFastHostAt = 0;
+    }
+  }
+
+  /** 记录近期稳定秒开的国内 CDN 节点，用于后续视频同域复用 HTTP/2 TLS 连接（零冷握手） */
+  static reportHostSuccess(url: string): void {
+    const host: string = NetUtil.extractHost(url);
+    if (host === '' || host.startsWith('127.0.0.1')) {
+      return;
+    }
+    NetUtil.badHostUntil.delete(host);
+    if (!NetUtil.isPcdnOrSlowHost(url) && !NetUtil.isOverseasOrSlowMirror(url)) {
+      NetUtil.lastFastHost = host;
+      NetUtil.lastFastHostAt = Date.now();
+    }
+  }
+
+  static getPreferredFastHost(): string {
+    if (NetUtil.lastFastHost === '') {
+      return '';
+    }
+    if ((Date.now() - NetUtil.lastFastHostAt) > NetUtil.FAST_HOST_TTL_MS) {
+      NetUtil.lastFastHost = '';
+      NetUtil.lastFastHostAt = 0;
+      return '';
+    }
+    return NetUtil.lastFastHost;
   }
 
   static isHostBlacklisted(url: string): boolean {
@@ -86,13 +118,25 @@ export class NetUtil {
     return false;
   }
 
-  private static isOverseasAkamai(url: string): boolean {
-    const low: string = url.toLowerCase();
-    return low.indexOf('akamaized.net') >= 0 || low.indexOf('mirrorakam') >= 0;
+  private static isOverseasOrSlowMirror(url: string): boolean {
+    const host: string = NetUtil.extractHost(url);
+    if (host === '') {
+      return false;
+    }
+    if (host.indexOf('akamaized.net') >= 0 || host.indexOf('mirrorakam') >= 0) {
+      return true;
+    }
+    // B 站海外镜像节点（mirroraliov / mirrorcosov / mirrorhwov / mirrorbdov）与跨境 estg 节点
+    if (host.indexOf('mirroraliov') >= 0 || host.indexOf('mirrorcosov') >= 0 ||
+      host.indexOf('mirrorhwov') >= 0 || host.indexOf('mirrorbdov') >= 0 ||
+      host.indexOf('-estg') >= 0) {
+      return true;
+    }
+    return false;
   }
 
   private static isOfficialUposHost(url: string): boolean {
-    if (NetUtil.isPcdnOrSlowHost(url) || NetUtil.isOverseasAkamai(url)) {
+    if (NetUtil.isPcdnOrSlowHost(url) || NetUtil.isOverseasOrSlowMirror(url)) {
       return false;
     }
     const host: string = NetUtil.extractHost(url);
@@ -190,25 +234,35 @@ export class NetUtil {
     }
 
     if (cdnNode === 'auto') {
-      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN 限速）
+      const fastHost: string = NetUtil.getPreferredFastHost();
+      // Tier 0: 若已有近期健康热连接节点且位于本次签名候选中，优先同域复用 HTTP/2 TLS 连接（免去冷握手）
+      if (fastHost !== '') {
+        for (let i = 0; i < candidates.length; i++) {
+          const u: string = candidates[i];
+          if (!NetUtil.isHostBlacklisted(u) && NetUtil.extractHost(u) === fastHost) {
+            NetUtil.pushUniqueUrl(ordered, u);
+          }
+        }
+      }
+      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN 限速，排除海外/跨境 *ov/-estg）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
         if (!NetUtil.isHostBlacklisted(u) && NetUtil.isOfficialUposHost(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 2: 健康标准直连 CDN（非 PCDN、非 bcache、非海外 Akamai）
+      // Tier 2: 健康标准直连 CDN（非 PCDN、非 bcache、非海外镜像）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
         if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isPcdnOrSlowHost(u) &&
-          !NetUtil.isOverseasAkamai(u) && !NetUtil.isBcacheHost(u)) {
+          !NetUtil.isOverseasOrSlowMirror(u) && !NetUtil.isBcacheHost(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
       // Tier 3: 健康 bcache 边缘节点（优于家宽 PCDN/MCDN）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
-        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isPcdnOrSlowHost(u) && !NetUtil.isOverseasAkamai(u)) {
+        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isPcdnOrSlowHost(u) && !NetUtil.isOverseasOrSlowMirror(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
@@ -226,6 +280,13 @@ export class NetUtil {
           'upos-sz-mirrorhw.bilivideo.com',
           'upos-sz-mirrorali.bilivideo.com'
         ];
+        if (fastHost !== '' && (fastHost.indexOf('upos-') >= 0 || fastHost.indexOf('mirror') >= 0) &&
+          rescueHosts.indexOf(fastHost) < 0) {
+          rescueHosts.unshift(fastHost);
+        } else if (fastHost !== '' && rescueHosts.indexOf(fastHost) > 0) {
+          rescueHosts.splice(rescueHosts.indexOf(fastHost), 1);
+          rescueHosts.unshift(fastHost);
+        }
         for (let r = 0; r < rescueHosts.length; r++) {
           const rewritten: string = upgcxSource.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
           if (!NetUtil.isHostBlacklisted(rewritten)) {

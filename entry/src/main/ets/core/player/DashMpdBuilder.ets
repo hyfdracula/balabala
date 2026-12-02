@@ -2,7 +2,7 @@ import { socket } from '@kit.NetworkKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
-import { BILI_REFERER, BILI_WEB_UA, BiliHttp } from '../net/BiliHttp';
+import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 
 function xmlEscape(s: string): string {
@@ -59,10 +59,39 @@ function parseHttpRangeHeader(rangeHdr: string): ParsedByteRange | null {
   return { start: Math.floor(start), end: Math.floor(end) };
 }
 
+function toExactArrayBuffer(view: Uint8Array): ArrayBuffer {
+  if (view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) {
+    return view.buffer;
+  }
+  return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+}
+
+/** 根据清晰度与 sidx 边界计算首帧预热字节终点（覆盖 init + sidx + 首个完整 GOP） */
+export function computeVideoPrewarmEnd(track: VideoStreamTrack): number {
+  const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
+  const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
+  // 480P/360P 约 256KB 即含 3~5s 完整首段；720P/1080P 预拉 384KB；4K/HDR 预拉 512KB
+  const gopBudget: number = track.id <= 32 ? 262144 : (track.id <= 80 ? 393216 : 524288);
+  return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + gopBudget));
+}
+
+/** 计算音轨首段预热字节终点（覆盖 init + sidx + 首 3~4s 音频帧） */
+export function computeAudioPrewarmEnd(track: VideoStreamTrack): number {
+  const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
+  const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
+  return Math.min(131071, Math.max(65535, baseOffset + 65535));
+}
+
+/** 计算平滑升清高画质轨的轻量 sidx 预热字节终点（仅 init + sidx，用于秒切高画质零卡顿） */
+export function computeTrackSidxEnd(track: VideoStreamTrack): number {
+  const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
+  return Math.min(32767, Math.max(DEFAULT_SIDX_PREFETCH_END, sidxEnd > 0 ? sidxEnd : 16383));
+}
+
 /**
  * 将多档同编码 B 站 DASH 视频轨 + 音频轨合成为标准 W3C MPEG-DASH .mpd XML：
  * - 多 Representation 共用同一 AdaptationSet，支持鸿蒙 AVPlayer 低清极速出首帧 + selectTrack(SMOOTH) 无缝升清；
- * - 直连模式下 <BaseURL> 直接指向 B 站 CDN HTTPS 地址，由 HiStreamer 原生 C++ 线程并发拉流，零 JS 主线程拷贝与零 127.0.0.1 errorCode 52。
+ * - minBufferTime 设为 PT0.1S，最大限度压缩 HiStreamer 首帧起播等待。
  */
 export function buildBiliDashMpdMulti(
   bundle: PlayStreamBundle,
@@ -77,7 +106,7 @@ export function buildBiliDashMpdMulti(
 
   let mpd: string = '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
-    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.2S" ' +
+    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.1S" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
     '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true" startWithSAP="1">\n';
@@ -140,16 +169,17 @@ export function buildBiliDashMpd(
   return buildBiliDashMpdMulti(bundle, [selectedVideo], selectedAudio, overrides, audioBaseUrlOverride);
 }
 
-interface TrackHeadData {
-  bytes: Uint8Array;
-  totalSize: string;
-  contentType: string;
-}
-
 interface TrackHeadSlot {
+  urls: string[];
+  resolvedUrl: string;
   maxEnd: number;
-  data: TrackHeadData | null;
-  pending: Promise<TrackHeadData | null> | null;
+  totalSize: number;
+  contentType: string;
+  chunks: Uint8Array[];
+  receivedBytes: number;
+  done: boolean;
+  failed: boolean;
+  waiters: Array<() => void>;
 }
 
 interface ProxyTrackTarget {
@@ -166,21 +196,109 @@ interface DashProxySession {
   audioTarget: ProxyTrackTarget | null;
   primaryHit: boolean;
   backupHit: boolean;
+  ramHits: number;
 }
 
-const TCP_SEND_SLICE: number = 65536;
-const DEFAULT_SIDX_PREFETCH_END: number = 4095; // 4KB: 仅预拉取精确 init+sidx，零带宽抢占
-const MAX_HEAD_CACHE_SLOTS: number = 12;
+const TCP_SEND_SLICE: number = 262144;         // 256KB 本机回环发送片，减少 4x IPC 往返
+const DEFAULT_SIDX_PREFETCH_END: number = 4095;
+const MAX_PREWARM_END: number = 655359;        // 640KB 单轨上限，兼顾 4K/HDR 首帧与低内存
+const MAX_HEAD_CACHE_SLOTS: number = 8;
+const HEALTH_CHECK_INTERVAL_MS: number = 15000;
 
 /**
- * 超轻本机 MPD 分发器 + 高容错短连接反代兜底（127.0.0.1）：
- * 1. 默认直连模式（publishDirectDashSession）：仅以 < 0.2ms 下发 2KB .mpd XML（Connection: close），
- *    所有 .m4s 音视频分片直接由鸿蒙 HiStreamer 原生 C++ HTTP/2 引擎携带 Referer/UA/Cookie 直连 B 站 CDN，
- *    彻底释放 ArkTS UI 线程并根治 127.0.0.1 errorCode 52（CURLE_GOT_NOTHING）！
- * 2. 兜底反代模式（publishProxyDashSession）：
- *    - 全部采用 Connection: close 杜绝本机回环 Keep-Alive 复用竞态导致的空回复 52 错误；
- *    - 移除 45 秒 transferMs 强制断流，改为 inactivityMs: 25000，支持 1~3 小时超长播客视频稳定流式传输；
- *    - 支持多清晰度轨道（v_0.m4s / v_1.m4s ...）与上游 backupUrls 自动故障切换，绝不静默关连接。
+ * 合并写入泵：
+ * - 首包 0ms 立即刷出，保证最低首字节时延；
+ * - 若发送期间收到多个 16KB 网络块，自动聚合成单次 <=256KB conn.send，大幅降低 4K/60帧 主线程 IPC 开销。
+ */
+class CoalescedTcpWriter {
+  private conn: socket.TCPSocketConnection;
+  private isDead: () => boolean;
+  private onWriteError: () => void;
+  private queue: Uint8Array[] = [];
+  private flushing: boolean = false;
+  private flushTask: Promise<void> = Promise.resolve();
+  private errored: boolean = false;
+
+  constructor(conn: socket.TCPSocketConnection, isDead: () => boolean, onWriteError: () => void) {
+    this.conn = conn;
+    this.isDead = isDead;
+    this.onWriteError = onWriteError;
+  }
+
+  enqueue(bytes: Uint8Array): void {
+    if (this.errored || this.isDead() || bytes.byteLength === 0) {
+      return;
+    }
+    this.queue.push(bytes);
+    if (!this.flushing) {
+      this.flushing = true;
+      this.flushTask = this.runFlush();
+    }
+  }
+
+  private async runFlush(): Promise<void> {
+    try {
+      while (this.queue.length > 0 && !this.errored && !this.isDead()) {
+        const first: Uint8Array = this.queue[0];
+        if (first.byteLength > TCP_SEND_SLICE) {
+          this.queue.shift();
+          let off: number = 0;
+          while (off < first.byteLength && !this.errored && !this.isDead()) {
+            const end: number = Math.min(off + TCP_SEND_SLICE, first.byteLength);
+            const sliceBuf: ArrayBuffer = first.buffer.slice(first.byteOffset + off, first.byteOffset + end);
+            await this.conn.send({ data: sliceBuf });
+            off = end;
+          }
+          continue;
+        }
+        if (this.queue.length === 1) {
+          this.queue.shift();
+          await this.conn.send({ data: toExactArrayBuffer(first) });
+          continue;
+        }
+        let batchBytes: number = 0;
+        let batchCount: number = 0;
+        while (batchCount < this.queue.length && (batchBytes + this.queue[batchCount].byteLength) <= TCP_SEND_SLICE) {
+          batchBytes += this.queue[batchCount].byteLength;
+          batchCount += 1;
+        }
+        if (batchCount <= 1) {
+          const one: Uint8Array = this.queue.shift()!;
+          await this.conn.send({ data: toExactArrayBuffer(one) });
+        } else {
+          const merged: Uint8Array = new Uint8Array(batchBytes);
+          let pos: number = 0;
+          for (let i = 0; i < batchCount; i++) {
+            const c: Uint8Array = this.queue.shift()!;
+            merged.set(c, pos);
+            pos += c.byteLength;
+          }
+          await this.conn.send({ data: merged.buffer });
+        }
+      }
+    } catch (_se) {
+      this.errored = true;
+      this.queue = [];
+      this.onWriteError();
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  async finish(): Promise<void> {
+    if (this.flushing) {
+      await this.flushTask;
+    }
+  }
+}
+
+/**
+ * 旗舰流式 RAM 预热本机 MPD 加速引擎（127.0.0.1）：
+ * 1. 点击卡片瞬间（页面转场动画期间）通过 rcp HTTP/2 热连接池并行预拉取「视频首段 256~512KB + 音频首段 64KB」；
+ * 2. 流式增量可读（Streaming Head）：首批 4KB 到达瞬间即唤醒 HiStreamer 的 init/sidx 请求（<1ms RAM 命中），无需苦等整段下完；
+ * 3. 前缀拼接加速（HTTP 206 Prefix-Splice）：即使播放器请求的 Range 超过预热长度（或开放区间），也立即零延迟吐出 RAM 中已缓存的
+ *    前 256~512KB 喂给硬解出首帧，同时无缝衔接后续字节流，彻底根除预热缓存未命中与带宽浪费；
+ * 4. 多节点极速故障转移 + 热节点亲和：4xx/5xx/超时在 <1.8s 内自动切备链并记录健康节点，后续分片与视频复用同一 HTTP/2 TLS 连接。
  */
 export class LocalMpdServer {
   private static instance: LocalMpdServer | null = null;
@@ -194,6 +312,8 @@ export class LocalMpdServer {
   private seq: number = 0;
   private started: boolean = false;
   private startPromise: Promise<void> | null = null;
+  private lastHealthyCheckMs: number = 0;
+  private forceHealthCheck: boolean = false;
 
   static shared(): LocalMpdServer {
     if (LocalMpdServer.instance === null) {
@@ -221,22 +341,40 @@ export class LocalMpdServer {
     return 'none';
   }
 
+  /** 返回指定会话在起播阶段命中本机 RAM 预热的次数 */
+  getSessionRamHitCount(sid: number): number {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    return sess !== undefined ? sess.ramHits : 0;
+  }
+
+  /** 前台切回时标记需要重检本机回环套接字活性 */
+  markNeedsHealthCheck(): void {
+    this.forceHealthCheck = true;
+  }
+
   /** 应用冷启动或点击卡片瞬间提前拉起本机回环服务与 rcp 连接池 */
   async warmUp(): Promise<void> {
     this.getMediaSession();
     await this.ensureStarted();
   }
 
-  /** 检测本机 127.0.0.1 监听套接字是否仍然存活（防止后台切回后被系统回收导致 ECONNREFUSED） */
+  /** 检测本机 127.0.0.1 监听套接字是否仍然存活（活跃期 15s 内免重复 IPC 检查，后台切回强制校验） */
   async ensureHealthy(): Promise<void> {
     if (!this.started || this.port <= 0 || this.server === null) {
       await this.ensureStarted();
       return;
     }
+    const now: number = Date.now();
+    if (!this.forceHealthCheck && (now - this.lastHealthyCheckMs) < HEALTH_CHECK_INTERVAL_MS) {
+      return;
+    }
+    this.forceHealthCheck = false;
     try {
       const st: socket.SocketStateBase = await this.server.getState();
       if (!st.isBound || st.isClose) {
         await this.restart();
+      } else {
+        this.lastHealthyCheckMs = Date.now();
       }
     } catch (_e) {
       await this.restart();
@@ -249,6 +387,7 @@ export class LocalMpdServer {
     this.server = null;
     this.started = false;
     this.port = 0;
+    this.lastHealthyCheckMs = 0;
     if (oldSrv !== null) {
       try {
         oldSrv.off('connect');
@@ -263,20 +402,140 @@ export class LocalMpdServer {
     await this.ensureStarted();
   }
 
-  /** 极轻微字节预热：仅并行拉取精确 init+sidx（~2~4KB，单包即达），绝不抢占首帧带宽 */
-  prewarmTrackUrl(url: string, defaultMime: string, prefetchEnd: number): TrackHeadSlot | null {
+  private buildCandidateUrls(primaryUrl: string, backupUrls: string[], resolvedUrl: string = ''): string[] {
+    const raw: string[] = [];
+    if (resolvedUrl !== '') {
+      raw.push(resolvedUrl);
+    }
+    if (primaryUrl !== '' && raw.indexOf(primaryUrl) < 0) {
+      raw.push(primaryUrl);
+    }
+    for (let i = 0; i < backupUrls.length; i++) {
+      const bu: string = backupUrls[i];
+      if (bu !== '' && raw.indexOf(bu) < 0) {
+        raw.push(bu);
+      }
+    }
+    const healthy: string[] = [];
+    const degraded: string[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      if (NetUtil.isHostBlacklisted(raw[i])) {
+        degraded.push(raw[i]);
+      } else {
+        healthy.push(raw[i]);
+      }
+    }
+    const merged: string[] = healthy.concat(degraded);
+    return merged.length > 4 ? merged.slice(0, 4) : merged;
+  }
+
+  private wakeSlotWaiters(slot: TrackHeadSlot): void {
+    if (slot.waiters.length === 0) {
+      return;
+    }
+    const list: Array<() => void> = slot.waiters;
+    slot.waiters = [];
+    for (let i = 0; i < list.length; i++) {
+      list[i]();
+    }
+  }
+
+  private waitForSlotProgress(
+    slot: TrackHeadSlot,
+    minBytes: number,
+    needTotalSize: boolean,
+    maxWaitMs: number,
+    isConnDead: () => boolean
+  ): Promise<void> {
+    const satisfied = (): boolean => {
+      if (isConnDead() || slot.done) {
+        return true;
+      }
+      if (slot.receivedBytes >= minBytes && (!needTotalSize || slot.totalSize > 0)) {
+        return true;
+      }
+      return false;
+    };
+    if (satisfied()) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      let finished: boolean = false;
+      const doneOnce = (): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const onTick = (): void => {
+        if (satisfied()) {
+          doneOnce();
+        } else if (!finished) {
+          slot.waiters.push(onTick);
+        }
+      };
+      const timer: number = setTimeout(() => {
+        doneOnce();
+      }, maxWaitMs);
+      slot.waiters.push(onTick);
+    });
+  }
+
+  private copySlotRange(slot: TrackHeadSlot, start: number, end: number): Uint8Array {
+    const outLen: number = end - start + 1;
+    const out: Uint8Array = new Uint8Array(outLen);
+    let cursor: number = 0;
+    let outPos: number = 0;
+    for (let i = 0; i < slot.chunks.length && outPos < outLen; i++) {
+      const c: Uint8Array = slot.chunks[i];
+      const cEnd: number = cursor + c.byteLength;
+      if (cEnd > start && cursor <= end) {
+        const sOff: number = Math.max(0, start - cursor);
+        const eOff: number = Math.min(c.byteLength, end - cursor + 1);
+        const take: number = eOff - sOff;
+        if (take > 0) {
+          out.set(c.subarray(sOff, eOff), outPos);
+          outPos += take;
+        }
+      }
+      cursor = cEnd;
+    }
+    return out;
+  }
+
+  /**
+   * 流式首段预热（带多 CDN 自动故障切换）：
+   * - 首批 4KB 到达瞬间即通过 waiters 唤醒 init/sidx 请求，同时继续在后台拉满首段 256~512KB；
+   * - 403/5xx/超时在 1.8s 内自动切备链并记录健康节点，避免 HiStreamer 陷入 30s 死等。
+   */
+  prewarmTrackUrl(
+    url: string,
+    defaultMime: string,
+    prefetchEnd: number,
+    backupUrls: string[] = []
+  ): TrackHeadSlot | null {
     if (url === '' || prefetchEnd <= 0) {
       return null;
     }
-    const clampedEnd: number = Math.min(32767, Math.max(DEFAULT_SIDX_PREFETCH_END, prefetchEnd));
+    const clampedEnd: number = Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, Math.floor(prefetchEnd)));
     const existing: TrackHeadSlot | undefined = this.headCache.get(url);
-    if (existing !== undefined && existing.maxEnd >= clampedEnd) {
+    if (existing !== undefined && !existing.failed && existing.maxEnd >= clampedEnd) {
       return existing;
     }
+    const urls: string[] = this.buildCandidateUrls(url, backupUrls);
     const slot: TrackHeadSlot = {
+      urls: urls,
+      resolvedUrl: '',
       maxEnd: clampedEnd,
-      data: null,
-      pending: null
+      totalSize: -1,
+      contentType: defaultMime,
+      chunks: [],
+      receivedBytes: 0,
+      done: false,
+      failed: false,
+      waiters: []
     };
     this.headCache.set(url, slot);
     this.headCacheOrder.push(url);
@@ -286,12 +545,137 @@ export class LocalMpdServer {
         this.headCache.delete(oldUrl);
       }
     }
-    slot.pending = this.fetchTrackHead(url, clampedEnd, defaultMime).then((res: TrackHeadData | null) => {
-      slot.data = res;
-      slot.pending = null;
-      return res;
-    });
+    void this.runPrewarmSlot(slot, defaultMime);
     return slot;
+  }
+
+  private async runPrewarmSlot(slot: TrackHeadSlot, defaultMime: string): Promise<void> {
+    const sess: rcp.Session = this.getMediaSession();
+    const targetBytes: number = slot.maxEnd + 1;
+    const rangeHdr: string = 'bytes=0-' + String(slot.maxEnd);
+
+    for (let ui = 0; ui < slot.urls.length; ui++) {
+      const candidateUrl: string = slot.urls[ui];
+      let aborted: boolean = false;
+      let upstreamStatus: number = 0;
+      let headerAccepted: boolean = false;
+      slot.chunks = [];
+      slot.receivedBytes = 0;
+      slot.totalSize = -1;
+      slot.resolvedUrl = '';
+
+      const req: rcp.Request = new rcp.Request(candidateUrl, 'GET', this.buildUpstreamHeaders(rangeHdr));
+      const cancelReq = (): void => {
+        if (aborted) {
+          return;
+        }
+        aborted = true;
+        try {
+          sess.cancel(req);
+        } catch (_ce) {
+        }
+      };
+
+      const events: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (code >= 400) {
+            cancelReq();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (aborted) {
+            return;
+          }
+          if (upstreamStatus >= 400) {
+            cancelReq();
+            return;
+          }
+          if (upstreamStatus >= 300 && upstreamStatus < 400) {
+            return;
+          }
+          const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+          if (hm['location'] !== undefined && hm['location'] !== '' && hm['content-range'] === undefined) {
+            return;
+          }
+          if (this.isRejectedErrorHeader(hm, rangeHdr)) {
+            cancelReq();
+            return;
+          }
+          const cr: string = hm['content-range'] ?? '';
+          const sl: number = cr.indexOf('/');
+          if (sl > 0) {
+            const parsedTotal: number = Number(cr.substring(sl + 1).trim());
+            if (Number.isFinite(parsedTotal) && parsedTotal > 0) {
+              slot.totalSize = Math.floor(parsedTotal);
+            }
+          } else if (upstreamStatus === 200 && hm['content-length'] !== undefined) {
+            const parsedLen: number = Number(hm['content-length'].trim());
+            if (Number.isFinite(parsedLen) && parsedLen > 0) {
+              slot.totalSize = Math.floor(parsedLen);
+            }
+          }
+          slot.contentType = hm['content-type'] ?? defaultMime;
+          slot.resolvedUrl = candidateUrl;
+          headerAccepted = true;
+          NetUtil.reportHostSuccess(candidateUrl);
+          this.wakeSlotWaiters(slot);
+        },
+        onDataReceive: (incomingData: ArrayBuffer): number => {
+          const len: number = incomingData.byteLength;
+          if (aborted || upstreamStatus >= 400 || len === 0) {
+            return len;
+          }
+          if (!headerAccepted && upstreamStatus >= 200 && upstreamStatus < 300) {
+            slot.resolvedUrl = candidateUrl;
+            headerAccepted = true;
+            NetUtil.reportHostSuccess(candidateUrl);
+          }
+          const remain: number = targetBytes - slot.receivedBytes;
+          if (remain <= 0) {
+            cancelReq();
+            return len;
+          }
+          const take: number = Math.min(len, remain);
+          slot.chunks.push(new Uint8Array(incomingData.slice(0, take)));
+          slot.receivedBytes += take;
+          this.wakeSlotWaiters(slot);
+          if (slot.receivedBytes >= targetBytes) {
+            cancelReq();
+          }
+          return len;
+        }
+      };
+
+      req.configuration = {
+        transfer: {
+          autoRedirect: true,
+          timeout: {
+            connectMs: 1800,
+            inactivityMs: 3500
+          }
+        },
+        tracing: {
+          httpEventsHandler: events
+        }
+      };
+
+      try {
+        await sess.fetch(req);
+      } catch (_fe) {
+      }
+      if (slot.receivedBytes > 0) {
+        slot.done = true;
+        slot.failed = false;
+        this.wakeSlotWaiters(slot);
+        return;
+      }
+      NetUtil.reportHostFailure(candidateUrl);
+    }
+
+    slot.done = true;
+    slot.failed = true;
+    this.wakeSlotWaiters(slot);
   }
 
   private getMediaSession(): rcp.Session {
@@ -305,8 +689,8 @@ export class LocalMpdServer {
           transfer: {
             autoRedirect: true,
             timeout: {
-              connectMs: 3500,
-              inactivityMs: 9000
+              connectMs: 2200,
+              inactivityMs: 7000
             }
           }
         }
@@ -316,15 +700,12 @@ export class LocalMpdServer {
   }
 
   private buildUpstreamHeaders(rangeHdr: string): rcp.RequestHeaders {
+    // B 站 CDN 媒体分片仅校验 URL 签名 + Referer + User-Agent，严禁携带冗长隐私 Cookie 以降低首包开销并避免 CDN WAF 拦截
     const hdrs: rcp.RequestHeaders = {
       'referer': BILI_REFERER,
       'user-agent': BILI_WEB_UA,
       'accept': '*/*'
     };
-    const ck: string = BiliHttp.cookieHeader().replace(/[\r\n]+/g, '').trim();
-    if (ck !== '') {
-      hdrs['cookie'] = ck;
-    }
     if (rangeHdr !== '') {
       hdrs['range'] = rangeHdr;
     }
@@ -352,54 +733,23 @@ export class LocalMpdServer {
     return out;
   }
 
-  private createPrewarmSlot(
-    url: string,
-    initRange: string,
-    indexRange: string,
-    defaultMime: string
-  ): TrackHeadSlot | null {
-    if (url === '') {
+  private createVideoPrewarmSlot(vt: VideoStreamTrack, mime: string): TrackHeadSlot | null {
+    if (vt.baseUrl === '') {
       return null;
     }
-    const rangeEnd: number = Math.max(parseRangeEnd(initRange), parseRangeEnd(indexRange));
-    const targetEnd: number = rangeEnd > 0 ? rangeEnd : DEFAULT_SIDX_PREFETCH_END;
-    return this.prewarmTrackUrl(url, defaultMime, targetEnd);
+    return this.prewarmTrackUrl(vt.baseUrl, mime, computeVideoPrewarmEnd(vt), vt.backupUrls);
   }
 
-  private async fetchTrackHead(url: string, maxEnd: number, defaultMime: string): Promise<TrackHeadData | null> {
-    try {
-      const sess: rcp.Session = this.getMediaSession();
-      const req: rcp.Request = new rcp.Request(
-        url,
-        'GET',
-        this.buildUpstreamHeaders('bytes=0-' + String(maxEnd))
-      );
-      const resp: rcp.Response = await sess.fetch(req);
-      if ((resp.statusCode === 200 || resp.statusCode === 206) && resp.body !== undefined) {
-        const hm: Record<string, string> = this.normalizeHeaderMap(resp.headers);
-        const cr: string = hm['content-range'] ?? '';
-        let totalSize: string = '';
-        const sl: number = cr.indexOf('/');
-        if (sl > 0) {
-          totalSize = cr.substring(sl + 1).trim();
-        } else if (resp.statusCode === 200 && hm['content-length'] !== undefined) {
-          totalSize = hm['content-length'];
-        }
-        return {
-          bytes: new Uint8Array(resp.body.slice(0)),
-          totalSize: totalSize,
-          contentType: hm['content-type'] ?? defaultMime
-        };
-      }
-      return null;
-    } catch (_e) {
+  private createAudioPrewarmSlot(at: VideoStreamTrack, mime: string): TrackHeadSlot | null {
+    if (at.baseUrl === '') {
       return null;
     }
+    return this.prewarmTrackUrl(at.baseUrl, mime, computeAudioPrewarmEnd(at), at.backupUrls);
   }
 
   /**
    * 极速直连模式：MPD 中 <BaseURL> 直接写入 B 站 CDN HTTPS 地址，
-   * HiStreamer 原生 C++ 线程携带 MediaSource Headers 直连 CDN 拉流，零 JS 反代开销与零 52 错误。
+   * 供直连兜底或兼容模式使用。
    */
   async publishDirectDashSession(
     bundle: PlayStreamBundle,
@@ -421,16 +771,13 @@ export class LocalMpdServer {
       videoTargets: [],
       audioTarget: null,
       primaryHit: false,
-      backupHit: false
+      backupHit: false,
+      ramHits: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
 
-  /**
-   * 极速混合模式（sidx RAM 秒回 + 307 直连 C++ 拉流）：
-   * - 仅将 2~4KB init+sidx 并行预热在 RAM，1ms 秒回 HiStreamer Prepare；
-   * - 所有音视频正片分片 307 重定向至 B 站就近 CDN，由鸿蒙原生 C++ HiStreamer 零拷贝直连拉流，零 JS 代理开销。
-   */
+  /** 混合模式（保留兼容接口） */
   async publishHybridDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
@@ -440,7 +787,9 @@ export class LocalMpdServer {
   }
 
   /**
-   * 高容错反代模式（仅作直连兜底）：所有分片走无 45s 限时、Connection: close、带 backupUrls 故障转移的本机反代。
+   * 旗舰流式 RAM 预热加速代理模式：
+   * - 复用 PlayPreloadCache 已在转场期间预热好的 256~512KB 视频 + 64KB 音频 RAM 缓冲；
+   * - 支持流式增量唤醒、HTTP 206 前缀无缝拼接、256KB 合并回环写入泵与多 CDN 自动故障转移。
    */
   async publishProxyDashSession(
     bundle: PlayStreamBundle,
@@ -472,8 +821,8 @@ export class LocalMpdServer {
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
       const head: TrackHeadSlot | null = i === 0
-        ? this.createPrewarmSlot(vt.baseUrl, vt.initRange, vt.indexRange, mime)
-        : null;
+        ? this.createVideoPrewarmSlot(vt, mime)
+        : (this.headCache.get(vt.baseUrl) ?? null);
       vTargets.push({
         primaryUrl: vt.baseUrl,
         backupUrls: vt.backupUrls,
@@ -491,7 +840,7 @@ export class LocalMpdServer {
         primaryUrl: selectedAudio.baseUrl,
         backupUrls: selectedAudio.backupUrls,
         mimeType: aMime,
-        head: this.createPrewarmSlot(selectedAudio.baseUrl, selectedAudio.initRange, selectedAudio.indexRange, aMime),
+        head: this.createAudioPrewarmSlot(selectedAudio, aMime),
         redirectSegments: redirectSegments
       };
     }
@@ -501,9 +850,28 @@ export class LocalMpdServer {
       videoTargets: vTargets,
       audioTarget: aTarget,
       primaryHit: false,
-      backupHit: false
+      backupHit: false,
+      ramHits: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
+  }
+
+  /** 首帧渲染后为平滑升清目标高画质轨预热 init+sidx，消除切轨卡顿 */
+  prewarmUpgradeTrack(sid: number, trackIdx: number, track: VideoStreamTrack): void {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess === undefined || trackIdx < 0 || trackIdx >= sess.videoTargets.length) {
+      return;
+    }
+    const target: ProxyTrackTarget = sess.videoTargets[trackIdx];
+    if (target.head !== null && !target.head.failed) {
+      return;
+    }
+    target.head = this.prewarmTrackUrl(
+      track.baseUrl,
+      target.mimeType,
+      computeTrackSidxEnd(track),
+      track.backupUrls
+    );
   }
 
   /** 兼容旧单轨接口 */
@@ -512,7 +880,7 @@ export class LocalMpdServer {
     selectedVideo: VideoStreamTrack,
     selectedAudio: VideoStreamTrack | null
   ): Promise<string> {
-    return this.publishDirectDashSession(bundle, [selectedVideo], selectedAudio);
+    return this.publishProxyDashSession(bundle, [selectedVideo], selectedAudio);
   }
 
   async publishMpd(mpdXml: string): Promise<string> {
@@ -526,7 +894,8 @@ export class LocalMpdServer {
       videoTargets: [],
       audioTarget: null,
       primaryHit: false,
-      backupHit: false
+      backupHit: false,
+      ramHits: 0
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
   }
@@ -543,6 +912,10 @@ export class LocalMpdServer {
   }
 
   private async sendBytesChunked(conn: socket.TCPSocketConnection, data: Uint8Array): Promise<void> {
+    if (data.byteLength <= TCP_SEND_SLICE) {
+      await conn.send({ data: toExactArrayBuffer(data) });
+      return;
+    }
     let off: number = 0;
     const total: number = data.byteLength;
     while (off < total) {
@@ -568,10 +941,13 @@ export class LocalMpdServer {
       'Access-Control-Allow-Origin: *\r\n' +
       'Connection: close\r\n\r\n';
     const hdrBytes: Uint8Array = enc.encodeInto(headerStr);
-    await this.sendBytesChunked(conn, hdrBytes);
+    // MPD 文本仅 ~2KB，与响应头合并为单次 TCP 发送，省去一次 loopback syscall
+    const combined: Uint8Array = new Uint8Array(hdrBytes.byteLength + bodyBytes.byteLength);
+    combined.set(hdrBytes, 0);
     if (bodyBytes.byteLength > 0) {
-      await this.sendBytesChunked(conn, bodyBytes);
+      combined.set(bodyBytes, hdrBytes.byteLength);
     }
+    await this.sendBytesChunked(conn, combined);
   }
 
   private async sendRedirect(conn: socket.TCPSocketConnection, locationUrl: string): Promise<void> {
@@ -584,41 +960,235 @@ export class LocalMpdServer {
     await this.sendBytesChunked(conn, enc.encodeInto(hdr));
   }
 
+  private recordSlotHit(sess: DashProxySession | undefined, target: ProxyTrackTarget, slot: TrackHeadSlot): void {
+    if (sess === undefined) {
+      return;
+    }
+    sess.ramHits += 1;
+    if (slot.resolvedUrl !== '' && slot.resolvedUrl !== target.primaryUrl) {
+      sess.backupHit = true;
+    } else {
+      sess.primaryHit = true;
+    }
+  }
+
+  /**
+   * RAM 首段命中 + HTTP 206 前缀无缝拼接（Prefix-Splice）：
+   * - Case A：完整落入预热窗口（如 init / sidx / 首分片），<1ms 直接零网络返回；
+   * - Case B：请求起点落入预热窗口但终点更大（或开放 Range），立即吐出 RAM 中已就绪的 256~512KB 让硬解秒出首帧，
+   *           再无缝在同一次 206 响应中续传剩余尾部字节。
+   */
   private async tryServeFromHeadCache(
     conn: socket.TCPSocketConnection,
-    slot: TrackHeadSlot | null,
+    sess: DashProxySession | undefined,
+    target: ProxyTrackTarget,
     rangeHdr: string,
-    isConnDead: () => boolean
+    isConnDead: () => boolean,
+    setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<boolean> {
-    if (slot === null) {
+    const slot: TrackHeadSlot | null = target.head;
+    if (slot === null || slot.failed) {
       return false;
     }
     const parsed: ParsedByteRange | null = parseHttpRangeHeader(rangeHdr);
-    if (parsed === null || parsed.end < 0 || parsed.end > slot.maxEnd) {
+    if (parsed === null || parsed.start > slot.maxEnd) {
       return false;
     }
-    let headData: TrackHeadData | null = slot.data;
-    if (headData === null && slot.pending !== null) {
-      headData = await slot.pending;
+
+    // Case A：请求完全落在预热区间内（100% 覆盖 init、sidx 与常规首分片）
+    if (parsed.end >= 0 && parsed.end <= slot.maxEnd) {
+      if (slot.receivedBytes <= parsed.end && !slot.done) {
+        await this.waitForSlotProgress(slot, parsed.end + 1, false, 2400, isConnDead);
+      }
+      if (isConnDead()) {
+        return true;
+      }
+      let serveEnd: number = parsed.end;
+      if (serveEnd >= slot.receivedBytes) {
+        if (slot.done && slot.totalSize > 0 && slot.receivedBytes === slot.totalSize && parsed.start < slot.receivedBytes) {
+          serveEnd = slot.receivedBytes - 1;
+        } else {
+          return false;
+        }
+      }
+      const sliceLen: number = serveEnd - parsed.start + 1;
+      const totalStr: string = slot.totalSize > 0 ? String(slot.totalSize) : '*';
+      const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+      const respHdr: string =
+        'HTTP/1.1 206 Partial Content\r\n' +
+        'Content-Type: ' + slot.contentType + '\r\n' +
+        'Accept-Ranges: bytes\r\n' +
+        'Access-Control-Allow-Origin: *\r\n' +
+        'Content-Range: bytes ' + String(parsed.start) + '-' + String(serveEnd) + '/' + totalStr + '\r\n' +
+        'Content-Length: ' + String(sliceLen) + '\r\n' +
+        'Connection: close\r\n\r\n';
+      const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
+      const bodySlice: Uint8Array = this.copySlotRange(slot, parsed.start, serveEnd);
+      if ((hdrBytes.byteLength + bodySlice.byteLength) <= TCP_SEND_SLICE) {
+        const merged: Uint8Array = new Uint8Array(hdrBytes.byteLength + bodySlice.byteLength);
+        merged.set(hdrBytes, 0);
+        merged.set(bodySlice, hdrBytes.byteLength);
+        await this.sendBytesChunked(conn, merged);
+      } else {
+        await this.sendBytesChunked(conn, hdrBytes);
+        await this.sendBytesChunked(conn, bodySlice);
+      }
+      this.recordSlotHit(sess, target, slot);
+      return true;
     }
-    if (isConnDead() || headData === null || parsed.end >= headData.bytes.byteLength) {
+
+    // Case B：前缀拼接（Prefix-Splice）— 请求起点命中预热区但跨出 maxEnd（如 480KB/1MB 大首片或 bytes=X-）
+    const minReady: number = Math.min(slot.maxEnd + 1, parsed.start + 32768);
+    if ((slot.receivedBytes < minReady || slot.totalSize <= 0) && !slot.done) {
+      await this.waitForSlotProgress(slot, minReady, true, 1200, isConnDead);
+    }
+    if (isConnDead()) {
+      return true;
+    }
+    if (slot.receivedBytes <= parsed.start || slot.totalSize <= 0) {
       return false;
     }
-    const sliceLen: number = parsed.end - parsed.start + 1;
-    const totalStr: string = headData.totalSize !== '' ? headData.totalSize : '*';
+    const actualEnd: number = parsed.end >= 0
+      ? Math.min(parsed.end, slot.totalSize - 1)
+      : (slot.totalSize - 1);
+    if (actualEnd < parsed.start) {
+      return false;
+    }
+    const prefixEnd: number = Math.min(actualEnd, slot.receivedBytes - 1);
+    const totalRespLen: number = actualEnd - parsed.start + 1;
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
     const respHdr: string =
       'HTTP/1.1 206 Partial Content\r\n' +
-      'Content-Type: ' + headData.contentType + '\r\n' +
+      'Content-Type: ' + slot.contentType + '\r\n' +
       'Accept-Ranges: bytes\r\n' +
       'Access-Control-Allow-Origin: *\r\n' +
-      'Content-Range: bytes ' + String(parsed.start) + '-' + String(parsed.end) + '/' + totalStr + '\r\n' +
-      'Content-Length: ' + String(sliceLen) + '\r\n' +
+      'Content-Range: bytes ' + String(parsed.start) + '-' + String(actualEnd) + '/' + String(slot.totalSize) + '\r\n' +
+      'Content-Length: ' + String(totalRespLen) + '\r\n' +
       'Connection: close\r\n\r\n';
     await this.sendBytesChunked(conn, enc.encodeInto(respHdr));
-    const sliceView: Uint8Array = headData.bytes.subarray(parsed.start, parsed.end + 1);
-    await this.sendBytesChunked(conn, sliceView);
+    const prefixSlice: Uint8Array = this.copySlotRange(slot, parsed.start, prefixEnd);
+    await this.sendBytesChunked(conn, prefixSlice);
+    this.recordSlotHit(sess, target, slot);
+
+    if (prefixEnd < actualEnd && !isConnDead()) {
+      const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, slot.resolvedUrl);
+      await this.proxyTailBodyWithFailover(
+        conn,
+        urls,
+        prefixEnd + 1,
+        actualEnd,
+        isConnDead,
+        setActiveCancel
+      );
+    }
     return true;
+  }
+
+  /** 在 Prefix-Splice 已写出 206 响应头和前半段 RAM 数据后，无缝续传剩余 [tailStart..tailEnd] 字节 */
+  private async proxyTailBodyWithFailover(
+    conn: socket.TCPSocketConnection,
+    urls: string[],
+    tailStart: number,
+    tailEnd: number,
+    isConnDead: () => boolean,
+    setActiveCancel: (fn: (() => void) | null) => void
+  ): Promise<void> {
+    const expectedLen: number = tailEnd - tailStart + 1;
+    if (expectedLen <= 0) {
+      return;
+    }
+    const tailRange: string = 'bytes=' + String(tailStart) + '-' + String(tailEnd);
+    const sess: rcp.Session = this.getMediaSession();
+
+    for (let ui = 0; ui < urls.length; ui++) {
+      if (isConnDead()) {
+        return;
+      }
+      const targetUrl: string = urls[ui];
+      let aborted: boolean = false;
+      let upstreamStatus: number = 0;
+      let rangeVerified: boolean = false;
+      let tailSent: number = 0;
+
+      const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(tailRange));
+      const cancelUpstream = (): void => {
+        if (aborted) {
+          return;
+        }
+        aborted = true;
+        setActiveCancel(null);
+        try {
+          sess.cancel(req);
+        } catch (_ce) {
+        }
+      };
+      setActiveCancel(cancelUpstream);
+
+      const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, cancelUpstream);
+      const events: rcp.HttpEventsHandler = {
+        onStatusCodeReceive: (code: number) => {
+          upstreamStatus = code;
+          if (code >= 400) {
+            cancelUpstream();
+          }
+        },
+        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+          if (aborted || isConnDead()) {
+            return;
+          }
+          if (upstreamStatus >= 300 && upstreamStatus < 400) {
+            return;
+          }
+          if (upstreamStatus !== 206) {
+            cancelUpstream();
+            return;
+          }
+          const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+          if (this.isRejectedErrorHeader(hm, tailRange)) {
+            cancelUpstream();
+            return;
+          }
+          rangeVerified = true;
+          NetUtil.reportHostSuccess(targetUrl);
+        },
+        onDataReceive: (incomingData: ArrayBuffer): number => {
+          const len: number = incomingData.byteLength;
+          if (aborted || !rangeVerified || isConnDead() || len === 0) {
+            return len;
+          }
+          const remain: number = expectedLen - tailSent;
+          if (remain <= 0) {
+            cancelUpstream();
+            return len;
+          }
+          const take: number = Math.min(len, remain);
+          writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
+          tailSent += take;
+          if (tailSent >= expectedLen) {
+            cancelUpstream();
+          }
+          return len;
+        }
+      };
+
+      req.configuration = {
+        tracing: {
+          httpEventsHandler: events
+        }
+      };
+
+      try {
+        await sess.fetch(req);
+      } catch (_re) {
+      } finally {
+        await writer.finish();
+        setActiveCancel(null);
+      }
+      if (tailSent >= expectedLen || tailSent > 0 || isConnDead()) {
+        return;
+      }
+      NetUtil.reportHostFailure(targetUrl);
+    }
   }
 
   private async proxySegmentWithFailover(
@@ -629,13 +1199,8 @@ export class LocalMpdServer {
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<void> {
-    const urls: string[] = [target.primaryUrl];
-    for (let i = 0; i < target.backupUrls.length && urls.length < 4; i++) {
-      const bu: string = target.backupUrls[i];
-      if (bu !== '' && urls.indexOf(bu) < 0) {
-        urls.push(bu);
-      }
-    }
+    const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
+    const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
     for (let ui = 0; ui < urls.length; ui++) {
       const wroteHeaders: boolean = await this.proxySingleUpstream(
         conn,
@@ -646,7 +1211,11 @@ export class LocalMpdServer {
         setActiveCancel
       );
       if (wroteHeaders) {
-        if (ui === 0) {
+        NetUtil.reportHostSuccess(urls[ui]);
+        if (target.head !== null && target.head.resolvedUrl === '') {
+          target.head.resolvedUrl = urls[ui];
+        }
+        if (urls[ui] === target.primaryUrl) {
           sess.primaryHit = true;
         } else {
           sess.backupHit = true;
@@ -656,9 +1225,7 @@ export class LocalMpdServer {
       if (isConnDead()) {
         return;
       }
-      if (ui === 0) {
-        NetUtil.reportHostFailure(urls[0]);
-      }
+      NetUtil.reportHostFailure(urls[ui]);
     }
     if (!isConnDead()) {
       try {
@@ -701,7 +1268,6 @@ export class LocalMpdServer {
     let aborted: boolean = false;
     let headersSent: boolean = false;
     let upstreamStatus: number = 0;
-    let sendChain: Promise<void> = Promise.resolve();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
     const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(rangeHdr));
@@ -719,25 +1285,7 @@ export class LocalMpdServer {
     };
     setActiveCancel(cancelUpstream);
 
-    const queueSend = (buf: ArrayBuffer): void => {
-      if (aborted || isConnDead() || buf.byteLength === 0) {
-        return;
-      }
-      sendChain = sendChain.then(async () => {
-        if (aborted || isConnDead()) {
-          return;
-        }
-        try {
-          if (buf.byteLength <= TCP_SEND_SLICE) {
-            await conn.send({ data: buf });
-          } else {
-            await this.sendBytesChunked(conn, new Uint8Array(buf));
-          }
-        } catch (_se) {
-          cancelUpstream();
-        }
-      });
-    };
+    const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, cancelUpstream);
 
     const events: rcp.HttpEventsHandler = {
       onStatusCodeReceive: (code: number) => {
@@ -782,8 +1330,7 @@ export class LocalMpdServer {
           respHdr += 'Content-Length: ' + contentLength + '\r\n';
         }
         respHdr += 'Connection: close\r\n\r\n';
-        const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
-        queueSend(hdrBytes.buffer.slice(hdrBytes.byteOffset, hdrBytes.byteOffset + hdrBytes.byteLength));
+        writer.enqueue(enc.encodeInto(respHdr));
       },
       onDataReceive: (incomingData: ArrayBuffer): number => {
         const len: number = incomingData.byteLength;
@@ -797,10 +1344,9 @@ export class LocalMpdServer {
             'Content-Type: ' + defaultMime + '\r\n' +
             'Accept-Ranges: bytes\r\n' +
             'Connection: close\r\n\r\n';
-          const fbBytes: Uint8Array = enc.encodeInto(fallbackHdr);
-          queueSend(fbBytes.buffer.slice(fbBytes.byteOffset, fbBytes.byteOffset + fbBytes.byteLength));
+          writer.enqueue(enc.encodeInto(fallbackHdr));
         }
-        queueSend(incomingData.slice(0));
+        writer.enqueue(new Uint8Array(incomingData.slice(0)));
         return len;
       }
     };
@@ -813,10 +1359,10 @@ export class LocalMpdServer {
 
     try {
       await sess.fetch(req);
-      await sendChain;
+      await writer.finish();
       return headersSent;
     } catch (_re) {
-      await sendChain;
+      await writer.finish();
       return headersSent;
     } finally {
       setActiveCancel(null);
@@ -826,33 +1372,31 @@ export class LocalMpdServer {
   private async handleHeadRequest(
     conn: socket.TCPSocketConnection,
     target: ProxyTrackTarget,
-    rangeHdr: string
+    rangeHdr: string,
+    isConnDead: () => boolean
   ): Promise<void> {
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    if (target.head !== null) {
-      let headData: TrackHeadData | null = target.head.data;
-      if (headData === null && target.head.pending !== null) {
-        headData = await target.head.pending;
+    if (target.head !== null && !target.head.failed) {
+      if (target.head.totalSize <= 0 && !target.head.done) {
+        await this.waitForSlotProgress(target.head, 0, true, 1600, isConnDead);
       }
-      if (headData !== null && headData.totalSize !== '') {
+      if (isConnDead()) {
+        return;
+      }
+      if (target.head.totalSize > 0) {
         const hdr: string =
           'HTTP/1.1 200 OK\r\n' +
-          'Content-Type: ' + headData.contentType + '\r\n' +
+          'Content-Type: ' + target.head.contentType + '\r\n' +
           'Accept-Ranges: bytes\r\n' +
           'Access-Control-Allow-Origin: *\r\n' +
-          'Content-Length: ' + headData.totalSize + '\r\n' +
+          'Content-Length: ' + String(target.head.totalSize) + '\r\n' +
           'Connection: close\r\n\r\n';
         await this.sendBytesChunked(conn, enc.encodeInto(hdr));
         return;
       }
     }
-    const urls: string[] = [target.primaryUrl];
-    for (let i = 0; i < target.backupUrls.length && urls.length < 4; i++) {
-      const bu: string = target.backupUrls[i];
-      if (bu !== '' && urls.indexOf(bu) < 0) {
-        urls.push(bu);
-      }
-    }
+    const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
+    const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
     const sess: rcp.Session = this.getMediaSession();
     for (let ui = 0; ui < urls.length; ui++) {
       try {
@@ -871,6 +1415,7 @@ export class LocalMpdServer {
           }
         }
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          NetUtil.reportHostSuccess(urls[ui]);
           let hdr: string =
             'HTTP/1.1 200 OK\r\n' +
             'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +
@@ -965,22 +1510,29 @@ export class LocalMpdServer {
           }
 
           if (method === 'HEAD') {
-            await this.handleHeadRequest(conn, target, rangeHdr);
+            await this.handleHeadRequest(conn, target, rangeHdr, isConnDead);
             return;
           }
 
           if (rangeHdr !== '') {
-            const hit: boolean = await this.tryServeFromHeadCache(conn, target.head, rangeHdr, isConnDead);
+            const hit: boolean = await this.tryServeFromHeadCache(
+              conn,
+              sess,
+              target,
+              rangeHdr,
+              isConnDead,
+              setActiveCancel
+            );
             if (hit) {
-              if (sess !== undefined) {
-                sess.primaryHit = true;
-              }
               return;
             }
           }
 
           if (target.redirectSegments) {
-            await this.sendRedirect(conn, target.primaryUrl);
+            const resolvedUrl: string = (target.head !== null && target.head.resolvedUrl !== '')
+              ? target.head.resolvedUrl
+              : target.primaryUrl;
+            await this.sendRedirect(conn, resolvedUrl);
             return;
           }
 
@@ -1018,6 +1570,8 @@ export class LocalMpdServer {
         this.server = srv;
         this.port = addr.port !== undefined ? addr.port : 0;
         this.started = this.port > 0;
+        this.lastHealthyCheckMs = Date.now();
+        this.forceHealthCheck = false;
 
         srv.on('error', () => {
           if (this.server === srv) {

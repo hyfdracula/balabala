@@ -135,6 +135,8 @@ export struct StoryPage {
   private loadingFeed: boolean = false;
   private singleTapTimer: number = -1;
   private stallWatchdogTimer: number = -1;
+  private pendingNextPrefetch: (() => void) | null = null;
+  private nextPrefetchFallbackTimer: number = -1;
   private pageActive: boolean = true;
   private lastTouchX: number = 195;
   private lastTouchY: number = 420;
@@ -182,6 +184,44 @@ export struct StoryPage {
         }
       });
     }, 8000);
+  }
+
+  private clearPendingNextPrefetch(): void {
+    this.pendingNextPrefetch = null;
+    if (this.nextPrefetchFallbackTimer >= 0) {
+      clearTimeout(this.nextPrefetchFallbackTimer);
+      this.nextPrefetchFallbackTimer = -1;
+    }
+  }
+
+  private flushPendingNextPrefetch(): void {
+    if (this.nextPrefetchFallbackTimer >= 0) {
+      clearTimeout(this.nextPrefetchFallbackTimer);
+      this.nextPrefetchFallbackTimer = -1;
+    }
+    const task: (() => void) | null = this.pendingNextPrefetch;
+    this.pendingNextPrefetch = null;
+    if (task !== null) {
+      task();
+    }
+  }
+
+  private scheduleNextPrefetch(idx: number, seq: number): void {
+    this.clearPendingNextPrefetch();
+    if (this.firstFrameReady) {
+      this.prefetchNextItem(idx);
+      return;
+    }
+    this.pendingNextPrefetch = () => {
+      if (this.pageActive && seq === this.sessionSeq) {
+        this.prefetchNextItem(idx);
+      }
+    };
+    // 当前条出首帧后立即预热下一条的 playurl + 首段 RAM；弱网兜底 1.1s 释放，绝不抢占当前条首帧带宽
+    this.nextPrefetchFallbackTimer = setTimeout(() => {
+      this.nextPrefetchFallbackTimer = -1;
+      this.flushPendingNextPrefetch();
+    }, 1100);
   }
 
   private prefetchNextItem(idx: number): void {
@@ -298,6 +338,7 @@ export struct StoryPage {
           this.isBuffering = false;
           this.playError = '';
           this.clearStallWatchdog();
+          this.flushPendingNextPrefetch();
         }
       },
       onFirstFrame: () => {
@@ -305,6 +346,7 @@ export struct StoryPage {
         this.isBuffering = false;
         this.playError = '';
         this.clearStallWatchdog();
+        this.flushPendingNextPrefetch();
       },
       onTimeUpdate: (ms: number) => {
         if (!this.isSeeking && !this.isPanSeeking) {
@@ -363,6 +405,10 @@ export struct StoryPage {
         this.videoW = first.width;
         this.videoH = first.height;
       }
+      // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热
+      if (first.bvid !== '') {
+        PlayPreloadCache.warmVideo(first.bvid, first.cid, PrefsStore.settings().storyQuality, false);
+      }
       // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷
       if (this.items.length < 4) {
         void this.loadMoreFeed(first.aid);
@@ -376,6 +422,7 @@ export struct StoryPage {
     this.pageActive = false;
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
+    this.clearPendingNextPrefetch();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
     SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -412,6 +459,8 @@ export struct StoryPage {
       this.items = next;
       if (wasEmpty && this.surfaceReady) {
         void this.playItemAt(0);
+      } else if (wasEmpty && next.length > 0 && next[0].bvid !== '') {
+        PlayPreloadCache.warmVideo(next[0].bvid, next[0].cid, PrefsStore.settings().storyQuality, false);
       }
     }
   }
@@ -433,6 +482,7 @@ export struct StoryPage {
     const seq: number = ++this.sessionSeq;
     const item: VideoCardItem = this.items[idx];
     this.clearStallWatchdog();
+    this.clearPendingNextPrefetch();
     // 立即作废旧视频在途 prepare/error 回调并静音，杜绝切条或重试期间旧流报错串扰当前视频
     this.avCtrl.abortCurrentLoad();
     this.firstFrameReady = false;
@@ -555,8 +605,8 @@ export struct StoryPage {
         this.playError = '未能解析到可播放地址';
       }
     }
-    // 当前条起播同时预热下一条的 playurl 与首帧分片，上滑秒开
-    this.prefetchNextItem(idx);
+    // 当前条首帧就绪后再预热下一条的 playurl 与首段 RAM（不与当前条抢带宽），上滑秒开
+    this.scheduleNextPrefetch(idx, seq);
     if (idx >= this.items.length - 3) {
       void this.loadMoreFeed(item.aid);
     }
