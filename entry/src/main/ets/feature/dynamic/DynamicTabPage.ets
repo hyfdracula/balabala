@@ -1,6 +1,6 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
-import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -802,20 +802,11 @@ export struct DynamicTabPage {
                     lineHeightVal: 20
                   })
                   if (c.images !== undefined && c.images.length > 0) {
-                    Row({ space: 6 }) {
-                      ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
-                        Image(imgUrl)
-                          .width(72)
-                          .height(72)
-                          .borderRadius(8)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
-                          .onClick(() => {
-                            this.openBigImage(imgUrl, '');
-                          })
-                      }, (imgUrl: string, imgIdx: number) => c.rpid + '_dimg_' + imgIdx)
-                    }
-                    .padding({ top: 4 })
+                    CommentImageStrip({
+                      images: c.images,
+                      thumbSize: 72,
+                      keyPrefix: 'dtab_ci_' + c.rpid
+                    })
                   }
                 }
                 .layoutWeight(1)

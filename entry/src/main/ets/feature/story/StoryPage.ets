@@ -1,4 +1,4 @@
-import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -1349,6 +1349,13 @@ export struct StoryPage {
                       fontColorVal: Tokens.fg,
                       lineHeightVal: 20
                     })
+                    if (this.subRoot.images !== undefined && this.subRoot.images.length > 0) {
+                      CommentImageStrip({
+                        images: this.subRoot.images,
+                        thumbSize: 70,
+                        keyPrefix: 'ssubr_' + this.subRoot.rpid
+                      })
+                    }
                   }
                   .layoutWeight(1).alignItems(HorizontalAlign.Start)
                 }
@@ -1417,22 +1424,11 @@ export struct StoryPage {
                     }
 
                     if (sc.images !== undefined && sc.images.length > 0) {
-                      Row({ space: 6 }) {
-                        ForEach(sc.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
-                          Image(imgUrl)
-                            .width(70)
-                            .height(70)
-                            .borderRadius(8)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .onClick(() => {
-                              Haptics.tap();
-                              AppStorage.setOrCreate('bigImgGeoId', '');
-                              AppStorage.setOrCreate('bigImg', imgUrl);
-                            })
-                        }, (imgUrl: string, imgIdx: number) => sc.rpid + '_ssimg_' + imgIdx)
-                      }
-                      .padding({ top: 3 })
+                      CommentImageStrip({
+                        images: sc.images,
+                        thumbSize: 70,
+                        keyPrefix: 'ssimg_' + sc.rpid
+                      })
                     }
 
                     Row({ space: 14 }) {
@@ -1717,22 +1713,11 @@ export struct StoryPage {
                     }
 
                     if (c.images !== undefined && c.images.length > 0) {
-                      Row({ space: 6 }) {
-                        ForEach(c.images.slice(0, 3), (imgUrl: string, imgIdx: number) => {
-                          Image(imgUrl)
-                            .width(72)
-                            .height(72)
-                            .borderRadius(8)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .onClick(() => {
-                              Haptics.tap();
-                              AppStorage.setOrCreate('bigImgGeoId', '');
-                              AppStorage.setOrCreate('bigImg', imgUrl);
-                            })
-                        }, (imgUrl: string, imgIdx: number) => c.rpid + '_simg_' + imgIdx)
-                      }
-                      .padding({ top: 4 })
+                      CommentImageStrip({
+                        images: c.images,
+                        thumbSize: 72,
+                        keyPrefix: 'simg_' + c.rpid
+                      })
                     }
 
                     Row({ space: 14 }) {

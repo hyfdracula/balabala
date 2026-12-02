@@ -525,6 +525,7 @@ export class BiliHttp {
     method: string = 'GET'
   ): Promise<HttpBytesResult> {
     BiliHttp.initCookies();
+    const guestMode: boolean = extraHeaders !== undefined && extraHeaders['__guest__'] === '1';
     const url: string = BiliHttp.fullUrl(urlOrPath);
     const merged: Record<string, string> = {
       'accept': '*/*'
@@ -532,11 +533,13 @@ export class BiliHttp {
     if (extraHeaders !== undefined) {
       const eks: string[] = Object.keys(extraHeaders);
       for (let i = 0; i < eks.length; i++) {
-        merged[eks[i]] = extraHeaders[eks[i]];
+        if (eks[i] !== '__guest__') {
+          merged[eks[i]] = extraHeaders[eks[i]];
+        }
       }
     }
     try {
-      const req: rcp.Request = new rcp.Request(url, method, BiliHttp.buildHeaders(merged));
+      const req: rcp.Request = new rcp.Request(url, method, BiliHttp.buildHeaders(merged, guestMode));
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       const outHeaders: Record<string, string> = {};
       if (res.headers !== undefined) {

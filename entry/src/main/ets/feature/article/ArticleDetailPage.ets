@@ -1,5 +1,5 @@
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
-import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -526,6 +526,13 @@ export struct ArticleDetailPage {
                           fontColorVal: Tokens.fg,
                           lineHeightVal: 20
                         })
+                        if (c.images !== undefined && c.images.length > 0) {
+                          CommentImageStrip({
+                            images: c.images,
+                            thumbSize: 76,
+                            keyPrefix: 'art_ci_' + c.rpid
+                          })
+                        }
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)

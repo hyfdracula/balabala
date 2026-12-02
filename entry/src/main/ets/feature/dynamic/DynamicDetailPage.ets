@@ -1,5 +1,5 @@
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
-import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -586,6 +586,13 @@ export struct DynamicDetailPage {
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 20
                   })
+                  if (this.subTarget.images !== undefined && this.subTarget.images.length > 0) {
+                    CommentImageStrip({
+                      images: this.subTarget.images,
+                      thumbSize: 72,
+                      keyPrefix: 'dsubr_' + this.subTarget.rpid
+                    })
+                  }
                 }
                 .layoutWeight(1).alignItems(HorizontalAlign.Start)
               }
@@ -631,6 +638,13 @@ export struct DynamicDetailPage {
                       .onClick(() => {
                         this.toggleCommentExpanded('dsub_' + c.rpid);
                       })
+                  }
+                  if (c.images !== undefined && c.images.length > 0) {
+                    CommentImageStrip({
+                      images: c.images,
+                      thumbSize: 72,
+                      keyPrefix: 'dsub_' + c.rpid
+                    })
                   }
                   Row({ space: 16 }) {
                     Row({ space: 4 }) {
@@ -1326,22 +1340,11 @@ export struct DynamicDetailPage {
                           }
 
                           if (c.images !== undefined && c.images.length > 0) {
-                            Row({ space: 6 }) {
-                              ForEach(c.images.slice(0, 3), (img: string, imgI: number) => {
-                                Image(img)
-                                  .width(76)
-                                  .height(76)
-                                  .borderRadius(8)
-                                  .objectFit(ImageFit.Cover)
-                                  .backgroundColor(Tokens.surface2)
-                                  .geometryTransition(Motion.geoId('dynd_cimg_' + c.rpid + '_' + imgI), { follow: false })
-                                  .onClick(() => {
-                                    this.openBigImage(img, 'dynd_cimg_' + c.rpid + '_' + imgI);
-                                  })
-                              }, (img: string, imgI: number) => c.rpid + '_ci_' + imgI)
-                            }
-                            .width('100%')
-                            .padding({ top: 4 })
+                            CommentImageStrip({
+                              images: c.images,
+                              thumbSize: 76,
+                              keyPrefix: 'dynd_ci_' + c.rpid
+                            })
                           }
 
                           Row({ space: 14 }) {

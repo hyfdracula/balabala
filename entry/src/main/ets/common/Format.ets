@@ -103,6 +103,22 @@ export class Format {
     return u;
   }
 
+  /** 还原 B 站图床缩略图后缀（如 @720w.webp），获取原图直链供高清保存 */
+  static origImgUrl(raw: string): string {
+    const u: string = Format.imgUrl(raw, 0);
+    if (u === '') {
+      return '';
+    }
+    if (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0) {
+      const atIdx: number = u.lastIndexOf('@');
+      const slashIdx: number = u.lastIndexOf('/');
+      if (atIdx > slashIdx) {
+        return u.substring(0, atIdx);
+      }
+    }
+    return u;
+  }
+
   static stripHtml(raw: string): string {
     if (raw === '') {
       return '';

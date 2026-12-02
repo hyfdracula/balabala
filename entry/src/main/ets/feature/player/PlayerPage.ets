@@ -2,7 +2,7 @@ import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { AppCtx } from '../../common/AppCtx';
-import { CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { InAppPipManager } from '../../common/InAppPip';
@@ -4097,6 +4097,13 @@ export struct PlayerPage {
                     fontColorVal: Tokens.fg,
                     lineHeightVal: 20
                   })
+                  if (this.subRoot.images !== undefined && this.subRoot.images.length > 0) {
+                    CommentImageStrip({
+                      images: this.subRoot.images,
+                      thumbSize: 72,
+                      keyPrefix: 'psubr_' + this.subRoot.rpid
+                    })
+                  }
                 }
                 .layoutWeight(1).alignItems(HorizontalAlign.Start)
               }
@@ -4164,6 +4171,14 @@ export struct PlayerPage {
                       .onClick(() => {
                         this.toggleCommentExpanded('sub_' + c.rpid);
                       })
+                  }
+
+                  if (c.images !== undefined && c.images.length > 0) {
+                    CommentImageStrip({
+                      images: c.images,
+                      thumbSize: 72,
+                      keyPrefix: 'psub_' + c.rpid
+                    })
                   }
 
                   Row({ space: 14 }) {

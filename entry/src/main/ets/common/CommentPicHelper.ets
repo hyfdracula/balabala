@@ -146,3 +146,40 @@ export struct CommentPicStrip {
     }
   }
 }
+
+/**
+ * 评论区已发布图片缩略图条（横向可滚支持全部多图，点击打开全屏大图查看与保存）。
+ */
+@Component
+export struct CommentImageStrip {
+  @Prop images: string[] = [];
+  @Prop thumbSize: number = 76;
+  @Prop keyPrefix: string = 'cimg';
+
+  build() {
+    if (this.images.length > 0) {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.images, (imgUrl: string, imgIdx: number) => {
+            Image(imgUrl)
+              .width(this.thumbSize)
+              .height(this.thumbSize)
+              .borderRadius(8)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                Haptics.tap();
+                AppStorage.setOrCreate('bigImgGeoId', '');
+                AppStorage.setOrCreate('bigImg', imgUrl);
+              })
+          }, (imgUrl: string, imgIdx: number) => this.keyPrefix + '_' + imgIdx + '_' + imgUrl)
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .padding({ top: 4 })
+    }
+  }
+}

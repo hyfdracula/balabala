@@ -1,15 +1,19 @@
 import { image } from '@kit.ImageKit';
-import { Configuration } from '@kit.AbilityKit';
+import { common, Configuration } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
 import { FloatingBarSpec } from '../common/Chrome';
+import { DiagLog } from '../common/DiagLog';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
+import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
 import { InAppPipOverlay } from '../common/InAppPip';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
 import { applyTheme, bumpThemeRevNow, markThemeTransition, resolveDark, THEME_AUTO } from '../common/Theme';
+import { Toast } from '../common/Toast';
 import { Tokens } from '../common/Tokens';
 import {
   ArticleDetailRouteParam,
@@ -75,6 +79,7 @@ struct Index {
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
   @StorageLink('bigImg') @Watch('onBigImgChange') bigImg: string = '';
@@ -89,6 +94,9 @@ struct Index {
   @State private themeVeilOpacity: number = 0;
   @State private themeVeilSnap: image.PixelMap | null = null;
   @State private themeVeilBg: string = Tokens.bg;
+  @State private bigImgOpen: boolean = false;
+  @State private viewerImgUrl: string = '';
+  @State private savingBigImg: boolean = false;
 
   private themeSwapSeq: number = 0;
   private themeSwapTimers: number[] = [];
@@ -119,7 +127,7 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.bigImg !== '') {
+    if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
       return true;
     }
@@ -137,14 +145,18 @@ struct Index {
 
   private onBigImgChange(): void {
     if (this.bigImg !== '') {
+      this.viewerImgUrl = this.bigImg;
+      this.savingBigImg = false;
+      this.bigImgOpen = true;
       SafeArea.enterDarkSurface(this.bigImgDarkToken);
     } else {
+      this.bigImgOpen = false;
       SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
     }
   }
 
   private onBigImgCloseReq(): void {
-    if (this.bigImg !== '') {
+    if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
     }
   }
@@ -305,11 +317,149 @@ struct Index {
   }
 
   private closeBigImg(): void {
+    if (!this.bigImgOpen && this.bigImg === '') {
+      return;
+    }
     Haptics.soft();
-    this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
-      this.bigImg = '';
-      this.bigImgGeoId = '';
-    });
+    this.bigImgOpen = false;
+    this.bigImg = '';
+    this.bigImgGeoId = '';
+  }
+
+  private showViewerToast(msg: string, isErr: boolean = false): void {
+    if (isErr) {
+      Haptics.error();
+    }
+    if (this.bigImgOpen) {
+      AppCtx.showToast(msg, isErr ? 2400 : 1800);
+    } else if (isErr) {
+      Toast.err(msg);
+    } else {
+      Toast.ok(msg);
+    }
+  }
+
+  private async onSaveBigImgClick(result: SaveButtonOnClickResult, error?: BusinessError<void>): Promise<void> {
+    if (this.savingBigImg) {
+      return;
+    }
+    const targetUrl: string = this.viewerImgUrl !== '' ? this.viewerImgUrl : this.bigImg;
+    if (targetUrl === '') {
+      return;
+    }
+    if (result === SaveButtonOnClickResult.CANCELED_BY_USER) {
+      this.showViewerToast('已取消保存', false);
+      return;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      this.showViewerToast('保存环境未就绪，请重试', true);
+      return;
+    }
+    Haptics.tap();
+    this.savingBigImg = true;
+    let res: ImageSaveResult;
+    try {
+      if (result === SaveButtonOnClickResult.SUCCESS) {
+        res = await ImageSaveHelper.saveAfterSecurityClick(ctx, targetUrl);
+      } else {
+        DiagLog.record(
+          'APP',
+          'IMG_SAVE SaveButton fallback result=' + String(result) +
+            ' code=' + String(error !== undefined ? error.code : '') +
+            ' msg=' + String(error !== undefined ? error.message : '')
+        );
+        res = await ImageSaveHelper.saveWithCreationDialog(ctx, targetUrl);
+      }
+    } catch (e) {
+      DiagLog.record('APP', 'IMG_SAVE unexpected err=' + String(e));
+      res = { ok: false, message: '保存图片失败，请重试' };
+    }
+    this.savingBigImg = false;
+    if (res.ok) {
+      Haptics.success();
+      this.showViewerToast(res.message, false);
+    } else if (res.canceled === true) {
+      this.showViewerToast(res.message, false);
+    } else {
+      this.showViewerToast(res.message, true);
+    }
+  }
+
+  @Builder
+  bigImgViewerCover() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Image(this.viewerImgUrl)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Contain)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#F2000000')
+      .onClick(() => {
+        this.closeBigImg();
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(17)
+          .fontColor(['#FFFFFF'])
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor('#73000000')
+      .border({ width: 0.5, color: '#33FFFFFF' })
+      .position({ right: 16, top: this.topInset + 10 })
+      .onClick(() => {
+        this.closeBigImg();
+      })
+
+      Column({ space: 10 }) {
+        if (this.savingBigImg) {
+          Row({ space: 6 }) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color('#FFFFFF')
+            Text('正在保存原图...')
+              .fontSize(12.5)
+              .fontColor('#FFFFFF')
+          }
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#B3000000')
+        }
+
+        SaveButton({
+          icon: SaveIconStyle.FULL_FILLED,
+          text: SaveDescription.SAVE_IMAGE,
+          buttonType: ButtonType.Capsule
+        })
+          .iconSize(16)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .iconColor('#FFFFFF')
+          .backgroundColor('#E6242936')
+          .borderWidth(1)
+          .borderStyle(BorderStyle.Solid)
+          .borderColor('#4DFFFFFF')
+          .textIconSpace(6)
+          .padding({ left: 18, right: 20, top: 10, bottom: 10 })
+          .userCancelEvent(true)
+          .enabled(!this.savingBigImg)
+          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+            void this.onSaveBigImgClick(result, error);
+          })
+      }
+      .alignItems(HorizontalAlign.Center)
+      .margin({ bottom: Math.max(24, this.bottomInset + 18) })
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -458,39 +608,25 @@ struct Index {
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
 
-      // 全屏一镜到底大图查看器（侧滑返回 / 单击 / 右上角关闭钮均仅关闭图片，不退出当前页与应用）
-      if (this.bigImg !== '') {
-        Stack({ alignContent: Alignment.Center }) {
-          Row()
-            .width('100%')
-            .height('100%')
-            .backgroundColor('#F2000000')
-            .transition(TransitionEffect.OPACITY.animation({ duration: Motion.fade, curve: Motion.std }))
-          Image(this.bigImg)
-            .width('100%')
-            .objectFit(ImageFit.Contain)
-            .geometryTransition(Motion.geoId(this.bigImgGeoId), { follow: false })
-
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(17)
-              .fontColor(['#FFFFFF'])
-          }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
-          .backgroundColor('#73000000')
-          .position({ right: 16, top: this.topInset + 10 })
-          .onClick(() => {
+      // 独立 0x0 锚点挂载全屏模态大图查看器（覆盖半模态评论抽屉，内置 SaveButton 一键保存原图至相册）
+      Row()
+        .width(0)
+        .height(0)
+        .bindContentCover($$this.bigImgOpen, this.bigImgViewerCover(), {
+          modalTransition: ModalTransition.ALPHA,
+          backgroundColor: Color.Transparent,
+          onWillDismiss: (action: DismissContentCoverAction) => {
             this.closeBigImg();
-          })
-        }
-        .width('100%')
-        .height('100%')
-        .onClick(() => {
-          this.closeBigImg();
+            action.dismiss();
+          },
+          onDisappear: () => {
+            if (this.bigImg === '') {
+              this.bigImgOpen = false;
+              this.viewerImgUrl = '';
+              SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
+            }
+          }
         })
-      }
     }
     .id('balabala_theme_root')
     .width('100%')
