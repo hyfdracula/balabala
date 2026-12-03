@@ -9,6 +9,7 @@ import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
@@ -339,6 +340,8 @@ export struct MorphVideoCard {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  @State private failedLocalCoverUrl: string = '';
+  @State private failedLocalFaceUrl: string = '';
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
@@ -385,6 +388,38 @@ export struct MorphVideoCard {
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
+  }
+
+  private resolvedCoverSrc(): string {
+    const remote: string = this.item.cover;
+    if (remote === '' || this.failedLocalCoverUrl === remote) {
+      return remote;
+    }
+    return HomeRcmdCache.resolveCover(remote);
+  }
+
+  private handleCoverLoadError(): void {
+    const remote: string = this.item.cover;
+    if (remote !== '' && this.failedLocalCoverUrl !== remote && HomeRcmdCache.isCached(remote)) {
+      HomeRcmdCache.invalidateCover(remote);
+      this.failedLocalCoverUrl = remote;
+    }
+  }
+
+  private resolvedOwnerFaceSrc(): string {
+    const remote: string = this.item.ownerFace;
+    if (remote === '' || this.failedLocalFaceUrl === remote) {
+      return remote;
+    }
+    return HomeRcmdCache.resolveCover(remote);
+  }
+
+  private handleFaceLoadError(): void {
+    const remote: string = this.item.ownerFace;
+    if (remote !== '' && this.failedLocalFaceUrl !== remote && HomeRcmdCache.isCached(remote)) {
+      HomeRcmdCache.invalidateCover(remote);
+      this.failedLocalFaceUrl = remote;
+    }
   }
 
   private currentIndex(): number {
@@ -567,12 +602,15 @@ export struct MorphVideoCard {
       Stack({ alignContent: Alignment.TopStart }) {
         // 1. 常驻封面容器（在左侧 148x92 缩略图与顶部全宽封面之间无缝飞移形变）
         Stack({ alignContent: Alignment.BottomStart }) {
-          Image(this.item.cover)
+          Image(this.resolvedCoverSrc())
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
             .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
+            .onError(() => {
+              this.handleCoverLoadError();
+            })
 
           if (this.themeDark && this.darkCoverDim) {
             Row()
@@ -696,7 +734,7 @@ export struct MorphVideoCard {
         Row() {
           // 大封面专属 UP 主圆形头像（平滑展开/收起，零跳变）
           if (this.item.ownerFace !== '') {
-            Image(this.item.ownerFace)
+            Image(this.resolvedOwnerFaceSrc())
               .width(this.layoutMode === 'large' ? 34 : 0)
               .height(this.layoutMode === 'large' ? 34 : 0)
               .borderRadius(17)
@@ -705,6 +743,9 @@ export struct MorphVideoCard {
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
               .animation(this.morphAnim())
+              .onError(() => {
+                this.handleFaceLoadError();
+              })
           }
 
           Column({ space: this.layoutMode === 'grid3' ? 3 : 4 }) {
@@ -856,6 +897,8 @@ export struct VideoCardView {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  @State private failedLocalCoverUrl: string = '';
+  @State private failedLocalFaceUrl: string = '';
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
@@ -902,6 +945,38 @@ export struct VideoCardView {
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
+  }
+
+  private resolvedCoverSrc(): string {
+    const remote: string = this.item.cover;
+    if (remote === '' || this.failedLocalCoverUrl === remote) {
+      return remote;
+    }
+    return HomeRcmdCache.resolveCover(remote);
+  }
+
+  private handleCoverLoadError(): void {
+    const remote: string = this.item.cover;
+    if (remote !== '' && this.failedLocalCoverUrl !== remote && HomeRcmdCache.isCached(remote)) {
+      HomeRcmdCache.invalidateCover(remote);
+      this.failedLocalCoverUrl = remote;
+    }
+  }
+
+  private resolvedOwnerFaceSrc(): string {
+    const remote: string = this.item.ownerFace;
+    if (remote === '' || this.failedLocalFaceUrl === remote) {
+      return remote;
+    }
+    return HomeRcmdCache.resolveCover(remote);
+  }
+
+  private handleFaceLoadError(): void {
+    const remote: string = this.item.ownerFace;
+    if (remote !== '' && this.failedLocalFaceUrl !== remote && HomeRcmdCache.isCached(remote)) {
+      HomeRcmdCache.invalidateCover(remote);
+      this.failedLocalFaceUrl = remote;
+    }
   }
 
   private triggerWatchLater(): void {
@@ -1022,13 +1097,16 @@ export struct VideoCardView {
   @Builder
   coverBox(radius: number, aspect: number) {
     Stack({ alignContent: Alignment.BottomStart }) {
-      Image(this.item.cover)
+      Image(this.resolvedCoverSrc())
         .width('100%')
         .aspectRatio(aspect)
         .objectFit(ImageFit.Cover)
         .backgroundColor(Tokens.surface2)
         .borderRadius(radius)
         .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
+        .onError(() => {
+          this.handleCoverLoadError();
+        })
 
       if (this.themeDark && this.darkCoverDim) {
         Row()
@@ -1165,12 +1243,15 @@ export struct VideoCardView {
 
         Row({ space: 10 }) {
           if (this.item.ownerFace !== '') {
-            Image(this.item.ownerFace)
+            Image(this.resolvedOwnerFaceSrc())
               .width(34)
               .height(34)
               .borderRadius(17)
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
+              .onError(() => {
+                this.handleFaceLoadError();
+              })
           }
           Column({ space: 4 }) {
             Text(this.item.title)

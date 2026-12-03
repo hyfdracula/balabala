@@ -1,0 +1,1026 @@
+import { common } from '@kit.AbilityKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { AppCtx } from '../../common/AppCtx';
+import { DiagLog } from '../../common/DiagLog';
+import { VideoCardItem } from '../../common/Types';
+import { BiliFeedApi, FeedResult } from '../api/BiliFeedApi';
+import { HomeFilterEngine } from '../filter/HomeFilterEngine';
+import { BiliHttp, HttpBytesResult } from '../net/BiliHttp';
+import { md5Hex } from '../net/Md5';
+import { NetUtil } from '../net/NetUtil';
+import { AppSettings, HomeFilterConfig, PrefsStore } from './PrefsStore';
+
+export interface RcmdPoolSet {
+  id: string;
+  createdAt: number;
+  contextKey: string;
+  items: VideoCardItem[];
+}
+
+interface PoolIndexDisk {
+  version: number;
+  nextFreshIdx: number;
+  sets: RcmdPoolSet[];
+}
+
+const CACHE_SUBDIR: string = 'rcmd_covers';
+const INDEX_FILE_NAME: string = 'pool_index.json';
+const INDEX_VERSION: number = 1;
+const MAX_POOL_SETS_WIFI: number = 3;
+const MAX_POOL_SETS_CELL: number = 2;
+const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
+const MAX_ITEMS_PER_SET: number = 24;
+const MIN_ITEMS_PER_SET: number = 6;
+const DOWNLOAD_CONCURRENCY: number = 3;
+const MIN_COVER_BYTES: number = 256;
+const MAX_COVER_BYTES: number = 4 * 1024 * 1024;
+const REFILL_DELAY_MS: number = 650;
+
+function itemDedupKey(item: VideoCardItem): string {
+  if (item.bvid !== '') {
+    return item.bvid;
+  }
+  if (item.aid > 0) {
+    return 'aid_' + String(item.aid);
+  }
+  return item.id;
+}
+
+function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
+  const copy: VideoCardItem = {
+    id: newId,
+    bvid: src.bvid,
+    aid: src.aid,
+    cid: src.cid,
+    title: src.title,
+    cover: src.cover,
+    ownerName: src.ownerName,
+    ownerMid: src.ownerMid,
+    ownerFace: src.ownerFace,
+    viewCount: src.viewCount,
+    danmakuCount: src.danmakuCount,
+    likeCount: src.likeCount,
+    duration: src.duration,
+    pubdate: src.pubdate,
+    tname: src.tname,
+    badgeText: src.badgeText,
+    isLive: src.isLive,
+    roomId: src.roomId,
+    progressSec: src.progressSec,
+    width: src.width,
+    height: src.height,
+    isChargeOnly: src.isChargeOnly
+  };
+  return copy;
+}
+
+function sniffImageExt(buf: ArrayBuffer, contentType: string): string {
+  const bytes: Uint8Array = new Uint8Array(buf);
+  if (bytes.length < 4) {
+    return '';
+  }
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+    return 'jpg';
+  }
+  if (bytes.length >= 8 &&
+    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+    bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A) {
+    return 'png';
+  }
+  if (bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return 'webp';
+  }
+  if (bytes.length >= 6 &&
+    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+    return 'gif';
+  }
+  if (bytes[0] === 0x42 && bytes[1] === 0x4D) {
+    return 'bmp';
+  }
+  if (bytes.length >= 12 &&
+    bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand: string = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') {
+      return 'avif';
+    }
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'mif1' || brand === 'msf1') {
+      return 'heic';
+    }
+  }
+  const ct: string = contentType.toLowerCase();
+  if (ct.indexOf('text/') >= 0 || ct.indexOf('application/json') >= 0 || ct.indexOf('html') >= 0) {
+    return '';
+  }
+  if (ct.indexOf('image/webp') >= 0) {
+    return 'webp';
+  }
+  if (ct.indexOf('image/jpeg') >= 0 || ct.indexOf('image/jpg') >= 0) {
+    return 'jpg';
+  }
+  if (ct.indexOf('image/png') >= 0) {
+    return 'png';
+  }
+  return '';
+}
+
+function isValidHttpUrl(url: string): boolean {
+  return url.startsWith('https://') || url.startsWith('http://');
+}
+
+/**
+ * 首页推荐多套本地预缓存池与封面磁盘缓存引擎：
+ * - 在应用沙箱 cacheDir/rcmd_covers 下持久化储存多套（Wi-Fi 3 套 / 蜂窝 2 套）完整推荐列表及其视频封面；
+ * - 每次冷启动或下拉刷新直接取出一套已就绪本地推荐与本地封面瞬时呈现（零网络等待、零灰块闪屏）；
+ * - 消费后在后台低并发（3 路）静默预拉取下一套推荐与封面补齐缓存池，并自动清理过期与孤儿封面文件；
+ * - 严守账号/推荐源/游客模式/筛选规则上下文隔离与蜂窝省流模式克制策略，item.cover 始终保持原始 HTTPS 链接不破坏详情/历史/接续。
+ */
+export class HomeRcmdCache {
+  private static cacheDirPath: string = '';
+  private static initialized: boolean = false;
+  private static hookRegistered: boolean = false;
+  private static poolSets: RcmdPoolSet[] = [];
+  private static nextFreshIdx: number = 1;
+  private static sessionItems: VideoCardItem[] = [];
+  private static sessionContextKey: string = '';
+  private static lastConsumedItems: VideoCardItem[] = [];
+  private static pendingRefillItems: VideoCardItem[] = [];
+  private static hashToFileName: Map<string, string> = new Map<string, string>();
+  private static urlToUriCache: Map<string, string> = new Map<string, string>();
+  private static inflightDownloads: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+  private static refillTimer: number = -1;
+  private static refillRunning: boolean = false;
+  private static refillQueued: boolean = false;
+  private static refillPageSize: number = 16;
+  private static generation: number = 0;
+  private static batchSeq: number = 0;
+  private static persistPending: boolean = false;
+
+  static init(ctx: common.UIAbilityContext): void {
+    HomeRcmdCache.cacheDirPath = ctx.cacheDir + '/' + CACHE_SUBDIR;
+    if (!HomeRcmdCache.hookRegistered) {
+      HomeRcmdCache.hookRegistered = true;
+      NetUtil.registerCacheClearHook(() => {
+        HomeRcmdCache.clearAll();
+      });
+    }
+    HomeRcmdCache.scanDiskFiles();
+    HomeRcmdCache.loadIndexFromDisk();
+    HomeRcmdCache.initialized = true;
+  }
+
+  private static ensureInitialized(): boolean {
+    if (HomeRcmdCache.initialized && HomeRcmdCache.cacheDirPath !== '') {
+      return true;
+    }
+    const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ctx === null) {
+      return false;
+    }
+    HomeRcmdCache.init(ctx);
+    return true;
+  }
+
+  private static ensureDirExists(): boolean {
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return false;
+    }
+    try {
+      if (!fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {
+        fileIo.mkdirSync(HomeRcmdCache.cacheDirPath, true);
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static scanDiskFiles(): void {
+    HomeRcmdCache.hashToFileName.clear();
+    HomeRcmdCache.urlToUriCache.clear();
+    if (HomeRcmdCache.cacheDirPath === '') {
+      return;
+    }
+    try {
+      if (!fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {
+        return;
+      }
+      const entries: string[] = fileIo.listFileSync(HomeRcmdCache.cacheDirPath);
+      for (let i = 0; i < entries.length; i++) {
+        const name: string = entries[i];
+        if (name === INDEX_FILE_NAME) {
+          continue;
+        }
+        const full: string = HomeRcmdCache.cacheDirPath + '/' + name;
+        if (name.endsWith('.tmp')) {
+          try {
+            fileIo.unlinkSync(full);
+          } catch (_ue) {
+          }
+          continue;
+        }
+        const dotIdx: number = name.lastIndexOf('.');
+        if (dotIdx === 32) {
+          const hash: string = name.substring(0, 32);
+          HomeRcmdCache.hashToFileName.set(hash, name);
+        }
+      }
+    } catch (_e) {
+    }
+  }
+
+  private static loadIndexFromDisk(): void {
+    HomeRcmdCache.poolSets = [];
+    if (HomeRcmdCache.cacheDirPath === '') {
+      return;
+    }
+    const indexPath: string = HomeRcmdCache.cacheDirPath + '/' + INDEX_FILE_NAME;
+    try {
+      if (!fileIo.accessSync(indexPath)) {
+        return;
+      }
+      const raw: string = fileIo.readTextSync(indexPath);
+      if (raw.trim() === '') {
+        return;
+      }
+      const parsed = JSON.parse(raw) as PoolIndexDisk;
+      if (parsed === null || typeof parsed !== 'object') {
+        return;
+      }
+      if (typeof parsed.nextFreshIdx === 'number' && Number.isFinite(parsed.nextFreshIdx) && parsed.nextFreshIdx >= 1) {
+        HomeRcmdCache.nextFreshIdx = Math.floor(parsed.nextFreshIdx);
+      }
+      if (Array.isArray(parsed.sets)) {
+        const now: number = Date.now();
+        for (let i = 0; i < parsed.sets.length && HomeRcmdCache.poolSets.length < MAX_POOL_SETS_WIFI; i++) {
+          const s: RcmdPoolSet = parsed.sets[i];
+          if (s !== null && typeof s === 'object' &&
+            typeof s.id === 'string' && typeof s.contextKey === 'string' &&
+            typeof s.createdAt === 'number' && (now - s.createdAt) <= SET_TTL_MS &&
+            Array.isArray(s.items) && s.items.length >= MIN_ITEMS_PER_SET) {
+            HomeRcmdCache.poolSets.push({
+              id: s.id,
+              createdAt: s.createdAt,
+              contextKey: s.contextKey,
+              items: s.items.slice(0, MAX_ITEMS_PER_SET)
+            });
+          }
+        }
+      }
+    } catch (_e) {
+      HomeRcmdCache.poolSets = [];
+    }
+  }
+
+  private static async persistIndexAsync(expectedGen: number): Promise<void> {
+    if (expectedGen !== HomeRcmdCache.generation || !HomeRcmdCache.ensureDirExists()) {
+      return;
+    }
+    const payload: PoolIndexDisk = {
+      version: INDEX_VERSION,
+      nextFreshIdx: HomeRcmdCache.nextFreshIdx,
+      sets: HomeRcmdCache.poolSets
+    };
+    const jsonText: string = JSON.stringify(payload);
+    const finalPath: string = HomeRcmdCache.cacheDirPath + '/' + INDEX_FILE_NAME;
+    const tmpPath: string = finalPath + '.' + String(Date.now()) + '.tmp';
+    let file: fileIo.File | null = null;
+    try {
+      file = await fileIo.open(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      await fileIo.write(file.fd, jsonText);
+      await fileIo.close(file.fd);
+      file = null;
+      if (expectedGen !== HomeRcmdCache.generation) {
+        try {
+          fileIo.unlinkSync(tmpPath);
+        } catch (_ue) {
+        }
+        return;
+      }
+      await fileIo.rename(tmpPath, finalPath);
+    } catch (_e) {
+      if (file !== null) {
+        try {
+          await fileIo.close(file.fd);
+        } catch (_ce) {
+        }
+      }
+      try {
+        fileIo.unlinkSync(tmpPath);
+      } catch (_ue) {
+      }
+    }
+  }
+
+  private static schedulePersistAndPrune(): void {
+    if (HomeRcmdCache.persistPending) {
+      return;
+    }
+    HomeRcmdCache.persistPending = true;
+    const gen: number = HomeRcmdCache.generation;
+    setTimeout(() => {
+      HomeRcmdCache.persistPending = false;
+      if (gen !== HomeRcmdCache.generation) {
+        return;
+      }
+      HomeRcmdCache.pruneOrphanCoverFiles();
+      void HomeRcmdCache.persistIndexAsync(gen);
+    }, 80);
+  }
+
+  /** 生成推荐上下文指纹：隔离账号、推荐源（web/app/merge）、游客模式及筛选阈值/白名单配置 */
+  static currentContextKey(): string {
+    const cfg: AppSettings = PrefsStore.settings();
+    const mid: number = BiliHttp.cookieMid();
+    const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
+    const guest: string = cfg.guestRcmdMode ? '1' : '0';
+    const hf: HomeFilterConfig = cfg.homeFilter;
+    let filterSig: string = 'off';
+    if (hf.enabled || hf.blockChargeOnly) {
+      const rawFilter: string = [
+        hf.enabled ? '1' : '0',
+        hf.strictMode ? '1' : '0',
+        hf.blockChargeOnly ? '1' : '0',
+        String(hf.minViews),
+        String(hf.minLikeRatePct),
+        String(hf.minDurationSec),
+        String(hf.maxDurationSec),
+        String(hf.maxPubAgeDays),
+        hf.onlyUps.join(','),
+        hf.onlyKeywords.join(','),
+        hf.onlyZones.join(','),
+        hf.blockedZones.join(',')
+      ].join('|');
+      filterSig = md5Hex(rawFilter).substring(0, 10);
+    }
+    return String(mid) + '|' + mode + '|' + guest + '|' + filterSig;
+  }
+
+  static nextFreshIndex(): number {
+    const idx: number = HomeRcmdCache.nextFreshIdx;
+    HomeRcmdCache.nextFreshIdx = idx >= 9999 ? 1 : (idx + 1);
+    return idx;
+  }
+
+  static getSessionItems(): VideoCardItem[] {
+    if (HomeRcmdCache.sessionItems.length === 0) {
+      return [];
+    }
+    if (HomeRcmdCache.sessionContextKey !== HomeRcmdCache.currentContextKey()) {
+      HomeRcmdCache.sessionItems = [];
+      HomeRcmdCache.sessionContextKey = '';
+      return [];
+    }
+    return HomeRcmdCache.sessionItems.slice();
+  }
+
+  static setSessionItems(items: VideoCardItem[]): void {
+    HomeRcmdCache.sessionItems = items.slice(0, 60);
+    HomeRcmdCache.sessionContextKey = HomeRcmdCache.currentContextKey();
+  }
+
+  /** O(1) 同步解析封面本地沙箱 URI，未命中直接回退原始 HTTPS 链接 */
+  static resolveCover(remoteUrl: string): string {
+    if (remoteUrl === '' || !isValidHttpUrl(remoteUrl) || !HomeRcmdCache.ensureInitialized()) {
+      return remoteUrl;
+    }
+    const cachedUri: string | undefined = HomeRcmdCache.urlToUriCache.get(remoteUrl);
+    if (cachedUri !== undefined) {
+      return cachedUri;
+    }
+    const hash: string = md5Hex(remoteUrl);
+    const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
+    if (fileName === undefined) {
+      return remoteUrl;
+    }
+    try {
+      const uri: string = fileUri.getUriFromPath(HomeRcmdCache.cacheDirPath + '/' + fileName);
+      HomeRcmdCache.urlToUriCache.set(remoteUrl, uri);
+      return uri;
+    } catch (_e) {
+      return remoteUrl;
+    }
+  }
+
+  static isCached(remoteUrl: string): boolean {
+    if (remoteUrl === '' || !isValidHttpUrl(remoteUrl) || !HomeRcmdCache.ensureInitialized()) {
+      return false;
+    }
+    if (HomeRcmdCache.urlToUriCache.has(remoteUrl)) {
+      return true;
+    }
+    return HomeRcmdCache.hashToFileName.has(md5Hex(remoteUrl));
+  }
+
+  /** 若本地封面文件损坏或已被系统清理，立即摘除索引以便 UI 优雅回退网络图 */
+  static invalidateCover(remoteUrl: string): void {
+    if (remoteUrl === '') {
+      return;
+    }
+    HomeRcmdCache.urlToUriCache.delete(remoteUrl);
+    const hash: string = md5Hex(remoteUrl);
+    const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
+    if (fileName !== undefined) {
+      HomeRcmdCache.hashToFileName.delete(hash);
+      if (HomeRcmdCache.cacheDirPath !== '') {
+        try {
+          fileIo.unlinkSync(HomeRcmdCache.cacheDirPath + '/' + fileName);
+        } catch (_e) {
+        }
+      }
+    }
+  }
+
+  private static pruneInvalidSets(): boolean {
+    const now: number = Date.now();
+    const ctxKey: string = HomeRcmdCache.currentContextKey();
+    const kept: RcmdPoolSet[] = [];
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      if (s.contextKey === ctxKey && (now - s.createdAt) <= SET_TTL_MS && s.items.length >= MIN_ITEMS_PER_SET) {
+        kept.push(s);
+      }
+    }
+    const changed: boolean = kept.length !== HomeRcmdCache.poolSets.length;
+    if (changed) {
+      HomeRcmdCache.poolSets = kept;
+    }
+    return changed;
+  }
+
+  static readySetCount(): number {
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return 0;
+    }
+    const ctxKey: string = HomeRcmdCache.currentContextKey();
+    const now: number = Date.now();
+    let cnt: number = 0;
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      if (s.contextKey === ctxKey && (now - s.createdAt) <= SET_TTL_MS && s.items.length >= MIN_ITEMS_PER_SET) {
+        cnt += 1;
+      }
+    }
+    return cnt;
+  }
+
+  /** 校验该套推荐首屏至少有一批本地封面仍真实存在于磁盘（防御系统后台回收 cacheDir） */
+  private static verifySetCoversOnDisk(items: VideoCardItem[]): boolean {
+    const checkCount: number = Math.min(items.length, 6);
+    let hitCount: number = 0;
+    let checkedExistsOnFs: boolean = false;
+    for (let i = 0; i < checkCount; i++) {
+      const cov: string = items[i].cover;
+      if (!isValidHttpUrl(cov)) {
+        continue;
+      }
+      const hash: string = md5Hex(cov);
+      const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
+      if (fileName === undefined) {
+        continue;
+      }
+      if (!checkedExistsOnFs) {
+        checkedExistsOnFs = true;
+        try {
+          if (!fileIo.accessSync(HomeRcmdCache.cacheDirPath + '/' + fileName)) {
+            HomeRcmdCache.scanDiskFiles();
+            return false;
+          }
+        } catch (_e) {
+          HomeRcmdCache.scanDiskFiles();
+          return false;
+        }
+      }
+      hitCount += 1;
+    }
+    return hitCount >= Math.min(3, checkCount);
+  }
+
+  /**
+   * 从本地缓存池按 FIFO 取出一套就绪推荐：
+   * - 自动过滤过期与上下文不匹配套组；
+   * - 消费前实时套用 HomeFilterEngine（确保最新黑名单/屏蔽词即时生效）并剔除 excludeKeys；
+   * - minSetsToKeep 可为下次冷启动/下拉刷新预留套数（加载更多传 1，冷启动与下拉刷新传 0）。
+   */
+  static consumeNextSet(excludeKeys?: Set<string>, minSetsToKeep: number = 0): VideoCardItem[] | null {
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return null;
+    }
+    const pruned: boolean = HomeRcmdCache.pruneInvalidSets();
+    if (HomeRcmdCache.poolSets.length <= minSetsToKeep) {
+      if (pruned) {
+        HomeRcmdCache.schedulePersistAndPrune();
+      }
+      return null;
+    }
+
+    let consumed: VideoCardItem[] | null = null;
+    let mutated: boolean = pruned;
+
+    while (HomeRcmdCache.poolSets.length > minSetsToKeep) {
+      const candidate: RcmdPoolSet | undefined = HomeRcmdCache.poolSets.shift();
+      mutated = true;
+      if (candidate === undefined) {
+        break;
+      }
+      const filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(candidate.items, 'rcmd');
+      const deduped: VideoCardItem[] = [];
+      const localSeen: Set<string> = new Set<string>();
+      HomeRcmdCache.batchSeq += 1;
+      const seq: number = HomeRcmdCache.batchSeq;
+      for (let i = 0; i < filtered.length; i++) {
+        const it: VideoCardItem = filtered[i];
+        const k: string = itemDedupKey(it);
+        if (localSeen.has(k)) {
+          continue;
+        }
+        if (excludeKeys !== undefined && excludeKeys.has(k)) {
+          continue;
+        }
+        localSeen.add(k);
+        const newId: string = 'rcmd_p_' + String(seq) + '_' + k + '_' + String(deduped.length);
+        deduped.push(cloneVideoCard(it, newId));
+      }
+      if (deduped.length >= MIN_ITEMS_PER_SET && HomeRcmdCache.verifySetCoversOnDisk(deduped)) {
+        consumed = deduped;
+        HomeRcmdCache.lastConsumedItems = deduped.slice();
+        break;
+      }
+    }
+
+    if (mutated) {
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+    if (consumed !== null) {
+      DiagLog.record(
+        'CACHE',
+        'RCMD_POOL hit items=' + String(consumed.length) + ' remain=' + String(HomeRcmdCache.poolSets.length)
+      );
+    }
+    return consumed;
+  }
+
+  /** 拉黑 UP 主后立即从当前会话与待用缓存套组中剔除其视频 */
+  static removeByOwnerMid(mid: number): void {
+    if (mid <= 0) {
+      return;
+    }
+    if (HomeRcmdCache.sessionItems.length > 0) {
+      HomeRcmdCache.sessionItems = HomeRcmdCache.sessionItems.filter((v: VideoCardItem) => v.ownerMid !== mid);
+    }
+    if (HomeRcmdCache.lastConsumedItems.length > 0) {
+      HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter((v: VideoCardItem) => v.ownerMid !== mid);
+    }
+    let changed: boolean = false;
+    const nextSets: RcmdPoolSet[] = [];
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      const kept: VideoCardItem[] = s.items.filter((v: VideoCardItem) => v.ownerMid !== mid);
+      if (kept.length !== s.items.length) {
+        changed = true;
+      }
+      if (kept.length >= MIN_ITEMS_PER_SET) {
+        nextSets.push({
+          id: s.id,
+          createdAt: s.createdAt,
+          contextKey: s.contextKey,
+          items: kept
+        });
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      HomeRcmdCache.poolSets = nextSets;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+  }
+
+  /** 账号切换或登出时清理旧上下文缓存并重建 */
+  static onContextChanged(): void {
+    HomeRcmdCache.generation += 1;
+    HomeRcmdCache.sessionItems = [];
+    HomeRcmdCache.sessionContextKey = '';
+    HomeRcmdCache.lastConsumedItems = [];
+    const changed: boolean = HomeRcmdCache.pruneInvalidSets();
+    if (changed) {
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+  }
+
+  private static targetPoolSize(): number {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (NetUtil.isCellular()) {
+      return cfg.dataSaverReadMode ? 0 : MAX_POOL_SETS_CELL;
+    }
+    return MAX_POOL_SETS_WIFI;
+  }
+
+  /** 下载单张封面并原子落盘至 cacheDir/rcmd_covers/<md5>.<ext> */
+  private static async downloadCoverToDisk(url: string, expectedGen: number): Promise<boolean> {
+    if (!isValidHttpUrl(url) || expectedGen !== HomeRcmdCache.generation) {
+      return false;
+    }
+    if (!HomeRcmdCache.ensureDirExists()) {
+      return false;
+    }
+    const hash: string = md5Hex(url);
+    if (HomeRcmdCache.hashToFileName.has(hash)) {
+      return true;
+    }
+    const inflight: Promise<boolean> | undefined = HomeRcmdCache.inflightDownloads.get(hash);
+    if (inflight !== undefined) {
+      return inflight;
+    }
+    const task: Promise<boolean> = (async (): Promise<boolean> => {
+      let file: fileIo.File | null = null;
+      let tmpPath: string = '';
+      try {
+        const res: HttpBytesResult = await BiliHttp.getBytes(url, {
+          '__guest__': '1',
+          'accept': 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'
+        });
+        if (expectedGen !== HomeRcmdCache.generation || !res.ok || res.data === null) {
+          return false;
+        }
+        const byteLen: number = res.data.byteLength;
+        if (byteLen < MIN_COVER_BYTES || byteLen > MAX_COVER_BYTES) {
+          return false;
+        }
+        const ext: string = sniffImageExt(res.data, res.headers['content-type'] ?? '');
+        if (ext === '') {
+          return false;
+        }
+        if (!HomeRcmdCache.ensureDirExists() || expectedGen !== HomeRcmdCache.generation) {
+          return false;
+        }
+        const fileName: string = hash + '.' + ext;
+        const finalPath: string = HomeRcmdCache.cacheDirPath + '/' + fileName;
+        tmpPath = finalPath + '.' + String(Date.now()) + '.tmp';
+        file = await fileIo.open(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        await fileIo.write(file.fd, res.data);
+        await fileIo.close(file.fd);
+        file = null;
+        if (expectedGen !== HomeRcmdCache.generation) {
+          try {
+            fileIo.unlinkSync(tmpPath);
+          } catch (_ue) {
+          }
+          return false;
+        }
+        await fileIo.rename(tmpPath, finalPath);
+        tmpPath = '';
+        HomeRcmdCache.hashToFileName.set(hash, fileName);
+        try {
+          HomeRcmdCache.urlToUriCache.set(url, fileUri.getUriFromPath(finalPath));
+        } catch (_fe) {
+        }
+        return true;
+      } catch (_e) {
+        if (file !== null) {
+          try {
+            await fileIo.close(file.fd);
+          } catch (_ce) {
+          }
+        }
+        if (tmpPath !== '') {
+          try {
+            fileIo.unlinkSync(tmpPath);
+          } catch (_ue) {
+          }
+        }
+        return false;
+      } finally {
+        HomeRcmdCache.inflightDownloads.delete(hash);
+      }
+    })();
+    HomeRcmdCache.inflightDownloads.set(hash, task);
+    return task;
+  }
+
+  /** 以受控并发（3 路）批量下载一组 URL 到封面磁盘缓存，返回成功数量 */
+  private static async downloadUrlsWithLimit(urls: string[], expectedGen: number): Promise<number> {
+    if (urls.length === 0) {
+      return 0;
+    }
+    const unique: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < urls.length; i++) {
+      const u: string = urls[i];
+      if (isValidHttpUrl(u) && !seen.has(u)) {
+        seen.add(u);
+        unique.push(u);
+      }
+    }
+    if (unique.length === 0) {
+      return 0;
+    }
+    let cursor: number = 0;
+    let okCount: number = 0;
+    const workerCount: number = Math.min(DOWNLOAD_CONCURRENCY, unique.length);
+    const workers: Array<Promise<void>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      workers.push((async (): Promise<void> => {
+        while (cursor < unique.length && expectedGen === HomeRcmdCache.generation) {
+          const idx: number = cursor;
+          cursor += 1;
+          const ok: boolean = await HomeRcmdCache.downloadCoverToDisk(unique[idx], expectedGen);
+          if (ok) {
+            okCount += 1;
+          }
+        }
+      })());
+    }
+    await Promise.all(workers);
+    return okCount;
+  }
+
+  /** 后台缓存当前展示列表的封面（供离线兜底、保留上次推荐与主题切换秒出使用） */
+  static cacheItemsCoversInBackground(items: VideoCardItem[]): void {
+    if (items.length === 0 || !HomeRcmdCache.ensureInitialized()) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (NetUtil.isCellular() && cfg.dataSaverReadMode) {
+      return;
+    }
+    const gen: number = HomeRcmdCache.generation;
+    const includeFace: boolean = cfg.homeLayout === 'large';
+    const urls: string[] = [];
+    const limit: number = Math.min(items.length, MAX_ITEMS_PER_SET);
+    for (let i = 0; i < limit; i++) {
+      const cov: string = items[i].cover;
+      if (isValidHttpUrl(cov) && !HomeRcmdCache.isCached(cov)) {
+        urls.push(cov);
+      }
+      if (includeFace) {
+        const face: string = items[i].ownerFace;
+        if (isValidHttpUrl(face) && !HomeRcmdCache.isCached(face)) {
+          urls.push(face);
+        }
+      }
+    }
+    if (urls.length === 0) {
+      return;
+    }
+    setTimeout(() => {
+      if (gen !== HomeRcmdCache.generation) {
+        return;
+      }
+      void HomeRcmdCache.downloadUrlsWithLimit(urls, gen);
+    }, 320);
+  }
+
+  /** 收集当前屏幕、持久化快照与缓存池中全部活跃视频的去重键 */
+  private static collectActiveDedupKeys(extraItems?: VideoCardItem[]): Set<string> {
+    const seen: Set<string> = new Set<string>();
+    const addList = (arr: VideoCardItem[]): void => {
+      for (let i = 0; i < arr.length; i++) {
+        seen.add(itemDedupKey(arr[i]));
+      }
+    };
+    if (extraItems !== undefined) {
+      addList(extraItems);
+    }
+    addList(HomeRcmdCache.sessionItems);
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      addList(HomeRcmdCache.poolSets[i].items);
+    }
+    return seen;
+  }
+
+  /** 清理磁盘中已不再被当前展示/快照/预缓存池引用的孤儿封面文件，严控磁盘占用 */
+  private static pruneOrphanCoverFiles(): void {
+    if (HomeRcmdCache.cacheDirPath === '' || !HomeRcmdCache.ensureInitialized()) {
+      return;
+    }
+    const keepHashes: Set<string> = new Set<string>();
+    const markList = (arr: VideoCardItem[]): void => {
+      for (let i = 0; i < arr.length; i++) {
+        if (isValidHttpUrl(arr[i].cover)) {
+          keepHashes.add(md5Hex(arr[i].cover));
+        }
+        if (isValidHttpUrl(arr[i].ownerFace)) {
+          keepHashes.add(md5Hex(arr[i].ownerFace));
+        }
+      }
+    };
+    markList(HomeRcmdCache.sessionItems);
+    markList(HomeRcmdCache.lastConsumedItems);
+    markList(HomeRcmdCache.pendingRefillItems);
+    markList(PrefsStore.loadHomeSnapshot());
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      markList(HomeRcmdCache.poolSets[i].items);
+    }
+
+    const toDelete: string[] = [];
+    HomeRcmdCache.hashToFileName.forEach((fileName: string, hash: string) => {
+      if (!keepHashes.has(hash) && !HomeRcmdCache.inflightDownloads.has(hash)) {
+        toDelete.push(hash);
+        try {
+          fileIo.unlinkSync(HomeRcmdCache.cacheDirPath + '/' + fileName);
+        } catch (_e) {
+        }
+      }
+    });
+    for (let i = 0; i < toDelete.length; i++) {
+      HomeRcmdCache.hashToFileName.delete(toDelete[i]);
+    }
+    if (toDelete.length > 0) {
+      HomeRcmdCache.urlToUriCache.clear();
+    }
+  }
+
+  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（默认 Wi-Fi 3 套 / 蜂窝 2 套） */
+  static scheduleRefill(pageSize: number = 16, currentItems?: VideoCardItem[]): void {
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return;
+    }
+    HomeRcmdCache.refillPageSize = Math.max(14, Math.min(20, pageSize));
+    if (currentItems !== undefined && currentItems.length > 0) {
+      HomeRcmdCache.setSessionItems(currentItems);
+    }
+    const target: number = HomeRcmdCache.targetPoolSize();
+    if (target <= 0) {
+      return;
+    }
+    if (HomeRcmdCache.refillRunning) {
+      HomeRcmdCache.refillQueued = true;
+      return;
+    }
+    if (HomeRcmdCache.readySetCount() >= target) {
+      return;
+    }
+    if (HomeRcmdCache.refillTimer >= 0) {
+      clearTimeout(HomeRcmdCache.refillTimer);
+    }
+    const gen: number = HomeRcmdCache.generation;
+    HomeRcmdCache.refillTimer = setTimeout(() => {
+      HomeRcmdCache.refillTimer = -1;
+      if (gen !== HomeRcmdCache.generation) {
+        return;
+      }
+      void HomeRcmdCache.runRefillLoop();
+    }, REFILL_DELAY_MS);
+  }
+
+  /** 前台恢复时轻量检查：若当前缓存套数不足则补齐 */
+  static scheduleRefillIfLow(): void {
+    if (!HomeRcmdCache.ensureInitialized()) {
+      return;
+    }
+    if (HomeRcmdCache.readySetCount() < HomeRcmdCache.targetPoolSize()) {
+      HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
+    }
+  }
+
+  private static async runRefillLoop(): Promise<void> {
+    if (HomeRcmdCache.refillRunning) {
+      HomeRcmdCache.refillQueued = true;
+      return;
+    }
+    HomeRcmdCache.refillRunning = true;
+    try {
+      let rounds: number = 0;
+      while (rounds < 2) {
+        rounds += 1;
+        HomeRcmdCache.refillQueued = false;
+        const myGen: number = HomeRcmdCache.generation;
+        const myCtxKey: string = HomeRcmdCache.currentContextKey();
+        const target: number = HomeRcmdCache.targetPoolSize();
+        if (target <= 0) {
+          break;
+        }
+        HomeRcmdCache.pruneInvalidSets();
+        const maxAttempts: number = target + 2;
+        let attempts: number = 0;
+
+        while (HomeRcmdCache.poolSets.length < target && attempts < maxAttempts) {
+          if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+            break;
+          }
+          attempts += 1;
+          const idx: number = HomeRcmdCache.nextFreshIndex();
+          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, HomeRcmdCache.refillPageSize);
+          if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+            break;
+          }
+          if (res.items.length === 0) {
+            break;
+          }
+
+          const activeKeys: Set<string> = HomeRcmdCache.collectActiveDedupKeys();
+          const uniqueItems: VideoCardItem[] = [];
+          for (let i = 0; i < res.items.length && uniqueItems.length < MAX_ITEMS_PER_SET; i++) {
+            const it: VideoCardItem = res.items[i];
+            const k: string = itemDedupKey(it);
+            if (!activeKeys.has(k)) {
+              activeKeys.add(k);
+              uniqueItems.push(it);
+            }
+          }
+          if (uniqueItems.length < MIN_ITEMS_PER_SET) {
+            continue;
+          }
+
+          HomeRcmdCache.pendingRefillItems = uniqueItems;
+          const includeFace: boolean = PrefsStore.settings().homeLayout === 'large';
+          const coverUrls: string[] = [];
+          for (let i = 0; i < uniqueItems.length; i++) {
+            if (isValidHttpUrl(uniqueItems[i].cover)) {
+              coverUrls.push(uniqueItems[i].cover);
+            }
+          }
+          const okCovers: number = await HomeRcmdCache.downloadUrlsWithLimit(coverUrls, myGen);
+          if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+            HomeRcmdCache.pendingRefillItems = [];
+            break;
+          }
+          if (includeFace && okCovers > 0) {
+            const faceUrls: string[] = [];
+            for (let i = 0; i < uniqueItems.length; i++) {
+              if (isValidHttpUrl(uniqueItems[i].ownerFace)) {
+                faceUrls.push(uniqueItems[i].ownerFace);
+              }
+            }
+            if (faceUrls.length > 0) {
+              await HomeRcmdCache.downloadUrlsWithLimit(faceUrls, myGen);
+            }
+          }
+          if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+            HomeRcmdCache.pendingRefillItems = [];
+            break;
+          }
+
+          const minCoversNeeded: number = Math.min(4, coverUrls.length);
+          if (okCovers < minCoversNeeded) {
+            // 图床不可达或离线时停止继续请求
+            HomeRcmdCache.pendingRefillItems = [];
+            break;
+          }
+
+          HomeRcmdCache.poolSets.push({
+            id: 'set_' + String(Date.now()) + '_' + String(idx),
+            createdAt: Date.now(),
+            contextKey: myCtxKey,
+            items: uniqueItems
+          });
+          HomeRcmdCache.pendingRefillItems = [];
+          HomeRcmdCache.pruneOrphanCoverFiles();
+          await HomeRcmdCache.persistIndexAsync(myGen);
+          DiagLog.record(
+            'CACHE',
+            'RCMD_POOL preloaded sets=' + String(HomeRcmdCache.poolSets.length) + '/' + String(target) +
+              ' covers=' + String(okCovers) + '/' + String(coverUrls.length)
+          );
+        }
+
+        if (!HomeRcmdCache.refillQueued) {
+          break;
+        }
+      }
+    } catch (_e) {
+    } finally {
+      HomeRcmdCache.pendingRefillItems = [];
+      HomeRcmdCache.refillRunning = false;
+    }
+  }
+
+  /** 清空全部多套推荐缓存、内存映射与封面磁盘目录（由设置页「清除缓存」联动触发） */
+  static clearAll(): void {
+    HomeRcmdCache.generation += 1;
+    if (HomeRcmdCache.refillTimer >= 0) {
+      clearTimeout(HomeRcmdCache.refillTimer);
+      HomeRcmdCache.refillTimer = -1;
+    }
+    HomeRcmdCache.refillQueued = false;
+    HomeRcmdCache.poolSets = [];
+    HomeRcmdCache.sessionItems = [];
+    HomeRcmdCache.sessionContextKey = '';
+    HomeRcmdCache.lastConsumedItems = [];
+    HomeRcmdCache.pendingRefillItems = [];
+    HomeRcmdCache.hashToFileName.clear();
+    HomeRcmdCache.urlToUriCache.clear();
+    HomeRcmdCache.inflightDownloads.clear();
+    if (HomeRcmdCache.cacheDirPath !== '') {
+      try {
+        if (fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {
+          const entries: string[] = fileIo.listFileSync(HomeRcmdCache.cacheDirPath);
+          for (let i = 0; i < entries.length; i++) {
+            try {
+              fileIo.unlinkSync(HomeRcmdCache.cacheDirPath + '/' + entries[i]);
+            } catch (_ue) {
+            }
+          }
+          try {
+            fileIo.rmdirSync(HomeRcmdCache.cacheDirPath);
+          } catch (_re) {
+          }
+        }
+      } catch (_e) {
+      }
+    }
+  }
+}

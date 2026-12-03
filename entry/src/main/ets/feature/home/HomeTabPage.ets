@@ -12,6 +12,7 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
 
@@ -128,6 +129,7 @@ export struct HomeTabPage {
   @State private hdrEntered: boolean = true;
   @State private layoutSpinAngle: number = 0;
   @State private layoutIconTick: number = -1;
+  @State private failedHeroCoverUrls: string[] = [];
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
@@ -141,6 +143,7 @@ export struct HomeTabPage {
   private morphTimer: number = -1;
   private armTimer: number = -1;
   private hdrTimer: number = -1;
+  private refreshFinishTimer: number = -1;
   private lastScrollY: number = 0;
   private horizontalSwiping: boolean = false;
   private lastHorizontalSwipeAt: number = 0;
@@ -225,10 +228,13 @@ export struct HomeTabPage {
   }
 
   private onAuthRefresh(): void {
+    HomeRcmdCache.onContextChanged();
     this.tabItemsCache.delete('live_-1');
     if (this.activeTab === 'live' && this.liveAreaId === -1) {
       this.setFeedItems([], false);
       void this.loadChannel(true, true);
+    } else if (this.activeTab === 'rcmd') {
+      HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
     }
   }
 
@@ -261,6 +267,36 @@ export struct HomeTabPage {
     this.syncedRankRid = this.rankRid;
     this.syncedLiveAreaId = this.liveAreaId;
     if (this.activeTab === 'rcmd') {
+      const session: VideoCardItem[] = HomeRcmdCache.getSessionItems();
+      if (session.length > 0) {
+        this.firstRcmdLoaded = true;
+        this.pageNum = 2;
+        this.setFeedItems(session, false);
+        this.listEntered = true;
+        this.triggerHeaderSweep();
+        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), session);
+        return;
+      }
+
+      const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet();
+      if (pooled !== null && pooled.length > 0) {
+        const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
+        const prevSnap: VideoCardItem[] = keepOld ? PrefsStore.loadHomeSnapshot() : [];
+        const display: VideoCardItem[] = (keepOld && prevSnap.length > 0)
+          ? this.mergeKeepOldRcmd(pooled, prevSnap)
+          : pooled;
+        this.firstRcmdLoaded = true;
+        this.pageNum = 2;
+        this.setFeedItems(display, false);
+        this.listEntered = true;
+        PrefsStore.saveHomeSnapshot(display);
+        HomeRcmdCache.setSessionItems(display);
+        LocalMpdServer.shared().preconnectCdn();
+        this.triggerHeaderSweep();
+        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), display);
+        return;
+      }
+
       const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
       if (snap.length > 0) {
         this.setFeedItems(snap, false);
@@ -272,6 +308,7 @@ export struct HomeTabPage {
   }
 
   aboutToDisappear(): void {
+    this.clearRefreshFinishTimer();
     if (this.bloomTimer >= 0) {
       clearTimeout(this.bloomTimer);
       this.bloomTimer = -1;
@@ -383,6 +420,74 @@ export struct HomeTabPage {
     return HomeLayoutCalc.colsFor(this.layoutMode, this.winWidthVp);
   }
 
+  private recommendPageSize(): number {
+    const cols: number = this.effectiveCols();
+    return cols >= 4 ? 20 : (cols >= 3 ? 18 : 16);
+  }
+
+  private buildDedupKeySet(list: VideoCardItem[]): Set<string> {
+    const set: Set<string> = new Set<string>();
+    for (let i = 0; i < list.length; i++) {
+      const it: VideoCardItem = list[i];
+      set.add(it.bvid !== '' ? it.bvid : (it.aid > 0 ? ('aid_' + String(it.aid)) : it.id));
+    }
+    return set;
+  }
+
+  private mergeKeepOldRcmd(fresh: VideoCardItem[], oldItems: VideoCardItem[]): VideoCardItem[] {
+    const seen: Set<string> = new Set<string>();
+    const merged: VideoCardItem[] = [];
+    for (let i = 0; i < fresh.length; i++) {
+      const key: string = fresh[i].bvid !== '' ? fresh[i].bvid : fresh[i].id;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(fresh[i]);
+      }
+    }
+    for (let i = 0; i < oldItems.length && merged.length < 60; i++) {
+      const key: string = oldItems[i].bvid !== '' ? oldItems[i].bvid : oldItems[i].id;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(oldItems[i]);
+      }
+    }
+    return merged;
+  }
+
+  private clearRefreshFinishTimer(): void {
+    if (this.refreshFinishTimer >= 0) {
+      clearTimeout(this.refreshFinishTimer);
+      this.refreshFinishTimer = -1;
+    }
+  }
+
+  private finishRefreshSmoothly(): void {
+    this.clearRefreshFinishTimer();
+    if (!this.refreshing) {
+      return;
+    }
+    this.refreshFinishTimer = setTimeout(() => {
+      this.refreshFinishTimer = -1;
+      this.refreshing = false;
+    }, 150);
+  }
+
+  private resolveHeroCover(remoteUrl: string): string {
+    if (remoteUrl === '' || this.failedHeroCoverUrls.indexOf(remoteUrl) >= 0) {
+      return remoteUrl;
+    }
+    return HomeRcmdCache.resolveCover(remoteUrl);
+  }
+
+  private handleHeroCoverError(remoteUrl: string): void {
+    if (remoteUrl !== '' && this.failedHeroCoverUrls.indexOf(remoteUrl) < 0 && HomeRcmdCache.isCached(remoteUrl)) {
+      HomeRcmdCache.invalidateCover(remoteUrl);
+      const next: string[] = this.failedHeroCoverUrls.slice();
+      next.push(remoteUrl);
+      this.failedHeroCoverUrls = next;
+    }
+  }
+
   private triggerWaveReveal(): void {
     if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
       this.listEntered = true;
@@ -419,6 +524,7 @@ export struct HomeTabPage {
 
   private async loadChannel(isRefresh: boolean, triggerBloom: boolean): Promise<void> {
     if (isRefresh) {
+      this.clearRefreshFinishTimer();
       this.pageNum = 1;
       const isEmpty: boolean = this.activeTab === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0;
       if (isEmpty) {
@@ -469,8 +575,52 @@ export struct HomeTabPage {
     let res: FeedResult = { items: [], error: '' };
 
     if (tabAtStart === 'rcmd') {
-      const idx: number = ++this.freshIdx;
-      res = await BiliFeedApi.fetchRecommend(idx, this.effectiveCols() >= 3 ? 18 : 14);
+      if (isRefresh) {
+        const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 0);
+        if (pooled !== null && pooled.length > 0) {
+          this.loading = false;
+          this.loadingMore = false;
+          const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
+          if (this.items.length > 0 && !triggerBloom && (keepOld || !this.firstRcmdLoaded)) {
+            const merged: VideoCardItem[] = this.mergeKeepOldRcmd(pooled, this.items);
+            const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
+            this.firstRcmdLoaded = true;
+            this.setFeedItems(merged, shouldAnimateMerge);
+          } else {
+            this.firstRcmdLoaded = true;
+            this.setFeedItems(pooled, false);
+            if (triggerBloom) {
+              this.triggerWaveReveal();
+            }
+          }
+          PrefsStore.saveHomeSnapshot(this.items);
+          HomeRcmdCache.setSessionItems(this.items);
+          this.pageNum = 2;
+          this.errorMsg = '';
+          this.finishRefreshSmoothly();
+          LocalMpdServer.shared().preconnectCdn();
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+          return;
+        }
+      } else {
+        const pooledMore: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 1);
+        if (pooledMore !== null && pooledMore.length > 0) {
+          const merged: VideoCardItem[] = this.items.slice();
+          for (let i = 0; i < pooledMore.length; i++) {
+            merged.push(pooledMore[i]);
+          }
+          this.setFeedItems(merged, false);
+          HomeRcmdCache.setSessionItems(merged);
+          this.pageNum += 1;
+          this.loadingMore = false;
+          this.errorMsg = '';
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), merged);
+          return;
+        }
+      }
+      const idx: number = HomeRcmdCache.nextFreshIndex();
+      this.freshIdx = idx;
+      res = await BiliFeedApi.fetchRecommend(idx, this.recommendPageSize());
     } else if (tabAtStart === 'hot') {
       if (subAtStart === 'weekly') {
         res = isRefresh ? await BiliFeedApi.fetchWeeklyLatest() : { items: [], error: '' };
@@ -503,22 +653,7 @@ export struct HomeTabPage {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
         if (tabAtStart === 'rcmd' && this.items.length > 0 && !triggerBloom && (keepOld || !this.firstRcmdLoaded)) {
           // 新内容置顶刷新，保留上次推荐内容并平滑顺延让位
-          const seen: Set<string> = new Set<string>();
-          const merged: VideoCardItem[] = [];
-          for (let i = 0; i < res.items.length; i++) {
-            const key: string = res.items[i].bvid !== '' ? res.items[i].bvid : res.items[i].id;
-            if (!seen.has(key)) {
-              seen.add(key);
-              merged.push(res.items[i]);
-            }
-          }
-          for (let i = 0; i < this.items.length && merged.length < 60; i++) {
-            const key: string = this.items[i].bvid !== '' ? this.items[i].bvid : this.items[i].id;
-            if (!seen.has(key)) {
-              seen.add(key);
-              merged.push(this.items[i]);
-            }
-          }
+          const merged: VideoCardItem[] = this.mergeKeepOldRcmd(res.items, this.items);
           const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
           this.firstRcmdLoaded = true;
           this.setFeedItems(merged, shouldAnimateMerge);
@@ -533,6 +668,9 @@ export struct HomeTabPage {
         }
         if (tabAtStart === 'rcmd') {
           PrefsStore.saveHomeSnapshot(this.items);
+          HomeRcmdCache.setSessionItems(this.items);
+          HomeRcmdCache.cacheItemsCoversInBackground(res.items);
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
         }
       } else {
         const merged: VideoCardItem[] = this.items.slice();
@@ -540,6 +678,10 @@ export struct HomeTabPage {
           merged.push(res.items[i]);
         }
         this.setFeedItems(merged, false);
+        if (tabAtStart === 'rcmd') {
+          HomeRcmdCache.setSessionItems(this.items);
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+        }
       }
       this.pageNum += 1;
       this.errorMsg = '';
@@ -668,6 +810,7 @@ export struct HomeTabPage {
       this.tabItemsCache.set(this.currentCacheKey(), this.items.slice());
     }
 
+    this.clearRefreshFinishTimer();
     this.activeTab = next;
     this.syncedHomeTab = next;
     this.errorMsg = '';
@@ -871,6 +1014,11 @@ export struct HomeTabPage {
     PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
     const remaining: VideoCardItem[] = this.items.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
     this.setFeedItems(remaining, true);
+    if (this.activeTab === 'rcmd') {
+      HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+      HomeRcmdCache.setSessionItems(remaining);
+      PrefsStore.saveHomeSnapshot(remaining);
+    }
     Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
   }
 
@@ -1022,11 +1170,14 @@ export struct HomeTabPage {
                   Swiper() {
                     ForEach(this.heroItems(), (hero: VideoCardItem) => {
                       Stack({ alignContent: Alignment.BottomStart }) {
-                        Image(hero.cover)
+                        Image(this.resolveHeroCover(hero.cover))
                           .width('100%')
                           .height('100%')
                           .objectFit(ImageFit.Cover)
                           .backgroundColor(Tokens.surface2)
+                          .onError(() => {
+                            this.handleHeroCoverError(hero.cover);
+                          })
                         Column({ space: 4 }) {
                           Text(hero.title)
                             .fontSize(Tokens.fsSection)

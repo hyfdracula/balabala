@@ -13,6 +13,7 @@ import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
+import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
 const TAG: string = 'BalaBala';
@@ -25,6 +26,7 @@ export default class EntryAbility extends UIAbility {
     DiagLog.installObservers();
     DiagLog.record('APP', 'onCreate');
     BiliHttp.initCookies();
+    HomeRcmdCache.init(this.context);
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
     AvPlayerController.warmPool();
@@ -52,6 +54,8 @@ export default class EntryAbility extends UIAbility {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
+    } else {
+      HomeRcmdCache.scheduleRefillIfLow();
     }
   }
 

@@ -39,6 +39,13 @@ export class NetUtil {
   private static lastFastHost: string = '';
   private static lastFastHostAt: number = 0;
   private static readonly FAST_HOST_TTL_MS: number = 10 * 60 * 1000;
+  private static cacheClearHooks: Array<() => void> = [];
+
+  static registerCacheClearHook(hook: () => void): void {
+    if (NetUtil.cacheClearHooks.indexOf(hook) < 0) {
+      NetUtil.cacheClearHooks.push(hook);
+    }
+  }
 
   static extractHost(url: string): string {
     const m = url.match(/^https?:\/\/([^\/]+)/i);
@@ -472,5 +479,11 @@ export class NetUtil {
       NetUtil.clearDirContents(ctx.cacheDir);
     }
     PrefsStore.saveHomeSnapshot([]);
+    for (let i = 0; i < NetUtil.cacheClearHooks.length; i++) {
+      try {
+        NetUtil.cacheClearHooks[i]();
+      } catch (_e) {
+      }
+    }
   }
 }
