@@ -661,6 +661,9 @@ export struct PlayerPage {
       },
       onHdrStateChange: (isHdr: boolean) => {
         this.syncHdrDisplayState(isHdr);
+      },
+      onRefreshStream: (resumeMs: number): Promise<boolean> => {
+        return this.refreshActiveStreamForRecovery(resumeMs);
       }
     });
     this.avCtrl.setLooping(this.playLoopMode === 'single');
@@ -855,6 +858,72 @@ export struct PlayerPage {
       Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
       void this.switchQuality(nextQn);
     }
+  }
+
+  private async refreshActiveStreamForRecovery(resumeMs: number): Promise<boolean> {
+    if (this.pageDisposed || !this.pageActive || this.avCtrl === null) {
+      return false;
+    }
+    const sessionSeq: number = this.videoSessionSeq;
+    const ctrl: AvPlayerController = this.avCtrl;
+    const targetQn: number = this.currentQuality > 0 ? this.currentQuality : 80;
+
+    if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
+      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(this.param.roomId!, PrefsStore.settings().liveQuality);
+      if (this.pageDisposed || !this.pageActive || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl || liveUrl === '') {
+        return false;
+      }
+      await ctrl.loadDirectUrl(liveUrl, 0, true, true);
+      return true;
+    }
+
+    const bvid: string = this.currentBvid;
+    const cid: number = this.currentCid;
+    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+    const epId: number = this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0);
+    if (!isBangumi && (bvid === '' || cid <= 0)) {
+      return false;
+    }
+
+    let freshStream: PlayStreamBundle | null = null;
+    if (isBangumi && (epId > 0 || cid > 0)) {
+      freshStream = await BiliVideoApi.fetchBangumiPlayUrl(epId, cid, targetQn);
+    } else {
+      freshStream = await BiliVideoApi.fetchPlayUrl(bvid, cid, targetQn);
+    }
+    if (this.pageDisposed || !this.pageActive || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl) {
+      return false;
+    }
+    const latestPos: number = this.currentMs > 0 ? this.currentMs : resumeMs;
+    if (freshStream !== null && (freshStream.dashVideos.length > 0 || freshStream.durlFallbackUrl !== '')) {
+      this.streamBundle = freshStream;
+      const fallbackQn: number = Math.min(targetQn, 64);
+      const mp4Resolver = (!isBangumi && bvid !== '' && cid > 0)
+        ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, cid, fallbackQn)
+        : undefined;
+      await ctrl.playBundle(
+        freshStream,
+        targetQn,
+        freshStream.durlFallbackUrl,
+        latestPos,
+        true,
+        this.audioOnlyMode,
+        false,
+        false,
+        mp4Resolver,
+        true,
+        true
+      );
+      return true;
+    }
+    if (!isBangumi && bvid !== '' && cid > 0) {
+      const freshMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(targetQn, 64));
+      if (!this.pageDisposed && this.pageActive && sessionSeq === this.videoSessionSeq && this.avCtrl === ctrl && freshMp4 !== '') {
+        await ctrl.loadDirectUrl(freshMp4, latestPos, true, true);
+        return true;
+      }
+    }
+    return false;
   }
 
   private startTripleCharge(): void {

@@ -641,6 +641,49 @@ export struct StoryPage {
         if (this.activeSlotId === itemId) {
           this.applyActiveHdr(allow);
         }
+      },
+      onRefreshStream: async (resumeMs: number): Promise<boolean> => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot === undefined || !this.pageActive || this.activeSlotId !== itemId || !slot.wantPlay) {
+          return false;
+        }
+        const bvid: string = slot.bvid;
+        const cid: number = slot.cid;
+        if (bvid === '' || cid <= 0) {
+          return false;
+        }
+        const loadSeq: number = slot.loadSeq;
+        const storyQn: number = PrefsStore.settings().storyQuality;
+        const freshStream: PlayStreamBundle | null = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
+        if (!this.pageActive || this.activeSlotId !== itemId || this.slots.get(itemId) !== slot ||
+          slot.loadSeq !== loadSeq || !slot.wantPlay) {
+          return false;
+        }
+        const latestPos: number = this.currentMs > 0 ? this.currentMs : resumeMs;
+        if (freshStream !== null && (freshStream.dashVideos.length > 0 || freshStream.durlFallbackUrl !== '')) {
+          const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(storyQn, 64));
+          await slot.ctrl.playBundle(
+            freshStream,
+            storyQn,
+            freshStream.durlFallbackUrl,
+            latestPos,
+            true,
+            false,
+            false,
+            false,
+            mp4Resolver,
+            true,
+            true
+          );
+          return true;
+        }
+        const freshMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(storyQn, 64));
+        if (this.pageActive && this.activeSlotId === itemId && this.slots.get(itemId) === slot &&
+          slot.loadSeq === loadSeq && slot.wantPlay && freshMp4 !== '') {
+          await slot.ctrl.loadDirectUrl(freshMp4, latestPos, true, true);
+          return true;
+        }
+        return false;
       }
     });
     ctrl.setCompactBufferMode(true);

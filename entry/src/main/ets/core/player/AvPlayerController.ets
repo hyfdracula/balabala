@@ -73,6 +73,7 @@ export interface PlayerCallbacks {
   onQualityChanged?: (qn: number, label: string) => void;
   onHdrStateChange?: (isHdr: boolean) => void;
   onCastDeviceChange?: (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => void;
+  onRefreshStream?: (resumeMs: number) => Promise<boolean>;
 }
 
 /**
@@ -195,6 +196,29 @@ export class AvPlayerController {
   private avSessionEnabled: boolean = true;
   private compactBufferMode: boolean = false;
   private pendingPromoteAutoPlay: boolean = false;
+
+  // 播中卡加载 / 拖进度卡死自愈状态（保留当前源上下文、实时进度、seekDone 追踪与防死循环节流）
+  private lastKnownPosMs: number = 0;
+  private lastTimeUpdateMs: number = -1;
+  private lastProgressAdvanceTs: number = 0;
+  private isBufferingNow: boolean = false;
+  private bufferingStartTs: number = 0;
+  private bufferingProgressBaseMs: number = -1;
+  private seekPending: boolean = false;
+  private seekTargetMs: number = -1;
+  private pendingNextSeekMs: number = -1;
+  private seekStartTs: number = 0;
+  private midStallWatchdogTimer: number = -1;
+  private seekWatchdogTimer: number = -1;
+  private midRecoveryCount: number = 0;
+  private lastMidRecoveryTs: number = 0;
+  private recoveringMidPlayback: boolean = false;
+  private activeSourceBundle: PlayStreamBundle | null = null;
+  private activeSourceAudio: VideoStreamTrack | null = null;
+  private activeSourceDirectUrl: string = '';
+  private activeSourceFallbackDirectUrl: string = '';
+  private activeSourceFallbackResolver: (() => Promise<string>) | null = null;
+  private activeSourceTargetQn: number = 80;
   private callbacks: PlayerCallbacks;
 
   constructor(callbacks: PlayerCallbacks) {
@@ -296,6 +320,294 @@ export class AvPlayerController {
     if (this.deferredSessionTimer >= 0) {
       clearTimeout(this.deferredSessionTimer);
       this.deferredSessionTimer = -1;
+    }
+  }
+
+  private clearMidRecoveryWatchdogs(): void {
+    if (this.midStallWatchdogTimer >= 0) {
+      clearTimeout(this.midStallWatchdogTimer);
+      this.midStallWatchdogTimer = -1;
+    }
+    if (this.seekWatchdogTimer >= 0) {
+      clearTimeout(this.seekWatchdogTimer);
+      this.seekWatchdogTimer = -1;
+    }
+  }
+
+  private resetBufferingTracking(): void {
+    this.isBufferingNow = false;
+    this.bufferingStartTs = 0;
+    this.bufferingProgressBaseMs = -1;
+    this.seekPending = false;
+    this.seekTargetMs = -1;
+    this.pendingNextSeekMs = -1;
+    this.seekStartTs = 0;
+    this.clearMidRecoveryWatchdogs();
+  }
+
+  private getBestResumePosMs(): number {
+    if (this.player !== null) {
+      try {
+        const cur: number = this.player.currentTime;
+        if (Number.isFinite(cur) && cur > 0) {
+          this.lastKnownPosMs = Math.max(0, Math.floor(cur));
+          return this.lastKnownPosMs;
+        }
+      } catch (_e) {
+      }
+    }
+    return Math.max(0, Math.floor(this.lastKnownPosMs));
+  }
+
+  private hasRecoverableSource(): boolean {
+    return this.activeSourceBundle !== null ||
+      this.activeSourceDirectUrl !== '' ||
+      this.activeSourceFallbackDirectUrl !== '' ||
+      this.activeSourceFallbackResolver !== null ||
+      this.callbacks.onRefreshStream !== undefined;
+  }
+
+  private armMidStallWatchdog(gen: number, attempt: number, graceExtended: boolean = false): void {
+    if (this.midStallWatchdogTimer >= 0) {
+      clearTimeout(this.midStallWatchdogTimer);
+      this.midStallWatchdogTimer = -1;
+    }
+    if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+      !this.firstFrameEmitted || this.currentState !== 'playing' ||
+      AvPlayerController.activeOwner !== this || this.recoveringMidPlayback || !this.hasRecoverableSource()) {
+      return;
+    }
+    const waitMs: number = graceExtended ? 5500 : 7500;
+    this.midStallWatchdogTimer = setTimeout(() => {
+      this.midStallWatchdogTimer = -1;
+      if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+        this.player === null || this.recoveringMidPlayback || AvPlayerController.activeOwner !== this) {
+        return;
+      }
+      const av: media.AVPlayer = this.player;
+      const st: string = this.getNativeState(av);
+      if (st !== 'playing') {
+        return;
+      }
+      if (!this.isBufferingNow) {
+        return;
+      }
+      const now: number = Date.now();
+      if (this.bufferingStartTs > 0 &&
+        this.lastProgressAdvanceTs > this.bufferingStartTs + 500 &&
+        (now - this.lastProgressAdvanceTs) < 2500) {
+        this.isBufferingNow = false;
+        this.bufferingStartTs = 0;
+        this.callbacks.onBuffering(false);
+        return;
+      }
+      const proxyDead: boolean = this.currentDashMode === 'proxy' &&
+        this.activeDashSid > 0 &&
+        !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
+      const proxyErr: boolean = this.currentDashMode === 'proxy' &&
+        this.activeDashSid > 0 &&
+        LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
+      if (proxyDead || proxyErr || graceExtended) {
+        const why: string = proxyDead ? 'proxy-dead' : (proxyErr ? 'proxy-upstream-err' : 'mid-buffering-timeout');
+        void this.recoverPlaybackAt(this.getBestResumePosMs(), why, true, false);
+        return;
+      }
+      void av.getPlaybackInfo().then((info: media.PlaybackInfo) => {
+        if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+          this.player !== av || this.recoveringMidPlayback || !this.isBufferingNow) {
+          return;
+        }
+        if (this.getNativeState(av) !== 'playing') {
+          return;
+        }
+        const curRate: number = Number(info[media.PlaybackInfoKey.DOWNLOAD_RATE] ?? 0);
+        const avgRate: number = Number(info[media.PlaybackInfoKey.AVG_DOWNLOAD_RATE] ?? 0);
+        if (Math.max(curRate, avgRate) >= 64000) {
+          // 弱网高码率确有持续下载流量，再给 1 次 5.5s 宽限期防误杀，超时仍卡死则强制原位自愈
+          this.armMidStallWatchdog(gen, attempt, true);
+        } else {
+          void this.recoverPlaybackAt(this.getBestResumePosMs(), 'mid-buffering-stall', true, false);
+        }
+      }).catch(() => {
+        if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
+          this.isBufferingNow && !this.recoveringMidPlayback) {
+          void this.recoverPlaybackAt(this.getBestResumePosMs(), 'mid-buffering-stall', true, false);
+        }
+      });
+    }, waitMs);
+  }
+
+  private armSeekWatchdog(gen: number, attempt: number, targetMs: number, wantAutoPlay: boolean): void {
+    if (this.seekWatchdogTimer >= 0) {
+      clearTimeout(this.seekWatchdogTimer);
+      this.seekWatchdogTimer = -1;
+    }
+    if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || !this.hasRecoverableSource()) {
+      return;
+    }
+    this.seekWatchdogTimer = setTimeout(() => {
+      this.seekWatchdogTimer = -1;
+      if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+        this.player === null || this.recoveringMidPlayback || !this.seekPending) {
+        return;
+      }
+      const st: string = this.getNativeState(this.player);
+      // 若期间虽未收到 seekDone 但播放时间已推进至目标附近，视为已恢复并清理卡死态
+      if (this.seekStartTs > 0 &&
+        this.lastProgressAdvanceTs > this.seekStartTs + 300 &&
+        Math.abs(this.lastKnownPosMs - targetMs) <= 20000) {
+        this.seekPending = false;
+        this.seekTargetMs = -1;
+        if (this.isBufferingNow && st === 'playing') {
+          this.isBufferingNow = false;
+          this.bufferingStartTs = 0;
+          this.callbacks.onBuffering(false);
+        }
+        return;
+      }
+      void this.recoverPlaybackAt(targetMs, 'seek-stall-timeout', wantAutoPlay, true);
+    }, 4500);
+  }
+
+  /**
+   * 播中异常卡加载 / 拖进度卡死原位自愈：
+   * 1. 重置底层 rcp HTTP/2 连接池并确保 127.0.0.1 代理健康；
+   * 2. 若代理上游已报 4xx/5xx 或 URL 疑似过期（或第 2 次自愈），向页面请求刷新最新带签名流地址并从 targetMs 续播；
+   * 3. 否则直接销毁疑似卡死的原生 AVPlayer 实例（forceRebuild=true），单轨无切轨竞争原位重建并续播到精确时间点。
+   */
+  private async recoverPlaybackAt(
+    targetMs: number,
+    reason: string,
+    autoPlay: boolean,
+    userTriggered: boolean
+  ): Promise<void> {
+    if (this.disposed || this.recoveringMidPlayback || !this.hasRecoverableSource()) {
+      return;
+    }
+    const now: number = Date.now();
+    if ((now - this.lastMidRecoveryTs) > 90000) {
+      this.midRecoveryCount = 0;
+    }
+    if (!userTriggered && this.midRecoveryCount >= 3) {
+      DiagLog.record('PLAYER', 'mid-recover budget exhausted reason=' + reason);
+      return;
+    }
+    if (userTriggered && (now - this.lastMidRecoveryTs) < 1500 && this.midRecoveryCount >= 4) {
+      return;
+    }
+    const gen: number = this.loadGen;
+    if (gen <= 0) {
+      return;
+    }
+    this.recoveringMidPlayback = true;
+    this.midRecoveryCount += 1;
+    this.lastMidRecoveryTs = now;
+    this.clearUpgradeTimer();
+    this.clearStartupWatchdog();
+    this.clearMidRecoveryWatchdogs();
+    this.pendingUpgradeTarget = null;
+    this.seekPending = false;
+    this.seekTargetMs = -1;
+    this.pendingNextSeekMs = -1;
+
+    const resumeMs: number = Math.max(0, Math.floor(targetMs));
+    this.lastKnownPosMs = resumeMs;
+    const hadUpstreamErr: boolean = this.currentDashMode === 'proxy' &&
+      this.activeDashSid > 0 &&
+      LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
+
+    DiagLog.record(
+      'PLAYER',
+      'mid-recover #' + String(this.midRecoveryCount) + ' reason=' + reason +
+        ' pos=' + String(resumeMs) + 'ms mode=' + this.currentDashMode +
+        ' upErr=' + (hadUpstreamErr ? '1' : '0')
+    );
+
+    this.isBufferingNow = true;
+    this.bufferingStartTs = Date.now();
+    this.bufferingProgressBaseMs = resumeMs;
+    this.callbacks.onBuffering(true);
+
+    try {
+      LocalMpdServer.shared().recycleMediaSession();
+      await LocalMpdServer.shared().ensureHealthy();
+      if (this.disposed || gen !== this.loadGen) {
+        return;
+      }
+
+      const shouldRefreshFromApi: boolean = this.callbacks.onRefreshStream !== undefined &&
+        (hadUpstreamErr || this.midRecoveryCount >= 2 || this.activeSourceBundle === null);
+      if (shouldRefreshFromApi && this.callbacks.onRefreshStream !== undefined) {
+        let refreshed: boolean = false;
+        try {
+          refreshed = await this.callbacks.onRefreshStream(resumeMs);
+        } catch (_re) {
+          refreshed = false;
+        }
+        if (refreshed || this.disposed || gen !== this.loadGen) {
+          return;
+        }
+      }
+
+      const nextAttempt: number = ++this.attemptGen;
+      this.firstFrameEmitted = false;
+      this.hadFatalError = true;
+      this.prepareStarted = false;
+      this.pendingSeekMs = resumeMs;
+      this.autoPlayNextPrepare = autoPlay;
+      if (autoPlay) {
+        this.claimAudioFocus();
+      }
+
+      if (this.activeSourceBundle !== null && !this.audioOnlyActive && this.currentDashMode !== 'mp4') {
+        const bundle: PlayStreamBundle = this.activeSourceBundle;
+        const cfg: AppSettings = PrefsStore.settings();
+        const targetQn: number = this.activeQualityId > 0 ? this.activeQualityId : this.activeSourceTargetQn;
+        const pickedRaw: VideoStreamTrack = this.pickBestVideoTrack(
+          bundle.dashVideos,
+          targetQn,
+          cfg.preferVideoCodec,
+          false,
+          cfg.hdrPlayEnabled
+        );
+        const targetTrack: VideoStreamTrack = this.cloneTrackWithCdn(pickedRaw, cfg, false);
+        const audioTrack: VideoStreamTrack | null = this.activeSourceAudio !== null
+          ? this.cloneTrackWithCdn(this.activeSourceAudio, cfg, true)
+          : null;
+        const nextMode: string = (this.currentDashMode === 'proxy' && this.midRecoveryCount >= 2)
+          ? 'direct'
+          : 'proxy';
+        this.fallbackStage = nextMode === 'proxy' ? 0 : 1;
+        this.activeVideoLadder = [targetTrack];
+        this.activeQualityId = targetTrack.id;
+        this.activePrimaryVideoUrl = targetTrack.baseUrl;
+        this.fallbackProxyBundle = nextMode === 'proxy' ? bundle : null;
+        this.fallbackProxyLadder = nextMode === 'proxy' ? [targetTrack] : [];
+        this.fallbackProxyAudio = nextMode === 'proxy' ? audioTrack : null;
+        this.fallbackProxyQuickTrack = null;
+        this.fallbackDirectUrl = this.activeSourceFallbackDirectUrl;
+        this.fallbackDirectResolver = this.activeSourceFallbackResolver;
+        await this.loadDashSession(gen, nextAttempt, bundle, [targetTrack], audioTrack, null, nextMode, true);
+        return;
+      }
+
+      const directUrl: string = this.activeSourceDirectUrl !== ''
+        ? this.activeSourceDirectUrl
+        : this.activeSourceFallbackDirectUrl;
+      if (directUrl !== '') {
+        this.fallbackStage = 3;
+        await this.loadDirectUrlInternal(gen, nextAttempt, directUrl, resumeMs, true);
+        return;
+      }
+      if (this.activeSourceFallbackResolver !== null) {
+        const resolvedMp4: string = await this.activeSourceFallbackResolver();
+        if (!this.disposed && gen === this.loadGen && nextAttempt === this.attemptGen && resolvedMp4 !== '') {
+          this.fallbackStage = 3;
+          await this.loadDirectUrlInternal(gen, nextAttempt, resolvedMp4, resumeMs, true);
+        }
+      }
+    } finally {
+      this.recoveringMidPlayback = false;
     }
   }
 
@@ -473,6 +785,7 @@ export class AvPlayerController {
       av.off('videoSizeChange');
       av.off('trackChange');
       av.off('bufferingUpdate');
+      av.off('seekDone');
       av.off('startRenderFrame');
       av.off('audioInterrupt');
       av.off('error');
@@ -487,6 +800,7 @@ export class AvPlayerController {
   abortCurrentLoad(): void {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
     this.pendingPromoteAutoPlay = false;
     this.loadGen += 1;
@@ -525,6 +839,7 @@ export class AvPlayerController {
   silenceAndPauseNow(stopping: boolean = false): void {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.resetBufferingTracking();
     this.pendingUpgradeTarget = null;
     this.pendingPromoteAutoPlay = false;
     this.autoPlayNextPrepare = false;
@@ -819,6 +1134,11 @@ export class AvPlayerController {
     if (this.currentState !== 'playing') {
       return;
     }
+    // 若正在缓冲或拖拽跳转中，暂缓平滑升清避免与寻址/缓冲产生竞态卡死
+    if (this.isBufferingNow || this.seekPending) {
+      this.scheduleSmoothUpgrade(gen, 2500);
+      return;
+    }
     // 若刚刚发生缓冲抖动，延后 2.5 秒再升清，优先保流畅
     const now: number = Date.now();
     if (this.stallTimestamps.length > 0 && (now - this.stallTimestamps[this.stallTimestamps.length - 1]) < 2500) {
@@ -898,7 +1218,8 @@ export class AvPlayerController {
   async selectQualityInPlace(qn: number): Promise<boolean> {
     this.clearUpgradeTimer();
     this.pendingUpgradeTarget = null;
-    if (this.activeVideoLadder.length <= 1) {
+    // 当前正处于缓冲卡顿中时禁止走 SwitchMode.SMOOTH（该模式需等当前卡住的分片播完才会切换），交由上层干净重载脱困
+    if (this.isBufferingNow || this.activeVideoLadder.length <= 1) {
       return false;
     }
     let found: VideoStreamTrack | null = null;
@@ -988,6 +1309,9 @@ export class AvPlayerController {
           return;
         }
         this.hadFatalError = false;
+        this.isBufferingNow = false;
+        this.bufferingStartTs = 0;
+        this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
         if (this.avSessionEnabled) {
           if (this.session === null) {
@@ -1002,10 +1326,12 @@ export class AvPlayerController {
         }
       } else if (state === 'paused') {
         this.clearStartupWatchdog();
+        this.resetBufferingTracking();
         this.callbacks.onBuffering(false);
         void this.syncAvSessionState(false, av.currentTime);
       } else if (state === 'completed') {
         this.clearStartupWatchdog();
+        this.resetBufferingTracking();
         void this.syncAvSessionState(false, this.currentDurationMs);
         this.callbacks.onCompleted();
       }
@@ -1018,7 +1344,58 @@ export class AvPlayerController {
       if (timeMs > 0 && !this.firstFrameEmitted) {
         this.markFirstFrameRendered(this.loadGen);
       }
+      const now: number = Date.now();
+      const prevMs: number = this.lastTimeUpdateMs;
+      this.lastKnownPosMs = Math.max(0, Math.floor(timeMs));
+      this.lastTimeUpdateMs = timeMs;
+      if (prevMs >= 0 && timeMs > prevMs && (timeMs - prevMs) >= 120) {
+        this.lastProgressAdvanceTs = now;
+        if (this.midRecoveryCount > 0 && this.lastMidRecoveryTs > 0 && (now - this.lastMidRecoveryTs) >= 25000) {
+          this.midRecoveryCount = 0;
+        }
+        // 兜底消除鸿蒙 AVPlayer 偶发漏发 BUFFERING_END 导致的“画面已恢复推进却一直转圈”
+        if (this.isBufferingNow && this.currentState === 'playing' &&
+          this.bufferingProgressBaseMs >= 0 && (timeMs - this.bufferingProgressBaseMs) >= 350) {
+          this.isBufferingNow = false;
+          this.bufferingStartTs = 0;
+          this.clearMidRecoveryWatchdogs();
+          this.callbacks.onBuffering(false);
+        }
+        if (this.seekPending && this.seekTargetMs >= 0 && Math.abs(timeMs - this.seekTargetMs) <= 15000) {
+          this.seekPending = false;
+          this.seekTargetMs = -1;
+          if (this.seekWatchdogTimer >= 0) {
+            clearTimeout(this.seekWatchdogTimer);
+            this.seekWatchdogTimer = -1;
+          }
+        }
+      }
       this.callbacks.onTimeUpdate(timeMs);
+    });
+
+    av.on('seekDone', (seekDoneTime: number) => {
+      if (!this.isCurrentEventSource(av)) {
+        return;
+      }
+      if (Number.isFinite(seekDoneTime) && seekDoneTime >= 0) {
+        this.lastKnownPosMs = Math.floor(seekDoneTime);
+      }
+      this.seekPending = false;
+      this.seekTargetMs = -1;
+      if (this.seekWatchdogTimer >= 0) {
+        clearTimeout(this.seekWatchdogTimer);
+        this.seekWatchdogTimer = -1;
+      }
+      if (this.pendingNextSeekMs >= 0) {
+        const nextMs: number = this.pendingNextSeekMs;
+        this.pendingNextSeekMs = -1;
+        this.seekTo(nextMs);
+      } else if (this.isBufferingNow && this.currentState === 'playing') {
+        // seek 完成后若仍处于缓冲态，刷新播中卡顿看门狗以防跳转后新分片拉流卡死
+        this.bufferingStartTs = Date.now();
+        this.bufferingProgressBaseMs = this.lastKnownPosMs;
+        this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
+      }
     });
 
     av.on('durationUpdate', (durMs: number) => {
@@ -1057,9 +1434,17 @@ export class AvPlayerController {
         return;
       }
       if (infoType === media.BufferingInfoType.BUFFERING_START) {
+        const now: number = Date.now();
+        if (!this.isBufferingNow) {
+          this.isBufferingNow = true;
+          this.bufferingStartTs = now;
+          this.bufferingProgressBaseMs = this.lastKnownPosMs;
+        }
         this.callbacks.onBuffering(true);
+        if (this.firstFrameEmitted && this.currentState === 'playing') {
+          this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
+        }
         if (PrefsStore.settings().autoDowngradeStutter && this.currentState === 'playing') {
-          const now: number = Date.now();
           this.stallTimestamps.push(now);
           const recent: number[] = [];
           for (let i = 0; i < this.stallTimestamps.length; i++) {
@@ -1074,6 +1459,13 @@ export class AvPlayerController {
           }
         }
       } else if (infoType === media.BufferingInfoType.BUFFERING_END) {
+        this.isBufferingNow = false;
+        this.bufferingStartTs = 0;
+        this.bufferingProgressBaseMs = -1;
+        if (this.midStallWatchdogTimer >= 0) {
+          clearTimeout(this.midStallWatchdogTimer);
+          this.midStallWatchdogTimer = -1;
+        }
         this.callbacks.onBuffering(false);
       }
     });
@@ -1083,6 +1475,9 @@ export class AvPlayerController {
         return;
       }
       this.hadFatalError = false;
+      this.isBufferingNow = false;
+      this.bufferingStartTs = 0;
+      this.clearMidRecoveryWatchdogs();
       this.markFirstFrameRendered(this.loadGen);
       this.callbacks.onBuffering(false);
       if (this.callbacks.onFirstFrame !== undefined) {
@@ -1161,6 +1556,14 @@ export class AvPlayerController {
     this.handledAttemptGen = attempt;
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.clearMidRecoveryWatchdogs();
+    // 播中出错触发多级兜底时保留当前播放进度，避免从 00:00 重头播放
+    const preservePos: number = this.pendingSeekMs > 1500
+      ? this.pendingSeekMs
+      : (this.lastKnownPosMs > 1500 ? this.lastKnownPosMs : 0);
+    if (preservePos > 1500) {
+      this.pendingSeekMs = preservePos;
+    }
     if (this.currentDashMode === 'direct' && !this.firstFrameEmitted) {
       this.activeDirectFailedBeforeFrame = true;
       if (this.activePrimaryVideoUrl !== '') {
@@ -1433,6 +1836,13 @@ export class AvPlayerController {
     const cfg: AppSettings = PrefsStore.settings();
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.resetBufferingTracking();
+    this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
+    this.lastTimeUpdateMs = -1;
+    this.lastProgressAdvanceTs = 0;
+    if (!this.recoveringMidPlayback) {
+      this.midRecoveryCount = 0;
+    }
     this.pendingUpgradeTarget = null;
     this.activeVideoLadder = [];
     this.fallbackStage = 0;
@@ -1445,6 +1855,12 @@ export class AvPlayerController {
     }
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
     this.fallbackDirectResolver = directFallbackResolver !== undefined ? directFallbackResolver : null;
+    this.activeSourceBundle = bundle;
+    this.activeSourceAudio = null;
+    this.activeSourceDirectUrl = '';
+    this.activeSourceFallbackDirectUrl = this.fallbackDirectUrl;
+    this.activeSourceFallbackResolver = this.fallbackDirectResolver;
+    this.activeSourceTargetQn = targetQuality;
     this.fallbackProxyBundle = null;
     this.fallbackProxyLadder = [];
     this.fallbackProxyAudio = null;
@@ -1462,6 +1878,7 @@ export class AvPlayerController {
       const audioUrl: string = cfg.audioIgnoreCdn
         ? pickedAudioOnly.baseUrl
         : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+      this.activeSourceDirectUrl = audioUrl;
       await this.loadDirectUrlInternal(gen, attempt, audioUrl, startMs, forceRebuild);
       return pickedAudioOnly;
     }
@@ -1514,6 +1931,7 @@ export class AvPlayerController {
         : null;
       if (pickedAudio !== null) {
         audioTrack = this.cloneTrackWithCdn(pickedAudio, cfg, true);
+        this.activeSourceAudio = audioTrack;
       }
       if (targetIsHdr) {
         const altTrack: VideoStreamTrack | null = this.pickHdrFallbackTrack(
@@ -1534,6 +1952,7 @@ export class AvPlayerController {
     const explicitHdrReq: boolean = exactQuality && targetTrack !== null && isHdrTrack(targetTrack);
     if (!explicitHdrReq && (preferDirect || cfg.playerEngine === 'direct_mp4') && this.fallbackDirectUrl !== '') {
       const directUrl: string = this.fallbackDirectUrl;
+      this.activeSourceDirectUrl = directUrl;
       this.fallbackDirectUrl = '';
       this.fallbackDirectResolver = null;
       this.notifyHdrState(false);
@@ -1570,6 +1989,7 @@ export class AvPlayerController {
       this.fallbackStage = 3;
       this.notifyHdrState(false);
       const directUrl: string = this.fallbackDirectUrl;
+      this.activeSourceDirectUrl = directUrl;
       this.fallbackDirectUrl = '';
       await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, forceRebuild);
       return null;
@@ -1818,7 +2238,7 @@ export class AvPlayerController {
         const wantHdr: boolean = this.activeIsHdr && SafeArea.isDisplayHdrSupported();
         const strategy: media.PlaybackStrategy = {
           preferredBufferDuration: bufDur,
-          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.1 : 0.15,
+          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.15 : (this.pendingSeekMs > 1500 ? 0.45 : 0.2),
           showFirstFrameOnPrepare: this.pendingSeekMs <= 1500,
           preferredHdr: wantHdr
         };
@@ -1908,6 +2328,13 @@ export class AvPlayerController {
     const attempt: number = ++this.attemptGen;
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
+    this.resetBufferingTracking();
+    this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
+    this.lastTimeUpdateMs = -1;
+    this.lastProgressAdvanceTs = 0;
+    if (!this.recoveringMidPlayback) {
+      this.midRecoveryCount = 0;
+    }
     this.firstFrameEmitted = false;
     this.activeDirectFailedBeforeFrame = false;
     this.loadStartTs = Date.now();
@@ -1921,6 +2348,11 @@ export class AvPlayerController {
     if (effectiveAutoPlay) {
       this.claimAudioFocus();
     }
+    this.activeSourceBundle = null;
+    this.activeSourceAudio = null;
+    this.activeSourceDirectUrl = url;
+    this.activeSourceFallbackDirectUrl = url;
+    this.activeSourceFallbackResolver = null;
     this.fallbackDirectUrl = '';
     this.fallbackDirectResolver = null;
     this.fallbackProxyBundle = null;
@@ -1972,13 +2404,25 @@ export class AvPlayerController {
     }
     const av: media.AVPlayer = this.player;
     const st: string = this.getNativeState(av);
+    const proxyDead: boolean = this.currentDashMode === 'proxy' &&
+      this.activeDashSid > 0 &&
+      !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
+    if (proxyDead && this.hasRecoverableSource()) {
+      void this.recoverPlaybackAt(this.getBestResumePosMs(), 'play-proxy-dead', true, true);
+      return true;
+    }
     if (st === 'playing') {
       this.claimAudioFocus();
       try {
         av.setVolume(this.currentVolume);
       } catch (_ve) {
       }
-      this.callbacks.onBuffering(false);
+      if (!this.isBufferingNow) {
+        this.callbacks.onBuffering(false);
+      } else if (this.bufferingStartTs > 0 && (Date.now() - this.bufferingStartTs) >= 4000 && this.hasRecoverableSource()) {
+        void this.recoverPlaybackAt(this.getBestResumePosMs(), 'play-while-stalled', true, true);
+        return true;
+      }
       this.callbacks.onStateChange('playing');
       return true;
     }
@@ -2042,18 +2486,76 @@ export class AvPlayerController {
       }
       return true;
     }
+    if ((st === 'error' || st === 'idle' || st === 'released') && this.loadGen > 0 && this.hasRecoverableSource()) {
+      void this.recoverPlaybackAt(this.getBestResumePosMs(), 'play-bad-state', true, true);
+      return true;
+    }
     return false;
   }
 
   seekTo(ms: number): void {
-    if (this.player === null) {
+    if (this.disposed) {
       return;
     }
     const clamped: number = Math.max(0, Math.floor(ms));
-    if (this.currentState === 'prepared' || this.currentState === 'playing' ||
-      this.currentState === 'paused' || this.currentState === 'completed') {
-      // 使用关键帧同步跳转（SEEK_PREV_SYNC），免去 SEEK_CLOSEST 在长 GOP 视频上解码数百帧导致的 1-4 秒拖进度卡顿
-      this.player.seek(clamped, media.SeekMode.SEEK_PREV_SYNC);
+    this.lastKnownPosMs = clamped;
+    if (this.recoveringMidPlayback) {
+      // 正在原位重建恢复中：刷新目标跳转位置，待 prepared 阶段直接定位到最新拖拽点
+      this.pendingSeekMs = clamped;
+      return;
+    }
+    if (this.player === null) {
+      if (this.hasRecoverableSource()) {
+        void this.recoverPlaybackAt(clamped, 'user-seek-no-player', true, true);
+      }
+      return;
+    }
+    const av: media.AVPlayer = this.player;
+    const st: string = this.getNativeState(av);
+    const proxyDead: boolean = this.currentDashMode === 'proxy' &&
+      this.activeDashSid > 0 &&
+      !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
+    const stuckBuffering: boolean = this.isBufferingNow &&
+      this.bufferingStartTs > 0 &&
+      (Date.now() - this.bufferingStartTs) >= 3500;
+
+    // 若播放器已陷入持续卡加载 (>=3.5s)、代理通道已失活或底层进入异常态，拖拽进度条直接触发原位重建脱困
+    if (this.hasRecoverableSource() &&
+      (st === 'error' || st === 'idle' || st === 'released' || st === 'stopped' || proxyDead || stuckBuffering)) {
+      void this.recoverPlaybackAt(
+        clamped,
+        stuckBuffering ? 'user-seek-while-stalled' : 'user-seek-bad-state',
+        st !== 'paused',
+        true
+      );
+      return;
+    }
+    if (st === 'initialized') {
+      this.pendingSeekMs = clamped;
+      return;
+    }
+    if (st === 'prepared' || st === 'playing' || st === 'paused' || st === 'completed') {
+      // 防连续双击/拖条叠发 seek 造成 HiStreamer 状态机锁死：上一跳未满 2.5s 时合并保留最新目标位
+      if (this.seekPending && (Date.now() - this.seekStartTs) < 2500) {
+        this.pendingNextSeekMs = clamped;
+        return;
+      }
+      this.seekPending = true;
+      this.seekTargetMs = clamped;
+      this.pendingNextSeekMs = -1;
+      this.seekStartTs = Date.now();
+      this.bufferingProgressBaseMs = clamped;
+      try {
+        // 使用关键帧同步跳转（SEEK_PREV_SYNC），免去 SEEK_CLOSEST 在长 GOP 视频上解码数百帧导致的 1-4 秒拖进度卡顿
+        av.seek(clamped, media.SeekMode.SEEK_PREV_SYNC);
+      } catch (_se) {
+        this.seekPending = false;
+        if (this.hasRecoverableSource()) {
+          void this.recoverPlaybackAt(clamped, 'seek-throw', st !== 'paused', true);
+        }
+        return;
+      }
+      this.armSeekWatchdog(this.loadGen, this.attemptGen, clamped, st !== 'paused');
     }
   }
 
@@ -2280,6 +2782,11 @@ export class AvPlayerController {
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;
+    this.activeSourceBundle = null;
+    this.activeSourceAudio = null;
+    this.activeSourceDirectUrl = '';
+    this.activeSourceFallbackDirectUrl = '';
+    this.activeSourceFallbackResolver = null;
     this.activeVideoLadder = [];
     this.activeIsHdr = false;
     const teardownSideTasks: Promise<void> = (async () => {

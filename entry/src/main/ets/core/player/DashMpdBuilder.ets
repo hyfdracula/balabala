@@ -60,6 +60,26 @@ function parseHttpRangeHeader(rangeHdr: string): ParsedByteRange | null {
   return { start: Math.floor(start), end: Math.floor(end) };
 }
 
+function parseContentRangeBounds(cr: string): ParsedByteRange | null {
+  const low: string = cr.trim().toLowerCase();
+  if (!low.startsWith('bytes ')) {
+    return null;
+  }
+  const rest: string = low.substring(6).trim();
+  const slash: number = rest.indexOf('/');
+  const span: string = slash > 0 ? rest.substring(0, slash).trim() : rest;
+  const dash: number = span.indexOf('-');
+  if (dash <= 0) {
+    return null;
+  }
+  const start: number = Number(span.substring(0, dash).trim());
+  const end: number = Number(span.substring(dash + 1).trim());
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) {
+    return null;
+  }
+  return { start: Math.floor(start), end: Math.floor(end) };
+}
+
 function toExactArrayBuffer(view: Uint8Array): ArrayBuffer {
   if (view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) {
     return view.buffer;
@@ -221,29 +241,47 @@ interface DashProxySession {
   primaryHit: boolean;
   backupHit: boolean;
   ramHits: number;
+  upstreamErrors: number;
+}
+
+interface SingleUpstreamResult {
+  headersSent: boolean;
+  completed: boolean;
+  rangeStart: number;
+  rangeEnd: number;
+  sentBytes: number;
+  writerErrored: boolean;
+  wasBackpressured: boolean;
 }
 
 const TCP_SEND_SLICE: number = 262144;         // 256KB 本机回环发送片，减少 4x IPC 往返
+const WRITER_HIGH_WATER_BYTES: number = 2 * 1024 * 1024; // 2MB 写队列背压高水位，防止播放器满缓冲停读时内存暴涨
+const WRITER_LOW_WATER_BYTES: number = 512 * 1024;       // 512KB 背压恢复低水位
 const DEFAULT_SIDX_PREFETCH_END: number = 4095;
 const MAX_PREWARM_END: number = 4456447;       // ~4.25MB 单轨积极预缓存上限，完整覆盖 4K/HDR 首分片
 const MAX_HEAD_CACHE_SLOTS: number = 8;
+const MAX_PROXY_SESSIONS: number = 24;
 const MAX_TOTAL_CACHE_BYTES: number = 14 * 1024 * 1024; // 全局 RAM 预热上限 14MB，LRU 自动回收防内存膨胀
 const HEALTH_CHECK_INTERVAL_MS: number = 15000;
 const PRECONNECT_COOLDOWN_MS: number = 180000;
+const MAX_MIDSTREAM_RESUMES: number = 16;
 
 /**
- * 合并写入泵：
+ * 合并写入泵（带背压流控）：
  * - 首包 0ms 立即刷出，保证最低首字节时延；
- * - 若发送期间收到多个 16KB 网络块，自动聚合成单次 <=256KB conn.send，大幅降低 4K/60帧 主线程 IPC 开销。
+ * - 若发送期间收到多个 16KB 网络块，自动聚合成单次 <=256KB conn.send，大幅降低 4K/60帧 主线程 IPC 开销；
+ * - 当播放器环形缓冲满载暂缓读取回环套接字时，在 2MB 高水位施加异步背压，杜绝内存堆叠与连接异常中断。
  */
 class CoalescedTcpWriter {
   private conn: socket.TCPSocketConnection;
   private isDead: () => boolean;
   private onWriteError: () => void;
   private queue: Uint8Array[] = [];
+  private queuedBytes: number = 0;
   private flushing: boolean = false;
   private flushTask: Promise<void> = Promise.resolve();
   private errored: boolean = false;
+  private drainWaiters: Array<() => void> = [];
 
   constructor(conn: socket.TCPSocketConnection, isDead: () => boolean, onWriteError: () => void) {
     this.conn = conn;
@@ -251,11 +289,61 @@ class CoalescedTcpWriter {
     this.onWriteError = onWriteError;
   }
 
+  hasError(): boolean {
+    return this.errored;
+  }
+
+  isBackpressured(): boolean {
+    return !this.errored && !this.isDead() && this.queuedBytes > WRITER_HIGH_WATER_BYTES;
+  }
+
+  private wakeDrainWaiters(): void {
+    if (this.drainWaiters.length === 0) {
+      return;
+    }
+    const list: Array<() => void> = this.drainWaiters;
+    this.drainWaiters = [];
+    for (let i = 0; i < list.length; i++) {
+      list[i]();
+    }
+  }
+
+  abort(): void {
+    this.queue = [];
+    this.queuedBytes = 0;
+    this.wakeDrainWaiters();
+  }
+
+  waitForDrain(): Promise<void> {
+    if (this.errored || this.isDead() || this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void) => {
+      let finished: boolean = false;
+      const done = (): void => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        resolve();
+      };
+      const check = (): void => {
+        if (this.errored || this.isDead() || this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+          done();
+        } else if (!finished) {
+          this.drainWaiters.push(check);
+        }
+      };
+      this.drainWaiters.push(check);
+    });
+  }
+
   enqueue(bytes: Uint8Array): void {
     if (this.errored || this.isDead() || bytes.byteLength === 0) {
       return;
     }
     this.queue.push(bytes);
+    this.queuedBytes += bytes.byteLength;
     if (!this.flushing) {
       this.flushing = true;
       this.flushTask = this.runFlush();
@@ -273,13 +361,21 @@ class CoalescedTcpWriter {
             const end: number = Math.min(off + TCP_SEND_SLICE, first.byteLength);
             const sliceBuf: ArrayBuffer = first.buffer.slice(first.byteOffset + off, first.byteOffset + end);
             await this.conn.send({ data: sliceBuf });
+            this.queuedBytes = Math.max(0, this.queuedBytes - (end - off));
             off = end;
+            if (this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+              this.wakeDrainWaiters();
+            }
           }
           continue;
         }
         if (this.queue.length === 1) {
           this.queue.shift();
           await this.conn.send({ data: toExactArrayBuffer(first) });
+          this.queuedBytes = Math.max(0, this.queuedBytes - first.byteLength);
+          if (this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+            this.wakeDrainWaiters();
+          }
           continue;
         }
         let batchBytes: number = 0;
@@ -291,6 +387,7 @@ class CoalescedTcpWriter {
         if (batchCount <= 1) {
           const one: Uint8Array = this.queue.shift()!;
           await this.conn.send({ data: toExactArrayBuffer(one) });
+          this.queuedBytes = Math.max(0, this.queuedBytes - one.byteLength);
         } else {
           const merged: Uint8Array = new Uint8Array(batchBytes);
           let pos: number = 0;
@@ -300,14 +397,23 @@ class CoalescedTcpWriter {
             pos += c.byteLength;
           }
           await this.conn.send({ data: merged.buffer });
+          this.queuedBytes = Math.max(0, this.queuedBytes - batchBytes);
+        }
+        if (this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+          this.wakeDrainWaiters();
         }
       }
     } catch (_se) {
       this.errored = true;
       this.queue = [];
+      this.queuedBytes = 0;
+      this.wakeDrainWaiters();
       this.onWriteError();
     } finally {
       this.flushing = false;
+      if (this.errored || this.isDead() || this.queuedBytes <= WRITER_LOW_WATER_BYTES) {
+        this.wakeDrainWaiters();
+      }
     }
   }
 
@@ -342,6 +448,7 @@ export class LocalMpdServer {
   private lastHealthyCheckMs: number = 0;
   private lastPreconnectMs: number = 0;
   private forceHealthCheck: boolean = false;
+  private consecutiveUpstreamFailures: number = 0;
 
   static shared(): LocalMpdServer {
     if (LocalMpdServer.instance === null) {
@@ -352,6 +459,40 @@ export class LocalMpdServer {
 
   lastSessionId(): number {
     return this.seq;
+  }
+
+  /** 判断指定代理会话与本机回环监听是否仍然健康存活 */
+  isSessionAlive(sid: number): boolean {
+    if (sid <= 0) {
+      return this.started && this.port > 0 && this.server !== null;
+    }
+    return this.started && this.port > 0 && this.server !== null && this.sessions.has(sid);
+  }
+
+  /** 指定代理会话近期是否出现过上游全链路失败（如 URL 签名过期 403 或节点全挂） */
+  hasSessionUpstreamError(sid: number): boolean {
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    return sess !== undefined && sess.upstreamErrors > 0;
+  }
+
+  /** 主动回收并重置底层 rcp HTTP/2 连接池，打破弱网切换/半开连接导致的卡加载僵局 */
+  recycleMediaSession(): void {
+    this.consecutiveUpstreamFailures = 0;
+    const old: rcp.Session | null = this.mediaSession;
+    this.mediaSession = null;
+    if (old !== null) {
+      try {
+        old.close();
+      } catch (_ce) {
+      }
+    }
+  }
+
+  private recordUpstreamFailure(): void {
+    this.consecutiveUpstreamFailures += 1;
+    if (this.consecutiveUpstreamFailures >= 2) {
+      this.recycleMediaSession();
+    }
   }
 
   /** 返回指定代理会话的实际命中来源：primary（主链成功） / backup（主链失败由备链救回） / none */
@@ -600,8 +741,12 @@ export class LocalMpdServer {
     if (slot.receivedBytes > 0) {
       this.totalCachedBytes = Math.max(0, this.totalCachedBytes - slot.receivedBytes);
     }
+    // 驱逐缓存槽时同步标记失效并清零有效字节数，严禁残留的 target.head 引用读取已被清空的 chunks 而吐出全零损坏帧
+    slot.aborted = true;
+    slot.done = true;
     if (slot.activeReaders === 0) {
       slot.chunks = [];
+      slot.receivedBytes = 0;
     }
   }
 
@@ -916,8 +1061,9 @@ export class LocalMpdServer {
           transfer: {
             autoRedirect: true,
             timeout: {
-              connectMs: 2200,
-              inactivityMs: 7000
+              connectMs: 3500,
+              transferMs: 300000,
+              inactivityMs: 12000
             }
           }
         }
@@ -999,7 +1145,8 @@ export class LocalMpdServer {
       audioTarget: null,
       primaryHit: false,
       backupHit: false,
-      ramHits: 0
+      ramHits: 0,
+      upstreamErrors: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -1084,7 +1231,8 @@ export class LocalMpdServer {
       audioTarget: aTarget,
       primaryHit: false,
       backupHit: false,
-      ramHits: 0
+      ramHits: 0,
+      upstreamErrors: 0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -1129,15 +1277,24 @@ export class LocalMpdServer {
       audioTarget: null,
       primaryHit: false,
       backupHit: false,
-      ramHits: 0
+      ramHits: 0,
+      upstreamErrors: 0
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
+  }
+
+  private touchSession(sid: number): void {
+    const idx: number = this.sessionOrder.indexOf(sid);
+    if (idx >= 0 && idx < this.sessionOrder.length - 1) {
+      this.sessionOrder.splice(idx, 1);
+      this.sessionOrder.push(sid);
+    }
   }
 
   private registerSession(sid: number, sess: DashProxySession): void {
     this.sessions.set(sid, sess);
     this.sessionOrder.push(sid);
-    while (this.sessionOrder.length > 8) {
+    while (this.sessionOrder.length > MAX_PROXY_SESSIONS) {
       const oldId: number | undefined = this.sessionOrder.shift();
       if (oldId !== undefined) {
         this.sessions.delete(oldId);
@@ -1221,7 +1378,7 @@ export class LocalMpdServer {
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<boolean> {
     const slot: TrackHeadSlot | null = target.head;
-    if (slot === null || slot.failed || slot.aborted) {
+    if (slot === null || slot.failed || slot.aborted || (slot.receivedBytes > 0 && slot.chunks.length === 0)) {
       return false;
     }
     const isRangeReq: boolean = rangeHdr !== '';
@@ -1284,7 +1441,8 @@ export class LocalMpdServer {
       if (isConnDead()) {
         return true;
       }
-      if (slot.failed || slot.aborted || slot.totalSize <= 0 || parsed.start >= slot.totalSize) {
+      if (slot.failed || slot.aborted || slot.totalSize <= 0 || parsed.start >= slot.totalSize ||
+        (slot.receivedBytes > 0 && slot.chunks.length === 0)) {
         return false;
       }
       // 若此时首字节尚未抵达且预热已结束，回退常规代理避免写出空响应头
@@ -1312,17 +1470,31 @@ export class LocalMpdServer {
       respHdr += 'Content-Length: ' + String(totalRespLen) + '\r\n' +
         'Connection: close\r\n\r\n';
 
-      const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, () => {});
+      let writerDead: boolean = false;
+      const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, () => {
+        writerDead = true;
+        this.wakeSlotWaiters(slot);
+      });
+      setActiveCancel(() => {
+        writer.abort();
+        this.wakeSlotWaiters(slot);
+      });
       writer.enqueue(enc.encodeInto(respHdr));
       this.recordSlotHit(sess, target, slot);
 
       let cursor: number = parsed.start;
       const slotCapEnd: number = Math.min(actualEnd, slot.maxEnd);
-      while (cursor <= slotCapEnd && !isConnDead()) {
+      while (cursor <= slotCapEnd && !isConnDead() && !writerDead && !writer.hasError()) {
         if (slot.receivedBytes > cursor) {
+          if (slot.chunks.length === 0) {
+            break;
+          }
           const chunkEnd: number = Math.min(slotCapEnd, slot.receivedBytes - 1);
           writer.enqueue(this.copySlotRange(slot, cursor, chunkEnd));
           cursor = chunkEnd + 1;
+          if (writer.isBackpressured()) {
+            await writer.waitForDrain();
+          }
           continue;
         }
         if (slot.done) {
@@ -1336,10 +1508,12 @@ export class LocalMpdServer {
       }
       await writer.finish();
 
-      if (cursor <= actualEnd && !isConnDead()) {
+      if (cursor <= actualEnd && !isConnDead() && !writerDead && !writer.hasError()) {
         const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, slot.resolvedUrl);
         await this.proxyTailBodyWithFailover(
           conn,
+          sess,
+          target,
           urls,
           cursor,
           actualEnd,
@@ -1351,120 +1525,200 @@ export class LocalMpdServer {
     } finally {
       setActiveCancel(null);
       slot.activeReaders = Math.max(0, slot.activeReaders - 1);
+      if (slot.aborted && slot.activeReaders === 0) {
+        slot.chunks = [];
+        slot.receivedBytes = 0;
+      }
     }
   }
 
-  /** 在 Prefix-Splice 已写出响应头和前半段 RAM 数据后，无缝续传剩余 [tailStart..tailEnd] 字节 */
+  private clearStaleResolvedUrl(target: ProxyTrackTarget, failedUrl: string): void {
+    if (target.head !== null && target.head.resolvedUrl === failedUrl) {
+      target.head.resolvedUrl = '';
+    }
+  }
+
+  /** 在已写出响应头和前半段字节后，无缝续传剩余 [tailStart..tailEnd] 字节（支持中途断链断点续传与备链切换） */
   private async proxyTailBodyWithFailover(
     conn: socket.TCPSocketConnection,
+    sess: DashProxySession | undefined,
+    target: ProxyTrackTarget,
     urls: string[],
     tailStart: number,
     tailEnd: number,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
-  ): Promise<void> {
-    const expectedLen: number = tailEnd - tailStart + 1;
-    if (expectedLen <= 0) {
-      return;
+  ): Promise<boolean> {
+    if (tailEnd < tailStart || urls.length === 0) {
+      return tailEnd < tailStart;
     }
-    const tailRange: string = 'bytes=' + String(tailStart) + '-' + String(tailEnd);
-    const expectedCrPrefix: string = 'bytes ' + String(tailStart) + '-';
-    const sess: rcp.Session = this.getMediaSession();
+    let curStart: number = tailStart;
+    const candidateUrls: string[] = urls.slice();
+    let resumes: number = 0;
 
-    for (let ui = 0; ui < urls.length; ui++) {
-      if (isConnDead()) {
-        return;
-      }
-      const targetUrl: string = urls[ui];
-      let aborted: boolean = false;
-      let upstreamStatus: number = 0;
-      let rangeVerified: boolean = false;
-      let tailSent: number = 0;
+    while (curStart <= tailEnd && !isConnDead() && resumes <= MAX_MIDSTREAM_RESUMES) {
+      let progressed: boolean = false;
+      const rcpSess: rcp.Session = this.getMediaSession();
 
-      const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(tailRange));
-      const cancelUpstream = (): void => {
-        if (aborted) {
-          return;
+      for (let ui = 0; ui < candidateUrls.length; ui++) {
+        if (isConnDead()) {
+          return false;
         }
-        aborted = true;
-        setActiveCancel(null);
+        const targetUrl: string = candidateUrls[ui];
+        const remainingLen: number = tailEnd - curStart + 1;
+        const tailRange: string = 'bytes=' + String(curStart) + '-' + String(tailEnd);
+        const expectedCrPrefix: string = 'bytes ' + String(curStart) + '-';
+        let aborted: boolean = false;
+        let upstreamStatus: number = 0;
+        let rangeVerified: boolean = false;
+        let attemptSent: number = 0;
+        let sawBackpressure: boolean = false;
+
+        const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(tailRange));
+        let writerRef: CoalescedTcpWriter | null = null;
+        const cancelUpstream = (): void => {
+          if (aborted) {
+            return;
+          }
+          aborted = true;
+          setActiveCancel(null);
+          if (writerRef !== null) {
+            writerRef.abort();
+          }
+          try {
+            rcpSess.cancel(req);
+          } catch (_ce) {
+          }
+        };
+        const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, cancelUpstream);
+        writerRef = writer;
+        setActiveCancel(cancelUpstream);
+
+        const events: rcp.HttpEventsHandler = {
+          onStatusCodeReceive: (code: number) => {
+            upstreamStatus = code;
+            if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
+              cancelUpstream();
+            }
+          },
+          onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+            if (aborted || isConnDead()) {
+              return;
+            }
+            if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
+              cancelUpstream();
+              return;
+            }
+            const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+            const loc: string = hm['location'] ?? '';
+            const crLow: string = (hm['content-range'] ?? '').trim().toLowerCase();
+            if (loc !== '' && crLow === '') {
+              return;
+            }
+            if (upstreamStatus >= 300 && upstreamStatus < 400 && crLow === '') {
+              return;
+            }
+            if (this.isRejectedErrorHeader(hm, tailRange)) {
+              cancelUpstream();
+              return;
+            }
+            // 直接校验 Content-Range 起点（不强依赖 onStatusCodeReceive 回调先后顺序），确保字节严格对齐
+            if (!crLow.startsWith(expectedCrPrefix)) {
+              cancelUpstream();
+              return;
+            }
+            rangeVerified = true;
+            this.consecutiveUpstreamFailures = 0;
+            if (sess !== undefined) {
+              sess.upstreamErrors = 0;
+            }
+            NetUtil.reportHostSuccess(targetUrl);
+          },
+          onDataReceive: (incomingData: ArrayBuffer): number | Promise<void> => {
+            const len: number = incomingData.byteLength;
+            if (aborted || !rangeVerified || upstreamStatus >= 400 || isConnDead() || writer.hasError() || len === 0) {
+              return len;
+            }
+            const remain: number = remainingLen - attemptSent;
+            if (remain <= 0) {
+              return len;
+            }
+            const take: number = Math.min(len, remain);
+            writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
+            attemptSent += take;
+            curStart += take;
+            if (writer.isBackpressured()) {
+              sawBackpressure = true;
+              return writer.waitForDrain();
+            }
+            return len;
+          }
+        };
+
+        req.configuration = {
+          tracing: {
+            httpEventsHandler: events
+          }
+        };
+
         try {
-          sess.cancel(req);
-        } catch (_ce) {
+          await rcpSess.fetch(req);
+        } catch (_re) {
+        } finally {
+          await writer.finish();
+          setActiveCancel(null);
         }
-      };
-      setActiveCancel(cancelUpstream);
 
-      const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, cancelUpstream);
-      const events: rcp.HttpEventsHandler = {
-        onStatusCodeReceive: (code: number) => {
-          upstreamStatus = code;
-          if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
-            cancelUpstream();
+        if (curStart > tailEnd) {
+          this.consecutiveUpstreamFailures = 0;
+          if (sess !== undefined) {
+            sess.upstreamErrors = 0;
           }
-        },
-        onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-          if (aborted || isConnDead()) {
-            return;
+          if (target.head !== null && target.head.resolvedUrl === '') {
+            target.head.resolvedUrl = targetUrl;
           }
-          if (upstreamStatus >= 300 && upstreamStatus < 400) {
-            return;
-          }
-          if (upstreamStatus >= 400 || (upstreamStatus > 0 && upstreamStatus !== 206)) {
-            cancelUpstream();
-            return;
-          }
-          const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
-          if (hm['location'] !== undefined && hm['location'] !== '' && hm['content-range'] === undefined) {
-            return;
-          }
-          if (this.isRejectedErrorHeader(hm, tailRange)) {
-            cancelUpstream();
-            return;
-          }
-          // 直接校验 Content-Range 起点（不强依赖 onStatusCodeReceive 回调先后顺序），确保字节严格对齐
-          const crLow: string = (hm['content-range'] ?? '').trim().toLowerCase();
-          if (!crLow.startsWith(expectedCrPrefix)) {
-            cancelUpstream();
-            return;
-          }
-          rangeVerified = true;
-          NetUtil.reportHostSuccess(targetUrl);
-        },
-        onDataReceive: (incomingData: ArrayBuffer): number => {
-          const len: number = incomingData.byteLength;
-          if (aborted || !rangeVerified || upstreamStatus >= 400 || isConnDead() || len === 0) {
-            return len;
-          }
-          const remain: number = expectedLen - tailSent;
-          if (remain <= 0) {
-            return len;
-          }
-          const take: number = Math.min(len, remain);
-          writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
-          tailSent += take;
-          return len;
+          return true;
         }
-      };
-
-      req.configuration = {
-        tracing: {
-          httpEventsHandler: events
+        if (isConnDead() || writer.hasError()) {
+          return false;
         }
-      };
-
-      try {
-        await sess.fetch(req);
-      } catch (_re) {
-      } finally {
-        await writer.finish();
-        setActiveCancel(null);
+        if (attemptSent > 0) {
+          progressed = true;
+          resumes += 1;
+          await writer.waitForDrain();
+          if (isConnDead() || writer.hasError()) {
+            return false;
+          }
+          if (!sawBackpressure) {
+            NetUtil.reportHostFailure(targetUrl);
+            this.clearStaleResolvedUrl(target, targetUrl);
+            if (candidateUrls.length > 1) {
+              candidateUrls.splice(ui, 1);
+              candidateUrls.push(targetUrl);
+            }
+          }
+          break;
+        }
+        NetUtil.reportHostFailure(targetUrl);
+        this.clearStaleResolvedUrl(target, targetUrl);
       }
-      if (tailSent >= expectedLen || tailSent > 0 || isConnDead()) {
-        return;
+
+      if (!progressed) {
+        if (sess !== undefined) {
+          sess.upstreamErrors += 1;
+        }
+        this.recordUpstreamFailure();
+        return false;
       }
-      NetUtil.reportHostFailure(targetUrl);
     }
+    if (curStart <= tailEnd && !isConnDead()) {
+      if (sess !== undefined) {
+        sess.upstreamErrors += 1;
+      }
+      this.recordUpstreamFailure();
+      return false;
+    }
+    return curStart > tailEnd;
   }
 
   private async proxySegmentWithFailover(
@@ -1478,7 +1732,7 @@ export class LocalMpdServer {
     const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
     const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
     for (let ui = 0; ui < urls.length; ui++) {
-      const wroteHeaders: boolean = await this.proxySingleUpstream(
+      const res: SingleUpstreamResult = await this.proxySingleUpstream(
         conn,
         urls[ui],
         rangeHdr,
@@ -1486,23 +1740,67 @@ export class LocalMpdServer {
         isConnDead,
         setActiveCancel
       );
-      if (wroteHeaders) {
-        NetUtil.reportHostSuccess(urls[ui]);
-        if (target.head !== null && target.head.resolvedUrl === '') {
-          target.head.resolvedUrl = urls[ui];
+      if (res.headersSent) {
+        if (res.completed) {
+          this.consecutiveUpstreamFailures = 0;
+          sess.upstreamErrors = 0;
+          NetUtil.reportHostSuccess(urls[ui]);
+          if (target.head !== null && target.head.resolvedUrl === '') {
+            target.head.resolvedUrl = urls[ui];
+          }
+          if (urls[ui] === target.primaryUrl) {
+            sess.primaryHit = true;
+          } else {
+            sess.backupHit = true;
+          }
+          return;
         }
-        if (urls[ui] === target.primaryUrl) {
-          sess.primaryHit = true;
-        } else {
-          sess.backupHit = true;
+        if (isConnDead() || res.writerErrored) {
+          return;
         }
+        // 上游在写出响应头后中途断链/超时：绝不误报节点健康，立刻以备链无缝续传剩余字节，避免播放器收到截断 EOF 卡死
+        if (!res.wasBackpressured) {
+          NetUtil.reportHostFailure(urls[ui]);
+          this.clearStaleResolvedUrl(target, urls[ui]);
+        }
+        const nextStart: number = res.rangeStart >= 0 ? (res.rangeStart + res.sentBytes) : -1;
+        if (nextStart >= 0 && res.rangeEnd >= nextStart) {
+          const tailUrls: string[] = [];
+          if (res.wasBackpressured) {
+            tailUrls.push(urls[ui]);
+          }
+          for (let j = 0; j < urls.length; j++) {
+            if (j !== ui) {
+              tailUrls.push(urls[j]);
+            }
+          }
+          if (!res.wasBackpressured) {
+            tailUrls.push(urls[ui]);
+          }
+          await this.proxyTailBodyWithFailover(
+            conn,
+            sess,
+            target,
+            tailUrls,
+            nextStart,
+            res.rangeEnd,
+            isConnDead,
+            setActiveCancel
+          );
+          return;
+        }
+        sess.upstreamErrors += 1;
+        this.recordUpstreamFailure();
         return;
       }
       if (isConnDead()) {
         return;
       }
       NetUtil.reportHostFailure(urls[ui]);
+      this.clearStaleResolvedUrl(target, urls[ui]);
     }
+    sess.upstreamErrors += 1;
+    this.recordUpstreamFailure();
     if (!isConnDead()) {
       try {
         await this.sendSimpleText(conn, '502 Bad Gateway', 'text/plain', 'Upstream failed');
@@ -1531,7 +1829,7 @@ export class LocalMpdServer {
     return false;
   }
 
-  /** 返回 true 表示已向客户端写出有效媒体 HTTP 响应头（遇到 4xx/5xx 或文本错误页则立即中止以便故障转移到备用 CDN） */
+  /** 流式透传单条上游候选链并返回完整状态（含已发字节与范围边界，供中途断链无缝续传） */
   private async proxySingleUpstream(
     conn: socket.TCPSocketConnection,
     targetUrl: string,
@@ -1539,29 +1837,39 @@ export class LocalMpdServer {
     defaultMime: string,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
-  ): Promise<boolean> {
+  ): Promise<SingleUpstreamResult> {
     const sess: rcp.Session = this.getMediaSession();
     let aborted: boolean = false;
     let headersSent: boolean = false;
     let upstreamStatus: number = 0;
+    let rangeStart: number = -1;
+    let rangeEnd: number = -1;
+    let expectedBodyBytes: number = -1;
+    let sentBytes: number = 0;
+    let fetchFailed: boolean = false;
+    let sawBackpressure: boolean = false;
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
     const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(rangeHdr));
 
+    let writerRef: CoalescedTcpWriter | null = null;
     const cancelUpstream = (): void => {
       if (aborted) {
         return;
       }
       aborted = true;
       setActiveCancel(null);
+      if (writerRef !== null) {
+        writerRef.abort();
+      }
       try {
         sess.cancel(req);
       } catch (_ce) {
       }
     };
-    setActiveCancel(cancelUpstream);
-
     const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, cancelUpstream);
+    writerRef = writer;
+    setActiveCancel(cancelUpstream);
 
     const events: rcp.HttpEventsHandler = {
       onStatusCodeReceive: (code: number) => {
@@ -1578,19 +1886,36 @@ export class LocalMpdServer {
           cancelUpstream();
           return;
         }
-        if (upstreamStatus >= 300 && upstreamStatus < 400) {
+        const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+        const loc: string = hm['location'] ?? '';
+        const contentRange: string = hm['content-range'] ?? '';
+        const ctLow: string = (hm['content-type'] ?? '').toLowerCase();
+        const isMediaPayload: boolean = contentRange !== '' || ctLow.startsWith('video/') ||
+          ctLow.startsWith('audio/') || ctLow.indexOf('octet-stream') >= 0;
+        if (loc !== '' && contentRange === '') {
           return;
         }
-        const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
-        if (hm['location'] !== undefined && hm['location'] !== '' && hm['content-range'] === undefined) {
+        if (upstreamStatus >= 300 && upstreamStatus < 400 && !isMediaPayload) {
           return;
         }
         if (this.isRejectedErrorHeader(hm, rangeHdr)) {
           cancelUpstream();
           return;
         }
-        const contentRange: string = hm['content-range'] ?? '';
         const contentLength: string = hm['content-length'] ?? '';
+        const crBounds: ParsedByteRange | null = contentRange !== '' ? parseContentRangeBounds(contentRange) : null;
+        if (crBounds !== null) {
+          rangeStart = crBounds.start;
+          rangeEnd = crBounds.end;
+          expectedBodyBytes = crBounds.end - crBounds.start + 1;
+        } else if (contentLength !== '') {
+          const clNum: number = Number(contentLength.trim());
+          if (Number.isFinite(clNum) && clNum > 0) {
+            rangeStart = 0;
+            rangeEnd = Math.floor(clNum) - 1;
+            expectedBodyBytes = Math.floor(clNum);
+          }
+        }
         headersSent = true;
         const contentType: string = hm['content-type'] ?? defaultMime;
         const statusLine: string = contentRange !== '' ? '206 Partial Content' : '200 OK';
@@ -1608,12 +1933,17 @@ export class LocalMpdServer {
         respHdr += 'Connection: close\r\n\r\n';
         writer.enqueue(enc.encodeInto(respHdr));
       },
-      onDataReceive: (incomingData: ArrayBuffer): number => {
+      onDataReceive: (incomingData: ArrayBuffer): number | Promise<void> => {
         const len: number = incomingData.byteLength;
-        if (aborted || upstreamStatus >= 400 || isConnDead() || len === 0) {
+        if (aborted || upstreamStatus >= 400 || isConnDead() || writer.hasError() || len === 0) {
           return len;
         }
         if (!headersSent) {
+          // 带 Range 的媒体分片请求若未拿到合法响应头，禁止回退伪造 200 OK 破坏字节偏移，直接中止触发备链重试
+          if (rangeHdr !== '') {
+            cancelUpstream();
+            return len;
+          }
           headersSent = true;
           const fallbackHdr: string =
             'HTTP/1.1 200 OK\r\n' +
@@ -1622,7 +1952,20 @@ export class LocalMpdServer {
             'Connection: close\r\n\r\n';
           writer.enqueue(enc.encodeInto(fallbackHdr));
         }
-        writer.enqueue(new Uint8Array(incomingData.slice(0)));
+        let take: number = len;
+        if (expectedBodyBytes > 0) {
+          const remain: number = expectedBodyBytes - sentBytes;
+          if (remain <= 0) {
+            return len;
+          }
+          take = Math.min(len, remain);
+        }
+        writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
+        sentBytes += take;
+        if (writer.isBackpressured()) {
+          sawBackpressure = true;
+          return writer.waitForDrain();
+        }
         return len;
       }
     };
@@ -1635,14 +1978,23 @@ export class LocalMpdServer {
 
     try {
       await sess.fetch(req);
-      await writer.finish();
-      return headersSent;
     } catch (_re) {
-      await writer.finish();
-      return headersSent;
+      fetchFailed = true;
     } finally {
+      await writer.finish();
       setActiveCancel(null);
     }
+    const completed: boolean = headersSent && !writer.hasError() && !isConnDead() &&
+      (expectedBodyBytes > 0 ? sentBytes >= expectedBodyBytes : (!fetchFailed && !aborted));
+    return {
+      headersSent: headersSent,
+      completed: completed,
+      rangeStart: rangeStart,
+      rangeEnd: rangeEnd,
+      sentBytes: sentBytes,
+      writerErrored: writer.hasError(),
+      wasBackpressured: sawBackpressure
+    };
   }
 
   private async handleHeadRequest(
@@ -1769,6 +2121,7 @@ export class LocalMpdServer {
           const sess: DashProxySession | undefined = Number.isFinite(sid) ? this.sessions.get(sid) : undefined;
           let target: ProxyTrackTarget | null = null;
           if (sess !== undefined) {
+            this.touchSession(sid);
             if (kind === 'a.m4s') {
               target = sess.audioTarget;
             } else if (kind === 'v.m4s') {
