@@ -747,6 +747,56 @@ export struct StoryPage {
     return computeVideoRenderBox(this.stageW, this.stageH, vw, vh, mode);
   }
 
+  /**
+   * 竖屏 Story 画面纵向视觉上移量（对齐官方 Story 光学居中布局）：
+   * - 将非满高视频（16:9 / 4:3 / 1:1 及高长宽比手机上的 9:16）移至顶部返回栏与底部信息/进度/弹幕栏之间的视觉安全区中点，
+   *   收缩顶部多余黑边并避免底部文案、进度条与右侧互动按钮挤压遮挡画面；
+   * - 严格限制上移后画面顶部不侵入状态栏安全区（topInset），并受舞台高度 11% 上限约束，兼顾平板、折叠屏与分屏小窗；
+   * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
+   */
+  private slideShiftUp(item: VideoCardItem, rev: number): number {
+    if (this.storyFillMode || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+      return 0;
+    }
+    const box: VideoRenderBox = this.slideRenderBox(item, rev);
+    const slack: number = this.stageH - box.h;
+    if (slack <= 2) {
+      return 0;
+    }
+    const halfSlack: number = slack * 0.5;
+    const topSafeMin: number = Math.max(0, Number.isFinite(this.topInset) ? this.topInset : 0);
+    const maxShiftUp: number = Math.max(0, halfSlack - topSafeMin);
+    if (maxShiftUp <= 0) {
+      return 0;
+    }
+    // 顶部返回键底边约 topInset + 48，底部信息区 + 进度条 + 弹幕输入栏约 bottomInset + 204
+    const topReserve: number = topSafeMin + 48;
+    const bottomSafe: number = Math.max(0, Number.isFinite(this.bottomInset) ? this.bottomInset : 0);
+    const bottomReserve: number = bottomSafe + 204;
+    const rawShiftUp: number = (bottomReserve - topReserve) * 0.5;
+    if (rawShiftUp <= 0) {
+      return 0;
+    }
+    const capByStage: number = this.stageH * 0.11;
+    return Math.floor(Math.min(rawShiftUp, maxShiftUp, capByStage));
+  }
+
+  private slideCenterY(item: VideoCardItem, rev: number): Length {
+    const shiftUp: number = this.slideShiftUp(item, rev);
+    if (shiftUp <= 0 || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+      return '50%';
+    }
+    return this.stageH * 0.5 - shiftUp;
+  }
+
+  private currentSlideShiftUp(): number {
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur === null) {
+      return 0;
+    }
+    return this.slideShiftUp(cur, this.slotVisualRev);
+  }
+
   private isSlideFrameVisible(itemId: string, idx: number, _rev: number): boolean {
     const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
     if (slot === undefined) {
@@ -2741,7 +2791,7 @@ export struct StoryPage {
           Swiper(this.swiperCtrl) {
             LazyForEach(this.dataSource, (item: VideoCardItem, idx: number) => {
               Stack({ alignContent: Alignment.BottomStart }) {
-                // 单条独立 XComponent 硬件播放舞台（按该条视频真实分辨率自适应，随手指跟手滑动零拉伸）
+                // 单条独立 XComponent 硬件播放舞台（按该条视频真实分辨率自适应，随手指跟手滑动零拉伸；非满高画面适度上移避让底部信息与操作区）
                 Stack({ alignContent: Alignment.Center }) {
                   StorySlideSurface({
                     itemId: item.id,
@@ -2756,19 +2806,20 @@ export struct StoryPage {
                       this.handleSlideSurfaceDestroyed(id);
                     }
                   })
+
+                  // 该条首帧未出或发生错误时显示清晰封面（与播放舞台同容器等位对齐，出首帧即移除零跳变）
+                  if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || (idx === this.currentIndex && this.playError !== '')) {
+                    Image(item.cover)
+                      .width('100%')
+                      .height('100%')
+                      .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
+                      .backgroundColor('#000000')
+                  }
                 }
                 .width('100%')
                 .height('100%')
+                .padding({ bottom: this.slideShiftUp(item, this.slotVisualRev) * 2 })
                 .backgroundColor('#000000')
-
-                // 该条首帧未出或发生错误时显示清晰封面（与播放舞台一致 Contain/Cover，出首帧即移除零跳变）
-                if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || (idx === this.currentIndex && this.playError !== '')) {
-                  Image(item.cover)
-                    .width('100%')
-                    .height('100%')
-                    .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
-                    .backgroundColor('#000000')
-                }
 
                 // 全屏竖屏交互热区：单击暂停、双击飘心点赞、长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)，丝滑兼容 Swiper 上下切视频
                 Row()
@@ -2933,7 +2984,7 @@ export struct StoryPage {
                     this.handleStageTap();
                   })
 
-                // 暂停大播放按钮（直接居中挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
+                // 暂停大播放按钮（跟随画面中心挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
                 if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.play_fill'))
@@ -2945,7 +2996,7 @@ export struct StoryPage {
                   .borderRadius(36)
                   .backgroundColor('#66000000')
                   .border({ width: 1, color: '#33FFFFFF' })
-                  .position({ x: '50%', y: '50%' })
+                  .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
                   .markAnchor({ x: 36, y: 36 })
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
                   .onClick(() => {
@@ -2953,7 +3004,7 @@ export struct StoryPage {
                   })
                 }
 
-                // 流加载失败容错面板（居中对齐，绝不卡死转圈）
+                // 流加载失败容错面板（跟随画面中心对齐，绝不卡死转圈）
                 if (idx === this.currentIndex && this.playError !== '') {
                   Column() {
                     Column({ space: 12 }) {
@@ -2990,6 +3041,7 @@ export struct StoryPage {
                   }
                   .width('100%')
                   .height('100%')
+                  .padding({ bottom: this.slideShiftUp(item, this.slotVisualRev) * 2 })
                   .justifyContent(FlexAlign.Center)
                   .alignItems(HorizontalAlign.Center)
                   .hitTestBehavior(HitTestMode.Transparent)
@@ -3237,6 +3289,7 @@ export struct StoryPage {
           .borderRadius(Tokens.rCard)
           .backgroundColor(this.panSeekCancelArmed ? '#D92B0F14' : '#C4000000')
           .border({ width: this.panSeekCancelArmed ? 1 : 0.5, color: this.panSeekCancelArmed ? '#EF4444' : '#33FFFFFF' })
+          .translate({ y: -this.currentSlideShiftUp() })
           .hitTestBehavior(HitTestMode.None)
         }
 
@@ -3307,7 +3360,12 @@ export struct StoryPage {
         }
 
         if (this.isBuffering && this.playError === '') {
-          LoadingProgress().width(34).height(34).color('#FFFFFF').hitTestBehavior(HitTestMode.None)
+          LoadingProgress()
+            .width(34)
+            .height(34)
+            .color('#FFFFFF')
+            .translate({ y: -this.currentSlideShiftUp() })
+            .hitTestBehavior(HitTestMode.None)
         }
 
         // 左上角极简返回按钮（去除冗余「Story 竖屏连刷」标签，保持纯净观感）
