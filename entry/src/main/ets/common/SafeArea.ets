@@ -1,5 +1,6 @@
 import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
+import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { hdrCapability } from '@kit.ArkGraphics2D';
 import { AppCtx } from './AppCtx';
@@ -22,6 +23,8 @@ export class SafeArea {
   private static activeDarkTokens: Set<string> = new Set<string>();
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
+  private static fullscreenReqSeq: number = 0;
+  private static forcedLandscapeFromLargePortrait: boolean = false;
 
   /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
@@ -264,6 +267,8 @@ export class SafeArea {
     }
     SafeArea.barApplied = false;
     SafeArea.wideGamutActive = false;
+    SafeArea.forcedLandscapeFromLargePortrait = false;
+    SafeArea.fullscreenReqSeq += 1;
     SafeArea.mainWin = null;
   }
 
@@ -304,23 +309,165 @@ export class SafeArea {
     }
   }
 
-  /** 播放页全屏/竖屏切换：隐藏/恢复状态栏，支持横屏全屏与竖屏视频原向全屏 */
+  /** 判定当前是否为平板 / 2in1 / 展开态大屏折叠机等自由横竖屏形态 */
+  private static isLargeScreenFormFactor(): boolean {
+    let devType: string = '';
+    try {
+      devType = deviceInfo.deviceType;
+      if (devType === 'tablet' || devType === '2in1') {
+        return true;
+      }
+    } catch (_e) {
+    }
+    try {
+      if (devType === 'phone' && !display.isFoldable()) {
+        return false;
+      }
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const density: number = disp.densityPixels;
+      if (density > 0 && disp.width > 0 && disp.height > 0) {
+        const shortEdgeVp: number = Math.min(disp.width, disp.height) / density;
+        if (shortEdgeVp >= 600) {
+          return true;
+        }
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  /** 判定当前主窗口是否处于自由多窗 / 分屏 / 桌面最大化模式（系统接管窗口方向） */
+  private static isMultiWindowMode(win: window.Window): boolean {
+    try {
+      if (!canIUse('SystemCapability.Window.SessionManager')) {
+        return false;
+      }
+      const status: window.WindowStatusType = win.getWindowStatus();
+      return status === window.WindowStatusType.FLOATING ||
+        status === window.WindowStatusType.SPLIT_SCREEN ||
+        status === window.WindowStatusType.MAXIMIZE;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static isWindowLandscape(win: window.Window): boolean {
+    try {
+      const rect: window.Rect = win.getWindowProperties().windowRect;
+      if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+        return rect.width > rect.height;
+      }
+    } catch (_e) {
+    }
+    const w: number = AppStorage.get<number>('winWidthVp') ?? 0;
+    const h: number = AppStorage.get<number>('winHeightVp') ?? 0;
+    return w > h && w > 0;
+  }
+
+  private static isSystemRotationLocked(): boolean {
+    try {
+      const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+      if (ctx === null) {
+        return false;
+      }
+      const val: string = settings.getValueSync(ctx, settings.general.ACCELEROMETER_ROTATION_STATUS, '1');
+      return val === '0';
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static async applyOrientationIfNeeded(win: window.Window, target: window.Orientation): Promise<void> {
+    if (target === window.Orientation.AUTO_ROTATION_RESTRICTED) {
+      try {
+        if (win.getPreferredOrientation() === window.Orientation.AUTO_ROTATION_RESTRICTED) {
+          return;
+        }
+      } catch (_e) {
+      }
+    }
+    try {
+      await win.setPreferredOrientation(target);
+    } catch (_e) {
+    }
+  }
+
+  /** 播放页全屏/窗口切换：隐藏/恢复状态栏，平板与大屏端退出全屏时保持自由旋转不强转竖屏 */
   static async setFullscreenPlayer(fullscreen: boolean, portraitVideo: boolean = false): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
     }
-    try {
-      const targetOrient: window.Orientation = fullscreen
-        ? (portraitVideo ? window.Orientation.USER_ROTATION_PORTRAIT : window.Orientation.USER_ROTATION_LANDSCAPE)
-        : window.Orientation.USER_ROTATION_PORTRAIT;
-      await SafeArea.mainWin.setPreferredOrientation(targetOrient);
-      await SafeArea.mainWin.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
-      await SafeArea.mainWin.setWindowKeepScreenOn(fullscreen);
-      if (!fullscreen) {
-        SafeArea.refreshInsets(SafeArea.mainWin);
-        await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+    const win: window.Window = SafeArea.mainWin;
+    const reqSeq: number = ++SafeArea.fullscreenReqSeq;
+    const isLargeScreen: boolean = SafeArea.isLargeScreenFormFactor();
+    const isMultiWin: boolean = SafeArea.isMultiWindowMode(win);
+    const isCurrentlyLandscape: boolean = SafeArea.isWindowLandscape(win);
+
+    let targetOrient: window.Orientation | null = null;
+    if (fullscreen) {
+      if (isMultiWin) {
+        SafeArea.forcedLandscapeFromLargePortrait = false;
+      } else if (isLargeScreen) {
+        if (isCurrentlyLandscape) {
+          // 平板 / 展开大屏当前已是横屏：保持自由旋转策略，避免竖屏视频把横放平板强转竖屏
+          SafeArea.forcedLandscapeFromLargePortrait = false;
+          targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+        } else if (!portraitVideo) {
+          // 平板 / 展开大屏当前竖屏播放横屏视频点击全屏：临时横置，记录以便旋转锁定时回正
+          SafeArea.forcedLandscapeFromLargePortrait = true;
+          targetOrient = window.Orientation.USER_ROTATION_LANDSCAPE;
+        } else {
+          SafeArea.forcedLandscapeFromLargePortrait = false;
+          targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+        }
+      } else {
+        SafeArea.forcedLandscapeFromLargePortrait = false;
+        targetOrient = portraitVideo
+          ? window.Orientation.USER_ROTATION_PORTRAIT
+          : window.Orientation.USER_ROTATION_LANDSCAPE;
       }
+    } else {
+      const shouldRestorePortraitOnLarge: boolean = SafeArea.forcedLandscapeFromLargePortrait;
+      SafeArea.forcedLandscapeFromLargePortrait = false;
+      if (isMultiWin) {
+        // 多窗模式仅恢复受控自动旋转，避免写入 USER_ROTATION_PORTRAIT 影响退出多窗后的方向
+        targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+      } else if (isLargeScreen) {
+        if (shouldRestorePortraitOnLarge && SafeArea.isSystemRotationLocked()) {
+          // 仅当进入全屏前平板原本竖屏、系统开启旋转锁定且进入全屏时被主动横置，才回正竖屏
+          targetOrient = window.Orientation.USER_ROTATION_PORTRAIT;
+        } else {
+          // 恢复与 module.json5 一致的受控自由旋转策略，横屏平板切回窗口模式保持横屏
+          targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+        }
+      } else {
+        targetOrient = window.Orientation.USER_ROTATION_PORTRAIT;
+      }
+    }
+
+    if (targetOrient !== null) {
+      try {
+        await SafeArea.applyOrientationIfNeeded(win, targetOrient);
+      } catch (_e) {
+      }
+    }
+    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
+      return;
+    }
+    try {
+      await win.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
     } catch (_e) {
+    }
+    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
+      return;
+    }
+    try {
+      await win.setWindowKeepScreenOn(fullscreen);
+    } catch (_e) {
+    }
+    if (!fullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
+      SafeArea.refreshInsets(win);
+      await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
   }
 
