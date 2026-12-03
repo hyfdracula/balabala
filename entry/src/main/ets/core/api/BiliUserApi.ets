@@ -7,6 +7,7 @@ import {
   FansMedalItem,
   FavFolderItem,
   FollowGroupItem,
+  LiveDanmakuMsg,
   MessageFeedItem,
   RelationUserItem,
   UploadedDynPic,
@@ -1576,20 +1577,27 @@ export class BiliUserApi {
 
   // ===================== Milestone 3: 直播弹幕 / 粉丝牌 =====================
 
-  /** 发送直播间实时弹幕 */
-  static async sendLiveDanmaku(roomId: number, msg: string, color: number = 16777215): Promise<boolean> {
+  /** 发送直播间实时弹幕（支持自定义颜色与滚动/顶部模式） */
+  static async sendLiveDanmaku(
+    roomId: number,
+    msg: string,
+    color: number = 16777215,
+    mode: number = 1
+  ): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
     const clean: string = msg.trim();
     if (csrf === '' || roomId <= 0 || clean === '') {
       return false;
     }
+    const cleanMode: number = (mode === 4 || mode === 5) ? mode : 1;
+    const cleanColor: number = Number.isFinite(color) && color >= 0 ? (Math.floor(color) & 0xffffff) : 16777215;
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_LIVE_BASE + '/msg/send',
       {
         'bubble': '0',
         'msg': clean,
-        'color': String(color),
-        'mode': '1',
+        'color': String(cleanColor),
+        'mode': String(cleanMode),
         'fontsize': '25',
         'rnd': String(Math.floor(Date.now() / 1000)),
         'roomid': String(roomId),
@@ -1600,6 +1608,67 @@ export class BiliUserApi {
       { 'referer': 'https://live.bilibili.com/' + String(roomId) }
     );
     return res.ok;
+  }
+
+  /** 拉取直播间近期历史弹幕（进房即刻填充聊天流，避免空屏干等） */
+  static async fetchLiveHistoryDanmaku(roomId: number): Promise<LiveDanmakuMsg[]> {
+    if (roomId <= 0) {
+      return [];
+    }
+    try {
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_LIVE_BASE + '/xlive/web-room/v1/dM/gethistory',
+        { 'roomid': String(roomId) },
+        { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+      );
+      if (!res.ok || res.raw === null) {
+        return [];
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      if (data === null) {
+        return [];
+      }
+      const roomArr = data['room'];
+      if (!Array.isArray(roomArr)) {
+        return [];
+      }
+      const out: LiveDanmakuMsg[] = [];
+      for (let i = 0; i < roomArr.length; i++) {
+        const it: Record<string, Object> | null = asObj(roomArr[i] as Object);
+        if (it === null) {
+          continue;
+        }
+        const text: string = asStr(it['text']).trim();
+        if (text === '') {
+          continue;
+        }
+        const uname: string = asStr(it['nickname']) !== '' ? asStr(it['nickname']) : '观众';
+        const uid: number = asNum(it['uid']);
+        let medalLevel: number = 0;
+        let medalName: string = '';
+        const medalRaw = it['medal'];
+        if (Array.isArray(medalRaw) && (medalRaw as Object[]).length >= 2) {
+          const mArr: Object[] = medalRaw as Object[];
+          medalLevel = asNum(mArr[0]);
+          medalName = asStr(mArr[1]);
+        }
+        out.push({
+          id: 'lhist_' + roomId + '_' + i + '_' + uid,
+          uname: uname,
+          uid: uid,
+          content: text,
+          colorHex: '#FFFFFF',
+          medalName: medalName,
+          medalLevel: medalLevel,
+          timeSec: Math.floor(Date.now() / 1000),
+          mode: 1,
+          fontSize: 25
+        });
+      }
+      return out;
+    } catch (_e) {
+      return [];
+    }
   }
 
   /** 拉取我的直播粉丝牌列表 */

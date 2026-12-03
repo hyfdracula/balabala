@@ -282,13 +282,27 @@ export interface AppSettings {
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
 
-  // 弹幕（全面对齐 PiliNara Pakku 合并缩放 / 正则屏蔽 / 本地高斯高能曲线）
+  // 弹幕（全面对齐并超越 PiliNara：高清样式、自适应字号、Pakku 合并缩放、智能分级与直播专属定制）
   danmakuOn: boolean;
   danmakuOpacity: number;
-  danmakuFontScale: number;
-  danmakuArea: number;
-  danmakuSpeed: number;
-  danmakuLineHeight: number; // 弹幕行高倍率（1.2–2.2，默认 1.5）
+  danmakuFontScale: number; // 0.5–1.6，默认 0.90
+  danmakuArea: number; // 0.17–1.0（1/6、1/4、1/3、半屏、3/4、满屏）
+  danmakuSpeed: number; // 0.5–2.0
+  danmakuLineHeight: number; // 弹幕行高倍率（1.05–2.0，默认 1.28）
+  danmakuStrokeStyle: string; // 'outline' | 'shadow' | 'both' | 'none'
+  danmakuStrokeWidth: number; // 描边/阴影强度（0.5–3.0，默认 1.4）
+  danmakuFontWeight: string; // 'normal' | 'medium' | 'bold'
+  danmakuTopMargin: number; // 顶部起始边距（0–48 vp，默认 2）
+  danmakuDensity: string; // 'sparse' | 'balanced' | 'dense' | 'unlimited'
+  danmakuMinWeight: number; // 智能权重屏蔽等级（0 关闭 ~ 10 严格）
+  danmakuAdaptiveSize: boolean; // 小窗/全屏/平板自适应基准字号
+  danmakuUniformWhite: boolean; // 强制统一纯白弹幕（保留内容、减少色彩干扰）
+  danmakuBottomAvoidSub: boolean; // 底部弹幕自动避让字幕与底栏
+  danmakuLiveShowUser: boolean; // 直播飘屏显示发送者昵称
+  danmakuLiveArea: number; // 直播飘屏独立显示区域（0 跟随全局 | 0.17..1.0）
+  danmakuLiveChatFontSize: number; // 直播聊天流字号（11–18 vp，默认 13）
+  danmakuLiveShowMedal: boolean; // 直播聊天流显示粉丝牌
+  danmakuLiveShowScBanner: boolean; // 直播全屏浮显醒目留言 SC 横幅
   danmakuClickEnabled: boolean; // 点击画面弹幕弹出复制/屏蔽操作条
   danmakuHighEnergyMode: string; // 'off' | 'official' | 'auto' | 'gaussian'
   pipHideDanmaku: boolean; // 小窗播放不加载弹幕
@@ -302,7 +316,7 @@ export interface AppSettings {
   danmakuMergeRate: number; // 合并放大步进系数（默认 0.15）
   danmakuGaussianCurve: boolean; // 无官方高能曲线时按弹幕密度本地生成高斯高能进度条
   danmakuBlockedWords: string[];
-  danmakuBlockedHashes: string[]; // 点选弹幕屏蔽发送者 midHash 列表
+  danmakuBlockedHashes: string[]; // 点选弹幕屏蔽发送者 midHash / live_uid 列表
 
   // 字幕、双语样式、播放循环与 AI 问答（对齐 PiliNara）
   subtitleOn: boolean;
@@ -498,10 +512,24 @@ export function defaultAppSettings(): AppSettings {
 
     danmakuOn: true,
     danmakuOpacity: 0.85,
-    danmakuFontScale: 1.0,
-    danmakuArea: 0.5,
+    danmakuFontScale: 0.9,
+    danmakuArea: 0.35,
     danmakuSpeed: 1.0,
-    danmakuLineHeight: 1.5,
+    danmakuLineHeight: 1.28,
+    danmakuStrokeStyle: 'outline',
+    danmakuStrokeWidth: 1.4,
+    danmakuFontWeight: 'medium',
+    danmakuTopMargin: 2,
+    danmakuDensity: 'balanced',
+    danmakuMinWeight: 0,
+    danmakuAdaptiveSize: true,
+    danmakuUniformWhite: false,
+    danmakuBottomAvoidSub: true,
+    danmakuLiveShowUser: false,
+    danmakuLiveArea: 0,
+    danmakuLiveChatFontSize: 13,
+    danmakuLiveShowMedal: true,
+    danmakuLiveShowScBanner: true,
     danmakuClickEnabled: true,
     danmakuHighEnergyMode: 'off',
     pipHideDanmaku: true,
@@ -536,6 +564,85 @@ export function defaultAppSettings(): AppSettings {
     ]
   };
   return s;
+}
+
+export function applyDanmakuPresetTo(cfg: AppSettings, preset: string): void {
+  if (preset === 'minimal') {
+    cfg.danmakuFontScale = 0.75;
+    cfg.danmakuOpacity = 0.72;
+    cfg.danmakuArea = 0.25;
+    cfg.danmakuSpeed = 1.0;
+    cfg.danmakuLineHeight = 1.2;
+    cfg.danmakuStrokeStyle = 'shadow';
+    cfg.danmakuStrokeWidth = 1.2;
+    cfg.danmakuFontWeight = 'normal';
+    cfg.danmakuTopMargin = 2;
+    cfg.danmakuDensity = 'sparse';
+    cfg.danmakuUniformWhite = true;
+    cfg.danmakuAdaptiveSize = true;
+    cfg.danmakuBottomAvoidSub = true;
+  } else if (preset === 'lively') {
+    cfg.danmakuFontScale = 1.05;
+    cfg.danmakuOpacity = 0.95;
+    cfg.danmakuArea = 0.75;
+    cfg.danmakuSpeed = 1.1;
+    cfg.danmakuLineHeight = 1.25;
+    cfg.danmakuStrokeStyle = 'both';
+    cfg.danmakuStrokeWidth = 1.6;
+    cfg.danmakuFontWeight = 'bold';
+    cfg.danmakuTopMargin = 2;
+    cfg.danmakuDensity = 'dense';
+    cfg.danmakuUniformWhite = false;
+    cfg.danmakuAdaptiveSize = true;
+    cfg.danmakuBottomAvoidSub = true;
+  } else {
+    // 'clean' / 默认标准清爽
+    cfg.danmakuFontScale = 0.9;
+    cfg.danmakuOpacity = 0.85;
+    cfg.danmakuArea = 0.35;
+    cfg.danmakuSpeed = 1.0;
+    cfg.danmakuLineHeight = 1.28;
+    cfg.danmakuStrokeStyle = 'outline';
+    cfg.danmakuStrokeWidth = 1.4;
+    cfg.danmakuFontWeight = 'medium';
+    cfg.danmakuTopMargin = 2;
+    cfg.danmakuDensity = 'balanced';
+    cfg.danmakuUniformWhite = false;
+    cfg.danmakuAdaptiveSize = true;
+    cfg.danmakuBottomAvoidSub = true;
+  }
+}
+
+export function resetDanmakuDefaultsTo(cfg: AppSettings): void {
+  const def: AppSettings = defaultAppSettings();
+  cfg.danmakuOn = def.danmakuOn;
+  cfg.danmakuOpacity = def.danmakuOpacity;
+  cfg.danmakuFontScale = def.danmakuFontScale;
+  cfg.danmakuArea = def.danmakuArea;
+  cfg.danmakuSpeed = def.danmakuSpeed;
+  cfg.danmakuLineHeight = def.danmakuLineHeight;
+  cfg.danmakuStrokeStyle = def.danmakuStrokeStyle;
+  cfg.danmakuStrokeWidth = def.danmakuStrokeWidth;
+  cfg.danmakuFontWeight = def.danmakuFontWeight;
+  cfg.danmakuTopMargin = def.danmakuTopMargin;
+  cfg.danmakuDensity = def.danmakuDensity;
+  cfg.danmakuMinWeight = def.danmakuMinWeight;
+  cfg.danmakuAdaptiveSize = def.danmakuAdaptiveSize;
+  cfg.danmakuUniformWhite = def.danmakuUniformWhite;
+  cfg.danmakuBottomAvoidSub = def.danmakuBottomAvoidSub;
+  cfg.danmakuLiveShowUser = def.danmakuLiveShowUser;
+  cfg.danmakuLiveArea = def.danmakuLiveArea;
+  cfg.danmakuLiveChatFontSize = def.danmakuLiveChatFontSize;
+  cfg.danmakuLiveShowMedal = def.danmakuLiveShowMedal;
+  cfg.danmakuLiveShowScBanner = def.danmakuLiveShowScBanner;
+  cfg.danmakuBlockScroll = def.danmakuBlockScroll;
+  cfg.danmakuBlockTop = def.danmakuBlockTop;
+  cfg.danmakuBlockBottom = def.danmakuBlockBottom;
+  cfg.danmakuBlockColor = def.danmakuBlockColor;
+  cfg.danmakuMergeDup = def.danmakuMergeDup;
+  cfg.danmakuMergeScaleOn = def.danmakuMergeScaleOn;
+  cfg.danmakuMergeThreshold = def.danmakuMergeThreshold;
+  cfg.danmakuMergeRate = def.danmakuMergeRate;
 }
 
 export function gesturePresetDisplayName(preset: string): string {
@@ -1162,11 +1269,32 @@ export class PrefsStore {
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
 
         out.danmakuOn = mergeBool('danmakuOn', def.danmakuOn);
-        out.danmakuOpacity = mergeNum('danmakuOpacity', def.danmakuOpacity);
-        out.danmakuFontScale = mergeNum('danmakuFontScale', def.danmakuFontScale);
-        out.danmakuArea = mergeNum('danmakuArea', def.danmakuArea);
-        out.danmakuSpeed = mergeNum('danmakuSpeed', def.danmakuSpeed);
-        out.danmakuLineHeight = Math.max(1.1, Math.min(2.4, mergeNum('danmakuLineHeight', def.danmakuLineHeight)));
+        out.danmakuOpacity = Math.max(0.15, Math.min(1.0, mergeNum('danmakuOpacity', def.danmakuOpacity)));
+        out.danmakuFontScale = Math.max(0.5, Math.min(1.6, mergeNum('danmakuFontScale', def.danmakuFontScale)));
+        out.danmakuArea = Math.max(0.15, Math.min(1.0, mergeNum('danmakuArea', def.danmakuArea)));
+        out.danmakuSpeed = Math.max(0.5, Math.min(2.0, mergeNum('danmakuSpeed', def.danmakuSpeed)));
+        out.danmakuLineHeight = Math.max(1.05, Math.min(2.2, mergeNum('danmakuLineHeight', def.danmakuLineHeight)));
+        const rawStrokeStyle: string = mergeStr('danmakuStrokeStyle', def.danmakuStrokeStyle);
+        out.danmakuStrokeStyle = (rawStrokeStyle === 'outline' || rawStrokeStyle === 'shadow' ||
+          rawStrokeStyle === 'both' || rawStrokeStyle === 'none') ? rawStrokeStyle : def.danmakuStrokeStyle;
+        out.danmakuStrokeWidth = Math.max(0.5, Math.min(3.0, mergeNum('danmakuStrokeWidth', def.danmakuStrokeWidth)));
+        const rawWeight: string = mergeStr('danmakuFontWeight', def.danmakuFontWeight);
+        out.danmakuFontWeight = (rawWeight === 'normal' || rawWeight === 'medium' || rawWeight === 'bold')
+          ? rawWeight : def.danmakuFontWeight;
+        out.danmakuTopMargin = Math.max(0, Math.min(48, Math.round(mergeNum('danmakuTopMargin', def.danmakuTopMargin))));
+        const rawDensity: string = mergeStr('danmakuDensity', def.danmakuDensity);
+        out.danmakuDensity = (rawDensity === 'sparse' || rawDensity === 'balanced' ||
+          rawDensity === 'dense' || rawDensity === 'unlimited') ? rawDensity : def.danmakuDensity;
+        out.danmakuMinWeight = Math.max(0, Math.min(10, Math.floor(mergeNum('danmakuMinWeight', def.danmakuMinWeight))));
+        out.danmakuAdaptiveSize = mergeBool('danmakuAdaptiveSize', def.danmakuAdaptiveSize);
+        out.danmakuUniformWhite = mergeBool('danmakuUniformWhite', def.danmakuUniformWhite);
+        out.danmakuBottomAvoidSub = mergeBool('danmakuBottomAvoidSub', def.danmakuBottomAvoidSub);
+        out.danmakuLiveShowUser = mergeBool('danmakuLiveShowUser', def.danmakuLiveShowUser);
+        const rawLiveArea: number = mergeNum('danmakuLiveArea', def.danmakuLiveArea);
+        out.danmakuLiveArea = rawLiveArea <= 0 ? 0 : Math.max(0.15, Math.min(1.0, rawLiveArea));
+        out.danmakuLiveChatFontSize = Math.max(11, Math.min(18, Math.round(mergeNum('danmakuLiveChatFontSize', def.danmakuLiveChatFontSize))));
+        out.danmakuLiveShowMedal = mergeBool('danmakuLiveShowMedal', def.danmakuLiveShowMedal);
+        out.danmakuLiveShowScBanner = mergeBool('danmakuLiveShowScBanner', def.danmakuLiveShowScBanner);
         out.danmakuClickEnabled = mergeBool('danmakuClickEnabled', def.danmakuClickEnabled);
         out.danmakuHighEnergyMode = mergeStr('danmakuHighEnergyMode', def.danmakuHighEnergyMode);
         out.pipHideDanmaku = mergeBool('pipHideDanmaku', def.pipHideDanmaku);

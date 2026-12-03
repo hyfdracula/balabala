@@ -970,9 +970,19 @@ export class LiveWsClient {
           return;
         }
         let colorHex: string = '#FFFFFF';
+        let dmMode: number = 1;
+        let dmFontSize: number = 25;
         const metaRaw: Object = info[0];
         if (Array.isArray(metaRaw) && (metaRaw as Object[]).length >= 4) {
           const metaArr: Object[] = metaRaw as Object[];
+          const rawMode: number = asNum(metaArr[1], 1);
+          if (rawMode === 4 || rawMode === 5) {
+            dmMode = rawMode;
+          }
+          const rawFs: number = asNum(metaArr[2], 25);
+          if (rawFs > 0) {
+            dmFontSize = rawFs;
+          }
           const decColor: number = asNum(metaArr[3], 16777215);
           if (decColor > 0) {
             const hex: string = decColor.toString(16);
@@ -1007,7 +1017,9 @@ export class LiveWsClient {
           colorHex: colorHex,
           medalName: medalName,
           medalLevel: medalLevel,
-          timeSec: Math.floor(Date.now() / 1000)
+          timeSec: Math.floor(Date.now() / 1000),
+          mode: dmMode,
+          fontSize: dmFontSize
         });
       } else if (cmd === 'SUPER_CHAT_MESSAGE' || cmd === 'SUPER_CHAT_MESSAGE_JPN') {
         const d: Record<string, Object> | null = asObj(obj['data']);

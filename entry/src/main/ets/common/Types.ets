@@ -340,6 +340,8 @@ export interface DanmakuItem {
   content: string;
   weight: number;
   senderHash?: string;
+  senderName?: string;
+  isSelf?: boolean;
 }
 
 export interface SponsorSegment {
@@ -490,6 +492,9 @@ export interface LiveDanmakuMsg {
   medalName: string;
   medalLevel: number;
   timeSec: number;
+  mode?: number;
+  fontSize?: number;
+  isSelf?: boolean;
 }
 
 export interface LiveSuperChatMsg {

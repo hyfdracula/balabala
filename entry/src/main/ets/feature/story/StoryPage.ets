@@ -23,8 +23,14 @@ import {
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
-import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
+import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
+import {
+  DANMAKU_SEND_COLORS,
+  DanmakuQuickPanel,
+  DanmakuSendColor,
+  danmakuColorHexOf
+} from '../../core/danmaku/DanmakuSettingsPanel';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
@@ -168,10 +174,13 @@ export struct StoryPage {
   @Prop param: StoryRouteParam = {};
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
+  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -201,11 +210,37 @@ export struct StoryPage {
   @State private longPressLockArmed: boolean = false;
   @State private speedLockedBySlide: boolean = false;
 
-  // 竖屏弹幕叠层 & 双击飘心动画
+  // 竖屏弹幕叠层（全量响应自定义样式）& 双击飘心动画
   @State private storyDanmakuOn: boolean = false;
   @State private danmakus: DanmakuItem[] = [];
   @State private danmakuSeekRev: number = 0;
+  @State private dmOpacity: number = 0.85;
+  @State private dmFontScale: number = 0.9;
+  @State private dmArea: number = 0.35;
+  @State private dmSpeed: number = 1.0;
+  @State private dmLineHeight: number = 1.28;
+  @State private dmStrokeStyle: string = 'outline';
+  @State private dmStrokeWidth: number = 1.4;
+  @State private dmFontWeight: string = 'medium';
+  @State private dmTopMargin: number = 2;
+  @State private dmDensity: string = 'balanced';
+  @State private dmMinWeight: number = 0;
+  @State private dmAdaptiveSize: boolean = true;
+  @State private dmUniformWhite: boolean = false;
+  @State private dmBlockScroll: boolean = false;
+  @State private dmBlockTop: boolean = false;
+  @State private dmBlockColor: boolean = false;
+  @State private dmMergeDup: boolean = true;
+  @State private dmMergeScaleOn: boolean = true;
+  @State private dmMergeThreshold: number = 2;
+  @State private dmMergeRate: number = 0.15;
+  @State private dmBlockedWords: string[] = [];
+  @State private dmBlockedHashes: string[] = [];
+  @State private dmSettingsSheetOpen: boolean = false;
+  @State private dmSendColorDec: number = 16777215;
+  @State private dmSendMode: number = 1;
   @State private heartBursts: StoryHeartBurst[] = [];
+  private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
 
   // Story 评论抽屉（支持无限分页、热度/时间切换、点赞与楼中楼全部回复）& 底部弹幕输入抽屉
   @State private commentSheetOpen: boolean = false;
@@ -814,8 +849,8 @@ export struct StoryPage {
     if (maxShiftUp <= 0) {
       return 0;
     }
-    // 顶部返回键底边约 topInset + 48，底部信息区 + 进度条 + 弹幕输入栏约 bottomInset + 204
-    const topReserve: number = topSafeMin + 48;
+    // 顶部返回键底边约 topInset + 38，底部信息区 + 进度条 + 弹幕输入栏约 bottomInset + 204
+    const topReserve: number = topSafeMin + 40;
     const bottomSafe: number = Math.max(0, Number.isFinite(this.bottomInset) ? this.bottomInset : 0);
     const bottomReserve: number = bottomSafe + 204;
     const rawShiftUp: number = (bottomReserve - topReserve) * 0.5;
@@ -1295,16 +1330,67 @@ export struct StoryPage {
     }, 220);
   }
 
-  private toggleStoryDanmaku(): void {
-    this.storyDanmakuOn = !this.storyDanmakuOn;
-    Haptics.toggle(this.storyDanmakuOn);
+  private onGlobalSettingsRev(): void {
+    this.syncDanmakuFromPrefs();
+  }
+
+  private syncDanmakuFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
-    cfg.storyDanmakuOn = this.storyDanmakuOn;
+    this.dmOpacity = cfg.danmakuOpacity;
+    this.dmFontScale = cfg.danmakuFontScale;
+    this.dmArea = cfg.danmakuArea;
+    this.dmSpeed = cfg.danmakuSpeed;
+    this.dmLineHeight = cfg.danmakuLineHeight;
+    this.dmStrokeStyle = cfg.danmakuStrokeStyle;
+    this.dmStrokeWidth = cfg.danmakuStrokeWidth;
+    this.dmFontWeight = cfg.danmakuFontWeight;
+    this.dmTopMargin = cfg.danmakuTopMargin;
+    this.dmDensity = cfg.danmakuDensity;
+    this.dmMinWeight = cfg.danmakuMinWeight;
+    this.dmAdaptiveSize = cfg.danmakuAdaptiveSize;
+    this.dmUniformWhite = cfg.danmakuUniformWhite;
+    this.dmBlockScroll = cfg.danmakuBlockScroll;
+    this.dmBlockTop = cfg.danmakuBlockTop;
+    this.dmBlockColor = cfg.danmakuBlockColor;
+    this.dmMergeDup = cfg.danmakuMergeDup;
+    this.dmMergeScaleOn = cfg.danmakuMergeScaleOn;
+    this.dmMergeThreshold = cfg.danmakuMergeThreshold;
+    this.dmMergeRate = cfg.danmakuMergeRate;
+    this.dmBlockedWords = cfg.danmakuBlockedWords.slice();
+    this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
+  }
+
+  private storySheetBodyMaxHeightVp(): number {
+    const w: number = this.winWidthVp > 0 ? this.winWidthVp : 390;
+    const h: number = this.winHeightVp > 0 ? this.winHeightVp : 844;
+    if (w >= 600) {
+      const maxSheetH: number = Math.round(Math.min(w, h) * 0.84);
+      return Math.max(180, Math.min(460, maxSheetH - 76));
+    }
+    const targetSheetH: number = Math.min(500, Math.round(h * 0.58));
+    return Math.max(160, targetSheetH - 76);
+  }
+
+  private storyToolSheetOpts(onDisappear: () => void): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear);
+    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    return opts;
+  }
+
+  private setStoryDanmakuEnabled(on: boolean): void {
+    this.storyDanmakuOn = on;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.storyDanmakuOn = on;
     PrefsStore.saveSettings(cfg);
-    Toast.info(this.storyDanmakuOn ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
-    if (this.storyDanmakuOn && this.currentCid > 0 && this.danmakus.length === 0) {
+    Toast.info(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
+    if (on && this.currentCid > 0 && this.danmakus.length === 0) {
       void this.loadDanmakuFor(this.currentCid, this.sessionSeq);
     }
+  }
+
+  private toggleStoryDanmaku(): void {
+    Haptics.toggle(!this.storyDanmakuOn);
+    this.setStoryDanmakuEnabled(!this.storyDanmakuOn);
   }
 
   private async loadDanmakuFor(cid: number, seq: number): Promise<void> {
@@ -1335,6 +1421,7 @@ export struct StoryPage {
     SafeArea.enterDarkSurface(this.darkBarToken);
     void SafeArea.setKeepScreenOn(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
+    this.syncDanmakuFromPrefs();
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
     AvPlayerController.warmPool();
@@ -1990,23 +2077,30 @@ export struct StoryPage {
     const cid: number = this.currentCid;
     const bvid: string = it.bvid;
     const posMs: number = Math.max(0, Math.floor(this.currentMs));
-    void BiliDanmakuApi.sendDanmaku(bvid, cid, txt, posMs).then((ok: boolean) => {
+    const sendMode: number = this.dmSendMode === 5 ? 5 : 1;
+    const sendColor: number = this.dmSendColorDec;
+    void BiliDanmakuApi.sendDanmaku(bvid, cid, txt, posMs, sendMode, sendColor, 25).then((ok: boolean) => {
       if (ok) {
         this.dmDraft = '';
         this.dmComposeOpen = false;
         if (!this.storyDanmakuOn) {
           this.storyDanmakuOn = true;
+          const cfg: AppSettings = PrefsStore.settings();
+          cfg.storyDanmakuOn = true;
+          PrefsStore.saveSettings(cfg);
         }
         const localItem: DanmakuItem = {
           id: 'local_s_' + Date.now(),
           progressMs: posMs + 60,
-          mode: 1,
+          mode: sendMode,
           fontSize: 25,
-          colorHex: '#FFFFFF',
+          colorHex: danmakuColorHexOf(sendColor),
           content: txt,
-          weight: 10
+          weight: 10,
+          isSelf: true
         };
         this.danmakus = this.danmakus.concat([localItem]);
+        this.dmHitBridge.pushLocal(localItem);
         Toast.ok('弹幕已发送');
       } else {
         Toast.err('发送弹幕失败');
@@ -2016,12 +2110,69 @@ export struct StoryPage {
 
   @Builder
   storyDanmakuSheet() {
-    Column({ space: 12 }) {
-      Text('发一条弹幕')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text('发一条弹幕')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text('样式设置')
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tap();
+            this.dmComposeOpen = false;
+            this.dmSettingsSheetOpen = true;
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        Text('滚动')
+          .fontSize(11.5)
+          .fontWeight(this.dmSendMode === 1 ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.dmSendMode === 1 ? Tokens.accentInk : Tokens.fg)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.dmSendMode === 1 ? Tokens.accent : Tokens.surface2)
+          .onClick(() => { Haptics.tick(); this.dmSendMode = 1; })
+        Text('顶部')
+          .fontSize(11.5)
+          .fontWeight(this.dmSendMode === 5 ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.dmSendMode === 5 ? Tokens.accentInk : Tokens.fg)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.dmSendMode === 5 ? Tokens.accent : Tokens.surface2)
+          .onClick(() => { Haptics.tick(); this.dmSendMode = 5; })
+      }
+      .width('100%')
+
+      Row({ space: 8 }) {
+        ForEach(DANMAKU_SEND_COLORS, (clr: DanmakuSendColor) => {
+          Row()
+            .width(22)
+            .height(22)
+            .borderRadius(11)
+            .backgroundColor(clr.hex)
+            .border({
+              width: this.dmSendColorDec === clr.dec ? 2 : 0.8,
+              color: this.dmSendColorDec === clr.dec ? Tokens.accent : Tokens.line
+            })
+            .onClick(() => {
+              Haptics.tick();
+              this.dmSendColorDec = clr.dec;
+            })
+        }, (clr: DanmakuSendColor) => 'sdmc_' + clr.dec)
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
+
       Row({ space: 8 }) {
         TextInput({ text: this.dmDraft, placeholder: '发个友善的弹幕见证当下...' })
           .layoutWeight(1)
@@ -2048,6 +2199,23 @@ export struct StoryPage {
     .width('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 24 })
     .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
+  storyDanmakuSettingsSheet() {
+    DanmakuQuickPanel({
+      isLive: false,
+      isStory: true,
+      storyDanmakuOn: this.storyDanmakuOn,
+      bodyMaxHeightVp: this.storySheetBodyMaxHeightVp(),
+      bottomInset: this.bottomInset,
+      onSettingsChanged: () => {
+        this.syncDanmakuFromPrefs();
+      },
+      onStoryToggle: (on: boolean) => {
+        this.setStoryDanmakuEnabled(on);
+      }
+    })
   }
 
   @Builder
@@ -3184,9 +3352,9 @@ export struct StoryPage {
                     .alignItems(VerticalAlign.Center)
                   }
 
-                  // 官方同款底部弹幕输入与开关栏（将弹幕开关从右侧移至底栏，降低点赞/评论高度至自然拇指区）
+                  // 官方同款底部弹幕输入与开关栏（集成弹幕开关 + 样式调节图标，一键微调字号/位置/描边）
                   Row({ space: 8 }) {
-                    Row() {
+                    Row({ space: 4 }) {
                       Text('发个友善的弹幕见证当下')
                         .fontSize(12)
                         .fontColor('#99FFFFFF')
@@ -3203,10 +3371,30 @@ export struct StoryPage {
                         .onClick(() => {
                           this.toggleStoryDanmaku();
                         })
+                        .gesture(
+                          LongPressGesture({ repeat: false, duration: 350 })
+                            .onAction(() => {
+                              Haptics.tap();
+                              this.dmSettingsSheetOpen = true;
+                            })
+                        )
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.gearshape'))
+                          .fontSize(13.5)
+                          .fontColor(['#CCFFFFFF'])
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(13)
+                      .backgroundColor('#26FFFFFF')
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.dmSettingsSheetOpen = true;
+                      })
                     }
                     .layoutWeight(1)
                     .height(34)
-                    .padding({ left: 13, right: 6 })
+                    .padding({ left: 13, right: 5 })
                     .borderRadius(17)
                     .backgroundColor('#2BFFFFFF')
                     .alignItems(VerticalAlign.Center)
@@ -3260,7 +3448,7 @@ export struct StoryPage {
           LoadingProgress().width(36).height(36).color('#FFFFFF')
         }
 
-        // 竖屏 60/120Hz 原生弹幕叠加层（位于 Swiper 之上并穿透手势，仅覆盖顶部 36% 区域，不遮挡人物主体与底部文案）
+        // 竖屏 60/120Hz 原生弹幕叠加层（紧接返回键下方起飘，完整响应全部字号/区域/描边/密度自定义）
         if (this.storyDanmakuOn && this.danmakus.length > 0) {
           DanmakuOverlay({
             items: this.danmakus,
@@ -3269,25 +3457,34 @@ export struct StoryPage {
             seekRevision: this.danmakuSeekRev,
             currentMs: this.currentMs,
             playbackSpeed: this.playbackSpeed,
-            opacityLevel: PrefsStore.settings().danmakuOpacity,
-            fontScale: Math.max(0.85, PrefsStore.settings().danmakuFontScale * 0.92),
-            displayArea: 0.36,
-            speedScale: PrefsStore.settings().danmakuSpeed,
-            lineHeightScale: PrefsStore.settings().danmakuLineHeight,
-            blockScroll: PrefsStore.settings().danmakuBlockScroll,
-            blockTop: PrefsStore.settings().danmakuBlockTop,
+            opacityLevel: this.dmOpacity,
+            fontScale: this.dmFontScale,
+            displayArea: this.dmArea,
+            speedScale: this.dmSpeed,
+            lineHeightScale: this.dmLineHeight,
+            strokeStyle: this.dmStrokeStyle,
+            strokeWidth: this.dmStrokeWidth,
+            fontWeightMode: this.dmFontWeight,
+            topMargin: this.dmTopMargin,
+            densityMode: this.dmDensity,
+            minWeight: this.dmMinWeight,
+            adaptiveSize: this.dmAdaptiveSize,
+            uniformWhite: this.dmUniformWhite,
+            blockScroll: this.dmBlockScroll,
+            blockTop: this.dmBlockTop,
             blockBottom: true,
-            blockColor: PrefsStore.settings().danmakuBlockColor,
-            mergeDup: PrefsStore.settings().danmakuMergeDup,
-            mergeScaleOn: PrefsStore.settings().danmakuMergeScaleOn,
-            mergeThreshold: PrefsStore.settings().danmakuMergeThreshold,
-            mergeRate: PrefsStore.settings().danmakuMergeRate,
-            blockedWords: PrefsStore.settings().danmakuBlockedWords,
-            blockedHashes: PrefsStore.settings().danmakuBlockedHashes
+            blockColor: this.dmBlockColor,
+            mergeDup: this.dmMergeDup,
+            mergeScaleOn: this.dmMergeScaleOn,
+            mergeThreshold: this.dmMergeThreshold,
+            mergeRate: this.dmMergeRate,
+            blockedWords: this.dmBlockedWords,
+            blockedHashes: this.dmBlockedHashes,
+            hitBridge: this.dmHitBridge
           })
             .width('100%')
             .height('100%')
-            .padding({ top: this.topInset + 56 })
+            .padding({ top: this.topInset + 38 })
             .hitTestBehavior(HitTestMode.None)
         }
 
@@ -3372,7 +3569,7 @@ export struct StoryPage {
             .alignItems(HorizontalAlign.Center)
           }
           .width('100%')
-          .padding({ top: this.topInset + 54 })
+          .padding({ top: this.topInset + 44 })
           .alignItems(HorizontalAlign.Center)
           .position({ x: 0, y: 0 })
           .hitTestBehavior(HitTestMode.None)
@@ -3398,7 +3595,7 @@ export struct StoryPage {
             })
           }
           .width('100%')
-          .padding({ top: this.topInset + 54 })
+          .padding({ top: this.topInset + 44 })
           .alignItems(HorizontalAlign.Center)
           .position({ x: 0, y: 0 })
           .hitTestBehavior(HitTestMode.Transparent)
@@ -3413,17 +3610,17 @@ export struct StoryPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 左上角极简返回按钮（去除冗余「Story 竖屏连刷」标签，保持纯净观感）
+        // 左上角极简返回按钮（紧贴状态栏安全区下方，释放上部画面与弹幕视野）
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
-            .fontSize(20)
+            .fontSize(19)
             .fontColor(['#FFFFFF'])
         }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
         .backgroundColor('#59000000')
-        .position({ x: 14, y: this.topInset + 10 })
+        .position({ x: 14, y: this.topInset + 4 })
         .onClick(() => {
           Haptics.tap();
           this.pageActive = false;
@@ -3432,7 +3629,7 @@ export struct StoryPage {
           this.stack.pop();
         })
 
-        // 独立 0x0 锚点挂载 Story 评论、收藏与发弹幕抽屉
+        // 独立 0x0 锚点挂载 Story 评论、收藏、发弹幕与弹幕样式抽屉
         Row().width(0).height(0)
           .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.commentSheetOpen = false;
@@ -3443,8 +3640,12 @@ export struct StoryPage {
             this.favSheetOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.dmComposeOpen, this.storyDanmakuSheet(), this.storyToolSheetOpts(() => {
             this.dmComposeOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.dmSettingsSheetOpen, this.storyDanmakuSettingsSheet(), this.storyToolSheetOpts(() => {
+            this.dmSettingsSheetOpen = false;
           }))
       }
       .width('100%')
@@ -3551,6 +3752,10 @@ export struct StoryPage {
       }
       if (this.dmComposeOpen) {
         this.dmComposeOpen = false;
+        return true;
+      }
+      if (this.dmSettingsSheetOpen) {
+        this.dmSettingsSheetOpen = false;
         return true;
       }
       this.pageActive = false;

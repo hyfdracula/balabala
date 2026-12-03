@@ -192,11 +192,22 @@ export class BiliDanmakuApi {
     }
   }
 
-  static async sendDanmaku(bvid: string, cid: number, msg: string, progressMs: number, mode: number = 1): Promise<boolean> {
+  static async sendDanmaku(
+    bvid: string,
+    cid: number,
+    msg: string,
+    progressMs: number,
+    mode: number = 1,
+    color: number = 16777215,
+    fontSize: number = 25
+  ): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || bvid === '' || cid <= 0 || msg.trim() === '') {
       return false;
     }
+    const cleanMode: number = (mode === 4 || mode === 5) ? mode : 1;
+    const cleanFont: number = fontSize === 18 ? 18 : 25;
+    const cleanColor: number = Number.isFinite(color) && color >= 0 ? (Math.floor(color) & 0xffffff) : 16777215;
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/v2/dm/post',
       {
@@ -205,9 +216,9 @@ export class BiliDanmakuApi {
         'msg': msg.trim(),
         'bvid': bvid,
         'progress': String(Math.max(0, Math.floor(progressMs))),
-        'color': '16777215',
-        'fontsize': '25',
-        'mode': String(mode),
+        'color': String(cleanColor),
+        'fontsize': String(cleanFont),
+        'mode': String(cleanMode),
         'pool': '0',
         'rnd': String(Date.now() * 1000),
         'csrf': csrf
