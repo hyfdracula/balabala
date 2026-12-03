@@ -87,6 +87,8 @@ export interface PlayerCallbacks {
 export class AvPlayerController {
   // 全局单活音视频播放互斥锁：任意新视频起播时瞬间静音并暂停旧实例，彻底杜绝双视频同时发声
   private static activeOwner: AvPlayerController | null = null;
+  // 进程唯一 AVSession 串行操作链，避免 Story 多槽位切换或页间跳转时 destroy/create 竞态失败
+  private static sessionOpChain: Promise<void> = Promise.resolve();
   // 全局预热 AVPlayer 实例池：复用已创建并 reset 的原生播放器，省去每次进页 ~120ms createAVPlayer 冷启动开销
   private static pooledPlayer: media.AVPlayer | null = null;
   private static poolWarming: boolean = false;
@@ -190,10 +192,50 @@ export class AvPlayerController {
   private currentAuthor: string = '';
   private currentCover: string = '';
   private currentDurationMs: number = 0;
+  private avSessionEnabled: boolean = true;
+  private compactBufferMode: boolean = false;
+  private pendingPromoteAutoPlay: boolean = false;
   private callbacks: PlayerCallbacks;
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  /** 控制是否为本播放器激活系统 AVSession（Story 后台预加载槽位需关闭，防抢占正在播放的视频播控态） */
+  setAvSessionEnabled(enabled: boolean): void {
+    this.avSessionEnabled = enabled;
+    if (!enabled) {
+      void this.destroyAvSession();
+    } else if (!this.disposed && this.currentState === 'playing' && AvPlayerController.activeOwner === this) {
+      this.scheduleDeferredAvSession(this.loadGen);
+    }
+  }
+
+  /** 紧凑环形缓冲模式（用于 Story 竖屏多槽位预加载，将环形缓冲收敛至 4MB 防多实例抢带宽与涨内存） */
+  setCompactBufferMode(compact: boolean): void {
+    this.compactBufferMode = compact;
+  }
+
+  isFirstFrameEmitted(): boolean {
+    return this.firstFrameEmitted;
+  }
+
+  /** 将正在后台预加载或已 prepared 的槽位无缝晋升为自动起播态，免去重建 prepare */
+  promoteToAutoPlay(): boolean {
+    if (this.disposed) {
+      return false;
+    }
+    this.pendingPromoteAutoPlay = true;
+    this.autoPlayNextPrepare = true;
+    this.claimAudioFocus();
+    if (this.player === null) {
+      return this.loadGen > 0 && !this.hadFatalError;
+    }
+    const st: string = this.getNativeState(this.player);
+    if (st === 'prepared' || st === 'paused' || st === 'completed' || st === 'playing' || st === 'stopped' || st === 'initialized') {
+      return this.play();
+    }
+    return this.loadGen > 0 && !this.hadFatalError;
   }
 
   private notifyHdrState(isHdr: boolean): void {
@@ -268,6 +310,9 @@ export class AvPlayerController {
     const av: media.AVPlayer | null = this.player;
     if (av !== null) {
       void this.probeTrackHdr(av, gen);
+    }
+    if (!this.avSessionEnabled) {
+      return;
     }
     const playingNow: boolean = this.currentState === 'playing';
     let curMs: number = 0;
@@ -443,6 +488,7 @@ export class AvPlayerController {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.pendingUpgradeTarget = null;
+    this.pendingPromoteAutoPlay = false;
     this.loadGen += 1;
     this.attemptGen += 1;
     this.sourceGen = 0;
@@ -480,6 +526,7 @@ export class AvPlayerController {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.pendingUpgradeTarget = null;
+    this.pendingPromoteAutoPlay = false;
     this.autoPlayNextPrepare = false;
     if (stopping) {
       this.disposed = true;
@@ -942,7 +989,13 @@ export class AvPlayerController {
         }
         this.hadFatalError = false;
         this.callbacks.onBuffering(false);
-        void this.syncAvSessionState(true, av.currentTime);
+        if (this.avSessionEnabled) {
+          if (this.session === null) {
+            this.scheduleDeferredAvSession(boundGen);
+          } else {
+            void this.syncAvSessionState(true, av.currentTime);
+          }
+        }
         // 首帧流畅起播后，延迟 0.65s 无缝升至目标高画质（目标轨 init+sidx 已在首帧后完成预热）
         if (this.pendingUpgradeTarget !== null) {
           this.scheduleSmoothUpgrade(boundGen, 650);
@@ -1384,8 +1437,10 @@ export class AvPlayerController {
     this.activeVideoLadder = [];
     this.fallbackStage = 0;
     this.stallTimestamps = [];
-    this.autoPlayNextPrepare = autoPlay;
-    if (autoPlay) {
+    const effectiveAutoPlay: boolean = autoPlay || this.pendingPromoteAutoPlay;
+    this.pendingPromoteAutoPlay = false;
+    this.autoPlayNextPrepare = effectiveAutoPlay;
+    if (effectiveAutoPlay) {
       this.claimAudioFocus();
     }
     this.fallbackDirectUrl = directFallbackUrl !== '' ? directFallbackUrl : bundle.durlFallbackUrl;
@@ -1737,7 +1792,10 @@ export class AvPlayerController {
             mpdUrl = await LocalMpdServer.shared().publishDirectDashSession(bundle, videoLadder, audioTrack);
           }
         }
-        this.activeDashSid = LocalMpdServer.shared().lastSessionId();
+        const sidMatch: RegExpMatchArray | null = mpdUrl.match(/\/stream_(\d+)\.mpd/);
+        this.activeDashSid = (sidMatch !== null && sidMatch.length > 1)
+          ? Number(sidMatch[1])
+          : LocalMpdServer.shared().lastSessionId();
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.player !== av) {
           return;
         }
@@ -1747,10 +1805,12 @@ export class AvPlayerController {
         }
         const cfgNow: AppSettings = PrefsStore.settings();
         // 按华为官方流媒体优化标准：preferredBufferDuration 控制环形缓冲上限（N*1MB，建议 10-20MB 降卡顿），
-        // preferredBufferDurationForPlaying 控制起播水位线（0.15-0.25s 极速出首帧）
-        const bufDur: number = cfgNow.smoothPriority === 'on'
-          ? Math.min(12, Math.max(6, cfgNow.bufferDurationSec * 2))
-          : Math.min(20, Math.max(10, cfgNow.bufferDurationSec * 2));
+        // preferredBufferDurationForPlaying 控制起播水位线（0.15-0.25s 极速出首帧）；Story 紧凑模式收敛至 4MB 防多槽位抢带宽
+        const bufDur: number = this.compactBufferMode
+          ? 4
+          : (cfgNow.smoothPriority === 'on'
+            ? Math.min(12, Math.max(6, cfgNow.bufferDurationSec * 2))
+            : Math.min(20, Math.max(10, cfgNow.bufferDurationSec * 2)));
         const startTrack: VideoStreamTrack = quickStartTrack !== null
           ? quickStartTrack
           : videoLadder[videoLadder.length - 1];
@@ -1807,7 +1867,9 @@ export class AvPlayerController {
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
           return;
         }
-        const directBuf: number = Math.min(20, Math.max(10, PrefsStore.settings().bufferDurationSec * 2));
+        const directBuf: number = this.compactBufferMode
+          ? 4
+          : Math.min(20, Math.max(10, PrefsStore.settings().bufferDurationSec * 2));
         const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
         this.sourceGen = gen;
         this.activeAttemptGen = attempt;
@@ -1853,8 +1915,10 @@ export class AvPlayerController {
     this.activeVideoLadder = [];
     this.fallbackStage = 3;
     this.notifyHdrState(false);
-    this.autoPlayNextPrepare = autoPlay;
-    if (autoPlay) {
+    const effectiveAutoPlay: boolean = autoPlay || this.pendingPromoteAutoPlay;
+    this.pendingPromoteAutoPlay = false;
+    this.autoPlayNextPrepare = effectiveAutoPlay;
+    if (effectiveAutoPlay) {
       this.claimAudioFocus();
     }
     this.fallbackDirectUrl = '';
@@ -1922,8 +1986,15 @@ export class AvPlayerController {
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
       try {
+        if (this.currentSpeed !== 1.0 && st !== 'completed') {
+          av.setSpeed(this.mapSpeed(this.currentSpeed));
+        }
         av.setVolume(this.currentVolume);
       } catch (_ve) {
+      }
+      if (st === 'prepared' && !this.firstFrameEmitted &&
+        this.sourceGen === this.loadGen && this.activeAttemptGen === this.attemptGen) {
+        this.armPostPrepareWatchdog(this.loadGen, this.attemptGen);
       }
       void av.play().catch((err: BusinessError) => {
         if (this.disposed || this.player !== av) {
@@ -2060,47 +2131,87 @@ export class AvPlayerController {
     return this.session;
   }
 
+  private destroyAvSession(): Promise<void> {
+    if (this.session === null) {
+      return Promise.resolve();
+    }
+    const s: avSession.AVSession = this.session;
+    this.session = null;
+    const task: Promise<void> = AvPlayerController.sessionOpChain.then(async () => {
+      try {
+        await s.deactivate();
+      } catch (_de) {
+      }
+      try {
+        await s.destroy();
+      } catch (_ds) {
+      }
+    });
+    AvPlayerController.sessionOpChain = task;
+    return task;
+  }
+
   private async ensureAvSession(): Promise<void> {
+    if (this.disposed || !this.avSessionEnabled) {
+      return;
+    }
     const ctx = AppCtx.abilityOrNull();
     if (ctx === null) {
       return;
     }
-    try {
-      if (this.session === null) {
-        this.session = await avSession.createAVSession(ctx, 'BalaBalaPlayer', 'video');
-        try {
-          await this.session.setExtras({ 'requireAbilityList': ['url-cast'] });
-        } catch (_ex) {
-        }
-        this.session.on('play', () => {
-          this.play();
-        });
-        this.session.on('pause', () => {
-          this.pause();
-        });
-        this.session.on('seek', (timeMs: number) => {
-          this.seekTo(timeMs);
-        });
-        this.session.on('outputDeviceChange', (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
-          if (this.callbacks.onCastDeviceChange !== undefined) {
-            this.callbacks.onCastDeviceChange(state, device);
-          }
-        });
-        await this.session.activate();
+    const task: Promise<void> = AvPlayerController.sessionOpChain.then(async () => {
+      if (this.disposed || !this.avSessionEnabled) {
+        return;
       }
-      await this.session.setAVMetadata({
-        assetId: 'balabala_video',
-        title: this.currentTitle,
-        artist: this.currentAuthor,
-        mediaImage: this.currentCover,
-        duration: this.currentDurationMs > 0 ? this.currentDurationMs : 0
-      });
-    } catch (_e) {
-    }
+      try {
+        if (this.session === null) {
+          const created: avSession.AVSession = await avSession.createAVSession(ctx, 'BalaBalaPlayer', 'video');
+          if (this.disposed || !this.avSessionEnabled) {
+            try {
+              await created.destroy();
+            } catch (_cd) {
+            }
+            return;
+          }
+          this.session = created;
+          try {
+            await this.session.setExtras({ 'requireAbilityList': ['url-cast'] });
+          } catch (_ex) {
+          }
+          this.session.on('play', () => {
+            this.play();
+          });
+          this.session.on('pause', () => {
+            this.pause();
+          });
+          this.session.on('seek', (timeMs: number) => {
+            this.seekTo(timeMs);
+          });
+          this.session.on('outputDeviceChange', (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
+            if (this.callbacks.onCastDeviceChange !== undefined) {
+              this.callbacks.onCastDeviceChange(state, device);
+            }
+          });
+          await this.session.activate();
+        }
+        if (this.session !== null && this.avSessionEnabled && !this.disposed) {
+          await this.session.setAVMetadata({
+            assetId: 'balabala_video',
+            title: this.currentTitle,
+            artist: this.currentAuthor,
+            mediaImage: this.currentCover,
+            duration: this.currentDurationMs > 0 ? this.currentDurationMs : 0
+          });
+        }
+      } catch (_e) {
+      }
+    });
+    AvPlayerController.sessionOpChain = task;
+    await task;
   }
 
   private async syncAvSessionState(playing: boolean, positionMs: number): Promise<void> {
-    if (this.session === null) {
+    if (this.session === null || !this.avSessionEnabled) {
       return;
     }
     try {
@@ -2175,15 +2286,7 @@ export class AvPlayerController {
       await this.stopPiP();
       this.pipCtrl = null;
       await this.enableBackgroundAudio(false);
-      if (this.session !== null) {
-        const s: avSession.AVSession = this.session;
-        this.session = null;
-        try {
-          await s.deactivate();
-          await s.destroy();
-        } catch (_e) {
-        }
-      }
+      await this.destroyAvSession();
     })();
     const recycleTask: Promise<void> = this.enqueueOp(async () => {
       if (this.player !== null) {

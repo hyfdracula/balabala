@@ -436,6 +436,14 @@ export class PlayPreloadCache {
         }
         return null;
       });
+      if (cfg.playerEngine === 'direct_mp4') {
+        entry.mp4Task = entry.detailTask.then((d: VideoDetailModel | null) => {
+          if (d !== null && d.cid > 0) {
+            return BiliVideoApi.fetchDirectMp4Url(cleanBv, d.cid, Math.min(qn, 64));
+          }
+          return '';
+        });
+      }
     }
     PlayPreloadCache.storeVideoEntry(key, entry);
   }
@@ -541,6 +549,14 @@ export class PlayPreloadCache {
         }
         return null;
       });
+      if (cfg.playerEngine === 'direct_mp4') {
+        entry.mp4Task = entry.detailTask.then((d: VideoDetailModel | null) => {
+          if (d !== null && d.cid > 0) {
+            return BiliVideoApi.fetchDirectMp4Url(cleanBv, d.cid, Math.min(qn, 64));
+          }
+          return '';
+        });
+      }
     }
 
     PlayPreloadCache.storeVideoEntry(key, entry);

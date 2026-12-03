@@ -1,4 +1,5 @@
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -25,6 +26,8 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
+import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -39,12 +42,125 @@ interface StoryHeartBurst {
   flying: boolean;
 }
 
+interface StoryPlayerSlot {
+  itemId: string;
+  idx: number;
+  surfaceId: string;
+  ctrl: AvPlayerController;
+  loadSeq: number;
+  loadState: string; // 'idle' | 'loading' | 'prepared' | 'playing' | 'paused' | 'error'
+  wantPlay: boolean;
+  firstFrameReady: boolean;
+  preparedReady: boolean;
+  isHdr: boolean;
+  bvid: string;
+  cid: number;
+  videoW: number;
+  videoH: number;
+  durationMs: number;
+  currentMs: number;
+  errorMsg: string;
+}
+
+/** LazyForEach 专用数据源：增量 append 仅发 onDataAdd，绝不打断正在播放的当前滑块 XComponent */
+class StoryFeedDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = [];
+  private list: VideoCardItem[] = [];
+
+  totalCount(): number {
+    return this.list.length;
+  }
+
+  getData(index: number): VideoCardItem {
+    return this.list[index];
+  }
+
+  setInitial(items: VideoCardItem[]): void {
+    this.list = items.slice();
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+
+  appendItems(added: VideoCardItem[]): void {
+    if (added.length === 0) {
+      return;
+    }
+    const startIdx: number = this.list.length;
+    for (let i = 0; i < added.length; i++) {
+      this.list.push(added[i]);
+    }
+    for (let i = 0; i < this.listeners.length; i++) {
+      for (let j = 0; j < added.length; j++) {
+        this.listeners[i].onDataAdd(startIdx + j);
+      }
+    }
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const pos: number = this.listeners.indexOf(listener);
+    if (pos >= 0) {
+      this.listeners.splice(pos, 1);
+    }
+  }
+}
+
+/** 单条 Story 视频独立硬件 Surface：配合 Swiper LazyForEach + cachedCount(1) 实现下一条后台 prepared 预加载 */
+@Component
+struct StorySlideSurface {
+  itemId: string = '';
+  slideIndex: number = 0;
+  @Prop renderW: number = 390;
+  @Prop renderH: number = 844;
+  @Prop hdrActive: boolean = false;
+  onSurfaceLoaded: (idx: number, itemId: string, surfaceId: string) => void = () => {};
+  onSurfaceDestroyed: (itemId: string) => void = () => {};
+  private xCtrl: XComponentController = new XComponentController();
+  private destroyedNotified: boolean = false;
+
+  aboutToDisappear(): void {
+    if (!this.destroyedNotified) {
+      this.destroyedNotified = true;
+      this.onSurfaceDestroyed(this.itemId);
+    }
+  }
+
+  build() {
+    XComponent({
+      id: 'story_xc_' + this.itemId,
+      type: XComponentType.SURFACE,
+      controller: this.xCtrl
+    })
+      .width(this.renderW)
+      .height(this.renderH)
+      .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
+      .onLoad(() => {
+        this.destroyedNotified = false;
+        const sid: string = this.xCtrl.getXComponentSurfaceId();
+        this.onSurfaceLoaded(this.slideIndex, this.itemId, sid);
+      })
+      .onDestroy(() => {
+        if (!this.destroyedNotified) {
+          this.destroyedNotified = true;
+          this.onSurfaceDestroyed(this.itemId);
+        }
+      })
+  }
+}
+
 /**
- * 沉浸式竖屏连刷 Story 模式（全面修复手机端可用性）：
+ * 沉浸式竖屏连刷 Story 模式（官方短视频双级预加载 + 预接力架构）：
  * - 接入 B 站原生竖屏 Story 流接口（app.bilibili.com/x/v2/feed/index/story），真 9:16 竖屏连刷；
- * - 严格序列化 XComponent Surface 就绪与 AVPlayer 初始化，彻底消除竞态白屏/卡死；
- * - 支持上下滑切换、单击暂停/播放、双击点赞、底部拖动进度条、评论抽屉、稍后再看与进详情页；
- * - 遇到弱网/流异常显示一键「重试 / 下一条」，永不永久转圈。
+ * - Swiper + LazyForEach + cachedCount(1) 为当前与相邻视频提供独立 Surface 与 AVPlayer 槽位：
+ *   当前条首帧渲染后自动后台将下一条预加载至 AVPlayer prepared（预解首帧 + 预热首分片 RAM），Wi-Fi 下再前瞻预热 idx+2；
+ * - 在 onAnimationStart 动效起手瞬间预接力起播已 prepared 播放器，配合 Curve.Ease 280ms 动效实现上滑秒播；
+ * - 严格按蜂窝省流/流量提醒设置克制后台预载，滑出窗口或离页即时回收释放，杜绝内存膨胀与双音串流。
  */
 @Component
 export struct StoryPage {
@@ -117,6 +233,7 @@ export struct StoryPage {
   @State private dmDraft: string = '';
   @State private firstFrameReady: boolean = false;
   @State private isHdrActive: boolean = false;
+  @State private slotVisualRev: number = 0;
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('story');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
@@ -126,10 +243,11 @@ export struct StoryPage {
   private favTargetAid: number = 0;
   private favTargetKey: string = '';
 
-  private avCtrl: AvPlayerController | null = null;
-  private xController: XComponentController = new XComponentController();
+  private dataSource: StoryFeedDataSource = new StoryFeedDataSource();
+  private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
+  private activeSlotId: string = '';
+  private initialIndex: number = 0;
   private swiperCtrl: SwiperController = new SwiperController();
-  private surfaceReady: boolean = false;
   private sessionSeq: number = 0;
   private currentCid: number = 0;
   private loadingFeed: boolean = false;
@@ -137,6 +255,8 @@ export struct StoryPage {
   private stallWatchdogTimer: number = -1;
   private pendingNextPrefetch: (() => void) | null = null;
   private nextPrefetchFallbackTimer: number = -1;
+  private nextPreloadDelayTimer: number = -1;
+  private preloadWindowOpen: boolean = false;
   private pageActive: boolean = true;
   private lastTouchX: number = 195;
   private lastTouchY: number = 420;
@@ -147,6 +267,41 @@ export struct StoryPage {
   private panStartMs: number = 0;
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
+
+  private activeSlot(): StoryPlayerSlot | null {
+    if (this.activeSlotId !== '') {
+      const s: StoryPlayerSlot | undefined = this.slots.get(this.activeSlotId);
+      if (s !== undefined) {
+        return s;
+      }
+    }
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur !== null) {
+      const s2: StoryPlayerSlot | undefined = this.slots.get(cur.id);
+      if (s2 !== undefined) {
+        return s2;
+      }
+    }
+    return null;
+  }
+
+  private activeCtrl(): AvPlayerController | null {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    return slot !== null ? slot.ctrl : null;
+  }
+
+  private bumpSlotVisualRev(): void {
+    this.slotVisualRev = (this.slotVisualRev + 1) % 1000000;
+  }
+
+  private applyActiveHdr(allow: boolean): void {
+    this.isHdrActive = allow;
+    if (allow && this.pageActive) {
+      SafeArea.enterWideGamut(this.wideGamutToken);
+    } else {
+      SafeArea.leaveWideGamut(this.wideGamutToken);
+    }
+  }
 
   private clearSingleTapTimer(): void {
     if (this.singleTapTimer >= 0) {
@@ -162,23 +317,31 @@ export struct StoryPage {
     }
   }
 
-  private armStallWatchdog(seq: number, bvid: string, cid: number, storyQn: number): void {
+  private armStallWatchdog(seq: number, slotId: string, bvid: string, cid: number, storyQn: number): void {
     this.clearStallWatchdog();
+    if (bvid === '' || cid <= 0) {
+      return;
+    }
     this.stallWatchdogTimer = setTimeout(() => {
       this.stallWatchdogTimer = -1;
-      if (seq !== this.sessionSeq || !this.pageActive || this.avCtrl === null) {
+      if (seq !== this.sessionSeq || !this.pageActive || this.activeSlotId !== slotId) {
         return;
       }
-      if (this.firstFrameReady || this.currentMs > 100 || this.playError !== '') {
+      const slot: StoryPlayerSlot | undefined = this.slots.get(slotId);
+      if (slot === undefined || this.firstFrameReady || this.currentMs > 100 || this.playError !== '') {
         return;
       }
       // 8 秒仍未出首帧则重建干净实例并自动切换同源 MP4 直链自愈，彻底杜绝无限转圈
       void BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(storyQn, 64)).then((mp4: string) => {
-        if (seq !== this.sessionSeq || !this.pageActive || this.avCtrl === null || this.firstFrameReady) {
+        if (seq !== this.sessionSeq || !this.pageActive || this.activeSlotId !== slotId || this.firstFrameReady) {
+          return;
+        }
+        const curSlot: StoryPlayerSlot | undefined = this.slots.get(slotId);
+        if (curSlot === undefined) {
           return;
         }
         if (mp4 !== '') {
-          void this.avCtrl.loadDirectUrl(mp4, 0, this.pageActive, true);
+          void curSlot.ctrl.loadDirectUrl(mp4, 0, this.pageActive, true);
         } else {
           this.isBuffering = false;
           this.playError = '加载超时，点击重试';
@@ -192,6 +355,10 @@ export struct StoryPage {
     if (this.nextPrefetchFallbackTimer >= 0) {
       clearTimeout(this.nextPrefetchFallbackTimer);
       this.nextPrefetchFallbackTimer = -1;
+    }
+    if (this.nextPreloadDelayTimer >= 0) {
+      clearTimeout(this.nextPreloadDelayTimer);
+      this.nextPreloadDelayTimer = -1;
     }
   }
 
@@ -207,32 +374,716 @@ export struct StoryPage {
     }
   }
 
-  private scheduleNextPrefetch(idx: number, seq: number): void {
+  private shouldSkipNextPreload(): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
+    return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
+  }
+
+  private resolveItemBvid(item: VideoCardItem): string {
+    if (item.bvid !== '') {
+      return item.bvid;
+    }
+    return item.aid > 0 ? avToBv(item.aid) : '';
+  }
+
+  /**
+   * 调度下一条视频预加载：
+   * - 当前条出首帧后延迟 120ms 启动下一条后台 prepared 预加载（既避免快速连划时浪费流量/解码器，又不抢占当前首帧带宽）；
+   * - 弱网兜底 1.1s 释放，确保当前条慢时下一条仍能及时开始预载。
+   */
+  private scheduleNextPreload(idx: number, seq: number): void {
     this.clearPendingNextPrefetch();
-    if (this.firstFrameReady) {
-      this.prefetchNextItem(idx);
+    this.preloadWindowOpen = false;
+    if (!this.pageActive || this.shouldSkipNextPreload()) {
       return;
     }
-    this.pendingNextPrefetch = () => {
-      if (this.pageActive && seq === this.sessionSeq) {
-        this.prefetchNextItem(idx);
+    const runPreload = (): void => {
+      if (!this.pageActive || seq !== this.sessionSeq) {
+        return;
       }
+      if (this.nextPreloadDelayTimer >= 0) {
+        clearTimeout(this.nextPreloadDelayTimer);
+      }
+      this.nextPreloadDelayTimer = setTimeout(() => {
+        this.nextPreloadDelayTimer = -1;
+        if (this.pageActive && seq === this.sessionSeq) {
+          this.preloadWindowOpen = true;
+          this.preloadNextSlide(idx);
+        }
+      }, 120);
     };
-    // 当前条出首帧后立即预热下一条的 playurl + 首段 RAM；弱网兜底 1.1s 释放，绝不抢占当前条首帧带宽
+    if (this.firstFrameReady) {
+      runPreload();
+      return;
+    }
+    this.pendingNextPrefetch = runPreload;
     this.nextPrefetchFallbackTimer = setTimeout(() => {
       this.nextPrefetchFallbackTimer = -1;
       this.flushPendingNextPrefetch();
     }, 1100);
   }
 
-  private prefetchNextItem(idx: number): void {
+  /** 一级预加载：为 idx+1 预热 playurl + 首段 RAM，并驱动其独立 AVPlayer 提前进入 prepared 状态 */
+  private preloadNextSlide(idx: number): void {
+    if (!this.pageActive || this.shouldSkipNextPreload()) {
+      return;
+    }
     const nextIdx: number = idx + 1;
-    if (nextIdx >= 0 && nextIdx < this.items.length) {
-      const nxt: VideoCardItem = this.items[nextIdx];
-      if (nxt.bvid !== '') {
-        PlayPreloadCache.warmVideo(nxt.bvid, nxt.cid, PrefsStore.settings().storyQuality, false);
+    if (nextIdx < 0 || nextIdx >= this.items.length) {
+      return;
+    }
+    const nxt: VideoCardItem = this.items[nextIdx];
+    const bvid: string = this.resolveItemBvid(nxt);
+    const storyQn: number = PrefsStore.settings().storyQuality;
+    if (bvid !== '') {
+      PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, false, true);
+    }
+    const nextSlot: StoryPlayerSlot | undefined = this.slots.get(nxt.id);
+    if (nextSlot !== undefined && nextSlot.surfaceId !== '') {
+      if (nextSlot.loadState === 'idle') {
+        void this.loadSlotMedia(nextSlot, false, false);
+      } else if (nextSlot.preparedReady || nextSlot.loadState === 'prepared') {
+        this.prefetchLookaheadItem(idx + 2);
       }
     }
+  }
+
+  /** 二级前瞻预热（仅 Wi-Fi，待 idx+1 进入 prepared 后触发）：提前拉取 idx+2 的 playurl 与非固定首段 RAM */
+  private prefetchLookaheadItem(lookaheadIdx: number): void {
+    if (!this.pageActive || NetUtil.isCellular()) {
+      return;
+    }
+    if (lookaheadIdx < 0 || lookaheadIdx >= this.items.length) {
+      return;
+    }
+    const it: VideoCardItem = this.items[lookaheadIdx];
+    const bvid: string = this.resolveItemBvid(it);
+    if (bvid !== '') {
+      PlayPreloadCache.warmVideo(bvid, it.cid, PrefsStore.settings().storyQuality, false, false);
+    }
+  }
+
+  private silenceAllSlots(stopping: boolean): void {
+    this.slots.forEach((slot: StoryPlayerSlot) => {
+      slot.wantPlay = false;
+      slot.ctrl.setAvSessionEnabled(false);
+      slot.ctrl.silenceAndPauseNow(stopping);
+      if (!stopping && slot.loadState === 'playing') {
+        slot.loadState = 'paused';
+      }
+    });
+  }
+
+  private releaseAllSlots(): void {
+    const list: StoryPlayerSlot[] = [];
+    this.slots.forEach((slot: StoryPlayerSlot) => {
+      list.push(slot);
+    });
+    this.slots.clear();
+    this.activeSlotId = '';
+    for (let i = 0; i < list.length; i++) {
+      const s: StoryPlayerSlot = list[i];
+      s.wantPlay = false;
+      s.loadSeq += 1;
+      s.ctrl.setAvSessionEnabled(false);
+      s.ctrl.silenceAndPauseNow(true);
+      void s.ctrl.release();
+    }
+  }
+
+  private createSlotController(itemId: string): AvPlayerController {
+    const ctrl: AvPlayerController = new AvPlayerController({
+      onStateChange: (st: string) => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot === undefined || !this.pageActive) {
+          return;
+        }
+        const isActive: boolean = this.activeSlotId === itemId;
+        if (st === 'prepared') {
+          slot.preparedReady = true;
+          if (!slot.wantPlay) {
+            slot.loadState = 'prepared';
+            DiagLog.record('STORY', 'preload prepared idx=' + String(slot.idx));
+            if (slot.idx === this.currentIndex + 1) {
+              this.prefetchLookaheadItem(this.currentIndex + 2);
+            }
+          }
+        } else if (st === 'playing') {
+          // 硬隔离：非当前活跃滑块绝不允许后台出声或继续播放
+          if (!isActive || !slot.wantPlay) {
+            slot.wantPlay = false;
+            slot.ctrl.setAvSessionEnabled(false);
+            slot.ctrl.silenceAndPauseNow(false);
+            slot.loadState = 'paused';
+            return;
+          }
+          slot.loadState = 'playing';
+          slot.preparedReady = true;
+          slot.firstFrameReady = true;
+          slot.errorMsg = '';
+          this.bumpSlotVisualRev();
+        } else if (st === 'paused' || st === 'stopped') {
+          if (slot.loadState === 'playing') {
+            slot.loadState = 'paused';
+          }
+        }
+
+        if (!isActive) {
+          return;
+        }
+        this.isPlaying = st === 'playing';
+        if (st === 'playing') {
+          this.firstFrameReady = true;
+          this.isBuffering = false;
+          this.playError = '';
+          this.clearStallWatchdog();
+          this.flushPendingNextPrefetch();
+        } else if (st === 'paused' || st === 'stopped') {
+          this.isBuffering = false;
+        } else if (st === 'prepared' && !slot.wantPlay) {
+          this.isBuffering = false;
+        }
+      },
+      onFirstFrame: () => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot === undefined || !this.pageActive) {
+          return;
+        }
+        slot.firstFrameReady = true;
+        slot.errorMsg = '';
+        this.bumpSlotVisualRev();
+        if (this.activeSlotId === itemId) {
+          this.firstFrameReady = true;
+          this.isBuffering = false;
+          this.playError = '';
+          this.clearStallWatchdog();
+          this.flushPendingNextPrefetch();
+        }
+      },
+      onTimeUpdate: (ms: number) => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot === undefined) {
+          return;
+        }
+        slot.currentMs = ms;
+        if (this.activeSlotId === itemId && !this.isSeeking && !this.isPanSeeking) {
+          this.currentMs = ms;
+        }
+      },
+      onDuration: (durMs: number) => {
+        if (durMs <= 0) {
+          return;
+        }
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot !== undefined) {
+          slot.durationMs = durMs;
+        }
+        if (this.activeSlotId === itemId) {
+          this.durationMs = durMs;
+        }
+      },
+      onBuffering: (buf: boolean) => {
+        if (this.activeSlotId === itemId) {
+          this.isBuffering = buf;
+        }
+      },
+      onCompleted: () => {
+        if (this.activeSlotId !== itemId || !this.pageActive) {
+          return;
+        }
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (this.currentIndex + 1 < this.items.length) {
+          this.swiperCtrl.showNext();
+        } else if (slot !== undefined) {
+          slot.ctrl.seekTo(0);
+          slot.ctrl.play();
+        }
+      },
+      onError: (msg: string) => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot === undefined || !this.pageActive) {
+          return;
+        }
+        const errText: string = msg !== '' ? msg : '视频流加载失败';
+        slot.loadState = 'error';
+        slot.preparedReady = false;
+        slot.errorMsg = errText;
+        if (this.activeSlotId === itemId) {
+          this.clearStallWatchdog();
+          this.isBuffering = false;
+          this.isPlaying = false;
+          this.playError = errText;
+        }
+      },
+      onVideoSize: (w: number, h: number) => {
+        if (w <= 0 || h <= 0) {
+          return;
+        }
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot !== undefined) {
+          slot.videoW = w;
+          slot.videoH = h;
+          this.bumpSlotVisualRev();
+        }
+        if (this.activeSlotId === itemId) {
+          this.videoW = w;
+          this.videoH = h;
+        }
+      },
+      onHdrStateChange: (isHdr: boolean) => {
+        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot !== undefined) {
+          slot.isHdr = allow;
+        }
+        if (this.activeSlotId === itemId) {
+          this.applyActiveHdr(allow);
+        }
+      }
+    });
+    ctrl.setCompactBufferMode(true);
+    ctrl.setAvSessionEnabled(false);
+    return ctrl;
+  }
+
+  private handleSlideSurfaceLoaded(idx: number, itemId: string, surfaceId: string): void {
+    if (!this.pageActive || surfaceId === '') {
+      return;
+    }
+    const item: VideoCardItem | null = (idx >= 0 && idx < this.items.length && this.items[idx].id === itemId)
+      ? this.items[idx]
+      : this.findItemById(itemId);
+    const resolvedIdx: number = item !== null ? this.findIndexById(itemId, idx) : idx;
+    let slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot !== undefined) {
+      slot.idx = resolvedIdx;
+      slot.surfaceId = surfaceId;
+      void slot.ctrl.init(surfaceId);
+    } else {
+      const initW: number = (item !== null && item.width !== undefined && item.width > 0) ? item.width : 9;
+      const initH: number = (item !== null && item.height !== undefined && item.height > 0) ? item.height : 16;
+      const ctrl: AvPlayerController = this.createSlotController(itemId);
+      slot = {
+        itemId: itemId,
+        idx: resolvedIdx,
+        surfaceId: surfaceId,
+        ctrl: ctrl,
+        loadSeq: 0,
+        loadState: 'idle',
+        wantPlay: false,
+        firstFrameReady: false,
+        preparedReady: false,
+        isHdr: false,
+        bvid: item !== null ? this.resolveItemBvid(item) : '',
+        cid: item !== null ? item.cid : 0,
+        videoW: initW,
+        videoH: initH,
+        durationMs: item !== null ? item.duration * 1000 : 0,
+        currentMs: 0,
+        errorMsg: ''
+      };
+      this.slots.set(itemId, slot);
+      void ctrl.init(surfaceId);
+    }
+
+    if (resolvedIdx === this.currentIndex) {
+      this.activateSlide(resolvedIdx, false);
+    } else if (resolvedIdx === this.currentIndex + 1 && this.preloadWindowOpen) {
+      this.preloadNextSlide(this.currentIndex);
+    }
+  }
+
+  private handleSlideSurfaceDestroyed(itemId: string): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    this.slots.delete(itemId);
+    if (this.activeSlotId === itemId) {
+      this.activeSlotId = '';
+    }
+    slot.wantPlay = false;
+    slot.loadSeq += 1;
+    slot.ctrl.setAvSessionEnabled(false);
+    slot.ctrl.silenceAndPauseNow(true);
+    void slot.ctrl.release();
+  }
+
+  private findItemById(itemId: string): VideoCardItem | null {
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === itemId) {
+        return this.items[i];
+      }
+    }
+    return null;
+  }
+
+  private findIndexById(itemId: string, hintIdx: number): number {
+    if (hintIdx >= 0 && hintIdx < this.items.length && this.items[hintIdx].id === itemId) {
+      return hintIdx;
+    }
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === itemId) {
+        return i;
+      }
+    }
+    return hintIdx;
+  }
+
+  private slideRenderBox(item: VideoCardItem, _rev: number): VideoRenderBox {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
+    let vw: number = 9;
+    let vh: number = 16;
+    if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
+      vw = slot.videoW;
+      vh = slot.videoH;
+    } else if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+      vw = item.width;
+      vh = item.height;
+    }
+    const mode: string = this.storyFillMode ? 'fill' : 'fit';
+    return computeVideoRenderBox(this.stageW, this.stageH, vw, vh, mode);
+  }
+
+  private isSlideFrameVisible(itemId: string, idx: number, _rev: number): boolean {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return false;
+    }
+    if (idx === this.currentIndex) {
+      return this.firstFrameReady || slot.firstFrameReady;
+    }
+    return slot.firstFrameReady;
+  }
+
+  private async loadSlotMedia(slot: StoryPlayerSlot, autoPlay: boolean, forceFresh: boolean): Promise<void> {
+    if (!this.pageActive || slot.surfaceId === '' || this.slots.get(slot.itemId) !== slot) {
+      return;
+    }
+    const item: VideoCardItem | null = (slot.idx >= 0 && slot.idx < this.items.length && this.items[slot.idx].id === slot.itemId)
+      ? this.items[slot.idx]
+      : this.findItemById(slot.itemId);
+    if (item === null) {
+      return;
+    }
+    const seq: number = ++slot.loadSeq;
+    const activeSessionSeq: number = this.sessionSeq;
+    slot.wantPlay = autoPlay;
+    slot.loadState = 'loading';
+    slot.preparedReady = false;
+    slot.firstFrameReady = false;
+    slot.errorMsg = '';
+    slot.currentMs = 0;
+    slot.ctrl.abortCurrentLoad();
+    void slot.ctrl.init(slot.surfaceId);
+
+    const cfg: AppSettings = PrefsStore.settings();
+    const storyQn: number = cfg.storyQuality;
+    let bvid: string = slot.bvid !== '' ? slot.bvid : this.resolveItemBvid(item);
+    let cid: number = slot.cid > 0 ? slot.cid : item.cid;
+
+    const warm: WarmVideoEntry | null = (!forceFresh && bvid !== '') ? PlayPreloadCache.take(bvid, cid) : null;
+    let stream: PlayStreamBundle | null = null;
+    let prewarmedMp4: string = '';
+
+    if (warm !== null) {
+      if (cid <= 0 && warm.detailTask !== null) {
+        const wd: VideoDetailModel | null = await warm.detailTask;
+        if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+          return;
+        }
+        if (wd !== null) {
+          bvid = wd.bvid !== '' ? wd.bvid : bvid;
+          cid = wd.cid;
+          if (wd.width !== undefined && wd.width > 0 && wd.height !== undefined && wd.height > 0) {
+            slot.videoW = wd.width;
+            slot.videoH = wd.height;
+            this.bumpSlotVisualRev();
+          }
+          if (wd.duration > 0) {
+            slot.durationMs = wd.duration * 1000;
+          }
+        }
+      }
+      stream = await warm.streamTask;
+      if (cfg.playerEngine === 'direct_mp4' && warm.mp4Task !== null) {
+        prewarmedMp4 = await warm.mp4Task;
+      }
+      if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+        return;
+      }
+    }
+
+    if (bvid === '' || cid <= 0) {
+      const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
+      if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+        return;
+      }
+      if (detail !== null) {
+        bvid = detail.bvid;
+        cid = detail.cid;
+        if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
+          slot.videoW = detail.width;
+          slot.videoH = detail.height;
+          this.bumpSlotVisualRev();
+        }
+        if (detail.duration > 0) {
+          slot.durationMs = detail.duration * 1000;
+        }
+      }
+    }
+
+    if (bvid === '' || cid <= 0) {
+      slot.loadState = 'error';
+      slot.errorMsg = '无法获取该视频播放参数';
+      if (this.activeSlotId === slot.itemId) {
+        this.isBuffering = false;
+        this.playError = slot.errorMsg;
+      }
+      return;
+    }
+
+    slot.bvid = bvid;
+    slot.cid = cid;
+    if (this.activeSlotId === slot.itemId) {
+      this.currentCid = cid;
+      this.videoW = slot.videoW;
+      this.videoH = slot.videoH;
+      if (slot.durationMs > 0) {
+        this.durationMs = slot.durationMs;
+      }
+      if (this.storyDanmakuOn && this.danmakus.length === 0) {
+        void this.loadDanmakuFor(cid, this.sessionSeq);
+      }
+    }
+
+    if (stream === null) {
+      stream = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
+    }
+    if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+      return;
+    }
+
+    // 优先采用 DASH 视频流真实宽高，确保横屏视频绝不被错误裁成 9:16 竖屏拉伸
+    if (stream !== null && stream.dashVideos.length > 0) {
+      const tr = stream.dashVideos[0];
+      if (tr.width > 0 && tr.height > 0) {
+        slot.videoW = tr.width;
+        slot.videoH = tr.height;
+        this.bumpSlotVisualRev();
+        if (this.activeSlotId === slot.itemId) {
+          this.videoW = tr.width;
+          this.videoH = tr.height;
+        }
+      }
+    }
+
+    const isActiveNow: boolean = this.activeSlotId === slot.itemId;
+    const isNextNow: boolean = slot.idx === this.currentIndex + 1;
+    // 若加载期间用户已快速滑走，既不是当前条也不是下一条，则直接中止免浪费解码资源
+    if (!isActiveNow && !isNextNow) {
+      slot.wantPlay = false;
+      slot.loadState = 'idle';
+      return;
+    }
+
+    const shouldPlayNow: boolean = this.pageActive && isActiveNow && slot.wantPlay;
+    const directMp4: string = prewarmedMp4 !== '' ? prewarmedMp4 : (stream !== null ? stream.durlFallbackUrl : '');
+    const resolvedBvid: string = bvid;
+    const resolvedCid: number = cid;
+    const mp4FallbackResolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
+
+    slot.ctrl.setAvSessionEnabled(isActiveNow);
+    slot.ctrl.setMetadata(item.title, item.ownerName, item.cover, slot.durationMs);
+    if (shouldPlayNow) {
+      slot.ctrl.setSpeed(this.playbackSpeed);
+      this.playError = '';
+      this.isBuffering = true;
+      this.armStallWatchdog(isActiveNow ? this.sessionSeq : activeSessionSeq, slot.itemId, resolvedBvid, resolvedCid, storyQn);
+    }
+
+    if (stream !== null && (stream.dashVideos.length > 0 || directMp4 !== '')) {
+      await slot.ctrl.playBundle(
+        stream,
+        storyQn,
+        directMp4,
+        0,
+        shouldPlayNow,
+        false,
+        false,
+        storyQn > 32,
+        mp4FallbackResolver,
+        forceFresh
+      );
+    } else {
+      const fbMp4: string = directMp4 !== ''
+        ? directMp4
+        : await BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
+      if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
+        return;
+      }
+      const playAfterFb: boolean = this.pageActive && this.activeSlotId === slot.itemId && slot.wantPlay;
+      if (fbMp4 !== '') {
+        await slot.ctrl.loadDirectUrl(fbMp4, 0, playAfterFb, forceFresh);
+      } else {
+        slot.loadState = 'error';
+        slot.errorMsg = '未能解析到可播放地址';
+        if (this.activeSlotId === slot.itemId) {
+          this.clearStallWatchdog();
+          this.isBuffering = false;
+          this.playError = slot.errorMsg;
+        }
+      }
+    }
+  }
+
+  /**
+   * 切换/激活指定索引的 Story 视频（由 onAnimationStart 动效起手瞬间预接力触发）：
+   * 1. 若目标槽位已后台 prepared 或刚划回的 paused，0ms 瞬切 play() 免去 reset/prepare；
+   * 2. 若目标槽位仍在后台预载中，原地晋升 wantPlay = true，无缝衔接不重复请求；
+   * 3. 未命中或手动重试则干净走冷加载；同时调度新 idx+1 预加载与提前补流。
+   */
+  private activateSlide(idx: number, forceFresh: boolean = false): void {
+    if (!this.pageActive || idx < 0 || idx >= this.items.length) {
+      return;
+    }
+    const targetItem: VideoCardItem = this.items[idx];
+    const existingSlot: StoryPlayerSlot | undefined = this.slots.get(targetItem.id);
+    if (!forceFresh &&
+      idx === this.currentIndex &&
+      this.activeSlotId === targetItem.id &&
+      existingSlot !== undefined &&
+      existingSlot.wantPlay &&
+      (existingSlot.loadState === 'playing' || existingSlot.loadState === 'loading')) {
+      return;
+    }
+
+    const seq: number = ++this.sessionSeq;
+    this.currentIndex = idx;
+    this.activeSlotId = targetItem.id;
+    this.clearSingleTapTimer();
+    this.clearStallWatchdog();
+    this.clearPendingNextPrefetch();
+    this.lastResumeTapMs = 0;
+    this.danmakus = [];
+    this.danmakuSeekRev += 1;
+    this.isSeeking = false;
+    this.isPanSeeking = false;
+    this.panSeekCancelArmed = false;
+
+    if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
+      this.speedLockedBySlide = false;
+      this.longPressBoosting = false;
+      this.longPressLockArmed = false;
+      this.playbackSpeed = 1.0;
+    }
+
+    // 0ms 立即静音并暂停其它所有槽位，仅保留 idx-1 暂停帧（回滑秒开）与 idx+1 预载态
+    this.slots.forEach((s: StoryPlayerSlot) => {
+      if (s.itemId === targetItem.id) {
+        return;
+      }
+      s.wantPlay = false;
+      s.ctrl.setAvSessionEnabled(false);
+      const st: string = s.ctrl.getState();
+      if (st === 'playing' || s.loadState === 'playing') {
+        s.ctrl.silenceAndPauseNow(false);
+        s.loadState = 'paused';
+      } else if (s.loadState === 'loading' && s.idx !== idx + 1) {
+        s.loadSeq += 1;
+        s.ctrl.abortCurrentLoad();
+        s.loadState = 'idle';
+      }
+    });
+
+    if (idx >= this.items.length - 4) {
+      void this.loadMoreFeed(targetItem.aid);
+    }
+
+    if (existingSlot === undefined || existingSlot.surfaceId === '') {
+      this.firstFrameReady = false;
+      this.isPlaying = false;
+      this.isBuffering = true;
+      this.playError = '';
+      this.currentMs = 0;
+      this.durationMs = targetItem.duration * 1000;
+      this.currentCid = targetItem.cid;
+      if (targetItem.width !== undefined && targetItem.width > 0 && targetItem.height !== undefined && targetItem.height > 0) {
+        this.videoW = targetItem.width;
+        this.videoH = targetItem.height;
+      }
+      this.applyActiveHdr(false);
+      const bv: string = this.resolveItemBvid(targetItem);
+      if (!forceFresh && bv !== '') {
+        PlayPreloadCache.warmVideo(bv, targetItem.cid, PrefsStore.settings().storyQuality, false, true);
+      }
+      return;
+    }
+
+    existingSlot.idx = idx;
+    existingSlot.ctrl.setAvSessionEnabled(true);
+    existingSlot.ctrl.setSpeed(this.playbackSpeed);
+    this.videoW = existingSlot.videoW;
+    this.videoH = existingSlot.videoH;
+    this.durationMs = existingSlot.durationMs > 0 ? existingSlot.durationMs : (targetItem.duration * 1000);
+    this.currentCid = existingSlot.cid > 0 ? existingSlot.cid : targetItem.cid;
+    this.applyActiveHdr(existingSlot.isHdr);
+    if (this.storyDanmakuOn && this.currentCid > 0) {
+      void this.loadDanmakuFor(this.currentCid, seq);
+    }
+
+    const nativeSt: string = existingSlot.ctrl.getState();
+    const storyQn: number = PrefsStore.settings().storyQuality;
+
+    // 路径 1：命中后台已 prepared 或刚划过的 paused 槽位 -> 0ms 直接 play() 秒播
+    if (!forceFresh &&
+      existingSlot.loadState !== 'error' &&
+      (nativeSt === 'prepared' || nativeSt === 'paused' || nativeSt === 'completed' || nativeSt === 'playing')) {
+      existingSlot.wantPlay = true;
+      if (nativeSt === 'completed') {
+        existingSlot.ctrl.seekTo(0);
+        existingSlot.currentMs = 0;
+      }
+      this.currentMs = existingSlot.currentMs;
+      this.playError = '';
+      this.firstFrameReady = existingSlot.firstFrameReady || existingSlot.ctrl.isFirstFrameEmitted();
+      this.isBuffering = false;
+      existingSlot.ctrl.setMetadata(targetItem.title, targetItem.ownerName, targetItem.cover, this.durationMs);
+      const started: boolean = existingSlot.ctrl.play();
+      if (started) {
+        DiagLog.record('STORY', 'switch hit=' + nativeSt + ' idx=' + String(idx));
+        if (!this.firstFrameReady) {
+          this.armStallWatchdog(seq, existingSlot.itemId, existingSlot.bvid, existingSlot.cid, storyQn);
+        }
+        this.scheduleNextPreload(idx, seq);
+        return;
+      }
+    }
+
+    // 路径 2：命中正在后台预加载中的槽位 -> 原地晋升自动起播，不打断已在途的 playurl/prepare
+    if (!forceFresh && existingSlot.loadState === 'loading') {
+      existingSlot.wantPlay = true;
+      this.currentMs = 0;
+      this.firstFrameReady = false;
+      this.isPlaying = false;
+      this.isBuffering = true;
+      this.playError = '';
+      existingSlot.ctrl.promoteToAutoPlay();
+      DiagLog.record('STORY', 'switch hit=loading idx=' + String(idx));
+      this.armStallWatchdog(seq, existingSlot.itemId, existingSlot.bvid, existingSlot.cid, storyQn);
+      this.scheduleNextPreload(idx, seq);
+      return;
+    }
+
+    // 路径 3：冷启动 / 预载失败 / 手动重试 -> 干净重拉
+    DiagLog.record('STORY', 'switch hit=' + (forceFresh ? 'retry' : 'cold') + ' idx=' + String(idx));
+    this.firstFrameReady = false;
+    this.isPlaying = false;
+    this.isBuffering = true;
+    this.playError = '';
+    this.currentMs = 0;
+    void this.loadSlotMedia(existingSlot, true, forceFresh);
+    this.scheduleNextPreload(idx, seq);
   }
 
   private spawnHeartAt(x: number, y: number): void {
@@ -275,16 +1126,22 @@ export struct StoryPage {
     this.clearSingleTapTimer();
     Haptics.tap();
     if (this.playError !== '') {
-      void this.playItemAt(this.currentIndex, true);
+      this.activateSlide(this.currentIndex, true);
       return;
     }
     this.lastResumeTapMs = Date.now();
-    if (this.avCtrl === null) {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot === null) {
+      this.activateSlide(this.currentIndex, true);
       return;
     }
-    const resumed: boolean = this.avCtrl.play();
+    slot.wantPlay = true;
+    slot.ctrl.setAvSessionEnabled(true);
+    const resumed: boolean = slot.ctrl.play();
     if (!resumed) {
-      void this.playItemAt(this.currentIndex, true);
+      this.activateSlide(this.currentIndex, true);
+    } else {
+      this.scheduleNextPreload(this.currentIndex, this.sessionSeq);
     }
   }
 
@@ -292,7 +1149,7 @@ export struct StoryPage {
     if (this.playError !== '') {
       this.clearSingleTapTimer();
       Haptics.tap();
-      void this.playItemAt(this.currentIndex, true);
+      this.activateSlide(this.currentIndex, true);
       return;
     }
     // 暂停态单击任意舞台区域 0ms 立即续播（避免 220ms 延时被连点/双击点赞吞掉导致无法继续播放）
@@ -322,11 +1179,19 @@ export struct StoryPage {
       this.singleTapTimer = -1;
       Haptics.tap();
       if (this.playError !== '') {
-        void this.playItemAt(this.currentIndex, true);
-      } else if (this.avCtrl !== null) {
-        const ok: boolean = this.avCtrl.togglePlayPause();
+        this.activateSlide(this.currentIndex, true);
+        return;
+      }
+      const slot: StoryPlayerSlot | null = this.activeSlot();
+      if (slot !== null) {
+        const wasPlaying: boolean = slot.ctrl.getState() === 'playing';
+        slot.wantPlay = !wasPlaying;
+        if (slot.wantPlay) {
+          slot.ctrl.setAvSessionEnabled(true);
+        }
+        const ok: boolean = slot.ctrl.togglePlayPause();
         if (!ok) {
-          void this.playItemAt(this.currentIndex, true);
+          this.activateSlide(this.currentIndex, true);
         }
       }
     }, 220);
@@ -361,8 +1226,9 @@ export struct StoryPage {
     this.longPressBoosting = false;
     this.longPressLockArmed = false;
     this.playbackSpeed = 1.0;
-    if (this.avCtrl !== null) {
-      this.avCtrl.setSpeed(1.0);
+    const ctrl: AvPlayerController | null = this.activeCtrl();
+    if (ctrl !== null) {
+      ctrl.setSpeed(1.0);
     }
   }
 
@@ -371,90 +1237,30 @@ export struct StoryPage {
     void SafeArea.setKeepScreenOn(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
-
-    this.avCtrl = new AvPlayerController({
-      onStateChange: (st: string) => {
-        this.isPlaying = st === 'playing';
-        if (st === 'playing') {
-          this.firstFrameReady = true;
-          this.isBuffering = false;
-          this.playError = '';
-          this.clearStallWatchdog();
-          this.flushPendingNextPrefetch();
-        } else if (st === 'paused' || st === 'stopped') {
-          this.isBuffering = false;
-        }
-      },
-      onFirstFrame: () => {
-        this.firstFrameReady = true;
-        this.isBuffering = false;
-        this.playError = '';
-        this.clearStallWatchdog();
-        this.flushPendingNextPrefetch();
-      },
-      onTimeUpdate: (ms: number) => {
-        if (!this.isSeeking && !this.isPanSeeking) {
-          this.currentMs = ms;
-        }
-      },
-      onDuration: (durMs: number) => {
-        if (durMs > 0) {
-          this.durationMs = durMs;
-        }
-      },
-      onBuffering: (buf: boolean) => {
-        this.isBuffering = buf;
-      },
-      onCompleted: () => {
-        if (this.currentIndex + 1 < this.items.length) {
-          this.swiperCtrl.showNext();
-        } else if (this.avCtrl !== null) {
-          this.avCtrl.seekTo(0);
-          this.avCtrl.play();
-        }
-      },
-      onError: (msg: string) => {
-        if (!this.pageActive) {
-          return;
-        }
-        this.clearStallWatchdog();
-        this.isBuffering = false;
-        this.isPlaying = false;
-        this.playError = msg !== '' ? msg : '视频流加载失败';
-      },
-      onVideoSize: (w: number, h: number) => {
-        if (w > 0 && h > 0) {
-          this.videoW = w;
-          this.videoH = h;
-        }
-      },
-      onHdrStateChange: (isHdr: boolean) => {
-        const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
-        this.isHdrActive = allow;
-        if (allow && this.pageActive) {
-          SafeArea.enterWideGamut(this.wideGamutToken);
-        } else {
-          SafeArea.leaveWideGamut(this.wideGamutToken);
-        }
-      }
-    });
-    // 与 XComponent 挂载并行获取热池 AVPlayer，减少 Story 首条起播等待
-    void this.avCtrl.ensureCreated();
+    // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
+    AvPlayerController.warmPool();
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
-      this.items = this.param.initialItems.slice();
-      this.currentIndex = this.param.startIndex !== undefined ? this.param.startIndex : 0;
-      const first: VideoCardItem = this.items[this.currentIndex];
+      const initList: VideoCardItem[] = this.param.initialItems.slice();
+      const startIdx: number = this.param.startIndex !== undefined
+        ? Math.max(0, Math.min(initList.length - 1, this.param.startIndex))
+        : 0;
+      this.initialIndex = startIdx;
+      this.currentIndex = startIdx;
+      this.dataSource.setInitial(initList);
+      this.items = initList;
+      const first: VideoCardItem = initList[startIdx];
       if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
         this.videoW = first.width;
         this.videoH = first.height;
       }
       // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热
-      if (first.bvid !== '') {
-        PlayPreloadCache.warmVideo(first.bvid, first.cid, PrefsStore.settings().storyQuality, false);
+      const firstBv: string = this.resolveItemBvid(first);
+      if (firstBv !== '') {
+        PlayPreloadCache.warmVideo(firstBv, first.cid, PrefsStore.settings().storyQuality, false, true);
       }
-      // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷
-      if (this.items.length < 4) {
+      // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷并触发下一条预加载
+      if (initList.length < 4) {
         void this.loadMoreFeed(first.aid);
       }
     } else {
@@ -471,189 +1277,56 @@ export struct StoryPage {
     void SafeArea.setKeepScreenOn(false);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
-    if (this.avCtrl !== null) {
-      this.avCtrl.silenceAndPauseNow(true);
-      void this.avCtrl.release();
-      this.avCtrl = null;
-    }
+    this.releaseAllSlots();
   }
 
   private async loadMoreFeed(anchorAid: number): Promise<void> {
-    if (this.loadingFeed) {
+    if (this.loadingFeed || !this.pageActive) {
       return;
     }
     this.loadingFeed = true;
     const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid);
     this.loadingFeed = false;
-    if (res.items.length > 0) {
-      const seen: Set<string> = new Set<string>();
-      for (let i = 0; i < this.items.length; i++) {
-        const k: string = this.items[i].bvid !== '' ? this.items[i].bvid : String(this.items[i].aid);
+    if (!this.pageActive || res.items.length === 0) {
+      return;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < this.items.length; i++) {
+      const k: string = this.items[i].bvid !== '' ? this.items[i].bvid : String(this.items[i].aid);
+      seen.add(k);
+    }
+    const added: VideoCardItem[] = [];
+    for (let i = 0; i < res.items.length; i++) {
+      const k: string = res.items[i].bvid !== '' ? res.items[i].bvid : String(res.items[i].aid);
+      if (!seen.has(k)) {
         seen.add(k);
-      }
-      const next: VideoCardItem[] = this.items.slice();
-      for (let i = 0; i < res.items.length; i++) {
-        const k: string = res.items[i].bvid !== '' ? res.items[i].bvid : String(res.items[i].aid);
-        if (!seen.has(k)) {
-          seen.add(k);
-          next.push(res.items[i]);
-        }
-      }
-      const wasEmpty: boolean = this.items.length === 0;
-      this.items = next;
-      if (wasEmpty && this.surfaceReady) {
-        void this.playItemAt(0);
-      } else if (wasEmpty && next.length > 0 && next[0].bvid !== '') {
-        PlayPreloadCache.warmVideo(next[0].bvid, next[0].cid, PrefsStore.settings().storyQuality, false);
+        added.push(res.items[i]);
       }
     }
-  }
-
-  private async onSurfaceReady(sid: string): Promise<void> {
-    if (this.avCtrl !== null) {
-      await this.avCtrl.init(sid);
-    }
-    this.surfaceReady = true;
-    if (this.items.length > 0) {
-      void this.playItemAt(this.currentIndex);
-    }
-  }
-
-  private async playItemAt(idx: number, forceFresh: boolean = false): Promise<void> {
-    if (idx < 0 || idx >= this.items.length || this.avCtrl === null || !this.surfaceReady) {
+    if (added.length === 0) {
       return;
     }
-    const seq: number = ++this.sessionSeq;
-    const item: VideoCardItem = this.items[idx];
-    this.clearStallWatchdog();
-    this.clearPendingNextPrefetch();
-    this.lastResumeTapMs = 0;
-    // 立即作废旧视频在途 prepare/error 回调并静音，杜绝切条或重试期间旧流报错串扰当前视频
-    this.avCtrl.abortCurrentLoad();
-    this.firstFrameReady = false;
-    this.isBuffering = true;
-    this.playError = '';
-    this.currentMs = 0;
-    this.danmakus = [];
-    this.danmakuSeekRev += 1;
-    this.currentCid = item.cid;
-    if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
-      this.resetStorySpeed();
-    }
-    this.durationMs = item.duration * 1000;
-    if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
-      this.videoW = item.width;
-      this.videoH = item.height;
-    }
-
-    let bvid: string = item.bvid;
-    let cid: number = item.cid;
-    const storyQn: number = PrefsStore.settings().storyQuality;
-    // 手动重试跳过预热缓存重新拉取最新签名流地址；正常连刷优先消费已预热任务免等待
-    const warm: WarmVideoEntry | null = (!forceFresh && bvid !== '') ? PlayPreloadCache.take(bvid, cid) : null;
-    let stream: PlayStreamBundle | null = null;
-    if (warm !== null) {
-      if (cid <= 0 && warm.detailTask !== null) {
-        const wd: VideoDetailModel | null = await warm.detailTask;
-        if (seq !== this.sessionSeq) {
-          return;
-        }
-        if (wd !== null) {
-          bvid = wd.bvid !== '' ? wd.bvid : bvid;
-          cid = wd.cid;
-          if (wd.width !== undefined && wd.width > 0 && wd.height !== undefined && wd.height > 0) {
-            this.videoW = wd.width;
-            this.videoH = wd.height;
-          }
-          if (wd.duration > 0) {
-            this.durationMs = wd.duration * 1000;
-          }
-        }
+    const wasEmpty: boolean = this.items.length === 0;
+    if (wasEmpty) {
+      const firstBv: string = this.resolveItemBvid(added[0]);
+      if (firstBv !== '') {
+        PlayPreloadCache.warmVideo(firstBv, added[0].cid, PrefsStore.settings().storyQuality, false, true);
       }
-      stream = await warm.streamTask;
-      if (seq !== this.sessionSeq || this.avCtrl === null) {
-        return;
-      }
-    }
-    if (bvid === '' || cid <= 0) {
-      const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
-      if (seq !== this.sessionSeq) {
-        return;
-      }
-      if (detail !== null) {
-        bvid = detail.bvid;
-        cid = detail.cid;
-        if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
-          this.videoW = detail.width;
-          this.videoH = detail.height;
-        }
-        if (detail.duration > 0) {
-          this.durationMs = detail.duration * 1000;
-        }
-      }
-    }
-    if (bvid === '' || cid <= 0) {
-      this.isBuffering = false;
-      this.playError = '无法获取该视频播放参数';
-      return;
-    }
-    this.currentCid = cid;
-    if (this.storyDanmakuOn) {
-      void this.loadDanmakuFor(cid, seq);
-    }
-    if (stream === null) {
-      stream = await BiliVideoApi.fetchPlayUrl(bvid, cid, storyQn);
-    }
-    if (seq !== this.sessionSeq || this.avCtrl === null) {
-      return;
-    }
-    // 优先采用 DASH 视频流真实宽高，确保横屏视频绝不被错误裁成 9:16 竖屏拉伸
-    if (stream !== null && stream.dashVideos.length > 0) {
-      const tr = stream.dashVideos[0];
-      if (tr.width > 0 && tr.height > 0) {
-        this.videoW = tr.width;
-        this.videoH = tr.height;
-      }
-    }
-    const directMp4: string = stream !== null ? stream.durlFallbackUrl : '';
-    const resolvedBvid: string = bvid;
-    const resolvedCid: number = cid;
-    const mp4FallbackResolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
-    this.playError = '';
-    this.isBuffering = true;
-    this.avCtrl.setMetadata(item.title, item.ownerName, item.cover, this.durationMs);
-    this.armStallWatchdog(seq, resolvedBvid, resolvedCid, storyQn);
-    if (stream !== null && (stream.dashVideos.length > 0 || directMp4 !== '')) {
-      // 480P 及以下单轨直出免切轨抖动，同时挂载三级按需 MP4 懒兜底；手动重试强制重建干净 AVPlayer
-      await this.avCtrl.playBundle(
-        stream,
-        storyQn,
-        directMp4,
-        0,
-        this.pageActive,
-        false,
-        false,
-        storyQn > 32,
-        mp4FallbackResolver,
-        forceFresh
-      );
+      this.initialIndex = 0;
+      this.currentIndex = 0;
+      this.dataSource.setInitial(added);
+      this.items = added;
     } else {
-      const fbMp4: string = await BiliVideoApi.fetchDirectMp4Url(resolvedBvid, resolvedCid, Math.min(storyQn, 64));
-      if (seq !== this.sessionSeq || this.avCtrl === null) {
-        return;
+      const prevLen: number = this.items.length;
+      this.items = this.items.concat(added);
+      // 增量追加仅触发 onDataAdd，保持当前正在播放的滑块与 XComponent 零闪烁，同时让 Swiper cachedCount(1) 挂载新下一条
+      this.dataSource.appendItems(added);
+      // 修复单条进页或滑到批末时：新数据补齐后立即为 currentIndex + 1 启动预加载
+      if (this.currentIndex + 1 >= prevLen && this.preloadWindowOpen) {
+        this.preloadNextSlide(this.currentIndex);
+      } else if (this.currentIndex + 1 >= prevLen && this.firstFrameReady) {
+        this.scheduleNextPreload(this.currentIndex, this.sessionSeq);
       }
-      if (fbMp4 !== '') {
-        await this.avCtrl.loadDirectUrl(fbMp4, 0, this.pageActive, forceFresh);
-      } else {
-        this.clearStallWatchdog();
-        this.isBuffering = false;
-        this.playError = '未能解析到可播放地址';
-      }
-    }
-    // 当前条首帧就绪后再预热下一条的 playurl 与首段 RAM（不与当前条抢带宽），上滑秒开
-    this.scheduleNextPrefetch(idx, seq);
-    if (idx >= this.items.length - 3) {
-      void this.loadMoreFeed(item.aid);
     }
   }
 
@@ -1120,15 +1793,15 @@ export struct StoryPage {
     }
     Haptics.tap();
     this.pageActive = false;
-    if (this.avCtrl !== null) {
-      this.avCtrl.silenceAndPauseNow(false);
-    }
+    this.clearPendingNextPrefetch();
+    this.silenceAllSlots(false);
     const resolvedCid: number = this.currentCid > 0 ? this.currentCid : it.cid;
-    if (it.bvid !== '') {
-      PlayPreloadCache.warmVideo(it.bvid, resolvedCid);
+    const bv: string = this.resolveItemBvid(it);
+    if (bv !== '') {
+      PlayPreloadCache.warmVideo(bv, resolvedCid);
     }
     const p: PlayerRouteParam = {
-      bvid: it.bvid,
+      bvid: bv,
       aid: it.aid,
       cid: resolvedCid,
       title: it.title,
@@ -1140,12 +1813,6 @@ export struct StoryPage {
       startMs: this.currentMs
     };
     this.stack.pushPathByName('player', p);
-  }
-
-  private storyRenderBox(): VideoRenderBox {
-    // 默认严格使用 'fit' 原比例完整显示（普通 20:9 手机与 Pura X 16:10 阔折叠均零裁切，绝不丢失左右或上下画面内容）；双指捏合可按需切换铺满
-    const mode: string = this.storyFillMode ? 'fill' : 'fit';
-    return computeVideoRenderBox(this.stageW, this.stageH, this.videoW, this.videoH, mode);
   }
 
   private submitStoryDanmaku(): void {
@@ -2006,58 +2673,33 @@ export struct StoryPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Center }) {
-        // 底层单一复用的 XComponent 硬件播放舞台（按视频真实分辨率自适应，零拉伸）
-        XComponent({
-          id: 'balabala_story_surface',
-          type: XComponentType.SURFACE,
-          controller: this.xController
-        })
-          .width(this.storyRenderBox().w)
-          .height(this.storyRenderBox().h)
-          .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
-          .onLoad(() => {
-            const sid: string = this.xController.getXComponentSurfaceId();
-            void this.onSurfaceReady(sid);
-          })
-
-        // 竖屏 60/120Hz 原生弹幕叠加层（仅覆盖顶部 36% 区域，不遮挡人物主体与底部文案）
-        if (this.storyDanmakuOn && this.danmakus.length > 0) {
-          DanmakuOverlay({
-            items: this.danmakus,
-            isPlaying: this.isPlaying,
-            dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
-            seekRevision: this.danmakuSeekRev,
-            currentMs: this.currentMs,
-            playbackSpeed: this.playbackSpeed,
-            opacityLevel: PrefsStore.settings().danmakuOpacity,
-            fontScale: Math.max(0.85, PrefsStore.settings().danmakuFontScale * 0.92),
-            displayArea: 0.36,
-            speedScale: PrefsStore.settings().danmakuSpeed,
-            lineHeightScale: PrefsStore.settings().danmakuLineHeight,
-            blockScroll: PrefsStore.settings().danmakuBlockScroll,
-            blockTop: PrefsStore.settings().danmakuBlockTop,
-            blockBottom: true,
-            blockColor: PrefsStore.settings().danmakuBlockColor,
-            mergeDup: PrefsStore.settings().danmakuMergeDup,
-            mergeScaleOn: PrefsStore.settings().danmakuMergeScaleOn,
-            mergeThreshold: PrefsStore.settings().danmakuMergeThreshold,
-            mergeRate: PrefsStore.settings().danmakuMergeRate,
-            blockedWords: PrefsStore.settings().danmakuBlockedWords,
-            blockedHashes: PrefsStore.settings().danmakuBlockedHashes
-          })
-            .width('100%')
-            .height('100%')
-            .padding({ top: this.topInset + 56 })
-            .hitTestBehavior(HitTestMode.None)
-        }
-
-        // 上下滑动翻页控制层（透明手势 + 封面/文案叠层）
+        // 上下滑动翻页舞台（每条独立硬件 Surface + LazyForEach cachedCount(1) 后台 prepared 预加载 + onAnimationStart 预接力）
         if (this.items.length > 0) {
           Swiper(this.swiperCtrl) {
-            ForEach(this.items, (item: VideoCardItem, idx: number) => {
+            LazyForEach(this.dataSource, (item: VideoCardItem, idx: number) => {
               Stack({ alignContent: Alignment.BottomStart }) {
-                // 非当前或首帧前显示清晰封面（默认严格 Contain 完整显示，与播放舞台一致零裁切零跳变）
-                if (idx !== this.currentIndex || !this.firstFrameReady || this.playError !== '') {
+                // 单条独立 XComponent 硬件播放舞台（按该条视频真实分辨率自适应，随手指跟手滑动零拉伸）
+                Stack({ alignContent: Alignment.Center }) {
+                  StorySlideSurface({
+                    itemId: item.id,
+                    slideIndex: idx,
+                    renderW: this.slideRenderBox(item, this.slotVisualRev).w,
+                    renderH: this.slideRenderBox(item, this.slotVisualRev).h,
+                    hdrActive: idx === this.currentIndex && this.isHdrActive,
+                    onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
+                      this.handleSlideSurfaceLoaded(sIdx, id, sid);
+                    },
+                    onSurfaceDestroyed: (id: string) => {
+                      this.handleSlideSurfaceDestroyed(id);
+                    }
+                  })
+                }
+                .width('100%')
+                .height('100%')
+                .backgroundColor('#000000')
+
+                // 该条首帧未出或发生错误时显示清晰封面（与播放舞台一致 Contain/Cover，出首帧即移除零跳变）
+                if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || (idx === this.currentIndex && this.playError !== '')) {
                   Image(item.cover)
                     .width('100%')
                     .height('100%')
@@ -2093,8 +2735,9 @@ export struct StoryPage {
                       const nextSp: number = STORY_SPEEDS[nextIdx];
                       if (nextSp !== this.playbackSpeed) {
                         this.playbackSpeed = nextSp;
-                        if (this.avCtrl !== null) {
-                          this.avCtrl.setSpeed(nextSp);
+                        const ctrl: AvPlayerController | null = this.activeCtrl();
+                        if (ctrl !== null) {
+                          ctrl.setSpeed(nextSp);
                         }
                         Haptics.tick();
                       }
@@ -2125,8 +2768,9 @@ export struct StoryPage {
                           }
                           this.longPressBaseIdx = bIdx;
                           this.playbackSpeed = startSp;
-                          if (this.avCtrl !== null) {
-                            this.avCtrl.setSpeed(startSp);
+                          const ctrl: AvPlayerController | null = this.activeCtrl();
+                          if (ctrl !== null) {
+                            ctrl.setSpeed(startSp);
                           }
                         })
                         .onActionEnd(() => {
@@ -2141,8 +2785,9 @@ export struct StoryPage {
                             } else {
                               this.speedLockedBySlide = false;
                               this.playbackSpeed = this.speedBeforeBoost;
-                              if (this.avCtrl !== null) {
-                                this.avCtrl.setSpeed(this.speedBeforeBoost);
+                              const ctrl: AvPlayerController | null = this.activeCtrl();
+                              if (ctrl !== null) {
+                                ctrl.setSpeed(this.speedBeforeBoost);
                               }
                             }
                           }
@@ -2153,8 +2798,9 @@ export struct StoryPage {
                             this.longPressLockArmed = false;
                             this.speedLockedBySlide = false;
                             this.playbackSpeed = this.speedBeforeBoost;
-                            if (this.avCtrl !== null) {
-                              this.avCtrl.setSpeed(this.speedBeforeBoost);
+                            const ctrl: AvPlayerController | null = this.activeCtrl();
+                            if (ctrl !== null) {
+                              ctrl.setSpeed(this.speedBeforeBoost);
                             }
                           }
                         }),
@@ -2196,8 +2842,9 @@ export struct StoryPage {
                           } else {
                             this.currentMs = this.seekPreviewMs;
                             this.danmakuSeekRev += 1;
-                            if (this.avCtrl !== null) {
-                              this.avCtrl.seekTo(this.seekPreviewMs);
+                            const ctrl: AvPlayerController | null = this.activeCtrl();
+                            if (ctrl !== null) {
+                              ctrl.seekTo(this.seekPreviewMs);
                             }
                           }
                         })
@@ -2259,7 +2906,7 @@ export struct StoryPage {
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.accent)
                           .onClick(() => {
-                            void this.playItemAt(this.currentIndex, true);
+                            this.activateSlide(this.currentIndex, true);
                           })
                         if (this.currentIndex + 1 < this.items.length) {
                           Text('下一条')
@@ -2363,8 +3010,9 @@ export struct StoryPage {
                             this.isSeeking = false;
                             this.currentMs = val;
                             this.danmakuSeekRev += 1;
-                            if (this.avCtrl !== null) {
-                              this.avCtrl.seekTo(val);
+                            const ctrl: AvPlayerController | null = this.activeCtrl();
+                            if (ctrl !== null) {
+                              ctrl.seekTo(val);
                             }
                           }
                         })
@@ -2422,25 +3070,65 @@ export struct StoryPage {
               .height('100%')
             }, (item: VideoCardItem) => item.id)
           }
-          .index(this.currentIndex)
+          .index(this.initialIndex)
           .vertical(true)
           .loop(false)
           .cachedCount(1)
+          .curve(Curve.Ease)
+          .duration(280)
           .indicator(false)
           .width('100%')
           .height('100%')
-          .onChange((idx: number) => {
-            this.clearSingleTapTimer();
-            this.lastResumeTapMs = 0;
-            this.currentIndex = idx;
-            Haptics.soft();
-            if (this.avCtrl !== null) {
-              this.avCtrl.abortCurrentLoad();
+          .onAnimationStart((_index: number, targetIndex: number, _extraInfo: SwiperAnimationEvent) => {
+            if (targetIndex !== this.currentIndex && targetIndex >= 0 && targetIndex < this.items.length) {
+              Haptics.soft();
+              this.activateSlide(targetIndex, false);
             }
-            void this.playItemAt(idx);
+          })
+          .onChange((idx: number) => {
+            if (idx !== this.currentIndex && idx >= 0 && idx < this.items.length) {
+              Haptics.soft();
+              this.activateSlide(idx, false);
+            }
+          })
+          .onAnimationEnd((idx: number, _extraInfo: SwiperAnimationEvent) => {
+            if (idx !== this.currentIndex && idx >= 0 && idx < this.items.length) {
+              this.activateSlide(idx, false);
+            }
           })
         } else {
           LoadingProgress().width(36).height(36).color('#FFFFFF')
+        }
+
+        // 竖屏 60/120Hz 原生弹幕叠加层（位于 Swiper 之上并穿透手势，仅覆盖顶部 36% 区域，不遮挡人物主体与底部文案）
+        if (this.storyDanmakuOn && this.danmakus.length > 0) {
+          DanmakuOverlay({
+            items: this.danmakus,
+            isPlaying: this.isPlaying,
+            dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
+            seekRevision: this.danmakuSeekRev,
+            currentMs: this.currentMs,
+            playbackSpeed: this.playbackSpeed,
+            opacityLevel: PrefsStore.settings().danmakuOpacity,
+            fontScale: Math.max(0.85, PrefsStore.settings().danmakuFontScale * 0.92),
+            displayArea: 0.36,
+            speedScale: PrefsStore.settings().danmakuSpeed,
+            lineHeightScale: PrefsStore.settings().danmakuLineHeight,
+            blockScroll: PrefsStore.settings().danmakuBlockScroll,
+            blockTop: PrefsStore.settings().danmakuBlockTop,
+            blockBottom: true,
+            blockColor: PrefsStore.settings().danmakuBlockColor,
+            mergeDup: PrefsStore.settings().danmakuMergeDup,
+            mergeScaleOn: PrefsStore.settings().danmakuMergeScaleOn,
+            mergeThreshold: PrefsStore.settings().danmakuMergeThreshold,
+            mergeRate: PrefsStore.settings().danmakuMergeRate,
+            blockedWords: PrefsStore.settings().danmakuBlockedWords,
+            blockedHashes: PrefsStore.settings().danmakuBlockedHashes
+          })
+            .width('100%')
+            .height('100%')
+            .padding({ top: this.topInset + 56 })
+            .hitTestBehavior(HitTestMode.None)
         }
 
         // 双击点赞飘心特效层
@@ -2573,9 +3261,8 @@ export struct StoryPage {
         .onClick(() => {
           Haptics.tap();
           this.pageActive = false;
-          if (this.avCtrl !== null) {
-            this.avCtrl.silenceAndPauseNow(true);
-          }
+          this.clearPendingNextPrefetch();
+          this.silenceAllSlots(true);
           this.stack.pop();
         })
 
@@ -2617,8 +3304,9 @@ export struct StoryPage {
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
-      if (this.avCtrl !== null) {
-        const st: string = this.avCtrl.getState();
+      const ctrl: AvPlayerController | null = this.activeCtrl();
+      if (ctrl !== null) {
+        const st: string = ctrl.getState();
         this.isPlaying = st === 'playing';
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
@@ -2628,11 +3316,11 @@ export struct StoryPage {
     .onHidden(() => {
       this.pageActive = false;
       this.clearSingleTapTimer();
+      this.clearStallWatchdog();
+      this.clearPendingNextPrefetch();
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
-      if (this.avCtrl !== null) {
-        this.avCtrl.silenceAndPauseNow(false);
-      }
+      this.silenceAllSlots(false);
     })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
@@ -2657,9 +3345,8 @@ export struct StoryPage {
         return true;
       }
       this.pageActive = false;
-      if (this.avCtrl !== null) {
-        this.avCtrl.silenceAndPauseNow(true);
-      }
+      this.clearPendingNextPrefetch();
+      this.silenceAllSlots(true);
       return false;
     })
   }
