@@ -4786,25 +4786,28 @@ export struct PlayerPage {
 
   @Builder
   dmSettingsSheet() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Row() {
-          Text('弹幕设置')
-            .fontSize(Tokens.fsSection)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Blank()
-          Toggle({ type: ToggleType.Switch, isOn: this.danmakuOn })
-            .selectedColor(Tokens.accent)
-            .onChange((val: boolean) => {
-              Haptics.toggle(val);
-              this.danmakuOn = val;
-              this.saveDanmakuPrefs();
-            })
-        }
-        .width('100%')
+    Column({ space: 0 }) {
+      Row() {
+        Text('弹幕设置')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.danmakuOn })
+          .selectedColor(Tokens.accent)
+          .onChange((val: boolean) => {
+            Haptics.toggle(val);
+            this.danmakuOn = val;
+            this.saveDanmakuPrefs();
+          })
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
 
-        // 不透明度 / 字号 / 速度 / 区域
+      Scroll() {
+        Column({ space: 14 }) {
+          // 不透明度 / 字号 / 速度 / 区域
         Column({ space: 8 }) {
           Row() {
             Text('不透明度').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
@@ -5030,10 +5033,21 @@ export struct PlayerPage {
         }.width('100%')
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+      .padding({ left: 18, right: 18, top: 6, bottom: Math.max(26, this.bottomInset + 16) })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
     }
     .width('100%')
-    .scrollBar(BarState.Off)
+    .height('100%')
   }
 
   @Builder
@@ -5087,30 +5101,32 @@ export struct PlayerPage {
 
   @Builder
   castSheet() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Row() {
-          Text('电视投屏')
-            .fontSize(Tokens.fsSection)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Blank()
-          Text(this.castState.scanning ? '扫描中...' : '刷新')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-            .onClick(() => {
-              Haptics.tap();
-              void CastManager.shared().scanDevices();
-            })
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
+    Column({ space: 0 }) {
+      Row() {
+        Text('电视投屏')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text(this.castState.scanning ? '扫描中...' : '刷新')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tap();
+            void CastManager.shared().scanDevices();
+          })
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
 
-        // 1. 正在投屏时的遥控面板（播放/暂停/进度/音量/云视听小电视弹幕/断开）
+      Scroll() {
+        Column({ space: 14 }) {
+          // 1. 正在投屏时的遥控面板（播放/暂停/进度/音量/云视听小电视弹幕/断开）
         if (this.castState.protocol !== 'none' && this.castState.activeDeviceName !== '') {
           Column({ space: 12 }) {
             Row({ space: 8 }) {
@@ -5411,23 +5427,52 @@ export struct PlayerPage {
         .justifyContent(FlexAlign.End)
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+      .padding({ left: 18, right: 18, top: 6, bottom: Math.max(26, this.bottomInset + 16) })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
     }
     .width('100%')
-    .scrollBar(BarState.Off)
+    .height('100%')
   }
 
   @Builder
   moreOptionsSheet() {
-    Scroll() {
-      Column({ space: 16 }) {
+    Column({ space: 0 }) {
+      Row({ space: 8 }) {
         Text('播放工具箱')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
-          .width('100%')
+          .layoutWeight(1)
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.moreSheetOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 18, right: 18, top: 10, bottom: 8 })
+      .alignItems(VerticalAlign.Center)
 
-        // 1. 画面比例（6 档无拉伸适配）
+      Scroll() {
+        Column({ space: 16 }) {
+          // 1. 画面比例（6 档无拉伸适配）
         Column({ space: 8 }) {
           Row() {
             Text('画面比例').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
@@ -5612,10 +5657,21 @@ export struct PlayerPage {
         }.width('100%')
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+      .padding({ left: 18, right: 18, top: 6, bottom: Math.max(26, this.bottomInset + 16) })
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.Top)
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
     }
     .width('100%')
-    .scrollBar(BarState.Off)
+    .height('100%')
   }
 
   @Builder
