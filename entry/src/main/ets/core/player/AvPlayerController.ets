@@ -1,4 +1,5 @@
 import { media } from '@kit.MediaKit';
+import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
@@ -387,6 +388,7 @@ export class AvPlayerController {
       av.off('trackChange');
       av.off('bufferingUpdate');
       av.off('startRenderFrame');
+      av.off('audioInterrupt');
       av.off('error');
     } catch (_oe) {
     }
@@ -908,6 +910,7 @@ export class AvPlayerController {
         }
       } else if (state === 'paused') {
         this.clearStartupWatchdog();
+        this.callbacks.onBuffering(false);
         void this.syncAvSessionState(false, av.currentTime);
       } else if (state === 'completed') {
         this.clearStartupWatchdog();
@@ -992,6 +995,22 @@ export class AvPlayerController {
       this.callbacks.onBuffering(false);
       if (this.callbacks.onFirstFrame !== undefined) {
         this.callbacks.onFirstFrame();
+      }
+    });
+
+    av.on('audioInterrupt', (ev: audio.InterruptEvent) => {
+      if (!this.isCurrentEventSource(av)) {
+        return;
+      }
+      if (ev.forceType === audio.InterruptForceType.INTERRUPT_FORCE &&
+        (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+          ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP)) {
+        const realSt: string = this.getNativeState(av);
+        if (realSt !== 'playing') {
+          this.callbacks.onBuffering(false);
+          this.callbacks.onStateChange(realSt === 'stopped' ? 'stopped' : 'paused');
+          void this.syncAvSessionState(false, av.currentTime);
+        }
       }
     });
 
@@ -1811,37 +1830,109 @@ export class AvPlayerController {
     await this.loadDirectUrlInternal(gen, attempt, url, startMs, forceRebuild);
   }
 
-  togglePlayPause(): void {
+  getState(): string {
+    if (this.player !== null) {
+      return this.getNativeState(this.player);
+    }
+    return this.currentState;
+  }
+
+  togglePlayPause(): boolean {
     if (this.disposed || this.player === null) {
-      return;
+      return false;
     }
-    if (this.currentState === 'playing') {
-      void this.player.pause().catch(() => {});
-    } else if (this.currentState === 'paused' || this.currentState === 'prepared' || this.currentState === 'completed') {
-      this.claimAudioFocus();
-      try {
-        this.player.setVolume(this.currentVolume);
-      } catch (_ve) {
-      }
-      void this.player.play().catch(() => {});
+    const st: string = this.getNativeState(this.player);
+    if (st === 'playing') {
+      this.pause();
+      return true;
     }
+    return this.play();
   }
 
   pause(): void {
-    if (this.player !== null && this.currentState === 'playing') {
-      void this.player.pause().catch(() => {});
+    if (this.player === null) {
+      return;
+    }
+    const st: string = this.getNativeState(this.player);
+    if (st === 'playing') {
+      void this.player.pause().catch((err: BusinessError) => {
+        DiagLog.record('PLAYER', 'pause failed state=' + st + ' err=' + String(err.code) + ' ' + err.message);
+      });
+    } else if (st === 'initialized') {
+      this.autoPlayNextPrepare = false;
     }
   }
 
-  play(): void {
-    if (!this.disposed && this.player !== null && (this.currentState === 'paused' || this.currentState === 'prepared' || this.currentState === 'completed')) {
+  play(): boolean {
+    if (this.disposed || this.player === null) {
+      return false;
+    }
+    const av: media.AVPlayer = this.player;
+    const st: string = this.getNativeState(av);
+    if (st === 'playing') {
       this.claimAudioFocus();
       try {
-        this.player.setVolume(this.currentVolume);
+        av.setVolume(this.currentVolume);
       } catch (_ve) {
       }
-      void this.player.play().catch(() => {});
+      this.callbacks.onBuffering(false);
+      this.callbacks.onStateChange('playing');
+      return true;
     }
+    if (st === 'paused' || st === 'prepared' || st === 'completed') {
+      this.autoPlayNextPrepare = true;
+      this.claimAudioFocus();
+      try {
+        av.setVolume(this.currentVolume);
+      } catch (_ve) {
+      }
+      void av.play().catch((err: BusinessError) => {
+        if (this.disposed || this.player !== av) {
+          return;
+        }
+        const afterSt: string = this.getNativeState(av);
+        DiagLog.record('PLAYER', 'resume play failed state=' + st + '->' + afterSt + ' err=' + String(err.code) + ' ' + err.message);
+        if (afterSt === 'stopped') {
+          this.autoPlayNextPrepare = true;
+          void av.prepare().catch(() => {
+            if (!this.disposed && this.player === av) {
+              this.hadFatalError = true;
+              this.callbacks.onError('恢复播放失败，点击重试');
+            }
+          });
+        } else if (afterSt === 'error' || afterSt === 'idle' || afterSt === 'released') {
+          this.hadFatalError = true;
+          this.callbacks.onError('恢复播放失败，点击重试');
+        }
+      });
+      return true;
+    }
+    if (st === 'stopped') {
+      this.autoPlayNextPrepare = true;
+      this.claimAudioFocus();
+      void av.prepare().catch((err: BusinessError) => {
+        if (this.disposed || this.player !== av) {
+          return;
+        }
+        DiagLog.record('PLAYER', 'prepare from stopped failed err=' + String(err.code) + ' ' + err.message);
+        this.hadFatalError = true;
+        this.callbacks.onError('恢复播放失败，点击重试');
+      });
+      return true;
+    }
+    if (st === 'initialized') {
+      this.autoPlayNextPrepare = true;
+      this.claimAudioFocus();
+      if (!this.prepareStarted &&
+        this.sourceGen > 0 &&
+        this.sourceGen === this.loadGen &&
+        this.activeAttemptGen > 0 &&
+        this.activeAttemptGen === this.attemptGen) {
+        this.triggerPrepareIfReady(av, this.sourceGen, this.activeAttemptGen);
+      }
+      return true;
+    }
+    return false;
   }
 
   seekTo(ms: number): void {

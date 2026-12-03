@@ -146,6 +146,7 @@ export struct StoryPage {
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
   private heartSeq: number = 0;
+  private lastResumeTapMs: number = 0;
 
   private clearSingleTapTimer(): void {
     if (this.singleTapTimer >= 0) {
@@ -270,7 +271,45 @@ export struct StoryPage {
     }, 760);
   }
 
+  private resumeCurrentPlayback(): void {
+    this.clearSingleTapTimer();
+    Haptics.tap();
+    if (this.playError !== '') {
+      void this.playItemAt(this.currentIndex, true);
+      return;
+    }
+    this.lastResumeTapMs = Date.now();
+    if (this.avCtrl === null) {
+      return;
+    }
+    const resumed: boolean = this.avCtrl.play();
+    if (!resumed) {
+      void this.playItemAt(this.currentIndex, true);
+    }
+  }
+
   private handleStageTap(): void {
+    if (this.playError !== '') {
+      this.clearSingleTapTimer();
+      Haptics.tap();
+      void this.playItemAt(this.currentIndex, true);
+      return;
+    }
+    // 暂停态单击任意舞台区域 0ms 立即续播（避免 220ms 延时被连点/双击点赞吞掉导致无法继续播放）
+    if (!this.isPlaying) {
+      if (!this.firstFrameReady && this.isBuffering) {
+        return;
+      }
+      if (Date.now() - this.lastResumeTapMs < 320) {
+        return;
+      }
+      this.resumeCurrentPlayback();
+      return;
+    }
+    // 刚恢复播放 320ms 内的第二次点击（如双击续播习惯）不误触重新暂停
+    if (Date.now() - this.lastResumeTapMs < 320) {
+      return;
+    }
     if (this.singleTapTimer >= 0) {
       // 220ms 内再次点击判定为双击点赞 + 飘心动画，取消单击暂停
       this.clearSingleTapTimer();
@@ -285,7 +324,10 @@ export struct StoryPage {
       if (this.playError !== '') {
         void this.playItemAt(this.currentIndex, true);
       } else if (this.avCtrl !== null) {
-        this.avCtrl.togglePlayPause();
+        const ok: boolean = this.avCtrl.togglePlayPause();
+        if (!ok) {
+          void this.playItemAt(this.currentIndex, true);
+        }
       }
     }, 220);
   }
@@ -339,6 +381,8 @@ export struct StoryPage {
           this.playError = '';
           this.clearStallWatchdog();
           this.flushPendingNextPrefetch();
+        } else if (st === 'paused' || st === 'stopped') {
+          this.isBuffering = false;
         }
       },
       onFirstFrame: () => {
@@ -483,6 +527,7 @@ export struct StoryPage {
     const item: VideoCardItem = this.items[idx];
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
+    this.lastResumeTapMs = 0;
     // 立即作废旧视频在途 prepare/error 回调并静音，杜绝切条或重试期间旧流报错串扰当前视频
     this.avCtrl.abortCurrentLoad();
     this.firstFrameReady = false;
@@ -2174,24 +2219,24 @@ export struct StoryPage {
                     this.handleStageTap();
                   })
 
-                // 暂停大图标提示（全屏居中，适配任意阔屏比例）
+                // 暂停大播放按钮（直接居中挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
                 if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
-                  Column() {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.play_fill'))
-                        .fontSize(38)
-                        .fontColor(['#E6FFFFFF'])
-                    }
-                    .width(72)
-                    .height(72)
-                    .borderRadius(36)
-                    .backgroundColor('#66000000')
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.play_fill'))
+                      .fontSize(38)
+                      .fontColor(['#E6FFFFFF'])
                   }
-                  .width('100%')
-                  .height('100%')
-                  .justifyContent(FlexAlign.Center)
-                  .alignItems(HorizontalAlign.Center)
-                  .hitTestBehavior(HitTestMode.None)
+                  .width(72)
+                  .height(72)
+                  .borderRadius(36)
+                  .backgroundColor('#66000000')
+                  .border({ width: 1, color: '#33FFFFFF' })
+                  .position({ x: '50%', y: '50%' })
+                  .markAnchor({ x: 36, y: 36 })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                  .onClick(() => {
+                    this.resumeCurrentPlayback();
+                  })
                 }
 
                 // 流加载失败容错面板（居中对齐，绝不卡死转圈）
@@ -2382,6 +2427,7 @@ export struct StoryPage {
           .height('100%')
           .onChange((idx: number) => {
             this.clearSingleTapTimer();
+            this.lastResumeTapMs = 0;
             this.currentIndex = idx;
             Haptics.soft();
             if (this.avCtrl !== null) {
@@ -2567,9 +2613,17 @@ export struct StoryPage {
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
+      if (this.avCtrl !== null) {
+        const st: string = this.avCtrl.getState();
+        this.isPlaying = st === 'playing';
+        if (st === 'paused' || st === 'prepared' || st === 'stopped') {
+          this.isBuffering = false;
+        }
+      }
     })
     .onHidden(() => {
       this.pageActive = false;
+      this.clearSingleTapTimer();
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       if (this.avCtrl !== null) {
@@ -2582,8 +2636,20 @@ export struct StoryPage {
         AppStorage.setOrCreate('bigImgCloseReq', Date.now());
         return true;
       }
-      if (this.commentSheetOpen && this.subRoot !== null) {
-        this.subRoot = null;
+      if (this.commentSheetOpen) {
+        if (this.subRoot !== null) {
+          this.subRoot = null;
+        } else {
+          this.commentSheetOpen = false;
+        }
+        return true;
+      }
+      if (this.favSheetOpen) {
+        this.favSheetOpen = false;
+        return true;
+      }
+      if (this.dmComposeOpen) {
+        this.dmComposeOpen = false;
         return true;
       }
       this.pageActive = false;
