@@ -1157,6 +1157,32 @@ export struct PlayerPage {
     return this.isPortraitFullscreen() ? this.topInset : 0;
   }
 
+  private audioOnlyCoverSize(): number {
+    if (this.isFullscreen) {
+      return this.stageH < 340 ? 108 : 140;
+    }
+    if (this.stageH < 235) {
+      return 60;
+    }
+    if (this.stageH < 280) {
+      return 76;
+    }
+    return 92;
+  }
+
+  private audioOnlyBottomAvoid(): number {
+    if (this.isFullscreen || !this.controlsVisible || this.screenLocked) {
+      return 0;
+    }
+    if (this.stageH < 235) {
+      return 38;
+    }
+    if (this.stageH < 300) {
+      return 32;
+    }
+    return 0;
+  }
+
   private openCurrentInStory(): void {
     if (this.param.isLive === true || this.currentBvid === '') {
       return;
@@ -1330,8 +1356,20 @@ export struct PlayerPage {
     Haptics.toggle(next);
     if (this.streamBundle !== null && this.avCtrl !== null) {
       const pos: number = this.currentMs;
-      await this.avCtrl.playBundle(this.streamBundle, this.currentQuality, '', pos, true, next);
+      await this.avCtrl.playBundle(
+        this.streamBundle,
+        this.currentQuality,
+        this.streamBundle.durlFallbackUrl,
+        pos,
+        true,
+        next
+      );
+      if (this.pageDisposed || this.audioOnlyMode !== next) {
+        return;
+      }
       Toast.ok(next ? '已切换「听视频」纯音频省流模式' : '已恢复视频画面');
+    } else {
+      Toast.ok(next ? '已切换「听视频」模式' : '已恢复视频画面');
     }
   }
 
@@ -5821,41 +5859,6 @@ export struct PlayerPage {
               void this.onSurfaceReady(sid);
             })
 
-          // 听视频（纯音频省流模式）专辑视觉封面舞台
-          if (this.audioOnlyMode) {
-            Column({ space: 10 }) {
-              Image(this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover)
-                .width(this.isFullscreen ? 140 : 92)
-                .height(this.isFullscreen ? 140 : 92)
-                .borderRadius(this.isFullscreen ? 70 : 46)
-                .objectFit(ImageFit.Cover)
-                .border({ width: 2, color: Tokens.accent })
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.headphones'))
-                  .fontSize(14)
-                  .fontColor([Tokens.accent])
-                Text('听视频模式')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#E6FFFFFF')
-              }
-              Text('切换回视频画面')
-                .fontSize(11)
-                .fontColor('#FFFFFF')
-                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#66FFFFFF')
-                .onClick(() => {
-                  void this.toggleAudioOnlyMode();
-                })
-            }
-            .width('100%')
-            .height('100%')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-            .backgroundColor('#E60B0D12')
-          }
-
           // 首帧前封面占位（与列表卡片一镜到底衔接，Contain 保持原比例绝不拉伸）
           if (!this.firstFrameReady && !this.audioOnlyMode) {
             Image(this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover)
@@ -6402,6 +6405,53 @@ export struct PlayerPage {
                   })
               )
             )
+
+          // 听视频（纯音频省流模式）专辑视觉封面舞台（置于全屏手势层之上，背景与装饰元素透传手势，仅「切换回视频画面」按钮拦截点击）
+          if (this.audioOnlyMode) {
+            Column({ space: this.isFullscreen ? 10 : (this.stageH < 235 ? 6 : 8) }) {
+              Image(this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover)
+                .width(this.audioOnlyCoverSize())
+                .height(this.audioOnlyCoverSize())
+                .borderRadius(this.audioOnlyCoverSize() / 2)
+                .objectFit(ImageFit.Cover)
+                .border({ width: 2, color: Tokens.accent })
+                .hitTestBehavior(HitTestMode.None)
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.headphones'))
+                  .fontSize(14)
+                  .fontColor([Tokens.accent])
+                  .hitTestBehavior(HitTestMode.None)
+                Text('听视频模式')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#E6FFFFFF')
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .hitTestBehavior(HitTestMode.None)
+              if (!this.screenLocked) {
+                Text('切换回视频画面')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#66FFFFFF')
+                  .border({ width: 0.5, color: '#40FFFFFF' })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .hitTestBehavior(HitTestMode.Block)
+                  .onClick(() => {
+                    void this.toggleAudioOnlyMode();
+                  })
+              }
+            }
+            .width('100%')
+            .height('100%')
+            .padding({ bottom: this.audioOnlyBottomAvoid() })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .backgroundColor('#E60B0D12')
+            .hitTestBehavior(HitTestMode.None)
+          }
 
           // 省流阅读模式 / 移动数据确认拦截层
           if (this.dataSaverHold || this.cellularConfirmHold) {
