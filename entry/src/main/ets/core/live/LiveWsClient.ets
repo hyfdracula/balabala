@@ -541,6 +541,7 @@ export class LiveWsClient {
   }
 
   private async fetchDanmuServerInfo(roomId: number, forceGuest: boolean): Promise<LiveDanmuServerInfo | null> {
+    await BiliHttp.ensureBuvid();
     let uid: number = forceGuest ? 0 : await this.resolveAuthUid();
     const useGuest: boolean = forceGuest || uid <= 0;
     if (useGuest) {
@@ -668,7 +669,8 @@ export class LiveWsClient {
 
       const opts: webSocket.WebSocketRequestOptions = {
         header: {
-          'User-Agent': BILI_WEB_UA
+          'User-Agent': BILI_WEB_UA,
+          'Origin': 'https://live.bilibili.com'
         },
         pingInterval: 0
       };

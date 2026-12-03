@@ -25,6 +25,8 @@ import {
   FavFolderItem,
   InAppPipPayload,
   LiveDanmakuMsg,
+  LivePlayInfo,
+  LiveQualityOption,
   LiveSuperChatMsg,
   OfflineCacheFolder,
   PlayerRouteParam,
@@ -47,7 +49,7 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, isHdrQuality, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
@@ -223,6 +225,8 @@ export struct PlayerPage {
   @State private liveWsStatus: string = '正在连接弹幕...';
   @State private liveChatDraft: string = '';
   @State private liveEmoteOpen: boolean = false;
+  @State private liveQualities: LiveQualityOption[] = [];
+  @State private currentLiveQn: number = 150;
   @State private fansMedals: FansMedalItem[] = [];
   @State private medalSheetOpen: boolean = false;
   @State private commentEmoteOpen: boolean = false;
@@ -351,6 +355,7 @@ export struct PlayerPage {
   private liveWs: LiveWsClient | null = null;
   private liveRealRoomId: number = 0;
   private liveClockStartMs: number = 0;
+  private liveEosReconnectCount: number = 0;
   private liveChatScroller: Scroller = new Scroller();
   private pageActive: boolean = true;
   private appBackgrounded: boolean = false;
@@ -518,13 +523,16 @@ export struct PlayerPage {
       initQn = 125;
     }
     this.currentQuality = initQn;
+    this.currentLiveQn = cfg.liveQuality > 0 ? cfg.liveQuality : 150;
     this.danmakuOn = cfg.danmakuOn;
     this.danmakuOpacity = cfg.danmakuOpacity;
     this.danmakuFontScale = cfg.danmakuFontScale;
     this.danmakuArea = cfg.danmakuArea;
     this.danmakuSpeed = cfg.danmakuSpeed;
     this.danmakuLineHeight = cfg.danmakuLineHeight;
-    this.playbackSpeed = cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0;
+    this.playbackSpeed = this.param.isLive === true
+      ? 1.0
+      : (cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0);
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.dmBlockScroll = cfg.danmakuBlockScroll;
@@ -583,6 +591,7 @@ export struct PlayerPage {
           this.firstFrameReady = true;
           this.isBuffering = false;
           this.playError = '';
+          this.liveEosReconnectCount = 0;
           this.flushPendingSecondaryLoads();
           this.scheduleAutoHideControls();
         }
@@ -591,6 +600,7 @@ export struct PlayerPage {
         this.firstFrameReady = true;
         this.isBuffering = false;
         this.playError = '';
+        this.liveEosReconnectCount = 0;
         this.flushPendingSecondaryLoads();
         this.scheduleNextItemPrewarm(this.currentBvid, this.currentCid);
       },
@@ -623,6 +633,20 @@ export struct PlayerPage {
       onCompleted: () => {
         this.isPlaying = false;
         this.controlsVisible = true;
+        // 直播流严禁执行单集循环 seek(0)，偶发断流 EOS 自动拉最新线路重连（最多 2 次）
+        if (this.param.isLive === true) {
+          if (this.isPlaybackPermitted() && this.liveEosReconnectCount < 2) {
+            this.liveEosReconnectCount += 1;
+            this.isBuffering = true;
+            void this.refreshActiveStreamForRecovery(0).then((ok: boolean) => {
+              if (!ok && !this.pageDisposed) {
+                this.isBuffering = false;
+                this.playError = '直播流已中断，点击重试刷新';
+              }
+            });
+          }
+          return;
+        }
         if (this.sleepModeMin === -1) {
           this.sleepModeMin = 0;
           Toast.info('定时关闭：当前视频已播完，已停止连播');
@@ -638,7 +662,7 @@ export struct PlayerPage {
         if (this.isFullscreen && PrefsStore.settings().exitFullscreenOnComplete) {
           this.toggleFullscreen();
         }
-        if (this.playLoopMode === 'pause' || this.param.isLive === true) {
+        if (this.playLoopMode === 'pause') {
           return;
         }
         const advanced: boolean = this.tryAdvanceNextEpisode(this.playLoopMode);
@@ -676,9 +700,11 @@ export struct PlayerPage {
         return this.refreshActiveStreamForRecovery(resumeMs);
       }
     });
-    this.avCtrl.setLooping(this.playLoopMode === 'single');
-    if (this.playbackSpeed !== 1.0) {
-      this.avCtrl.setSpeed(this.playbackSpeed);
+    if (this.param.isLive !== true) {
+      this.avCtrl.setLooping(this.playLoopMode === 'single');
+      if (this.playbackSpeed !== 1.0) {
+        this.avCtrl.setSpeed(this.playbackSpeed);
+      }
     }
     // 并行预创建原生 AVPlayer，不等 XComponent onLoad，削减首帧等待
     void this.avCtrl.ensureCreated();
@@ -735,6 +761,10 @@ export struct PlayerPage {
       // 立即在 aboutToAppear 阶段并行启动播放器会话（不阻塞等待 XComponent.onLoad 动画完毕，surface 就绪即刻 prepare）
       this.initialSessionBooted = true;
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+    } else if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
+      // 直播间同样在 aboutToAppear 阶段提前并行拉取直播流与 WS 弹幕，Surface 就绪后立即 prepare 提速起播
+      this.initialSessionBooted = true;
+      void this.startLivePlayback(this.param.roomId!, false, false);
     }
     this.scheduleAutoHideControls();
   }
@@ -879,11 +909,28 @@ export struct PlayerPage {
     const targetQn: number = this.currentQuality > 0 ? this.currentQuality : 80;
 
     if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
-      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(this.param.roomId!, PrefsStore.settings().liveQuality);
-      if (!this.isPlaybackPermitted() || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl || liveUrl === '') {
+      const targetLiveQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
+      const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(this.param.roomId!, targetLiveQn);
+      if (!this.isPlaybackPermitted() || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl) {
         return false;
       }
-      await ctrl.loadDirectUrl(liveUrl, 0, true, true);
+      if (liveInfo.roomId > 0) {
+        this.liveRealRoomId = liveInfo.roomId;
+      }
+      if (liveInfo.qualities.length > 0) {
+        this.liveQualities = liveInfo.qualities;
+      }
+      if (liveInfo.currentQn > 0) {
+        this.currentLiveQn = liveInfo.currentQn;
+      }
+      const urls: string[] = [];
+      for (let i = 0; i < liveInfo.candidates.length; i++) {
+        urls.push(liveInfo.candidates[i].url);
+      }
+      if (urls.length === 0) {
+        return false;
+      }
+      await ctrl.loadLiveStream(urls, true, true);
       return true;
     }
 
@@ -2215,8 +2262,9 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       await this.avCtrl.init(sid);
     }
-    if (this.param.isLive === true && this.param.roomId !== undefined && this.param.roomId > 0) {
-      await this.startLivePlayback(this.param.roomId);
+    if (this.param.isLive === true && this.param.roomId !== undefined && this.param.roomId > 0 && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
+      await this.startLivePlayback(this.param.roomId, false, false);
     } else if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0) && !this.initialSessionBooted) {
       this.initialSessionBooted = true;
       await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
@@ -2387,26 +2435,86 @@ export struct PlayerPage {
     });
   }
 
-  private async startLivePlayback(roomId: number): Promise<void> {
+  private liveQualityOptions(): LiveQualityOption[] {
+    if (this.liveQualities.length > 0) {
+      return this.liveQualities;
+    }
+    const defaults: LiveQualityOption[] = [
+      { qn: 10000, desc: '原画' },
+      { qn: 400, desc: '蓝光' },
+      { qn: 250, desc: '超清' },
+      { qn: 150, desc: '高清' },
+      { qn: 80, desc: '流畅' }
+    ];
+    return defaults;
+  }
+
+  private liveQualityBadgeText(): string {
+    for (let i = 0; i < this.liveQualities.length; i++) {
+      if (this.liveQualities[i].qn === this.currentLiveQn && this.liveQualities[i].desc !== '') {
+        return this.liveQualities[i].desc;
+      }
+    }
+    return liveQualityLabelOf(this.currentLiveQn);
+  }
+
+  private async switchLiveQuality(qn: number): Promise<void> {
+    this.qualitySheetOpen = false;
+    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+    if (rid <= 0 || qn <= 0) {
+      return;
+    }
+    this.currentLiveQn = qn;
+    Haptics.tick();
+    Toast.info('切换直播画质：' + this.liveQualityBadgeText());
+    await this.startLivePlayback(rid, true, true);
+  }
+
+  private async startLivePlayback(roomId: number, forceRebuild: boolean = false, keepWs: boolean = false): Promise<void> {
+    const sessionSeq: number = ++this.videoSessionSeq;
     this.isBuffering = true;
+    this.firstFrameReady = false;
     this.playError = '';
+    this.liveEosReconnectCount = 0;
     this.syncHdrDisplayState(false);
-    this.liveRealRoomId = roomId;
-    this.liveDanmakus = [];
-    this.liveSuperChats = [];
-    this.danmakus = [];
-    this.dmHitBridge.clearLive();
-    this.liveClockStartMs = Date.now();
-    this.connectLiveWs(roomId);
-    const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(roomId, PrefsStore.settings().liveQuality);
-    if (liveUrl === '') {
+    if (this.avCtrl !== null) {
+      this.avCtrl.abortCurrentLoad();
+    }
+    if (!keepWs || this.liveWs === null) {
+      this.liveRealRoomId = roomId;
+      this.liveDanmakus = [];
+      this.liveSuperChats = [];
+      this.danmakus = [];
+      this.dmHitBridge.clearLive();
+      this.liveClockStartMs = Date.now();
+      this.connectLiveWs(roomId);
+    }
+    const targetLiveQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
+    const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(roomId, targetLiveQn);
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+      return;
+    }
+    if (liveInfo.roomId > 0) {
+      this.liveRealRoomId = liveInfo.roomId;
+    }
+    if (liveInfo.qualities.length > 0) {
+      this.liveQualities = liveInfo.qualities;
+    }
+    if (liveInfo.currentQn > 0) {
+      this.currentLiveQn = liveInfo.currentQn;
+    }
+    const urls: string[] = [];
+    for (let i = 0; i < liveInfo.candidates.length; i++) {
+      urls.push(liveInfo.candidates[i].url);
+    }
+    if (urls.length === 0) {
       this.isBuffering = false;
-      this.playError = '当前直播间未开播或流地址不可用';
+      this.playError = liveInfo.errorMsg !== '' ? liveInfo.errorMsg : '当前直播间未开播或流地址不可用';
       return;
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
-      await this.avCtrl.loadDirectUrl(liveUrl, 0, this.isPlaybackPermitted());
+      await this.avCtrl.loadLiveStream(urls, this.isPlaybackPermitted(), forceRebuild);
     }
   }
 
@@ -3926,58 +4034,86 @@ export struct PlayerPage {
 
       Scroll() {
         Column({ space: 8 }) {
-          ForEach(
-            this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
-              ? this.streamBundle.acceptQuality
-              : [80, 64, 32, 16],
-            (qn: number) => {
-              Row({ space: 6 }) {
-                Text(qualityLabelOf(qn))
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.currentQuality === qn ? Tokens.accent : Tokens.fg)
-                if (isHdrQuality(qn)) {
-                  Text(qn === 126 ? 'Dolby' : 'HDR')
-                    .fontSize(10)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.currentQuality === qn ? Tokens.accent : '#D97706')
-                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
+          if (this.param.isLive === true) {
+            ForEach(
+              this.liveQualityOptions(),
+              (opt: LiveQualityOption) => {
+                Row({ space: 6 }) {
+                  Text(opt.desc !== '' ? opt.desc : liveQualityLabelOf(opt.qn))
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(this.currentLiveQn === opt.qn ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.currentLiveQn === opt.qn ? Tokens.accent : Tokens.fg)
+                  Blank()
+                  if (this.currentLiveQn === opt.qn) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(16)
+                      .fontColor([Tokens.accent])
+                  }
                 }
-                if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
-                  Text('SDR映射')
-                    .fontSize(10)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface)
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.currentLiveQn === opt.qn ? Tokens.accentSoft : Tokens.surface2)
+                .onClick(() => {
+                  void this.switchLiveQuality(opt.qn);
+                })
+              },
+              (opt: LiveQualityOption) => 'lqn_' + String(opt.qn) + '_' + (this.currentLiveQn === opt.qn ? '1' : '0')
+            )
+          } else {
+            ForEach(
+              this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
+                ? this.streamBundle.acceptQuality
+                : [80, 64, 32, 16],
+              (qn: number) => {
+                Row({ space: 6 }) {
+                  Text(qualityLabelOf(qn))
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.currentQuality === qn ? Tokens.accent : Tokens.fg)
+                  if (isHdrQuality(qn)) {
+                    Text(qn === 126 ? 'Dolby' : 'HDR')
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.currentQuality === qn ? Tokens.accent : '#D97706')
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
+                  }
+                  if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
+                    Text('SDR映射')
+                      .fontSize(10)
+                      .fontColor(Tokens.dim2)
+                      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface)
+                  }
+                  if (qn >= 112 && this.streamBundle !== null && this.streamBundle.dashVideos.length > 0 && !this.hasTrackForQuality(qn)) {
+                    Text('大会员')
+                      .fontSize(10)
+                      .fontColor(Tokens.dim2)
+                      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface)
+                  }
+                  Blank()
+                  if (this.currentQuality === qn) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(16)
+                      .fontColor([Tokens.accent])
+                  }
                 }
-                if (qn >= 112 && this.streamBundle !== null && this.streamBundle.dashVideos.length > 0 && !this.hasTrackForQuality(qn)) {
-                  Text('大会员')
-                    .fontSize(10)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface)
-                }
-                Blank()
-                if (this.currentQuality === qn) {
-                  SymbolGlyph($r('sys.symbol.checkmark'))
-                    .fontSize(16)
-                    .fontColor([Tokens.accent])
-                }
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-              .borderRadius(Tokens.rMd)
-              .backgroundColor(this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
-              .onClick(() => {
-                void this.switchQuality(qn);
-              })
-            },
-            (qn: number) => String(qn) + '_' + (this.currentQuality === qn ? '1' : '0')
-          )
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
+                .onClick(() => {
+                  void this.switchQuality(qn);
+                })
+              },
+              (qn: number) => String(qn) + '_' + (this.currentQuality === qn ? '1' : '0')
+            )
+          }
         }
         .width('100%')
       }
@@ -5611,10 +5747,13 @@ export struct PlayerPage {
                 this.triggerPiP();
               })
               this.moreToolTile($r('sys.symbol.link'), '复制链接', false, () => {
-                const link: string = 'https://www.bilibili.com/video/' + this.currentBvid;
+                const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+                const link: string = this.param.isLive === true
+                  ? ('https://live.bilibili.com/' + String(rid))
+                  : ('https://www.bilibili.com/video/' + this.currentBvid);
                 if (Format.copyText(link)) {
                   Haptics.success();
-                  Toast.ok('已复制视频链接');
+                  Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
                 }
                 this.moreSheetOpen = false;
               })
@@ -6592,7 +6731,7 @@ export struct PlayerPage {
                 .onClick(() => {
                   Haptics.tap();
                   if (this.param.isLive === true && this.param.roomId !== undefined) {
-                    void this.startLivePlayback(this.param.roomId);
+                    void this.startLivePlayback(this.param.roomId, true, false);
                   } else if (this.detail !== null && this.detail.isBangumi === true) {
                     void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
                   } else {
@@ -7110,7 +7249,20 @@ export struct PlayerPage {
                       })
                   )
 
-                if (this.param.isLive !== true) {
+                if (this.param.isLive === true) {
+                  Text(this.liveQualityBadgeText())
+                    .fontSize(11)
+                    .fontColor('#FFFFFF')
+                    .maxLines(1)
+                    .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#66000000')
+                    .flexShrink(0)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.qualitySheetOpen = true;
+                    })
+                } else {
                   Text(qualityBadgeText(this.currentQuality))
                     .fontSize(11)
                     .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Normal)
@@ -7225,6 +7377,22 @@ export struct PlayerPage {
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.accent)
                       .flexShrink(0)
+                    Text('刷新')
+                      .fontSize(11)
+                      .fontColor('#E6FFFFFF')
+                      .maxLines(1)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#55000000')
+                      .flexShrink(0)
+                      .onClick(() => {
+                        const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+                        if (rid > 0) {
+                          Haptics.tap();
+                          Toast.info('正在刷新直播流...');
+                          void this.startLivePlayback(rid, true, true);
+                        }
+                      })
                     Blank()
                   } else {
                     Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))

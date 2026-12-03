@@ -503,6 +503,29 @@ export interface LiveSuperChatMsg {
   timeSec: number;
 }
 
+export interface LiveQualityOption {
+  qn: number;
+  desc: string;
+}
+
+export interface LiveStreamCandidate {
+  url: string;
+  protocol: string;
+  format: string;
+  codec: string;
+  qn: number;
+  host: string;
+}
+
+export interface LivePlayInfo {
+  roomId: number;
+  liveStatus: number;
+  currentQn: number;
+  qualities: LiveQualityOption[];
+  candidates: LiveStreamCandidate[];
+  errorMsg: string;
+}
+
 export interface FansMedalItem {
   medalId: number;
   medalName: string;

@@ -3,7 +3,7 @@ import { Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
-import { InAppPipPayload, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
+import { InAppPipPayload, LivePlayInfo, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../core/api/SponsorBlockApi';
 import { AvPlayerController } from '../core/player/AvPlayerController';
@@ -194,9 +194,15 @@ export struct InAppPipOverlay {
     ctrl.setMetadata(p.title, p.ownerName, p.cover, p.duration * 1000);
 
     if (p.isLive === true && (p.roomId ?? 0) > 0) {
-      const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(p.roomId ?? 0, PrefsStore.settings().liveQuality);
-      if (liveUrl !== '' && this.avCtrl === ctrl) {
-        await ctrl.loadDirectUrl(liveUrl, 0, true);
+      const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(p.roomId ?? 0, PrefsStore.settings().liveQuality);
+      const liveUrls: string[] = [];
+      for (let i = 0; i < liveInfo.candidates.length; i++) {
+        liveUrls.push(liveInfo.candidates[i].url);
+      }
+      if (liveUrls.length > 0 && this.avCtrl === ctrl) {
+        await ctrl.loadLiveStream(liveUrls, true, true);
+      } else if (this.avCtrl === ctrl) {
+        this.isBuffering = false;
       }
       return;
     }

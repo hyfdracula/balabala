@@ -522,6 +522,11 @@ export class AvPlayerController {
   private activeSourceFallbackDirectUrl: string = '';
   private activeSourceFallbackResolver: (() => Promise<string>) | null = null;
   private activeSourceTargetQn: number = 80;
+  // 直播专用状态：独立 live.bilibili.com 请求头、多协议/多 CDN 故障转移队列与起播看门狗，严格禁用 seek/setSpeed/loop
+  private liveStreamMode: boolean = false;
+  private liveCandidates: string[] = [];
+  private liveCandidateIdx: number = 0;
+  private livePausedAtTs: number = 0;
   private callbacks: PlayerCallbacks;
 
   constructor(callbacks: PlayerCallbacks) {
@@ -813,9 +818,9 @@ export class AvPlayerController {
     this.seekTargetMs = -1;
     this.pendingNextSeekMs = -1;
 
-    const resumeMs: number = Math.max(0, Math.floor(targetMs));
+    const resumeMs: number = this.liveStreamMode ? 0 : Math.max(0, Math.floor(targetMs));
     this.lastKnownPosMs = resumeMs;
-    const hadUpstreamErr: boolean = this.currentDashMode === 'proxy' &&
+    const hadUpstreamErr: boolean = !this.liveStreamMode && this.currentDashMode === 'proxy' &&
       this.activeDashSid > 0 &&
       LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
 
@@ -832,14 +837,16 @@ export class AvPlayerController {
     this.callbacks.onBuffering(true);
 
     try {
-      LocalMpdServer.shared().recycleMediaSession();
-      await LocalMpdServer.shared().ensureHealthy();
-      if (this.disposed || gen !== this.loadGen) {
-        return;
+      if (!this.liveStreamMode) {
+        LocalMpdServer.shared().recycleMediaSession();
+        await LocalMpdServer.shared().ensureHealthy();
+        if (this.disposed || gen !== this.loadGen) {
+          return;
+        }
       }
 
       const shouldRefreshFromApi: boolean = this.callbacks.onRefreshStream !== undefined &&
-        (hadUpstreamErr || this.midRecoveryCount >= 2 || this.activeSourceBundle === null);
+        (this.liveStreamMode || hadUpstreamErr || this.midRecoveryCount >= 2 || this.activeSourceBundle === null);
       if (shouldRefreshFromApi && this.callbacks.onRefreshStream !== undefined) {
         let refreshed: boolean = false;
         try {
@@ -856,13 +863,13 @@ export class AvPlayerController {
       this.firstFrameEmitted = false;
       this.hadFatalError = true;
       this.prepareStarted = false;
-      this.pendingSeekMs = resumeMs;
+      this.pendingSeekMs = this.liveStreamMode ? 0 : resumeMs;
       this.autoPlayNextPrepare = autoPlay;
       if (autoPlay) {
         this.claimAudioFocus();
       }
 
-      if (this.activeSourceBundle !== null && !this.audioOnlyActive && this.currentDashMode !== 'mp4') {
+      if (!this.liveStreamMode && this.activeSourceBundle !== null && !this.audioOnlyActive && this.currentDashMode !== 'mp4') {
         const bundle: PlayStreamBundle = this.activeSourceBundle;
         const cfg: AppSettings = PrefsStore.settings();
         const targetQn: number = this.activeQualityId > 0 ? this.activeQualityId : this.activeSourceTargetQn;
@@ -899,7 +906,7 @@ export class AvPlayerController {
         : this.activeSourceFallbackDirectUrl;
       if (directUrl !== '') {
         this.fallbackStage = 3;
-        await this.loadDirectUrlInternal(gen, nextAttempt, directUrl, resumeMs, true);
+        await this.loadDirectUrlInternal(gen, nextAttempt, directUrl, resumeMs, true, this.liveStreamMode);
         return;
       }
       if (this.activeSourceFallbackResolver !== null) {
@@ -986,6 +993,10 @@ export class AvPlayerController {
     }, 600);
   }
 
+  private hasNextLiveCandidate(): boolean {
+    return this.liveStreamMode && (this.liveCandidateIdx + 1) < this.liveCandidates.length;
+  }
+
   private armPrepareWatchdog(gen: number, attempt: number): void {
     this.clearStartupWatchdog();
     if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.firstFrameEmitted) {
@@ -994,7 +1005,18 @@ export class AvPlayerController {
     const stageAtArm: number = this.fallbackStage;
     const hasNextFallback: boolean = this.fallbackProxyBundle !== null || this.fallbackAltBundle !== null ||
       this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null;
-    if (this.currentDashMode === 'proxy' && stageAtArm < 3 && hasNextFallback) {
+    if (this.currentDashMode === 'live' && this.hasNextLiveCandidate()) {
+      // 直播节点（如异常 TS/慢 CDN）4.2s 未完成准备即判定超时，自动切换下一协议/备用线路
+      this.startupWatchdogTimer = setTimeout(() => {
+        this.startupWatchdogTimer = -1;
+        if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+          this.firstFrameEmitted || this.currentState !== 'initialized') {
+          return;
+        }
+        DiagLog.record('PLAYER', 'live prepare stalled >4.2s idx=' + String(this.liveCandidateIdx) + ' -> failover');
+        this.handlePlaybackError(gen, attempt, '直播线路准备超时，自动切换备用线路');
+      }, 4200);
+    } else if (this.currentDashMode === 'proxy' && stageAtArm < 3 && hasNextFallback) {
       // 预热流式代理通道内置 1.8s 多 CDN 故障切换，3.8s 仍未完成准备则迅速切换下一兜底链路
       this.startupWatchdogTimer = setTimeout(() => {
         this.startupWatchdogTimer = -1;
@@ -1023,6 +1045,22 @@ export class AvPlayerController {
   private armPostPrepareWatchdog(gen: number, attempt: number): void {
     this.clearStartupWatchdog();
     if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || this.firstFrameEmitted || !this.autoPlayNextPrepare) {
+      return;
+    }
+    if (this.currentDashMode === 'live' && this.hasNextLiveCandidate()) {
+      // 直播 prepared 后 4.8s 仍未渲染首帧，判定该协议/节点无数据流或解码异常，自动切下一候选
+      this.startupWatchdogTimer = setTimeout(() => {
+        this.startupWatchdogTimer = -1;
+        if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+          this.firstFrameEmitted || this.player === null) {
+          return;
+        }
+        if (this.currentState !== 'prepared' && this.currentState !== 'playing') {
+          return;
+        }
+        DiagLog.record('PLAYER', 'live firstFrame stalled >4.8s idx=' + String(this.liveCandidateIdx) + ' -> failover');
+        this.handlePlaybackError(gen, attempt, '直播首帧拉流超时，自动切换备用线路');
+      }, 4800);
       return;
     }
     const stageAtArm: number = this.fallbackStage;
@@ -1062,6 +1100,9 @@ export class AvPlayerController {
     }
     this.firstFrameEmitted = true;
     this.clearStartupWatchdog();
+    if (this.liveStreamMode && this.activePrimaryVideoUrl !== '') {
+      NetUtil.reportHostSuccess(this.activePrimaryVideoUrl);
+    }
     const costMs: number = this.loadStartTs > 0 ? Math.max(0, Date.now() - this.loadStartTs) : 0;
     const ramHits: number = this.currentDashMode === 'proxy'
       ? LocalMpdServer.shared().getSessionRamHitCount(this.activeDashSid)
@@ -1153,6 +1194,8 @@ export class AvPlayerController {
     this.fallbackProxyLadder = [];
     this.fallbackProxyAudio = null;
     this.fallbackProxyQuickTrack = null;
+    this.liveCandidates = [];
+    this.liveCandidateIdx = 0;
     if (this.player !== null) {
       const st: string = this.getNativeState(this.player);
       if (st === 'prepared' || st === 'playing' || st === 'paused' || st === 'completed') {
@@ -1259,12 +1302,15 @@ export class AvPlayerController {
     return media.PlaybackSpeed.SPEED_FORWARD_3_00_X;
   }
 
-  private buildHeaders(): Record<string, string> {
-    // 媒体分片与 MP4 直链仅校验 URL 签名 + Referer + User-Agent，不附加冗长 Cookie 以免增大首包或触发 CDN 拒绝
+  private buildHeaders(forLive: boolean = false): Record<string, string> {
+    // 媒体分片与直链仅校验 URL 签名 + Referer + User-Agent；直播流必须携带 live.bilibili.com 防盗链头
     const h: Record<string, string> = {
-      'Referer': BILI_REFERER,
+      'Referer': forLive ? 'https://live.bilibili.com/' : BILI_REFERER,
       'User-Agent': BILI_WEB_UA
     };
+    if (forLive) {
+      h['Origin'] = 'https://live.bilibili.com';
+    }
     if (PrefsStore.settings().biliDirectTraffic) {
       h['X-Bili-Traffic-Mode'] = 'direct';
     }
@@ -1625,13 +1671,18 @@ export class AvPlayerController {
         this.triggerPrepareIfReady(av, boundGen, boundAttempt);
       } else if (state === 'prepared') {
         try {
-          av.loop = this.loopSingle;
-          if (this.pendingSeekMs > 1500) {
-            av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+          if (!this.liveStreamMode) {
+            av.loop = this.loopSingle;
+            if (this.pendingSeekMs > 1500) {
+              av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+              this.pendingSeekMs = 0;
+            }
+            if (this.currentSpeed !== 1.0) {
+              av.setSpeed(this.mapSpeed(this.currentSpeed));
+            }
+          } else {
+            // 鸿蒙 AVPlayer 直播流禁止 seek / setSpeed / loop，否则易触发 5400102/5400106
             this.pendingSeekMs = 0;
-          }
-          if (this.currentSpeed !== 1.0) {
-            av.setSpeed(this.mapSpeed(this.currentSpeed));
           }
           av.setVolume(this.currentVolume);
         } catch (_pe) {
@@ -1671,6 +1722,7 @@ export class AvPlayerController {
         }
         this.hadFatalError = false;
         this.pausedByAudioInterrupt = false;
+        this.livePausedAtTs = 0;
         this.isBufferingNow = false;
         this.bufferingStartTs = 0;
         this.clearMidRecoveryWatchdogs();
@@ -1696,6 +1748,9 @@ export class AvPlayerController {
       } else if (state === 'paused') {
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
+        if (this.liveStreamMode) {
+          this.livePausedAtTs = Date.now();
+        }
         this.callbacks.onBuffering(false);
         void this.syncAvSessionState(false, av.currentTime);
         if (!this.remoteCastActive && !this.recoveringMidPlayback) {
@@ -1822,7 +1877,7 @@ export class AvPlayerController {
         if (this.firstFrameEmitted && this.currentState === 'playing') {
           this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
         }
-        if (PrefsStore.settings().autoDowngradeStutter && this.currentState === 'playing') {
+        if (!this.liveStreamMode && PrefsStore.settings().autoDowngradeStutter && this.currentState === 'playing') {
           this.stallTimestamps.push(now);
           const recent: number[] = [];
           for (let i = 0; i < this.stallTimestamps.length; i++) {
@@ -1947,20 +2002,48 @@ export class AvPlayerController {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.clearMidRecoveryWatchdogs();
-    // 播中出错触发多级兜底时保留当前播放进度，避免从 00:00 重头播放
-    const preservePos: number = this.pendingSeekMs > 1500
-      ? this.pendingSeekMs
-      : (this.lastKnownPosMs > 1500 ? this.lastKnownPosMs : 0);
-    if (preservePos > 1500) {
-      this.pendingSeekMs = preservePos;
+    // 播中出错触发多级兜底时保留当前播放进度，避免从 00:00 重头播放（直播模式严格禁止 seek）
+    if (!this.liveStreamMode) {
+      const preservePos: number = this.pendingSeekMs > 1500
+        ? this.pendingSeekMs
+        : (this.lastKnownPosMs > 1500 ? this.lastKnownPosMs : 0);
+      if (preservePos > 1500) {
+        this.pendingSeekMs = preservePos;
+      }
+    } else {
+      this.pendingSeekMs = 0;
     }
-    if (this.currentDashMode === 'direct' && !this.firstFrameEmitted) {
-      this.activeDirectFailedBeforeFrame = true;
+    if ((this.currentDashMode === 'direct' || this.liveStreamMode) && !this.firstFrameEmitted) {
+      if (this.currentDashMode === 'direct') {
+        this.activeDirectFailedBeforeFrame = true;
+      }
       if (this.activePrimaryVideoUrl !== '') {
         NetUtil.reportHostFailure(this.activePrimaryVideoUrl);
       }
     }
     DiagLog.record('PLAYER', 'error stage=' + String(this.fallbackStage) + ' mode=' + this.currentDashMode + ' qn=' + String(this.activeQualityId) + ' msg=' + msg);
+
+    // 直播多协议/多 CDN 自动故障转移：FLV -> HLS fMP4 -> HLS TS -> 备用节点 -> HEVC 兜底
+    if (this.liveStreamMode) {
+      if ((this.liveCandidateIdx + 1) < this.liveCandidates.length) {
+        this.liveCandidateIdx += 1;
+        const nextLiveUrl: string = this.liveCandidates[this.liveCandidateIdx];
+        const nextAttempt: number = ++this.attemptGen;
+        this.activeSourceDirectUrl = nextLiveUrl;
+        this.activeSourceFallbackDirectUrl = nextLiveUrl;
+        this.activePrimaryVideoUrl = nextLiveUrl;
+        DiagLog.record('PLAYER', 'fallback -> live #' + String(this.liveCandidateIdx) + ' host=' + NetUtil.extractHost(nextLiveUrl));
+        void this.loadDirectUrlInternal(gen, nextAttempt, nextLiveUrl, 0, true, true);
+        return;
+      }
+      if (this.firstFrameEmitted && this.callbacks.onRefreshStream !== undefined && !this.recoveringMidPlayback) {
+        void this.recoverPlaybackAt(0, 'live-mid-error', true, false);
+        return;
+      }
+      DiagLog.record('PLAYER', 'unrecovered live error: ' + msg);
+      this.callbacks.onError(msg);
+      return;
+    }
 
     // Stage 1 兜底：若当前走代理失败则切换直连单轨（保留低清/AVC 兼容轨，绝不跃迁至 4K）；若当前走直连/MP4 失败则切预热代理 DASH
     if (this.fallbackStage < 1 && this.fallbackProxyBundle !== null && this.fallbackProxyLadder.length > 0) {
@@ -2218,6 +2301,10 @@ export class AvPlayerController {
     const gen: number = ++this.loadGen;
     const attempt: number = ++this.attemptGen;
     this.audioOnlyActive = audioOnly;
+    this.liveStreamMode = false;
+    this.liveCandidates = [];
+    this.liveCandidateIdx = 0;
+    this.livePausedAtTs = 0;
     this.pureAudioStream = false;
     this.pausedByAudioInterrupt = false;
     if (this.session !== null) {
@@ -2672,34 +2759,38 @@ export class AvPlayerController {
     attempt: number,
     url: string,
     startMs: number,
-    forceRebuild: boolean = false
+    forceRebuild: boolean = false,
+    isLiveStream: boolean = false
   ): Promise<void> {
     if (url === '') {
       return;
     }
-    this.pendingSeekMs = startMs;
+    this.pendingSeekMs = isLiveStream ? 0 : startMs;
     await this.enqueueOp(async () => {
       if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen) {
         return;
       }
       try {
-        this.currentDashMode = 'mp4';
+        this.currentDashMode = isLiveStream ? 'live' : 'mp4';
+        this.activePrimaryVideoUrl = url;
         const av: media.AVPlayer | null = await this.prepareIdlePlayer(forceRebuild);
         if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen || av === null) {
           return;
         }
-        const directBuf: number = this.compactBufferMode
+        const directBuf: number = isLiveStream
           ? 4
-          : Math.min(20, Math.max(10, PrefsStore.settings().bufferDurationSec * 2));
-        const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders());
+          : (this.compactBufferMode
+            ? 4
+            : Math.min(20, Math.max(10, PrefsStore.settings().bufferDurationSec * 2)));
+        const src: media.MediaSource = media.createMediaSourceWithUrl(url, this.buildHeaders(isLiveStream));
         this.sourceGen = gen;
         this.activeAttemptGen = attempt;
         this.prepareStarted = false;
         await av.setMediaSource(src, {
           preferredBufferDuration: directBuf,
-          preferredBufferDurationForPlaying: 0.15,
-          showFirstFrameOnPrepare: !this.pureAudioStream && this.pendingSeekMs <= 1500,
-          preferredHdr: !this.pureAudioStream && PrefsStore.settings().hdrPlayEnabled && SafeArea.isDisplayHdrSupported()
+          preferredBufferDurationForPlaying: isLiveStream ? 0.5 : 0.15,
+          showFirstFrameOnPrepare: !this.pureAudioStream && (isLiveStream || this.pendingSeekMs <= 1500),
+          preferredHdr: !isLiveStream && !this.pureAudioStream && PrefsStore.settings().hdrPlayEnabled && SafeArea.isDisplayHdrSupported()
         });
         if (!this.disposed && gen === this.loadGen && attempt === this.attemptGen &&
           this.player === av && this.getNativeState(av) === 'initialized') {
@@ -2712,9 +2803,89 @@ export class AvPlayerController {
         this.sourceGen = 0;
         this.activeAttemptGen = 0;
         this.hadFatalError = true;
-        this.handlePlaybackError(gen, attempt, '加载视频流失败: ' + String(e));
+        this.handlePlaybackError(gen, attempt, (isLiveStream ? '加载直播流失败: ' : '加载视频流失败: ') + String(e));
       }
     });
+  }
+
+  /**
+   * 直播专用起播入口：
+   * - 接收跨协议/多 CDN 候选队列，携带 live.bilibili.com 防盗链头与低延迟缓冲策略；
+   * - 启用起播准备/首帧看门狗，单节点超时或解封装报错自动重建 AVPlayer 切换下一候选；
+   * - 严格屏蔽 seek / setSpeed / loop，杜绝鸿蒙 AVPlayer 直播态 5400102/5400106 异常。
+   */
+  async loadLiveStream(candidates: string[], autoPlay: boolean = true, forceRebuild: boolean = true): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const cleanUrls: string[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const u: string = candidates[i].trim();
+      if (u !== '' && cleanUrls.indexOf(u) < 0) {
+        cleanUrls.push(u);
+      }
+    }
+    if (cleanUrls.length === 0) {
+      return;
+    }
+    await this.ensureCreated();
+    if (this.disposed) {
+      return;
+    }
+    const gen: number = ++this.loadGen;
+    const attempt: number = ++this.attemptGen;
+    this.clearUpgradeTimer();
+    this.clearStartupWatchdog();
+    this.resetBufferingTracking();
+    this.liveStreamMode = true;
+    this.liveCandidates = cleanUrls;
+    this.liveCandidateIdx = 0;
+    this.livePausedAtTs = 0;
+    this.currentSpeed = 1.0;
+    this.loopSingle = false;
+    this.pendingSeekMs = 0;
+    this.lastKnownPosMs = 0;
+    this.lastTimeUpdateMs = -1;
+    this.lastProgressAdvanceTs = 0;
+    if (!this.recoveringMidPlayback) {
+      this.midRecoveryCount = 0;
+    }
+    this.firstFrameEmitted = false;
+    this.pureAudioStream = false;
+    this.pausedByAudioInterrupt = false;
+    this.activeDirectFailedBeforeFrame = false;
+    this.loadStartTs = Date.now();
+    this.pendingUpgradeTarget = null;
+    this.activeVideoLadder = [];
+    this.fallbackStage = 3;
+    this.notifyHdrState(false);
+    const effectiveAutoPlay: boolean = autoPlay || this.pendingPromoteAutoPlay;
+    this.pendingPromoteAutoPlay = false;
+    this.autoPlayNextPrepare = effectiveAutoPlay;
+    if (effectiveAutoPlay) {
+      this.claimAudioFocus();
+      if (this.avSessionEnabled && this.canPlayInBackground() && AvPlayerController.appInBackground) {
+        void AvPlayerController.acquireBackgroundTask(true);
+      }
+    }
+    const primaryUrl: string = cleanUrls[0];
+    this.activeSourceBundle = null;
+    this.activeSourceAudio = null;
+    this.activeSourceDirectUrl = primaryUrl;
+    this.activeSourceFallbackDirectUrl = primaryUrl;
+    this.activeSourceFallbackResolver = null;
+    this.activePrimaryVideoUrl = primaryUrl;
+    this.fallbackDirectUrl = '';
+    this.fallbackDirectResolver = null;
+    this.fallbackProxyBundle = null;
+    this.fallbackProxyLadder = [];
+    this.fallbackProxyAudio = null;
+    this.fallbackProxyQuickTrack = null;
+    this.fallbackAltBundle = null;
+    this.fallbackAltTrack = null;
+    this.fallbackAltAudio = null;
+    DiagLog.record('PLAYER', 'loadLive count=' + String(cleanUrls.length) + ' host0=' + NetUtil.extractHost(primaryUrl));
+    await this.loadDirectUrlInternal(gen, attempt, primaryUrl, 0, forceRebuild, true);
   }
 
   async loadDirectUrl(url: string, startMs: number = 0, autoPlay: boolean = true, forceRebuild: boolean = false): Promise<void> {
@@ -2730,6 +2901,10 @@ export class AvPlayerController {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.resetBufferingTracking();
+    this.liveStreamMode = false;
+    this.liveCandidates = [];
+    this.liveCandidateIdx = 0;
+    this.livePausedAtTs = 0;
     this.lastKnownPosMs = Math.max(0, Math.floor(startMs));
     this.lastTimeUpdateMs = -1;
     this.lastProgressAdvanceTs = 0;
@@ -2848,10 +3023,17 @@ export class AvPlayerController {
       return true;
     }
     if (st === 'paused' || st === 'prepared' || st === 'completed') {
+      // 直播暂停超过 8s 或遇到 completed 时，旧连接/HLS 窗口多已失效，直接拉最新直播流追帧续播
+      if (this.liveStreamMode && this.hasRecoverableSource() &&
+        (st === 'completed' || (st === 'paused' && this.livePausedAtTs > 0 && (Date.now() - this.livePausedAtTs) >= 8000))) {
+        this.livePausedAtTs = 0;
+        void this.recoverPlaybackAt(0, 'live-resume-refresh', true, true);
+        return true;
+      }
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
       try {
-        if (this.currentSpeed !== 1.0 && st !== 'completed') {
+        if (!this.liveStreamMode && this.currentSpeed !== 1.0 && st !== 'completed') {
           av.setSpeed(this.mapSpeed(this.currentSpeed));
         }
         av.setVolume(this.currentVolume);
@@ -2867,6 +3049,10 @@ export class AvPlayerController {
         }
         const afterSt: string = this.getNativeState(av);
         DiagLog.record('PLAYER', 'resume play failed state=' + st + '->' + afterSt + ' err=' + String(err.code) + ' ' + err.message);
+        if (this.liveStreamMode && this.hasRecoverableSource()) {
+          void this.recoverPlaybackAt(0, 'live-resume-err', true, true);
+          return;
+        }
         if (afterSt === 'stopped') {
           this.autoPlayNextPrepare = true;
           void av.prepare().catch(() => {
@@ -2883,6 +3069,10 @@ export class AvPlayerController {
       return true;
     }
     if (st === 'stopped') {
+      if (this.liveStreamMode && this.hasRecoverableSource()) {
+        void this.recoverPlaybackAt(0, 'live-resume-stopped', true, true);
+        return true;
+      }
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
       void av.prepare().catch((err: BusinessError) => {
@@ -2915,7 +3105,7 @@ export class AvPlayerController {
   }
 
   seekTo(ms: number): void {
-    if (this.disposed) {
+    if (this.disposed || this.liveStreamMode) {
       return;
     }
     const clamped: number = Math.max(0, Math.floor(ms));
@@ -2981,6 +3171,10 @@ export class AvPlayerController {
   }
 
   setSpeed(speed: number): void {
+    if (this.liveStreamMode) {
+      this.currentSpeed = 1.0;
+      return;
+    }
     this.currentSpeed = speed;
     if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
       this.currentState === 'paused')) {
@@ -3001,6 +3195,10 @@ export class AvPlayerController {
   }
 
   setLooping(loop: boolean): void {
+    if (this.liveStreamMode) {
+      this.loopSingle = false;
+      return;
+    }
     this.loopSingle = loop;
     if (this.player !== null && (this.currentState === 'prepared' || this.currentState === 'playing' ||
       this.currentState === 'paused' || this.currentState === 'completed')) {
@@ -3332,6 +3530,8 @@ export class AvPlayerController {
     this.fallbackProxyLadder = [];
     this.fallbackProxyAudio = null;
     this.fallbackProxyQuickTrack = null;
+    this.liveCandidates = [];
+    this.liveCandidateIdx = 0;
     this.fallbackAltBundle = null;
     this.fallbackAltTrack = null;
     this.fallbackAltAudio = null;

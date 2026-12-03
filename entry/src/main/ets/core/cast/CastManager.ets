@@ -210,7 +210,7 @@ export class CastManager {
     let rawUrl: string = req.fallbackDirectUrl;
     if (req.isLive && req.roomId > 0) {
       if (rawUrl === '') {
-        rawUrl = await BiliVideoApi.fetchLivePlayUrl(req.roomId, 150);
+        rawUrl = await BiliVideoApi.fetchLivePlayUrl(req.roomId, 150, true);
       }
       if (rawUrl === '') {
         return '';
