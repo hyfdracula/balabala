@@ -239,6 +239,7 @@ export struct StoryPage {
   private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
   private commentPage: number = 1;
   private commentOid: string = '';
+  private commentReqSeq: number = 0;
   private subPage: number = 1;
   private favTargetAid: number = 0;
   private favTargetKey: string = '';
@@ -258,6 +259,7 @@ export struct StoryPage {
   private nextPreloadDelayTimer: number = -1;
   private preloadWindowOpen: boolean = false;
   private pageActive: boolean = true;
+  private pageDisposed: boolean = false;
   private lastTouchX: number = 195;
   private lastTouchY: number = 420;
   private longPressStartX: number = 0;
@@ -961,6 +963,7 @@ export struct StoryPage {
     const seq: number = ++this.sessionSeq;
     this.currentIndex = idx;
     this.activeSlotId = targetItem.id;
+    this.syncCommentsForSlideSwitch(targetItem);
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
@@ -1233,6 +1236,7 @@ export struct StoryPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     SafeArea.enterDarkSurface(this.darkBarToken);
     void SafeArea.setKeepScreenOn(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
@@ -1270,6 +1274,7 @@ export struct StoryPage {
 
   aboutToDisappear(): void {
     this.pageActive = false;
+    this.pageDisposed = true;
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
@@ -1509,14 +1514,56 @@ export struct StoryPage {
     }
   }
 
+  private resolveItemCommentOid(item: VideoCardItem): string {
+    if (item.aid > 0) {
+      return String(item.aid);
+    }
+    return this.resolveItemBvid(item);
+  }
+
+  private syncCommentsForSlideSwitch(targetItem: VideoCardItem): void {
+    const nextOid: string = this.resolveItemCommentOid(targetItem);
+    if (this.commentOid === nextOid) {
+      return;
+    }
+    this.commentOid = nextOid;
+    this.commentReqSeq += 1;
+    this.comments = [];
+    this.commentPage = 1;
+    this.commentsHasMore = true;
+    this.commentsLoadingMore = false;
+    this.commentDraft = '';
+    this.commentPics = [];
+    this.commentUploading = false;
+    this.commentEmoteOpen = false;
+    this.expandedCommentIds = [];
+    this.subRoot = null;
+    this.subReplies = [];
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    this.subLoading = false;
+    this.subLoadingMore = false;
+    this.subHasMore = true;
+    this.subPage = 1;
+    if (this.commentSheetOpen) {
+      void this.loadStoryComments(true);
+    } else {
+      this.commentsLoading = false;
+    }
+  }
+
   private openCommentsCurrent(): void {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
       return;
     }
     Haptics.tap();
-    const oid: string = it.aid > 0 ? String(it.aid) : it.bvid;
+    const oid: string = this.resolveItemCommentOid(it);
     this.commentOid = oid;
+    this.commentReqSeq += 1;
     this.comments = [];
     this.commentPage = 1;
     this.commentsHasMore = true;
@@ -1544,10 +1591,13 @@ export struct StoryPage {
       this.commentsLoadingMore = false;
       return;
     }
+    let reqSeq: number = this.commentReqSeq;
     if (reset) {
+      reqSeq = ++this.commentReqSeq;
       this.commentPage = 1;
       this.commentsLoading = true;
       this.commentsHasMore = true;
+      this.commentsLoadingMore = false;
     } else {
       if (this.commentsLoading || this.commentsLoadingMore || !this.commentsHasMore) {
         return;
@@ -1556,37 +1606,47 @@ export struct StoryPage {
     }
     const reqPage: number = reset ? 1 : (this.commentPage + 1);
     const reqSort: number = this.commentSortMode;
-    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, 1, reqPage, reqSort);
-    if (this.commentOid !== oid || this.commentSortMode !== reqSort) {
-      return;
-    }
-    if (reset) {
-      this.comments = list;
-      this.commentPage = 1;
-      this.commentsHasMore = list.length >= 10;
-      this.commentsLoading = false;
-    } else {
-      if (list.length > 0) {
-        const seen: Set<string> = new Set<string>();
-        for (let i = 0; i < this.comments.length; i++) {
-          seen.add(this.comments[i].rpid);
-        }
-        const merged: CommentItem[] = this.comments.slice();
-        let added: number = 0;
-        for (let i = 0; i < list.length; i++) {
-          if (!seen.has(list[i].rpid)) {
-            seen.add(list[i].rpid);
-            merged.push(list[i]);
-            added += 1;
-          }
-        }
-        this.comments = merged;
-        this.commentPage = reqPage;
-        this.commentsHasMore = added > 0 && list.length >= 10;
-      } else {
-        this.commentsHasMore = false;
+    try {
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, 1, reqPage, reqSort);
+      if (this.pageDisposed || this.commentOid !== oid || this.commentSortMode !== reqSort || reqSeq !== this.commentReqSeq) {
+        return;
       }
-      this.commentsLoadingMore = false;
+      if (reset) {
+        this.comments = list;
+        this.commentPage = 1;
+        this.commentsHasMore = list.length >= 10;
+        this.commentsLoading = false;
+      } else {
+        if (list.length > 0) {
+          const seen: Set<string> = new Set<string>();
+          for (let i = 0; i < this.comments.length; i++) {
+            seen.add(this.comments[i].rpid);
+          }
+          const merged: CommentItem[] = this.comments.slice();
+          let added: number = 0;
+          for (let i = 0; i < list.length; i++) {
+            if (!seen.has(list[i].rpid)) {
+              seen.add(list[i].rpid);
+              merged.push(list[i]);
+              added += 1;
+            }
+          }
+          this.comments = merged;
+          this.commentPage = reqPage;
+          this.commentsHasMore = added > 0 && list.length >= 10;
+        } else {
+          this.commentsHasMore = false;
+        }
+        this.commentsLoadingMore = false;
+      }
+    } catch (_e) {
+      if (!this.pageDisposed && this.commentOid === oid && reqSeq === this.commentReqSeq) {
+        if (reset) {
+          this.commentsLoading = false;
+        } else {
+          this.commentsLoadingMore = false;
+        }
+      }
     }
   }
 
@@ -1610,7 +1670,7 @@ export struct StoryPage {
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
       if (ok) {
         const arr: CommentItem[] = this.comments.slice();
-        if (idx >= 0 && idx < arr.length) {
+        if (idx >= 0 && idx < arr.length && arr[idx].rpid === c.rpid) {
           const cur: CommentItem = arr[idx];
           arr[idx] = {
             rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
@@ -1696,7 +1756,7 @@ export struct StoryPage {
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
       if (ok) {
         const arr: CommentItem[] = this.subReplies.slice();
-        if (sIdx >= 0 && sIdx < arr.length) {
+        if (sIdx >= 0 && sIdx < arr.length && arr[sIdx].rpid === c.rpid) {
           const cur: CommentItem = arr[sIdx];
           arr[sIdx] = {
             rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
@@ -1770,10 +1830,13 @@ export struct StoryPage {
       Toast.info('图片正在上传，请稍候...');
       return;
     }
-    const oid: string = this.commentOid !== '' ? this.commentOid : (it.aid > 0 ? String(it.aid) : it.bvid);
+    const oid: string = this.commentOid !== '' ? this.commentOid : this.resolveItemCommentOid(it);
     const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
     void BiliVideoApi.postComment(oid, 1, msg, '', '', pics).then((ok: boolean) => {
+      if (this.pageDisposed || this.commentOid !== oid) {
+        return;
+      }
       if (ok) {
         this.commentDraft = '';
         this.commentPics = [];
@@ -2558,7 +2621,7 @@ export struct StoryPage {
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
               }
-            }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c'))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c'))
 
             ListItem() {
               Row() {

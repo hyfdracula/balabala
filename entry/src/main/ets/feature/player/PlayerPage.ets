@@ -53,7 +53,7 @@ import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOver
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp } from '../../core/net/BiliHttp';
-import { avToBv } from '../../core/net/Md5';
+import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
@@ -122,6 +122,7 @@ export struct PlayerPage {
 
   // 播放状态
   @State private currentBvid: string = '';
+  @State private currentAid: number = 0;
   @State private currentCid: number = 0;
   @State private detail: VideoDetailModel | null = null;
   @State private related: VideoCardItem[] = [];
@@ -352,6 +353,7 @@ export struct PlayerPage {
   private liveClockStartMs: number = 0;
   private liveChatScroller: Scroller = new Scroller();
   private pageActive: boolean = true;
+  private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
   private castUnsub: (() => void) | null = null;
   private panelSwiperCtrl: SwiperController = new SwiperController();
@@ -360,6 +362,11 @@ export struct PlayerPage {
   private pendingSecondaryLoad: (() => void) | null = null;
   private secondaryFallbackTimer: number = -1;
   private hasPlayerDuration: boolean = false;
+  private videoSessionSeq: number = 0;
+  private secondaryDispatchedSessionSeq: number = 0;
+  private commentReqSeq: number = 0;
+  private loadedCommentOid: string = '';
+  private loadingCommentOid: string = '';
 
   private clearPendingSecondaryLoads(): void {
     this.pendingSecondaryLoad = null;
@@ -422,6 +429,9 @@ export struct PlayerPage {
   }
 
   private flushPendingSecondaryLoads(): void {
+    if (!this.pageActive || this.pageDisposed) {
+      return;
+    }
     this.ensureDeferredPlayerServices();
     if (this.secondaryFallbackTimer >= 0) {
       clearTimeout(this.secondaryFallbackTimer);
@@ -434,15 +444,22 @@ export struct PlayerPage {
     }
   }
 
-  private scheduleSecondaryLoads(bvid: string, activeCid: number, cmtOid: string, cfg: AppSettings, immediate: boolean): void {
+  private scheduleSecondaryLoads(
+    bvid: string,
+    activeCid: number,
+    cmtOid: string,
+    cfg: AppSettings,
+    immediate: boolean,
+    sessionSeq: number
+  ): void {
     this.clearPendingSecondaryLoads();
     if (immediate || this.firstFrameReady) {
-      this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg);
+      this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg, sessionSeq);
       return;
     }
     this.pendingSecondaryLoad = () => {
-      if (this.pageActive && this.currentBvid === bvid) {
-        this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg);
+      if (this.pageActive && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+        this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg, sessionSeq);
       }
     };
     // 首帧渲染后立即释放次要请求；若弱网/首帧较慢，最迟 1.2s 兜底释放，确保评论与简介不空白
@@ -469,6 +486,9 @@ export struct PlayerPage {
         this.panelSwiperCtrl.changeIndex(idx, animate);
       } catch (_e) {
       }
+      if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
+        this.flushPendingSecondaryLoads();
+      }
       if (this.activeTab === 'ai' && this.aiSummary === null && !this.aiLoading) {
         void this.loadAiSummary();
       }
@@ -477,6 +497,7 @@ export struct PlayerPage {
 
   aboutToAppear(): void {
     this.pageActive = true;
+    this.pageDisposed = false;
     this.enteringPip = false;
     // 进入完整播放页时先关闭已有应用内悬浮小窗，避免双路音频叠加
     InAppPipManager.close();
@@ -541,6 +562,7 @@ export struct PlayerPage {
     this.currentBvid = this.param.bvid !== ''
       ? this.param.bvid
       : (this.param.aid > 0 ? avToBv(this.param.aid) : '');
+    this.currentAid = this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(this.currentBvid);
     this.currentCid = this.param.cid;
     this.durationMs = this.param.duration * 1000;
 
@@ -615,7 +637,7 @@ export struct PlayerPage {
             ? Math.floor(Math.random() * this.related.length)
             : 0;
           Toast.info(this.playLoopMode === 'random' ? '随机连播推荐视频' : '即将自动连播下一个视频');
-          this.switchToVideo(this.related[pickIdx]);
+          this.switchToVideo(this.related[pickIdx], true);
         }
       },
       onError: (msg: string) => {
@@ -699,7 +721,7 @@ export struct PlayerPage {
       }
       // 立即在 aboutToAppear 阶段并行启动播放器会话（不阻塞等待 XComponent.onLoad 动画完毕，surface 就绪即刻 prepare）
       this.initialSessionBooted = true;
-      void this.loadVideoSession(this.currentBvid, this.currentCid);
+      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
     }
     this.scheduleAutoHideControls();
   }
@@ -756,6 +778,7 @@ export struct PlayerPage {
 
   aboutToDisappear(): void {
     this.pageActive = false;
+    this.pageDisposed = true;
     this.clearHideTimer();
     this.clearSleepTimer();
     this.clearPendingSecondaryLoads();
@@ -1498,7 +1521,7 @@ export struct PlayerPage {
       if (nextIdx >= 0) {
         this.playlistIdx = nextIdx;
         Toast.info((mode === 'random' ? '随机连播' : '正在连播') + '列表第 ' + (nextIdx + 1) + ' 项');
-        this.switchToVideo(this.playlistItems[nextIdx]);
+        this.switchToVideo(this.playlistItems[nextIdx], true);
         return true;
       }
     }
@@ -1547,13 +1570,13 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
     if (this.detail !== null && this.detail.isBangumi === true) {
-      void this.loadBangumiSession(this.detail.seasonId ?? 0, this.currentEpId);
+      void this.loadBangumiSession(this.detail.seasonId ?? 0, this.currentEpId, ep.aid);
       return;
     }
     this.liked = false;
     this.coined = false;
     this.faved = false;
-    void this.loadVideoSession(ep.bvid, ep.cid);
+    void this.loadVideoSession(ep.bvid, ep.cid, ep.aid);
   }
 
   private isLongCommentText(text: string): boolean {
@@ -1588,52 +1611,147 @@ export struct PlayerPage {
     }
   }
 
-  private async reloadComments(mode: number): Promise<void> {
-    this.commentSortMode = mode;
+  private resolveCommentOid(bvid: string = this.currentBvid, knownAid: number = 0): string {
+    if (knownAid > 0) {
+      return String(Math.floor(knownAid));
+    }
+    if (this.detail !== null && this.detail.aid > 0) {
+      if (bvid !== '' && this.detail.bvid === bvid) {
+        return String(this.detail.aid);
+      }
+      if (bvid === '' && this.currentAid > 0 && this.detail.aid === this.currentAid) {
+        return String(this.detail.aid);
+      }
+    }
+    if (this.currentAid > 0 && (bvid === '' || bvid === this.currentBvid)) {
+      return String(this.currentAid);
+    }
+    if (this.param.aid > 0 && bvid !== '' && bvid === this.param.bvid) {
+      return String(this.param.aid);
+    }
+    if (bvid !== '') {
+      const av: number = bvToAv(bvid);
+      if (av > 0) {
+        return String(av);
+      }
+      return bvid;
+    }
+    return '';
+  }
+
+  private resetCommentStateForSwitch(startLoading: boolean): void {
+    this.commentReqSeq += 1;
+    this.loadedCommentOid = '';
+    this.loadingCommentOid = '';
+    this.comments = [];
+    this.commentPage = 1;
+    this.commentHasMore = true;
+    this.commentLoadingMore = false;
+    this.commentsLoading = startLoading;
+    this.expandedCommentIds = [];
+    this.subSheetOpen = false;
+    this.subRoot = null;
+    this.subReplies = [];
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    this.subLoading = false;
+    this.subLoadingMore = false;
+    this.subHasMore = true;
+    this.subPage = 1;
+    this.commentComposeOpen = false;
+    this.commentDraft = '';
+    this.commentPics = [];
+    this.commentUploading = false;
+    this.commentEmoteOpen = false;
+  }
+
+  private async loadVideoComments(cmtOid: string, mode: number, sessionSeq: number): Promise<void> {
+    const cleanOid: string = cmtOid.trim();
+    const reqSeq: number = ++this.commentReqSeq;
     this.commentPage = 1;
     this.commentHasMore = true;
     this.commentLoadingMore = false;
     this.expandedCommentIds = [];
+    if (cleanOid === '' || cleanOid === '0') {
+      this.comments = [];
+      this.commentHasMore = false;
+      this.loadingCommentOid = '';
+      this.commentsLoading = false;
+      return;
+    }
+    this.loadingCommentOid = cleanOid;
     this.commentsLoading = true;
-    const cmtOid: string = this.detail !== null && this.detail.aid > 0 ? String(this.detail.aid) : this.currentBvid;
-    const list: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, 1, mode);
-    this.comments = list;
-    this.commentHasMore = list.length >= 15;
-    this.commentsLoading = false;
+    try {
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(cleanOid, 1, 1, mode);
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq) {
+        return;
+      }
+      this.comments = list;
+      this.commentHasMore = list.length >= 15;
+      this.loadedCommentOid = cleanOid;
+      this.loadingCommentOid = '';
+      this.commentsLoading = false;
+    } catch (_e) {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && reqSeq === this.commentReqSeq) {
+        this.loadingCommentOid = '';
+        this.commentsLoading = false;
+      }
+    }
+  }
+
+  private async reloadComments(mode: number): Promise<void> {
+    this.commentSortMode = mode;
+    const cmtOid: string = this.resolveCommentOid(this.currentBvid);
+    await this.loadVideoComments(cmtOid, mode, this.videoSessionSeq);
   }
 
   private async loadMoreComments(): Promise<void> {
     if (this.commentsLoading || this.commentLoadingMore || !this.commentHasMore) {
       return;
     }
-    const cmtOid: string = this.detail !== null && this.detail.aid > 0 ? String(this.detail.aid) : this.currentBvid;
-    if (cmtOid === '') {
+    const cmtOid: string = this.resolveCommentOid(this.currentBvid);
+    if (cmtOid === '' || cmtOid === '0') {
       return;
     }
+    const sessionSeq: number = this.videoSessionSeq;
+    const reqSeq: number = this.commentReqSeq;
+    const reqSort: number = this.commentSortMode;
     this.commentLoadingMore = true;
     const nextPage: number = this.commentPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, nextPage, this.commentSortMode);
-    if (more.length > 0) {
-      const seen: Set<string> = new Set<string>();
-      for (let i = 0; i < this.comments.length; i++) {
-        seen.add(this.comments[i].rpid);
+    try {
+      const more: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, nextPage, reqSort);
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
+        return;
       }
-      const merged: CommentItem[] = this.comments.slice();
-      let added: number = 0;
-      for (let i = 0; i < more.length; i++) {
-        if (!seen.has(more[i].rpid)) {
-          seen.add(more[i].rpid);
-          merged.push(more[i]);
-          added += 1;
+      if (more.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.comments.length; i++) {
+          seen.add(this.comments[i].rpid);
         }
+        const merged: CommentItem[] = this.comments.slice();
+        let added: number = 0;
+        for (let i = 0; i < more.length; i++) {
+          if (!seen.has(more[i].rpid)) {
+            seen.add(more[i].rpid);
+            merged.push(more[i]);
+            added += 1;
+          }
+        }
+        this.comments = merged;
+        this.commentPage = nextPage;
+        this.commentHasMore = added > 0 && more.length >= 10;
+      } else {
+        this.commentHasMore = false;
       }
-      this.comments = merged;
-      this.commentPage = nextPage;
-      this.commentHasMore = added > 0 && more.length >= 10;
-    } else {
-      this.commentHasMore = false;
+      this.commentLoadingMore = false;
+    } catch (_e) {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && reqSeq === this.commentReqSeq) {
+        this.commentLoadingMore = false;
+      }
     }
-    this.commentLoadingMore = false;
   }
 
   private toggleOwnerFollow(): void {
@@ -1987,7 +2105,7 @@ export struct PlayerPage {
       await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
     } else if (this.currentBvid !== '' && !this.initialSessionBooted) {
       this.initialSessionBooted = true;
-      await this.loadVideoSession(this.currentBvid, this.currentCid);
+      await this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
     }
   }
 
@@ -2003,7 +2121,9 @@ export struct PlayerPage {
     return qn;
   }
 
-  private async loadBangumiSession(seasonId: number, epId: number): Promise<void> {
+  private async loadBangumiSession(seasonId: number, epId: number, preferredAid: number = 0): Promise<void> {
+    const sessionSeq: number = ++this.videoSessionSeq;
+    this.clearPendingSecondaryLoads();
     this.isBuffering = true;
     this.firstFrameReady = false;
     this.playError = '';
@@ -2017,6 +2137,8 @@ export struct PlayerPage {
     this.highEnergy = null;
     this.highEnergyBars = [];
     this.hasPlayerDuration = false;
+    this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
+    this.resetCommentStateForSwitch(true);
 
     let detail: VideoDetailModel | null = null;
     let bgmStreamTask: Promise<PlayStreamBundle | null> | null = null;
@@ -2033,13 +2155,18 @@ export struct PlayerPage {
     } else {
       detail = await BiliVideoApi.fetchBangumiDetail(seasonId, epId);
     }
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+      return;
+    }
     if (detail === null) {
       this.isBuffering = false;
+      this.commentsLoading = false;
       this.playError = '加载番剧信息失败，请稍后重试';
       return;
     }
     this.detail = detail;
     this.currentBvid = detail.bvid;
+    this.currentAid = detail.aid;
     this.currentCid = detail.cid;
     this.likeCount = detail.likeCount;
     this.durationMs = detail.duration * 1000;
@@ -2050,8 +2177,14 @@ export struct PlayerPage {
     this.currentEpId = activeEpId;
 
     let stream: PlayStreamBundle | null = bgmStreamTask !== null ? await bgmStreamTask : null;
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+      return;
+    }
     if (stream === null) {
       stream = await BiliVideoApi.fetchBangumiPlayUrl(activeEpId, detail.cid, this.currentQuality);
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+        return;
+      }
       if (stream !== null) {
         PlayPreloadCache.prewarmBundle(stream, this.currentQuality, true);
       }
@@ -2063,6 +2196,9 @@ export struct PlayerPage {
         const bCfg: AppSettings = PrefsStore.settings();
         const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.pageActive;
         const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, 0, allowAutoPlay, this.audioOnlyMode);
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+          return;
+        }
         if (picked !== null) {
           this.currentQuality = picked.id;
         }
@@ -2078,7 +2214,9 @@ export struct PlayerPage {
       }
     }
     if (detail.aid > 0) {
-      void this.reloadComments(this.commentSortMode);
+      void this.loadVideoComments(String(detail.aid), this.commentSortMode, sessionSeq);
+    } else {
+      this.commentsLoading = false;
     }
   }
 
@@ -2279,9 +2417,23 @@ export struct PlayerPage {
     this.stack.pop();
   }
 
-  private async loadVideoSession(bvid: string, preferredCid: number): Promise<void> {
+  private async loadVideoSession(bvid: string, preferredCid: number, preferredAid: number = 0): Promise<void> {
+    const prevBvid: string = this.currentBvid;
+    const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
+    const sessionSeq: number = ++this.videoSessionSeq;
     this.clearPendingSecondaryLoads();
     this.currentBvid = bvid;
+    const resolvedAidInit: number = preferredAid > 0
+      ? Math.floor(preferredAid)
+      : (this.detail !== null && this.detail.bvid === bvid && this.detail.aid > 0
+        ? this.detail.aid
+        : (bvid === this.param.bvid && this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(bvid)));
+    this.currentAid = resolvedAidInit;
+    if (isVideoChanged) {
+      this.resetCommentStateForSwitch(true);
+    } else if (this.comments.length === 0) {
+      this.commentsLoading = true;
+    }
     this.isBuffering = true;
     this.firstFrameReady = false;
     this.playError = '';
@@ -2343,7 +2495,7 @@ export struct PlayerPage {
           this.currentCid = fastCid;
         }
         void dt.then((d: VideoDetailModel | null) => {
-          if (d !== null && this.currentBvid === bvid) {
+          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
             this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
           }
         });
@@ -2364,7 +2516,7 @@ export struct PlayerPage {
           ? warmHit.detailTask
           : BiliVideoApi.fetchDetail(bvid);
         void dtWarm.then((d: VideoDetailModel | null) => {
-          if (d !== null && this.currentBvid === bvid) {
+          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
             this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
           }
         });
@@ -2381,7 +2533,7 @@ export struct PlayerPage {
         const dt: Promise<VideoDetailModel | null> = BiliVideoApi.fetchDetail(bvid);
         this.currentCid = preferredCid;
         void dt.then((d: VideoDetailModel | null) => {
-          if (d !== null && this.currentBvid === bvid) {
+          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
             this.applyLoadedDetail(d, preferredCid);
           }
         });
@@ -2390,10 +2542,15 @@ export struct PlayerPage {
       }
     }
 
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+      return;
+    }
+
     if (detail !== null) {
       this.applyLoadedDetail(detail, preferredCid > 0 ? preferredCid : detail.cid);
     } else if (preferredCid <= 0 && this.currentCid <= 0 && streamTask === null) {
       this.isBuffering = false;
+      this.commentsLoading = false;
       this.playError = '获取视频详情失败，请检查网络连接';
       return;
     }
@@ -2413,7 +2570,8 @@ export struct PlayerPage {
 
     // 省流量阅读模式 / 移动数据播放提醒拦截（评论、字幕与 AI 总结依然正常加载）
     if (isCell && !this.bypassNetworkHold) {
-      this.triggerSecondaryLoads(bvid, activeCid, detail !== null ? String(detail.aid) : bvid, cfg);
+      const holdOid: string = this.resolveCommentOid(bvid, detail !== null ? detail.aid : resolvedAidInit);
+      this.triggerSecondaryLoads(bvid, activeCid, holdOid, cfg, sessionSeq);
       if (cfg.dataSaverReadMode) {
         this.isBuffering = false;
         this.dataSaverHold = true;
@@ -2445,13 +2603,13 @@ export struct PlayerPage {
     if (preferFastDirect && mp4Task !== null) {
       // 极速路径：拿到 MP4 直链立即原生硬解起播，不等待 DASH 元数据返回；DASH 元数据随后静默补齐清晰度选项
       directMp4 = await mp4Task;
-      if (this.currentBvid !== bvid) {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
         return;
       }
       if (directMp4 !== '') {
         const bgStreamTask: Promise<PlayStreamBundle | null> = streamTask;
         void bgStreamTask.then((s: PlayStreamBundle | null) => {
-          if (this.currentBvid === bvid && s !== null) {
+          if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid && s !== null) {
             this.streamBundle = s;
             if (s.durationMs > 0 && !this.hasPlayerDuration) {
               this.durationMs = s.durationMs;
@@ -2461,14 +2619,14 @@ export struct PlayerPage {
         });
       } else {
         stream = await streamTask;
-        if (this.currentBvid !== bvid) {
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
           return;
         }
         this.streamBundle = stream;
       }
     } else {
       stream = await streamTask;
-      if (this.currentBvid !== bvid) {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
         return;
       }
       if (stream !== null && stream.durationMs > 0 && !this.hasPlayerDuration) {
@@ -2480,6 +2638,9 @@ export struct PlayerPage {
       const fallbackCid: number = this.currentCid > 0 ? this.currentCid : activeCid;
       if (stream === null && fallbackCid > 0) {
         directMp4 = await BiliVideoApi.fetchDirectMp4Url(bvid, fallbackCid, 64);
+        if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+          return;
+        }
       }
     }
 
@@ -2544,7 +2705,7 @@ export struct PlayerPage {
           true,
           mp4Resolver
         );
-        if (picked !== null) {
+        if (picked !== null && sessionSeq === this.videoSessionSeq) {
           this.currentQuality = picked.id;
         }
       } else if (directMp4 !== '') {
@@ -2555,15 +2716,27 @@ export struct PlayerPage {
       }
     }
 
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+      return;
+    }
+
     // 延后至首帧渲染完成后再释放推荐/评论/弹幕/标签/空降助手等 8+ 路并发请求，确保 100% 带宽与主线程留给视频首帧
-    const cmtOid: string = this.detail !== null && this.detail.aid > 0
-      ? String(this.detail.aid)
-      : (this.param.aid > 0 ? String(this.param.aid) : bvid);
-    this.scheduleSecondaryLoads(bvid, resolvedCidNow, cmtOid, cfg, !willAutoPlay || this.playError !== '');
+    const cmtOid: string = this.resolveCommentOid(bvid, detail !== null ? detail.aid : resolvedAidInit);
+    this.scheduleSecondaryLoads(
+      bvid,
+      resolvedCidNow,
+      cmtOid,
+      cfg,
+      !willAutoPlay || this.playError !== '' || this.activeTab === 'comments',
+      sessionSeq
+    );
   }
 
   private applyLoadedDetail(detail: VideoDetailModel, resolvedCid: number): void {
     this.detail = detail;
+    if (detail.aid > 0) {
+      this.currentAid = detail.aid;
+    }
     this.likeCount = detail.likeCount;
     if (resolvedCid > 0) {
       this.currentCid = resolvedCid;
@@ -2610,29 +2783,46 @@ export struct PlayerPage {
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
     }
+    // 兜底：若次要加载已派发但当时缺少有效 aid，拿到详情真实 aid 后自动补刷对应评论区
+    if (detail.aid > 0 &&
+      detail.bvid === this.currentBvid &&
+      this.secondaryDispatchedSessionSeq === this.videoSessionSeq) {
+      const detailOid: string = String(detail.aid);
+      if (this.loadedCommentOid !== detailOid && this.loadingCommentOid !== detailOid) {
+        void this.loadVideoComments(detailOid, this.commentSortMode, this.videoSessionSeq);
+      }
+    }
   }
 
-  private triggerSecondaryLoads(bvid: string, activeCid: number, cmtOid: string, cfg: AppSettings): void {
+  private triggerSecondaryLoads(
+    bvid: string,
+    activeCid: number,
+    cmtOid: string,
+    cfg: AppSettings,
+    sessionSeq: number
+  ): void {
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+      return;
+    }
+    this.secondaryDispatchedSessionSeq = sessionSeq;
     void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
-      if (this.currentBvid === bvid) {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
         this.related = list;
       }
     });
-    this.commentsLoading = true;
-    this.commentPage = 1;
-    this.commentHasMore = true;
-    this.commentLoadingMore = false;
-    this.expandedCommentIds = [];
-    void BiliVideoApi.fetchComments(cmtOid, 1, 1, this.commentSortMode).then((list: CommentItem[]) => {
-      if (this.currentBvid === bvid) {
-        this.comments = list;
-        this.commentHasMore = list.length >= 15;
-        this.commentsLoading = false;
+    const resolvedOid: string = this.resolveCommentOid(bvid, /^\d+$/.test(cmtOid) ? Number(cmtOid) : 0);
+    if (resolvedOid === '' || resolvedOid !== this.loadedCommentOid || this.comments.length === 0) {
+      if (resolvedOid === '' || resolvedOid !== this.loadingCommentOid) {
+        void this.loadVideoComments(resolvedOid, this.commentSortMode, sessionSeq);
       }
-    });
-    const aidForMeta: number = this.detail !== null && this.detail.bvid === bvid && this.detail.aid > 0
-      ? this.detail.aid
-      : (bvid === this.param.bvid ? this.param.aid : 0);
+    } else {
+      this.commentsLoading = false;
+    }
+    const aidForMeta: number = this.currentAid > 0 && this.currentBvid === bvid
+      ? this.currentAid
+      : (this.detail !== null && this.detail.bvid === bvid && this.detail.aid > 0
+        ? this.detail.aid
+        : (bvid === this.param.bvid ? this.param.aid : 0));
     void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta);
     if (this.activeTab === 'ai' && cfg.aiSummaryOn && this.aiSummary === null) {
       void this.loadAiSummary();
@@ -2640,7 +2830,7 @@ export struct PlayerPage {
     void this.loadDanmakuSegment(activeCid, 1);
     if (cfg.sponsorBlockOn) {
       void SponsorBlockApi.fetchSegments(bvid, activeCid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
-        if (this.currentBvid === bvid) {
+        if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
           this.sponsorSegments = segs;
         }
       });
@@ -2752,15 +2942,21 @@ export struct PlayerPage {
     }
   }
 
-  private switchToVideo(item: VideoCardItem): void {
+  private switchToVideo(item: VideoCardItem, keepTab: boolean = false): void {
+    const targetBvid: string = item.bvid !== '' ? item.bvid : (item.aid > 0 ? avToBv(item.aid) : '');
+    if (targetBvid === '') {
+      return;
+    }
     this.liked = false;
     this.coined = false;
     this.faved = false;
     this.currentQuality = this.resolvePreferredSessionQuality();
     this.hasPlayerDuration = false;
     this.durationMs = item.duration > 0 ? item.duration * 1000 : 0;
-    this.selectPanelTab('intro', false);
-    void this.loadVideoSession(item.bvid, item.cid);
+    if (!keepTab) {
+      this.selectPanelTab('intro', false);
+    }
+    void this.loadVideoSession(targetBvid, item.cid, item.aid);
   }
 
   private switchPart(part: VideoPagePart): void {
@@ -2770,7 +2966,7 @@ export struct PlayerPage {
     Haptics.tick();
     this.hasPlayerDuration = false;
     this.durationMs = part.duration > 0 ? part.duration * 1000 : 0;
-    void this.loadVideoSession(this.currentBvid, part.cid);
+    void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid);
   }
 
   private async switchQuality(qn: number): Promise<void> {
@@ -3456,22 +3652,29 @@ export struct PlayerPage {
       Toast.info('图片正在上传，请稍候...');
       return;
     }
-    const oid: string = this.detail !== null ? String(this.detail.aid) : this.currentBvid;
+    const oid: string = this.resolveCommentOid(this.currentBvid);
+    if (oid === '' || oid === '0') {
+      Toast.err('当前视频信息加载中，请稍后再试');
+      return;
+    }
     const msg: string = this.commentDraft.trim();
     if (msg === '' && this.commentPics.length === 0) {
       return;
     }
     const pics: UploadedDynPic[] = this.commentPics.slice();
+    const sessionSeq: number = this.videoSessionSeq;
     Haptics.confirm();
     void BiliVideoApi.postComment(oid, 1, msg, '', '', pics).then((ok: boolean) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+        return;
+      }
       if (ok) {
         this.commentDraft = '';
         this.commentPics = [];
         this.commentComposeOpen = false;
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
-        void BiliVideoApi.fetchComments(oid, 1, 1, 2).then((list: CommentItem[]) => {
-          this.comments = list;
-        });
+        this.commentSortMode = 2;
+        void this.loadVideoComments(oid, 2, sessionSeq);
       } else {
         Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发表评论失败');
       }
@@ -4017,7 +4220,7 @@ export struct PlayerPage {
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
-          if (list.length > 0) {
+          if (!this.pageDisposed && this.subRoot !== null && this.subRoot.rpid === root.rpid && list.length > 0) {
             this.subReplies = list;
           }
         });
@@ -6091,7 +6294,7 @@ export struct PlayerPage {
                   this.bypassNetworkHold = true;
                   this.dataSaverHold = false;
                   this.cellularConfirmHold = false;
-                  void this.loadVideoSession(this.currentBvid, this.currentCid);
+                  void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
                 })
             }
             .padding(16)
@@ -6144,8 +6347,10 @@ export struct PlayerPage {
                   Haptics.tap();
                   if (this.param.isLive === true && this.param.roomId !== undefined) {
                     void this.startLivePlayback(this.param.roomId);
+                  } else if (this.detail !== null && this.detail.isBangumi === true) {
+                    void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
                   } else {
-                    void this.loadVideoSession(this.currentBvid, this.currentCid);
+                    void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
                   }
                 })
             }
@@ -7691,7 +7896,9 @@ export struct PlayerPage {
               Column() {
                 // 评论排序栏（按热度 / 按时间，对齐 PiliPlus）
                 Row() {
-                  Text('评论 ' + (this.detail !== null && this.detail.replyCount > 0 ? Format.count(this.detail.replyCount) : String(this.comments.length)))
+                  Text('评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
+                    ? Format.count(this.detail.replyCount)
+                    : (this.commentsLoading ? '' : String(this.comments.length))))
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.fg)
@@ -7733,6 +7940,16 @@ export struct PlayerPage {
                     LoadingProgress().width(28).height(28).color(Tokens.accent)
                   }
                   .layoutWeight(1)
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                } else if (this.comments.length === 0) {
+                  Column() {
+                    Text('暂无评论，来抢个沙发')
+                      .fontSize(Tokens.fsFoot)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .layoutWeight(1)
+                  .width('100%')
                   .justifyContent(FlexAlign.Center)
                 } else {
                   List({ space: 10 }) {
@@ -7875,7 +8092,7 @@ export struct PlayerPage {
                                   void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
                                     if (ok) {
                                       const arr: CommentItem[] = this.comments.slice();
-                                      if (cIdx >= 0 && cIdx < arr.length) {
+                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
                                         arr[cIdx] = {
                                           rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
                                           avatar: c.avatar, level: c.level, content: c.content,
@@ -7914,7 +8131,7 @@ export struct PlayerPage {
                                 void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
                                   if (ok) {
                                     const arr: CommentItem[] = this.comments.slice();
-                                    if (cIdx >= 0 && cIdx < arr.length) {
+                                    if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
                                       arr[cIdx] = {
                                         rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
                                         avatar: c.avatar, level: c.level, content: c.content,
@@ -7948,7 +8165,7 @@ export struct PlayerPage {
                                   void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
                                     if (ok) {
                                       const arr: CommentItem[] = this.comments.slice();
-                                      if (cIdx >= 0 && cIdx < arr.length) {
+                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
                                         arr[cIdx] = {
                                           rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
                                           avatar: c.avatar, level: c.level, content: c.content,
@@ -8007,7 +8224,7 @@ export struct PlayerPage {
                             })
                         )
                       }
-                    }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
+                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
                     ListItem() {
                       Column({ space: 6 }) {
                         if (this.commentLoadingMore) {
@@ -8241,6 +8458,9 @@ export struct PlayerPage {
                 const nextId: string = this.panelTabs[targetIdx].id;
                 if (this.activeTab !== nextId) {
                   this.activeTab = nextId;
+                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                    this.flushPendingSecondaryLoads();
+                  }
                   if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
                     void this.loadAiSummary();
                   }
@@ -8253,6 +8473,9 @@ export struct PlayerPage {
                 if (this.activeTab !== nextId) {
                   Haptics.tick();
                   this.activeTab = nextId;
+                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                    this.flushPendingSecondaryLoads();
+                  }
                   if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
                     void this.loadAiSummary();
                   }
@@ -8444,6 +8667,9 @@ export struct PlayerPage {
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
+      }
+      if (this.pendingSecondaryLoad !== null) {
+        this.flushPendingSecondaryLoads();
       }
       if (this.param.isLive !== true && this.currentCid > 0) {
         this.syncHighEnergyForCurrentMode();

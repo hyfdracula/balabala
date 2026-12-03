@@ -292,6 +292,18 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
   };
 }
 
+function normalizeReplyOid(oid: string): string {
+  const clean: string = oid.trim();
+  if (clean === '') {
+    return '';
+  }
+  if (clean.startsWith('BV1') || clean.startsWith('bv1')) {
+    const av: number = bvToAv('BV1' + clean.slice(3));
+    return av > 0 ? String(av) : '';
+  }
+  return clean;
+}
+
 /**
  * 视频详情、流媒体 PlayUrl（DASH + MP4 兜底 + 直播流）、互动（赞/币/收藏/三连/稍后再看）、
  * 评论区与楼中楼、以及 B 站官方 AI 视频总结接口。
@@ -834,7 +846,7 @@ export class BiliVideoApi {
     page: number = 1,
     sort: number = 2
   ): Promise<CommentItem[]> {
-    const effectiveOid: string = (oid.startsWith('BV1') ? String(bvToAv(oid)) : oid);
+    const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
       return [];
     }
@@ -886,10 +898,14 @@ export class BiliVideoApi {
   }
 
   static async fetchSubComments(oid: string, type: number, rootRpid: string, page: number = 1): Promise<CommentItem[]> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0') {
+      return [];
+    }
     const subSort: number = PrefsStore.settings().subReplySortMode;
     const reqParams: Record<string, string> = {
       'type': String(type),
-      'oid': oid,
+      'oid': effectiveOid,
       'root': rootRpid,
       'pn': String(page),
       'ps': '20'
@@ -915,7 +931,7 @@ export class BiliVideoApi {
     for (let i = 0; i < replies.length; i++) {
       const obj: Record<string, Object> | null = asObj(replies[i] as Object);
       if (obj !== null) {
-        const parsed: CommentItem | null = parseCommentObj(obj, oid, type, false);
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false);
         if (parsed !== null) {
           out.push(parsed);
         }
@@ -931,14 +947,15 @@ export class BiliVideoApi {
 
   static async likeComment(oid: string, type: number, rpid: string, like: boolean): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '') {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0') {
       return false;
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/v2/reply/action',
       {
         'type': String(type),
-        'oid': oid,
+        'oid': effectiveOid,
         'rpid': rpid,
         'action': like ? '1' : '0',
         'csrf': csrf
@@ -959,15 +976,18 @@ export class BiliVideoApi {
   ): Promise<boolean> {
     BiliVideoApi.lastCommentError = '';
     const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
     const clean: string = message.trim();
     const hasPics: boolean = pictures !== undefined && pictures.length > 0;
-    if (csrf === '' || (clean === '' && !hasPics)) {
-      BiliVideoApi.lastCommentError = csrf === '' ? '请先登录 B 站账号' : '请输入评论内容或选择图片';
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0' || (clean === '' && !hasPics)) {
+      BiliVideoApi.lastCommentError = csrf === ''
+        ? '请先登录 B 站账号'
+        : ((effectiveOid === '' || effectiveOid === '0') ? '视频标识无效，请稍后重试' : '请输入评论内容或选择图片');
       return false;
     }
     const form: Record<string, string> = {
       'type': String(type),
-      'oid': oid,
+      'oid': effectiveOid,
       'message': clean !== '' ? clean : '[图片]',
       'plat': '1',
       'csrf': csrf
@@ -1003,14 +1023,15 @@ export class BiliVideoApi {
   /** 评论点踩 / 取消点踩 */
   static async dislikeComment(oid: string, type: number, rpid: string, dislike: boolean): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '') {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0') {
       return false;
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/v2/reply/hate',
       {
         'type': String(type),
-        'oid': oid,
+        'oid': effectiveOid,
         'rpid': rpid,
         'action': dislike ? '1' : '0',
         'csrf': csrf
