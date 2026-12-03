@@ -1,4 +1,10 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import {
+  dynLayoutLabel,
+  nextDynLayout,
+  resolveDynamicColumns,
+  resolveEffectiveDynLayout
+} from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -17,15 +23,14 @@ import {
   DynamicUpItem,
   PlayerRouteParam,
   UploadedDynPic,
-  UpSpaceRouteParam,
-  VideoCardItem
+  UpSpaceRouteParam
 } from '../../common/Types';
 import { BiliUserApi, DynamicFeedPage, DynamicPortalResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
-import { PrefsStore } from '../../core/storage/PrefsStore';
-import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 
 /**
  * 动态页主视图：
@@ -38,10 +43,12 @@ export struct DynamicTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('dynLayout') @Watch('onExternalDynLayout') dynLayout: string = '';
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -50,6 +57,11 @@ export struct DynamicTabPage {
   @StorageLink('dynFilterType') @Watch('onExternalFilterType') syncedFilterType: string = 'all';
   @StorageLink('dynComposeTick') @Watch('onExternalCompose') dynComposeTick: number = 0;
   @StorageLink('dynResetUpTick') @Watch('onExternalResetUp') dynResetUpTick: number = 0;
+  @StorageLink('dynCycleLayoutTick') @Watch('onCycleLayoutTick') dynCycleLayoutTick: number = 0;
+
+  @Provide('dynLayoutMode') layoutMode: string = 'large';
+  @Provide('dynCardWidthVp') cardWidthVp: number = 362;
+  @Provide('dynItemRev') dynItemRev: number = 0;
 
   @State private loggedIn: boolean = false;
   @State private liveUps: DynamicLiveUpItem[] = [];
@@ -58,8 +70,11 @@ export struct DynamicTabPage {
   @State private selectedMid: number = 0;
   @State private filterType: string = 'all';
   @State private items: DynamicFeedItem[] = [];
+  @State private resolvedCols: number = 1;
+  @State private columnBuckets: DynBucketEntry[][] = [[]];
   @State private loading: boolean = false;
   @State private refreshing: boolean = false;
+  @State private loadingMore: boolean = false;
   @State private errorMsg: string = '';
   @State private scrolled: boolean = false;
   @State private slideForward: boolean = true;
@@ -87,12 +102,17 @@ export struct DynamicTabPage {
 
   private scroller: Scroller = new Scroller();
   private upScroller: Scroller = new Scroller();
+  private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
+  private indexById: Map<string, number> = new Map<string, number>();
+  private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
   private hdrTimer: number = -1;
+  private layoutScrollTimer: number = -1;
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    this.recomputeLayout(false, false);
     this.syncTopBarState();
     void this.initLoad();
     if (this.shellTab === 1) {
@@ -100,28 +120,143 @@ export struct DynamicTabPage {
     }
   }
 
-  private toDynVideoCard(item: DynamicFeedItem): VideoCardItem {
-    return {
-      id: 'dyn_' + item.id + '_' + item.videoBvid,
-      bvid: item.videoBvid,
-      aid: item.videoAid,
-      cid: 0,
-      title: item.videoTitle,
-      cover: item.videoCover,
-      ownerName: item.authorName,
-      ownerMid: item.authorMid,
-      ownerFace: item.authorFace,
-      viewCount: 0,
-      danmakuCount: 0,
-      likeCount: 0,
-      duration: 0,
-      pubdate: 0,
-      tname: '',
-      badgeText: '',
-      isLive: false,
-      roomId: 0,
-      progressSec: 0
+  private lookupItemById(id: string): DynamicFeedItem | null {
+    const found: DynamicFeedItem | undefined = this.itemById.get(id);
+    return found !== undefined ? found : null;
+  }
+
+  private lookupIndexById(id: string): number {
+    const idx: number | undefined = this.indexById.get(id);
+    return idx !== undefined ? idx : 0;
+  }
+
+  private estimateHeaderOffsetVp(): number {
+    let h: number = FloatingBarSpec.contentTopPad(this.topInset, false);
+    if (this.dynShowUpBar && this.liveUps.length > 0) {
+      h += 96;
+    }
+    if (this.dynShowUpBar && this.upList.length > 0) {
+      h += 88;
+    }
+    return h;
+  }
+
+  private setDynamicItems(next: DynamicFeedItem[]): void {
+    this.itemById.clear();
+    this.indexById.clear();
+    for (let i = 0; i < next.length; i++) {
+      this.itemById.set(next[i].id, next[i]);
+      this.indexById.set(next[i].id, i);
+    }
+    this.items = next;
+    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(
+      next,
+      this.resolvedCols,
+      this.layoutMode,
+      this.cardWidthVp
+    );
+    this.columnBuckets = masonry.buckets;
+    this.estMaxColH = masonry.maxColHeight;
+    this.dynItemRev += 1;
+  }
+
+  private recomputeLayout(preserveScroll: boolean, animateSwitch: boolean, layoutOverride?: string): void {
+    const effLayout: string = layoutOverride !== undefined
+      ? layoutOverride
+      : resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
+    const nextCols: number = resolveDynamicColumns(this.winWidthVp, effLayout);
+    const feedW: number = DynamicLayoutCalc.effectiveFeedWidth(this.winWidthVp, effLayout);
+    const nextCardW: number = DynamicLayoutCalc.cardWidthOf(feedW, nextCols, effLayout);
+    const masonry: DynMasonryLayout = DynamicLayoutCalc.distribute(this.items, nextCols, effLayout, nextCardW);
+
+    let targetScrollY: number = -1;
+    if (preserveScroll && this.estMaxColH > 120 && masonry.maxColHeight > 0 && this.items.length > 0) {
+      try {
+        const off = this.scroller.currentOffset();
+        const curY: number = off !== undefined ? off.yOffset : 0;
+        const hdrOff: number = this.estimateHeaderOffsetVp();
+        if (curY > hdrOff + 24) {
+          const ratio: number = (curY - hdrOff) / Math.max(1, this.estMaxColH);
+          targetScrollY = Math.max(0, hdrOff + ratio * masonry.maxColHeight);
+        }
+      } catch (_e) {
+      }
+    }
+
+    const apply = (): void => {
+      this.layoutMode = effLayout;
+      this.resolvedCols = nextCols;
+      this.cardWidthVp = nextCardW;
+      this.columnBuckets = masonry.buckets;
+      this.estMaxColH = masonry.maxColHeight;
     };
+
+    if (animateSwitch) {
+      try {
+        this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+          apply();
+        });
+      } catch (_e) {
+        apply();
+      }
+    } else {
+      apply();
+    }
+
+    if (targetScrollY >= 0) {
+      if (this.layoutScrollTimer >= 0) {
+        clearTimeout(this.layoutScrollTimer);
+      }
+      const scrollTarget: number = targetScrollY;
+      this.layoutScrollTimer = setTimeout(() => {
+        this.layoutScrollTimer = -1;
+        try {
+          this.scroller.scrollTo({
+            xOffset: 0,
+            yOffset: scrollTarget,
+            animation: animateSwitch ? { curve: Motion.layoutMorphScroll } : false
+          });
+        } catch (_e) {
+        }
+      }, 24);
+    }
+  }
+
+  private onWinWidthChange(): void {
+    this.recomputeLayout(true, false);
+  }
+
+  private onExternalDynLayout(): void {
+    const eff: string = resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
+    const cols: number = resolveDynamicColumns(this.winWidthVp, eff);
+    if (eff !== this.layoutMode || cols !== this.resolvedCols) {
+      this.recomputeLayout(true, true);
+    }
+  }
+
+  private onCycleLayoutTick(): void {
+    if (this.dynCycleLayoutTick > 0) {
+      this.cycleLayoutQuick();
+    }
+  }
+
+  private cycleLayoutQuick(): void {
+    const curEff: string = resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
+    const nextLayout: string = nextDynLayout(curEff);
+    // 先完成本页布局切换与滚动锚定，再回写 AppStorage/持久化，避免 @Watch 重复触发
+    this.recomputeLayout(true, true, nextLayout);
+    this.dynLayout = nextLayout;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.dynLayout = nextLayout;
+    PrefsStore.saveSettings(cfg);
+    Haptics.tick();
+
+    const baseLabel: string = dynLayoutLabel(nextLayout);
+    const cols: number = this.resolvedCols;
+    const showColsSuffix: boolean = (nextLayout === 'list' && cols > 1)
+      || (nextLayout === 'grid2' && cols > 2)
+      || (nextLayout === 'grid3' && cols > 3);
+    Toast.info('已切换为「' + (showColsSuffix ? (baseLabel + ' · ' + cols + '列') : baseLabel) + '」');
   }
 
   private syncTopBarState(): void {
@@ -137,7 +272,7 @@ export struct DynamicTabPage {
   private onExternalFilterType(): void {
     if (this.syncedFilterType !== '' && this.syncedFilterType !== this.filterType) {
       this.filterType = this.syncedFilterType;
-      this.items = [];
+      this.setDynamicItems([]);
       this.feedPaneKey = 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now();
       void this.loadFeed(true);
     }
@@ -159,6 +294,10 @@ export struct DynamicTabPage {
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
       this.hdrTimer = -1;
+    }
+    if (this.layoutScrollTimer >= 0) {
+      clearTimeout(this.layoutScrollTimer);
+      this.layoutScrollTimer = -1;
     }
   }
 
@@ -204,9 +343,10 @@ export struct DynamicTabPage {
     if (!this.loggedIn) {
       this.liveUps = [];
       this.upList = [];
-      this.items = [];
+      this.setDynamicItems([]);
       this.loading = false;
       this.refreshing = false;
+      this.loadingMore = false;
       return;
     }
     this.loading = true;
@@ -253,28 +393,26 @@ export struct DynamicTabPage {
     this.stack.pushPathByName('player', p);
   }
 
-  private chunkImages(imgs: string[]): string[][] {
-    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
-    const rows: string[][] = [];
-    for (let i = 0; i < imgs.length; i += cols) {
-      rows.push(imgs.slice(i, i + cols));
-    }
-    return rows;
-  }
-
   private async loadFeed(reset: boolean): Promise<void> {
     if (!BiliHttp.hasLoginCookie()) {
       this.loading = false;
       this.refreshing = false;
+      this.loadingMore = false;
       return;
     }
     if (reset) {
       this.nextOffset = '';
+      this.loadingMore = false;
       if (this.items.length === 0) {
         this.loading = true;
       } else {
         this.refreshing = true;
       }
+    } else {
+      if (this.loadingMore || this.loading || !this.hasMore) {
+        return;
+      }
+      this.loadingMore = true;
     }
     const targetMid: number = this.selectedMid;
     const targetType: string = this.filterType;
@@ -288,17 +426,18 @@ export struct DynamicTabPage {
     }
     this.loading = false;
     this.refreshing = false;
+    this.loadingMore = false;
     this.nextOffset = page.offset;
     this.hasMore = page.hasMore;
     this.errorMsg = page.error;
     if (reset) {
-      this.items = page.items;
+      this.setDynamicItems(page.items);
     } else {
       const merged: DynamicFeedItem[] = this.items.slice();
       for (let i = 0; i < page.items.length; i++) {
         merged.push(page.items[i]);
       }
-      this.items = merged;
+      this.setDynamicItems(merged);
     }
   }
 
@@ -330,7 +469,7 @@ export struct DynamicTabPage {
       this.slideForward = forward;
       this.selectedUpIdx = nextIdx;
       this.selectedMid = nextMid;
-      this.items = [];
+      this.setDynamicItems([]);
       this.feedPaneKey = 'dyn_' + nextMid + '_' + this.filterType + '_' + Date.now();
     });
     this.syncTopBarState();
@@ -374,7 +513,7 @@ export struct DynamicTabPage {
         const cloned: DynamicFeedItem[] = this.items.slice();
         if (idx >= 0 && idx < cloned.length) {
           const cur: DynamicFeedItem = cloned[idx];
-          cloned[idx] = {
+          const updated: DynamicFeedItem = {
             id: cur.id,
             type: cur.type,
             authorMid: cur.authorMid,
@@ -409,7 +548,10 @@ export struct DynamicTabPage {
             liveArea: cur.liveArea,
             liveStatus: cur.liveStatus
           };
+          cloned[idx] = updated;
           this.items = cloned;
+          this.itemById.set(updated.id, updated);
+          this.dynItemRev += 1;
         }
       } else {
         Toast.err('点赞操作失败');
@@ -529,7 +671,7 @@ export struct DynamicTabPage {
     Haptics.warn();
     void BiliUserApi.deleteDynamic(item.id).then((ok: boolean) => {
       if (ok) {
-        this.items = this.items.filter((d: DynamicFeedItem) => d.id !== item.id);
+        this.setDynamicItems(this.items.filter((d: DynamicFeedItem) => d.id !== item.id));
         Toast.ok('已删除该条动态');
       } else {
         Toast.err('删除失败');
@@ -887,342 +1029,56 @@ export struct DynamicTabPage {
     .height('100%')
   }
 
-  @Builder
-  dynamicCard(item: DynamicFeedItem, idx: number) {
-    Column({ space: 10 }) {
-      // 作者行
-      Row({ space: 10 }) {
-        Image(item.authorFace)
-          .width(38)
-          .height(38)
-          .borderRadius(19)
-          .objectFit(ImageFit.Cover)
-          .backgroundColor(Tokens.surface2)
-        Column({ space: 2 }) {
-          Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.authorMid, item.authorName) : item.authorName)
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-          Text((item.pubTime !== '' && item.pubAction !== '')
-            ? (item.pubTime + ' · ' + item.pubAction)
-            : (item.pubTime !== '' ? item.pubTime : item.pubAction))
-            .fontSize(11.5)
-            .fontColor(Tokens.dim2)
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-      }
-      .width('100%')
-      .onClick(() => {
-        if (item.authorMid > 0) {
-          Haptics.tap();
-          const p: UpSpaceRouteParam = { mid: item.authorMid, name: item.authorName, face: item.authorFace };
-          this.stack.pushPathByName('up_space', p);
-        }
-      })
-
-      if (item.text !== '') {
-        RichEmoteText({
-          content: item.text,
-          fontSizeVal: Tokens.fsBody,
-          fontColorVal: Tokens.fg,
-          lineHeightVal: 21,
-          maxLinesVal: 6
-        })
-      }
-
-      // 视频动态卡片（统一右上角三点操作钮，点击展开稍后再看 / 竖屏连刷 / 复制链接等菜单）
-      if (item.videoBvid !== '' && item.videoCover !== '') {
-        Column({ space: 6 }) {
-          Stack({ alignContent: Alignment.TopStart }) {
-            Image(item.videoCover)
-              .width('100%')
-              .aspectRatio(1.77)
-              .borderRadius(Tokens.rMd)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-              .geometryTransition(Motion.geoId('dyn_v_' + item.videoBvid), { follow: false })
-
-            Column() {
-              Row() {
-                Blank()
-                VideoCoverMoreButton({
-                  item: this.toDynVideoCard(item),
-                  compact: false
-                })
-              }
-              .width('100%')
-              .hitTestBehavior(HitTestMode.Transparent)
-
-              Blank()
-
-              if (item.videoDurationText !== '') {
-                Row() {
-                  Blank()
-                  Text(item.videoDurationText)
-                    .fontSize(10.5)
-                    .fontColor('#FFFFFF')
-                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                    .borderRadius(6)
-                    .backgroundColor('#99000000')
-                }
-                .width('100%')
-                .hitTestBehavior(HitTestMode.None)
-              }
-            }
-            .width('100%')
-            .aspectRatio(1.77)
-            .padding(8)
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-          .width('100%')
-
-          Text(item.videoTitle)
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-        }
-        .width('100%')
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .onTouch((ev: TouchEvent) => {
-          if (item.videoBvid !== '') {
-            if (ev.type === TouchType.Down) {
-              PlayPreloadCache.warmOnTouch(item.videoBvid, 0);
-            } else if (ev.type === TouchType.Cancel) {
-              PlayPreloadCache.cancelTouchPrewarm(item.videoBvid, 0);
-            }
-          }
-        })
-        .onClick(() => {
-          Haptics.tap();
-          this.openVideoCard(
-            item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
-            item.authorName, item.authorMid, item.authorFace
-          );
-        })
-      }
-
-      // 直播开播动态卡片（点击直达直播间）
-      if ((item.liveRoomId ?? 0) > 0) {
-        Column({ space: 6 }) {
-          Stack({ alignContent: Alignment.TopStart }) {
-            Image((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
-              .width('100%')
-              .aspectRatio(1.77)
-              .borderRadius(Tokens.rMd)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-
-            Row({ space: 6 }) {
-              Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
-                .fontSize(10.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
-                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
-              if (item.liveArea !== undefined && item.liveArea !== '') {
-                Text(item.liveArea)
-                  .fontSize(10.5)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#88000000')
-              }
-            }
-            .padding(8)
-          }
-          .width('100%')
-
-          if (item.liveTitle !== undefined && item.liveTitle !== '') {
-            Text(item.liveTitle)
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%')
-          }
-        }
-        .width('100%')
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .onClick(() => {
-          this.openLiveRoom(
-            item.liveRoomId ?? 0,
-            item.liveTitle ?? '',
-            item.liveCover ?? '',
-            item.authorName,
-            item.authorMid,
-            item.authorFace
-          );
-        })
-      }
-
-      // 图文图片网格（一镜到底看大图）
-      if (item.images.length === 1) {
-        Image(item.images[0])
-          .width('100%')
-          .constraintSize({ maxHeight: 240 })
-          .borderRadius(Tokens.rMd)
-          .objectFit(ImageFit.Cover)
-          .backgroundColor(Tokens.surface2)
-          .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
-          .onClick(() => {
-            this.openBigImage(item.images[0], 'dyn_img_' + item.id + '_0');
-          })
-      } else if (item.images.length > 1) {
-        Column({ space: 6 }) {
-          ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
-            Row({ space: 6 }) {
-              ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
-                Image(imgUrl)
-                  .layoutWeight(1)
-                  .aspectRatio(1)
-                  .borderRadius(Tokens.rSm)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                  .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
-                  .onClick(() => {
-                    this.openBigImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx));
-                  })
-              }, (imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
-              if (rowImgs.length < ((item.images.length === 2 || item.images.length === 4) ? 2 : 3)) {
-                Blank().layoutWeight(((item.images.length === 2 || item.images.length === 4) ? 2 : 3) - rowImgs.length)
-              }
-            }
-            .width('100%')
-          }, (_row: string[], rIdx: number) => item.id + '_row_' + rIdx)
-        }
-        .width('100%')
-      }
-
-      // 转发原动态
-      if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
-        Column({ space: 6 }) {
-          if (item.origAuthorName !== '') {
-            Text('@' + item.origAuthorName)
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
-          }
-          if (item.origText !== '') {
-            Text(item.origText)
-              .fontSize(Tokens.fsFoot)
-              .fontColor(Tokens.dim)
-              .maxLines(3)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
-            Row({ space: 10 }) {
-              Image(item.origVideoCover)
-                .width(104)
-                .height(62)
-                .borderRadius(Tokens.rSm)
-                .objectFit(ImageFit.Cover)
-              Text(item.origVideoTitle)
-                .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.fg)
-                .maxLines(2)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .onTouch((ev: TouchEvent) => {
-              if (item.origVideoBvid !== '') {
-                if (ev.type === TouchType.Down) {
-                  PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
-                } else if (ev.type === TouchType.Cancel) {
-                  PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
-                }
-              }
-            })
-            .onClick(() => {
-              Haptics.tap();
-              this.openVideoCard(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
-            })
-          }
-        }
-        .width('100%')
-        .padding(10)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
-        .alignItems(HorizontalAlign.Start)
-      }
-
-      // 底部互动栏
-      Row() {
-        Row({ space: 5 }) {
-          SymbolGlyph(item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-            .fontSize(16)
-            .fontColor([item.isLiked ? Tokens.accent : Tokens.dim2])
-            .symbolEffect(Motion.replaceEffect(), item.isLiked ? 1 : 0)
-          Text(Format.count(item.likeCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(item.isLiked ? Tokens.accent : Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(item.likeCount))
-        }
-        .padding({ right: 20, top: 4, bottom: 4 })
-        .onClick(() => {
-          this.toggleLike(item, idx);
-        })
-
-        Row({ space: 5 }) {
-          SymbolGlyph($r('sys.symbol.message'))
-            .fontSize(16)
-            .fontColor([Tokens.dim2])
-          Text(Format.count(item.commentCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
-        .padding({ right: 20, top: 4, bottom: 4 })
-        .onClick(() => {
-          this.openCommentDrawer(item);
-        })
-
-        Row({ space: 5 }) {
-          SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
-            .fontSize(15)
-            .fontColor([Tokens.dim2])
-          Text(Format.count(item.forwardCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
-        .padding({ right: 16, top: 4, bottom: 4 })
-        .onClick(() => {
-          this.openComposeSheet(item);
-        })
-
-        Blank()
-
-        if (item.authorMid > 0 && item.authorMid === BiliHttp.cookieMid()) {
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.trash'))
-              .fontSize(14)
-              .fontColor([Tokens.dim2])
-            Text('删除')
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-          }
-          .padding({ left: 8, top: 4, bottom: 4 })
-          .onClick(() => {
-            this.handleDeleteDynamic(item);
-          })
-        }
-      }
-      .width('100%')
+  private openAuthorSpace(item: DynamicFeedItem): void {
+    if (item.authorMid > 0) {
+      Haptics.tap();
+      const p: UpSpaceRouteParam = { mid: item.authorMid, name: item.authorName, face: item.authorFace };
+      this.stack.pushPathByName('up_space', p);
     }
-    .width('100%')
-    .padding(14)
-    .borderRadius(Tokens.rCard)
-    .backgroundColor(Mat.cardBg(this.hdsOn))
-    .border(Mat.cardBorder(this.hdsOn))
-    .shadow(Mat.cardShadow(this.hdsOn))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
-    .onClick(() => {
-      this.openDynamicDetail(item, false);
-    })
+  }
+
+  @Builder
+  masonryColumn(colIdx: number) {
+    Column({ space: DynamicLayoutCalc.rowGap(this.layoutMode, this.cardWidthVp) }) {
+      ForEach(
+        this.columnBuckets.length > colIdx ? this.columnBuckets[colIdx] : [],
+        (entry: DynBucketEntry) => {
+          DynamicFeedCard({
+            itemId: entry.item.id,
+            seedItem: entry.item,
+            lookupItem: (id: string) => this.lookupItemById(id),
+            lookupIndex: (id: string) => this.lookupIndexById(id),
+            onOpenDetail: (d: DynamicFeedItem, focusComment: boolean) => {
+              this.openDynamicDetail(d, focusComment);
+            },
+            onOpenAuthor: (d: DynamicFeedItem) => {
+              this.openAuthorSpace(d);
+            },
+            onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+              this.openVideoCard(bvid, aid, title, cover, upName, upMid, upFace);
+            },
+            onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+              this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+            },
+            onOpenImage: (url: string, geoId: string) => {
+              this.openBigImage(url, geoId);
+            },
+            onToggleLike: (d: DynamicFeedItem, idx: number) => {
+              this.toggleLike(d, idx);
+            },
+            onOpenRepost: (d: DynamicFeedItem) => {
+              this.openComposeSheet(d);
+            },
+            onDelete: (d: DynamicFeedItem) => {
+              this.handleDeleteDynamic(d);
+            }
+          })
+        },
+        (entry: DynBucketEntry) => entry.item.id
+      )
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -1435,21 +1291,50 @@ export struct DynamicTabPage {
                       }
                     })
                   } else {
-                    ForEach(this.items, (item: DynamicFeedItem, idx: number) => {
-                      this.dynamicCard(item, idx)
-                    }, (item: DynamicFeedItem) => item.id)
+                    Column() {
+                      Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                        this.masonryColumn(0)
+                        if (this.resolvedCols >= 2) {
+                          this.masonryColumn(1)
+                        }
+                        if (this.resolvedCols >= 3) {
+                          this.masonryColumn(2)
+                        }
+                        if (this.resolvedCols >= 4) {
+                          this.masonryColumn(3)
+                        }
+                        if (this.resolvedCols >= 5) {
+                          this.masonryColumn(4)
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Top)
+                    }
+                    .width('100%')
+                    .constraintSize(
+                      this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+                        ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+                        : {}
+                    )
 
                     if (this.hasMore) {
-                      Row() {
-                        Text('加载更多动态')
-                          .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
-                          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.surface2)
-                          .onClick(() => {
-                            void this.loadFeed(false);
-                          })
+                      Row({ space: 8 }) {
+                        if (this.loadingMore) {
+                          LoadingProgress().width(18).height(18).color(Tokens.accent)
+                          Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                        } else {
+                          Text('加载更多动态')
+                            .fontSize(Tokens.fsCaption)
+                            .fontColor(Tokens.dim2)
+                            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              void this.loadFeed(false);
+                            })
+                        }
                       }
                       .width('100%')
                       .justifyContent(FlexAlign.Center)
@@ -1458,6 +1343,7 @@ export struct DynamicTabPage {
                   }
                 }
                 .width('100%')
+                .alignItems(HorizontalAlign.Center)
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
                 .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
               }, (k: string) => k)
@@ -1476,6 +1362,11 @@ export struct DynamicTabPage {
             const isSc: boolean = y > 10;
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;
+            }
+          })
+          .onScrollEdge((edge: Edge) => {
+            if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0) {
+              void this.loadFeed(false);
             }
           })
           .gesture(

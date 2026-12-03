@@ -42,6 +42,14 @@ const LAYOUT_OPTIONS: PickOption[] = [
   { id: 'large', label: '大封面', desc: '16:9 宽幅大封面沉浸卡片' }
 ];
 
+const DYN_LAYOUT_OPTIONS: PickOption[] = [
+  { id: '', label: '自动', desc: '平板/大屏默认多列瀑布流，手机默认大卡片' },
+  { id: 'list', label: '长条', desc: '紧凑横向条卡片，平板自动扩展为 2~3 列' },
+  { id: 'grid2', label: '双列卡', desc: '均衡瀑布流卡片，平板自动扩展为 3~5 列' },
+  { id: 'grid3', label: '三列卡', desc: '高密度多列紧凑视图，平板自动扩展为 4~5 列' },
+  { id: 'large', label: '大卡片', desc: '经典完整动态卡片（大屏居中限宽阅读）' }
+];
+
 const ANIM_OPTIONS: PickOption[] = [
   { id: 'scale', label: '缩放展开', desc: '弹性微缩绽放入场（默认）' },
   { id: 'glow', label: '微亮落位', desc: '轻柔淡入落位，克制细腻' },
@@ -293,6 +301,17 @@ export struct SettingsAppearancePage {
           this.save((c: AppSettings) => { c.homeLayout = id; });
           this.sheetOpen = false;
           Toast.info('已切换为「' + this.optionLabel(LAYOUT_OPTIONS, id) + '」');
+        }
+      })
+    } else if (this.activeSheet === 'dynLayout') {
+      OptionSheetContent({
+        title: '动态条目展示',
+        options: DYN_LAYOUT_OPTIONS,
+        selectedId: this.cfg.dynLayout,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.dynLayout = id; });
+          this.sheetOpen = false;
+          Toast.info('动态布局已切换为「' + this.optionLabel(DYN_LAYOUT_OPTIONS, id) + '」');
         }
       })
     } else if (this.activeSheet === 'anim') {
@@ -575,6 +594,17 @@ export struct SettingsAppearancePage {
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_ui', 380),
                   onTap: () => { this.openSheet('layout'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.square_grid_2x2'),
+                  title: '动态条目展示',
+                  subtitle: '自动 / 长条 / 双列卡 / 三列卡 / 大卡片',
+                  valueText: this.optionLabel(DYN_LAYOUT_OPTIONS, this.cfg.dynLayout),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_ui', 380),
+                  onTap: () => { this.openSheet('dynLayout'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({

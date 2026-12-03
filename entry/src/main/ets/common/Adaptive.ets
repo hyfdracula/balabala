@@ -42,6 +42,89 @@ export function resolveFeedColumns(widthVp: number, userPhoneCols: number): numb
   return safePref === 1 ? 3 : 5;
 }
 
+/**
+ * 解析动态页当前生效布局（与首页四态切换保持一致：长条 / 双列卡 / 三列卡 / 大卡片）：
+ * - 用户未手动选择（'' 或 'auto'）时，平板/大屏（>= 600vp）默认采用多列瀑布流（grid2），手机默认大卡片（large）；
+ * - 用户手动切换后严格尊重所选布局模式，并在大屏下自适应扩展列数。
+ */
+export function resolveEffectiveDynLayout(savedLayout: string, widthVp: number): string {
+  if (savedLayout === 'list' || savedLayout === 'grid2' || savedLayout === 'grid3' || savedLayout === 'large') {
+    return savedLayout;
+  }
+  return widthVp >= BREAKPOINT_SM_END ? 'grid2' : 'large';
+}
+
+export function nextDynLayout(currentEffective: string): string {
+  if (currentEffective === 'list') {
+    return 'grid2';
+  }
+  if (currentEffective === 'grid2') {
+    return 'grid3';
+  }
+  if (currentEffective === 'grid3') {
+    return 'large';
+  }
+  return 'list';
+}
+
+export function dynLayoutLabel(layout: string): string {
+  if (layout === 'list') {
+    return '长条';
+  }
+  if (layout === 'grid2') {
+    return '双列卡';
+  }
+  if (layout === 'grid3') {
+    return '三列卡';
+  }
+  if (layout === 'large') {
+    return '大卡片';
+  }
+  return '自动';
+}
+
+/**
+ * 计算动态页各布局模式下的自适应列数：
+ * - large：始终单列（大屏居中限宽阅读）；
+ * - list：手机单列横向紧凑条，平板 2~3 列横向紧凑条；
+ * - grid2 / grid3：随视口宽度平滑扩展 2~5 列瀑布流，兼顾信息密度与图文可读性。
+ */
+export function resolveDynamicColumns(widthVp: number, effectiveLayout: string): number {
+  const w: number = widthVp > 0 ? widthVp : 390;
+  if (effectiveLayout === 'large') {
+    return 1;
+  }
+  if (effectiveLayout === 'list') {
+    if (w >= 1200) {
+      return 3;
+    }
+    if (w >= 700) {
+      return 2;
+    }
+    return 1;
+  }
+  if (effectiveLayout === 'grid3') {
+    if (w >= 1160) {
+      return 5;
+    }
+    if (w >= 780) {
+      return 4;
+    }
+    return 3;
+  }
+  // grid2
+  if (w >= 1440) {
+    return 5;
+  }
+  if (w >= 1160) {
+    return 4;
+  }
+  if (w >= 780) {
+    return 3;
+  }
+  return 2;
+}
+
 export function foldStateOf(status: number): FoldState {
   if (status <= 0) {
     return 'folded';

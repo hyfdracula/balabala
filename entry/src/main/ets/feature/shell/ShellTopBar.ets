@@ -1,3 +1,4 @@
+import { resolveEffectiveDynLayout } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -94,6 +95,7 @@ export struct ShellTopBar {
   @StorageLink('dynSelectedMid') dynSelectedMid: number = 0;
   @StorageLink('dynSelectedUpName') dynSelectedUpName: string = '';
   @StorageLink('dynFilterType') dynFilterType: string = 'all';
+  @StorageLink('dynLayout') dynLayout: string = '';
 
   // 我的状态同步
   @StorageLink('mineLoggedIn') mineLoggedIn: boolean = false;
@@ -104,6 +106,8 @@ export struct ShellTopBar {
   @State private hdrEntered: boolean = true;
   @State private layoutSpinAngle: number = 0;
   @State private layoutIconTick: number = -1;
+  @State private dynLayoutSpinAngle: number = 0;
+  @State private dynLayoutIconTick: number = -1;
   private sweepTimer: number = -1;
 
   aboutToAppear(): void {
@@ -151,6 +155,40 @@ export struct ShellTopBar {
       return $r('sys.symbol.rectangle_stack');
     }
     return $r('sys.symbol.rectangle_split_2x1');
+  }
+
+  private dynColIconRes(): Resource {
+    const eff: string = resolveEffectiveDynLayout(this.dynLayout, this.winWidthVp);
+    if (eff === 'list') {
+      return $r('sys.symbol.list_bullet');
+    }
+    if (eff === 'grid3') {
+      return $r('sys.symbol.square_grid_2x2');
+    }
+    if (eff === 'large') {
+      return $r('sys.symbol.rectangle_stack');
+    }
+    return $r('sys.symbol.rectangle_split_2x1');
+  }
+
+  private dynTopBtnSize(): number {
+    return this.winWidthVp < 360 ? 36 : 40;
+  }
+
+  private dynTopIconSize(): number {
+    return this.winWidthVp < 360 ? 16 : 18;
+  }
+
+  private dynTopGap(): number {
+    return this.winWidthVp < 360 ? 5 : (this.winWidthVp < 400 ? 6 : 8);
+  }
+
+  private triggerDynLayoutCycle(): void {
+    this.dynLayoutIconTick = this.dynLayoutIconTick < 0 ? 1 : (this.dynLayoutIconTick + 1);
+    if (Motion.isFlagship(this.motionMode)) {
+      this.dynLayoutSpinAngle += 180;
+    }
+    AppStorage.setOrCreate('dynCycleLayoutTick', Date.now());
   }
 
   @Builder
@@ -335,14 +373,16 @@ export struct ShellTopBar {
 
   @Builder
   dynamicTopBar() {
-    Row({ space: 10 }) {
+    Row({ space: this.dynTopGap() }) {
       // 左侧悬浮标题胶囊（选中特定 UP 主时显示名称并支持一键回到全部关注）
       Row() {
         FloatingTitlePill({
           title: this.dynSelectedMid > 0 && this.dynSelectedUpName !== '' ? this.dynSelectedUpName : '动态',
           subtitle: this.dynSelectedMid > 0 ? '返回全部' : '',
           dotColor: this.dynLoggedIn ? Tokens.accent : Tokens.dim2,
-          maxWidthVp: this.dynSelectedMid > 0 ? 210 : 120,
+          maxWidthVp: this.dynSelectedMid > 0
+            ? Math.max(108, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172))
+            : (this.winWidthVp < 360 ? 86 : 120),
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
             if (this.dynSelectedMid > 0) {
@@ -360,7 +400,7 @@ export struct ShellTopBar {
         .hitTestBehavior(HitTestMode.None)
 
       if (this.dynSelectedMid === 0 && this.dynLoggedIn) {
-        Row({ space: 8 }) {
+        Row({ space: this.dynTopGap() }) {
           SlidingSegment({
             options: DYN_FILTER_TABS,
             selected: this.dynFilterType,
@@ -373,10 +413,21 @@ export struct ShellTopBar {
           GlassSymbolButton({
             symbol: $r('sys.symbol.plus'),
             label: '发动态',
-            btnSize: 40,
-            iconSize: 18,
+            btnSize: this.dynTopBtnSize(),
+            iconSize: this.dynTopIconSize(),
             onTap: () => {
               AppStorage.setOrCreate('dynComposeTick', Date.now());
+            }
+          })
+          GlassSymbolButton({
+            symbol: this.dynColIconRes(),
+            label: '切换动态布局',
+            btnSize: this.dynTopBtnSize(),
+            iconSize: this.dynTopIconSize(),
+            spinAngle: this.dynLayoutSpinAngle,
+            replaceTrigger: this.dynLayoutIconTick,
+            onTap: () => {
+              this.triggerDynLayoutCycle();
             }
           })
         }
@@ -386,14 +437,28 @@ export struct ShellTopBar {
         .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_OUTER_X : 0 })
         .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_OUTER_DELAY, this.motionMode) : null)
       } else if (this.dynSelectedMid > 0) {
-        FloatingTextPill({
-          label: '全部动态',
-          leadingSymbol: $r('sys.symbol.chevron_left'),
-          accentText: true,
-          onTap: () => {
-            AppStorage.setOrCreate('dynResetUpTick', Date.now());
-          }
-        })
+        Row({ space: this.dynTopGap() }) {
+          FloatingTextPill({
+            label: '全部动态',
+            leadingSymbol: $r('sys.symbol.chevron_left'),
+            accentText: true,
+            onTap: () => {
+              AppStorage.setOrCreate('dynResetUpTick', Date.now());
+            }
+          })
+          GlassSymbolButton({
+            symbol: this.dynColIconRes(),
+            label: '切换动态布局',
+            btnSize: this.dynTopBtnSize(),
+            iconSize: this.dynTopIconSize(),
+            spinAngle: this.dynLayoutSpinAngle,
+            replaceTrigger: this.dynLayoutIconTick,
+            onTap: () => {
+              this.triggerDynLayoutCycle();
+            }
+          })
+        }
+        .alignItems(VerticalAlign.Center)
       }
     }
     .width('100%')

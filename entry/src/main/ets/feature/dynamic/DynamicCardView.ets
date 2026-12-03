@@ -1,0 +1,1166 @@
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { RichEmoteText } from '../../common/RichEmoteText';
+import { Tokens } from '../../common/Tokens';
+import { DynamicFeedItem, VideoCardItem } from '../../common/Types';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCoverMoreButton } from '../home/VideoCardView';
+
+export interface DynBucketEntry {
+  item: DynamicFeedItem;
+  index: number;
+}
+
+export interface DynMasonryLayout {
+  buckets: DynBucketEntry[][];
+  maxColHeight: number;
+}
+
+/**
+ * 动态流多态布局几何与瀑布流均衡分配器：
+ * - 支持 list（紧凑长条）/ grid2（双列卡）/ grid3（三列卡）/ large（大卡片）四态切换；
+ * - 多列模式下采用确定性最矮列贪心瀑布流，追加加载下一页时历史卡片列位恒定零跳动；
+ * - 平板大屏下 large 模式自动居中限宽 640vp，避免单卡横向拉伸过大。
+ */
+export class DynamicLayoutCalc {
+  static colGap(effectiveLayout: string, cardWidthVp: number): number {
+    if (effectiveLayout === 'grid3') {
+      return cardWidthVp < 155 ? 6 : 8;
+    }
+    if (effectiveLayout === 'grid2') {
+      return cardWidthVp < 220 ? 8 : 10;
+    }
+    return 10;
+  }
+
+  static rowGap(effectiveLayout: string, cardWidthVp: number): number {
+    if (effectiveLayout === 'grid3') {
+      return cardWidthVp < 155 ? 6 : 8;
+    }
+    if (effectiveLayout === 'list') {
+      return 8;
+    }
+    if (effectiveLayout === 'grid2') {
+      return cardWidthVp < 220 ? 8 : 10;
+    }
+    return 10;
+  }
+
+  /** 大卡片模式在大屏上居中限宽，避免 16:9 封面拉爆占满整屏 */
+  static largeReadingMaxWidth(winWidthVp: number): number {
+    if (winWidthVp >= 1200) {
+      return 680;
+    }
+    if (winWidthVp >= 680) {
+      return 640;
+    }
+    return 0;
+  }
+
+  static effectiveFeedWidth(winWidthVp: number, effectiveLayout: string): number {
+    const raw: number = Math.max(240, winWidthVp - Tokens.pagePad * 2);
+    if (effectiveLayout === 'large') {
+      const cap: number = DynamicLayoutCalc.largeReadingMaxWidth(winWidthVp);
+      return cap > 0 ? Math.min(raw, cap) : raw;
+    }
+    return raw;
+  }
+
+  static cardWidthOf(feedWidthVp: number, cols: number, effectiveLayout: string): number {
+    const safeCols: number = cols < 1 ? 1 : cols;
+    const approxGap: number = effectiveLayout === 'grid3' ? 7 : 10;
+    const approxW: number = (feedWidthVp - approxGap * (safeCols - 1)) / safeCols;
+    const gap: number = DynamicLayoutCalc.colGap(effectiveLayout, approxW);
+    return Math.max(92, (feedWidthVp - gap * (safeCols - 1)) / safeCols);
+  }
+
+  static estimateCardHeight(item: DynamicFeedItem, effectiveLayout: string, cardW: number): number {
+    const innerW: number = Math.max(80, cardW - 22);
+
+    if (effectiveLayout === 'list') {
+      const hasThumb: boolean = (item.videoBvid !== '' && item.videoCover !== '')
+        || ((item.liveRoomId ?? 0) > 0)
+        || item.images.length > 0
+        || (item.origVideoBvid !== '' && item.origVideoCover !== '');
+      if (hasThumb) {
+        return 146;
+      }
+      const charsPerLine: number = Math.max(12, Math.floor(innerW / 14));
+      const textLines: number = item.text !== '' ? Math.min(3, Math.max(1, Math.ceil(item.text.length / charsPerLine))) : 0;
+      const origH: number = (item.origAuthorName !== '' || item.origText !== '') ? 54 : 0;
+      return 66 + textLines * 19 + origH;
+    }
+
+    if (effectiveLayout === 'large') {
+      let h: number = 104;
+      if (item.text !== '') {
+        const charsPerLine: number = Math.max(14, Math.floor(innerW / 14.5));
+        h += Math.min(6, Math.max(1, Math.ceil(item.text.length / charsPerLine))) * 21 + 10;
+      }
+      if (item.videoBvid !== '' && item.videoCover !== '') {
+        h += Math.round(innerW / 1.77) + 52;
+      }
+      if ((item.liveRoomId ?? 0) > 0) {
+        h += Math.round(innerW / 1.77) + (item.liveTitle !== undefined && item.liveTitle !== '' ? 46 : 12);
+      }
+      if (item.images.length === 1) {
+        h += Math.min(240, Math.round(innerW * 0.68)) + 10;
+      } else if (item.images.length > 1) {
+        const imgCols: number = (item.images.length === 2 || item.images.length === 4) ? 2 : 3;
+        const rows: number = Math.ceil(item.images.length / imgCols);
+        const cell: number = (innerW - 6 * (imgCols - 1)) / imgCols;
+        h += Math.round(rows * cell + (rows - 1) * 6) + 10;
+      }
+      if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+        h += item.origVideoCover !== '' ? 112 : 76;
+      }
+      return h;
+    }
+
+    // grid2 / grid3 瀑布流卡片高度估算
+    const isDense: boolean = cardW < 155;
+    const isCompact: boolean = cardW < 240;
+    const contentW: number = Math.max(74, cardW - (isDense ? 14 : (isCompact ? 20 : 24)));
+    let h: number = isDense ? 66 : (isCompact ? 80 : 94);
+
+    if (item.text !== '') {
+      const charW: number = isDense ? 11.8 : (isCompact ? 13 : 14);
+      const maxL: number = isDense ? 2 : (isCompact ? 3 : 4);
+      const lh: number = isDense ? 16 : (isCompact ? 18 : 19.5);
+      const charsPerLine: number = Math.max(7, Math.floor(contentW / charW));
+      h += Math.min(maxL, Math.max(1, Math.ceil(item.text.length / charsPerLine))) * lh + 8;
+    }
+    if (item.videoBvid !== '' && item.videoCover !== '') {
+      h += Math.round(contentW / 1.77) + (isDense ? 38 : (isCompact ? 42 : 48));
+    }
+    if ((item.liveRoomId ?? 0) > 0) {
+      h += Math.round(contentW / 1.77) + ((item.liveTitle !== undefined && item.liveTitle !== '') ? (isDense ? 34 : 42) : 10);
+    }
+    if (item.images.length === 1) {
+      h += isDense
+        ? Math.round(contentW / 1.25) + 6
+        : Math.min(isCompact ? 156 : 204, Math.round(contentW * 0.78)) + 8;
+    } else if (item.images.length > 1) {
+      if (isDense) {
+        h += Math.round(contentW / 1.25) + 6;
+      } else if (isCompact) {
+        const shown: number = Math.min(4, item.images.length);
+        const rows: number = Math.ceil(shown / 2);
+        const cell: number = (contentW - 4) / 2;
+        h += Math.round(rows * cell + (rows - 1) * 4) + 8;
+      } else {
+        const imgCols: number = (item.images.length === 2 || item.images.length === 4) ? 2 : 3;
+        const rows: number = Math.ceil(item.images.length / imgCols);
+        const cell: number = (contentW - 6 * (imgCols - 1)) / imgCols;
+        h += Math.round(rows * cell + (rows - 1) * 6) + 8;
+      }
+    }
+    if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+      if (item.origVideoCover !== '') {
+        h += isCompact ? (Math.round((contentW - 14) / 1.77) + 56) : 96;
+      } else {
+        h += isDense ? 46 : 64;
+      }
+    }
+    return h;
+  }
+
+  static distribute(
+    items: DynamicFeedItem[],
+    cols: number,
+    effectiveLayout: string,
+    cardW: number
+  ): DynMasonryLayout {
+    const safeCols: number = cols < 1 ? 1 : (cols > 5 ? 5 : cols);
+    const buckets: DynBucketEntry[][] = [];
+    const heights: number[] = [];
+    const rGap: number = DynamicLayoutCalc.rowGap(effectiveLayout, cardW);
+    for (let c = 0; c < safeCols; c++) {
+      buckets.push([]);
+      heights.push(0);
+    }
+    for (let i = 0; i < items.length; i++) {
+      let targetCol: number = 0;
+      if (safeCols === 1) {
+        targetCol = 0;
+      } else if (i < safeCols) {
+        targetCol = i;
+      } else {
+        let minH: number = heights[0];
+        for (let c = 1; c < safeCols; c++) {
+          if (heights[c] < minH) {
+            minH = heights[c];
+            targetCol = c;
+          }
+        }
+      }
+      buckets[targetCol].push({ item: items[i], index: i });
+      heights[targetCol] += DynamicLayoutCalc.estimateCardHeight(items[i], effectiveLayout, cardW) + rGap;
+    }
+    let maxH: number = 0;
+    for (let c = 0; c < safeCols; c++) {
+      if (heights[c] > maxH) {
+        maxH = heights[c];
+      }
+    }
+    return { buckets: buckets, maxColHeight: maxH };
+  }
+}
+
+/**
+ * 动态页多态自适应卡片组件：
+ * - 通过 @Consume 实时响应 dynLayoutMode / dynCardWidthVp / dynItemRev，点赞等状态更新原位生效零重载图片；
+ * - 自动适配「大卡片」「紧凑长条」「双列卡」「三列卡」四种布局，以及手机与平板各档卡片宽度。
+ */
+@Component
+export struct DynamicFeedCard {
+  itemId: string = '';
+  seedItem: DynamicFeedItem = {
+    id: '', type: '', authorMid: 0, authorName: '', authorFace: '',
+    pubTime: '', pubAction: '', text: '', images: [],
+    videoBvid: '', videoAid: 0, videoTitle: '', videoCover: '',
+    videoDurationText: '', videoPlayText: '',
+    likeCount: 0, commentCount: 0, forwardCount: 0, isLiked: false,
+    commentOid: '', commentType: 0,
+    origAuthorName: '', origText: '', origVideoBvid: '', origVideoTitle: '', origVideoCover: ''
+  };
+  lookupItem: (id: string) => DynamicFeedItem | null = () => null;
+  lookupIndex: (id: string) => number = () => 0;
+  onOpenDetail: (item: DynamicFeedItem, focusComment: boolean) => void = () => {};
+  onOpenAuthor: (item: DynamicFeedItem) => void = () => {};
+  onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
+  onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => void = () => {};
+  onOpenImage: (url: string, geoId: string) => void = () => {};
+  onToggleLike: (item: DynamicFeedItem, idx: number) => void = () => {};
+  onOpenRepost: (item: DynamicFeedItem) => void = () => {};
+  onDelete: (item: DynamicFeedItem) => void = () => {};
+
+  @Consume('dynLayoutMode') layoutMode: string;
+  @Consume('dynCardWidthVp') cardWidthVp: number;
+  @Consume('dynItemRev') dynItemRev: number;
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  private curItem(): DynamicFeedItem {
+    const _rev: number = this.dynItemRev;
+    if (_rev >= 0 && this.itemId !== '') {
+      const latest: DynamicFeedItem | null = this.lookupItem(this.itemId);
+      if (latest !== null) {
+        return latest;
+      }
+    }
+    return this.seedItem;
+  }
+
+  private curIndex(): number {
+    const _rev: number = this.dynItemRev;
+    if (_rev >= 0 && this.itemId !== '') {
+      return this.lookupIndex(this.itemId);
+    }
+    return 0;
+  }
+
+  private authorDisplayName(item: DynamicFeedItem): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return item.authorName;
+    }
+    return PrefsStore.formatUpName(item.authorMid, item.authorName);
+  }
+
+  private toVideoCard(item: DynamicFeedItem): VideoCardItem {
+    return {
+      id: 'dyn_' + item.id + '_' + item.videoBvid,
+      bvid: item.videoBvid,
+      aid: item.videoAid,
+      cid: 0,
+      title: item.videoTitle,
+      cover: item.videoCover,
+      ownerName: item.authorName,
+      ownerMid: item.authorMid,
+      ownerFace: item.authorFace,
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 0,
+      pubdate: 0,
+      tname: '',
+      badgeText: '',
+      isLive: false,
+      roomId: 0,
+      progressSec: 0
+    };
+  }
+
+  private chunkImages(imgs: string[]): string[][] {
+    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
+    const rows: string[][] = [];
+    for (let i = 0; i < imgs.length; i += cols) {
+      rows.push(imgs.slice(i, i + cols));
+    }
+    return rows;
+  }
+
+  private chunkCompactImages(imgs: string[]): string[][] {
+    const capped: string[] = imgs.slice(0, 4);
+    const rows: string[][] = [];
+    for (let i = 0; i < capped.length; i += 2) {
+      rows.push(capped.slice(i, i + 2));
+    }
+    return rows;
+  }
+
+  private isDenseCard(): boolean {
+    return this.layoutMode !== 'large' && this.layoutMode !== 'list' && this.cardWidthVp < 155;
+  }
+
+  private isCompactCard(): boolean {
+    return this.layoutMode !== 'large' && this.layoutMode !== 'list' && this.cardWidthVp < 240;
+  }
+
+  private typeTag(item: DynamicFeedItem): string {
+    if (item.videoBvid !== '' && item.videoCover !== '') {
+      return '视频';
+    }
+    if ((item.liveRoomId ?? 0) > 0) {
+      return '直播';
+    }
+    if (item.type === 'DYNAMIC_TYPE_ARTICLE') {
+      return '专栏';
+    }
+    if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+      return '转发';
+    }
+    if (item.images.length > 0) {
+      return '图文';
+    }
+    return '';
+  }
+
+  private listMediaKind(item: DynamicFeedItem): string {
+    if (item.videoBvid !== '' && item.videoCover !== '') {
+      return 'video';
+    }
+    if ((item.liveRoomId ?? 0) > 0) {
+      return 'live';
+    }
+    if (item.images.length > 0) {
+      return 'image';
+    }
+    if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
+      return 'orig_video';
+    }
+    return 'none';
+  }
+
+  private listPrimaryTitle(item: DynamicFeedItem, kind: string): string {
+    if (kind === 'video') {
+      return item.videoTitle !== '' ? item.videoTitle : item.text;
+    }
+    if (kind === 'live') {
+      return (item.liveTitle !== undefined && item.liveTitle !== '')
+        ? item.liveTitle
+        : (item.text !== '' ? item.text : (item.authorName + ' 的直播间'));
+    }
+    if (kind === 'orig_video') {
+      return item.text !== '' ? item.text : item.origVideoTitle;
+    }
+    if (item.videoTitle !== '' && item.type === 'DYNAMIC_TYPE_ARTICLE') {
+      return item.videoTitle;
+    }
+    return item.text;
+  }
+
+  private listSecondaryLine(item: DynamicFeedItem, kind: string): string {
+    if (kind === 'video') {
+      if (item.text !== '' && item.text !== item.videoTitle) {
+        return item.text;
+      }
+      return item.videoPlayText;
+    }
+    if (kind === 'live') {
+      return item.liveArea ?? '';
+    }
+    if (kind === 'orig_video') {
+      const prefix: string = item.origAuthorName !== '' ? ('@' + item.origAuthorName + ' · ') : '';
+      return prefix + item.origVideoTitle;
+    }
+    if (item.origAuthorName !== '' || item.origText !== '') {
+      return (item.origAuthorName !== '' ? ('@' + item.origAuthorName + '：') : '') + item.origText;
+    }
+    return '';
+  }
+
+  @Builder
+  actionBar(item: DynamicFeedItem, idx: number, dense: boolean, compact: boolean) {
+    Row() {
+      Row({ space: dense ? 3 : 5 }) {
+        SymbolGlyph(item.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+          .fontSize(dense ? 13 : (compact ? 14 : 16))
+          .fontColor([item.isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2])
+          .symbolEffect(Motion.replaceEffect(), item.isLiked ? 1 : 0)
+        Text(Format.count(item.likeCount))
+          .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
+          .fontColor(item.isLiked ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent) : Tokens.dim2)
+          .contentTransition(Motion.numTransitionIfPos(item.likeCount))
+      }
+      .padding({ right: dense ? 10 : (compact ? 12 : 20), top: dense ? 2 : 4, bottom: dense ? 2 : 4 })
+      .onClick(() => {
+        this.onToggleLike(item, idx);
+      })
+
+      Row({ space: dense ? 3 : 5 }) {
+        SymbolGlyph($r('sys.symbol.message'))
+          .fontSize(dense ? 13 : (compact ? 14 : 16))
+          .fontColor([Tokens.dim2])
+        Text(Format.count(item.commentCount))
+          .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
+          .fontColor(Tokens.dim2)
+      }
+      .padding({ right: dense ? 6 : (compact ? 12 : 20), top: dense ? 2 : 4, bottom: dense ? 2 : 4 })
+      .onClick(() => {
+        this.onOpenDetail(item, true);
+      })
+
+      if (!dense) {
+        Row({ space: compact ? 3 : 5 }) {
+          SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+            .fontSize(compact ? 13.5 : 15)
+            .fontColor([Tokens.dim2])
+          Text(Format.count(item.forwardCount))
+            .fontSize(compact ? 11 : Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+        }
+        .padding({ right: compact ? 8 : 16, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.onOpenRepost(item);
+        })
+      }
+
+      Blank()
+
+      if (!dense && item.authorMid > 0 && item.authorMid === BiliHttp.cookieMid()) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.trash'))
+            .fontSize(compact ? 13 : 14)
+            .fontColor([Tokens.dim2])
+          if (!compact) {
+            Text('删除')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+          }
+        }
+        .padding({ left: 6, top: 4, bottom: 4 })
+        .onClick(() => {
+          this.onDelete(item);
+        })
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** 紧凑长条布局（list）：横向缩略图 + 右侧标题摘要 + 精简互动栏，单列/平板多列高效率扫读 */
+  @Builder
+  listCardContent(item: DynamicFeedItem, idx: number) {
+    Column({ space: 8 }) {
+      // 紧凑作者头
+      Row({ space: 7 }) {
+        Image(item.authorFace)
+          .width(22)
+          .height(22)
+          .borderRadius(11)
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(Tokens.surface2)
+        Text(this.authorDisplayName(item))
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: '52%' })
+        if (item.pubTime !== '') {
+          Text('· ' + item.pubTime)
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        } else {
+          Blank()
+        }
+        if (this.typeTag(item) !== '') {
+          Text(this.typeTag(item))
+            .fontSize(9.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.listMediaKind(item) === 'live' ? Tokens.accentInk : Tokens.accent)
+            .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.listMediaKind(item) === 'live' ? Tokens.accent : Tokens.accentSoft)
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (item.authorMid > 0) {
+          this.onOpenAuthor(item);
+        }
+      })
+
+      if (this.listMediaKind(item) !== 'none') {
+        Row({ space: 10 }) {
+          // 左侧 124x74 紧凑封面
+          Stack({ alignContent: Alignment.TopStart }) {
+            Image(
+              this.listMediaKind(item) === 'video'
+                ? item.videoCover
+                : (this.listMediaKind(item) === 'live'
+                  ? ((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
+                  : (this.listMediaKind(item) === 'image' ? item.images[0] : item.origVideoCover))
+            )
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .geometryTransition(
+                this.listMediaKind(item) === 'video'
+                  ? Motion.geoId('dyn_v_' + item.videoBvid)
+                  : (this.listMediaKind(item) === 'image'
+                    ? Motion.geoId('dyn_img_' + item.id + '_0')
+                    : Motion.geoId('dyn_l_' + item.id)),
+                { follow: false }
+              )
+
+            if (this.themeDark && this.darkCoverDim &&
+              (this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'live' || this.listMediaKind(item) === 'orig_video')) {
+              Row()
+                .width('100%')
+                .height('100%')
+                .backgroundColor('#38000000')
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            Column() {
+              Row() {
+                if (this.listMediaKind(item) === 'live') {
+                  Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                    .fontSize(9)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                }
+                Blank()
+                if (this.listMediaKind(item) === 'video') {
+                  VideoCoverMoreButton({
+                    item: this.toVideoCard(item),
+                    compact: true
+                  })
+                }
+              }
+              .width('100%')
+              .hitTestBehavior(HitTestMode.Transparent)
+
+              Blank()
+
+              Row() {
+                Blank()
+                if (this.listMediaKind(item) === 'video' && item.videoDurationText !== '') {
+                  Text(item.videoDurationText)
+                    .fontSize(9.5)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(5)
+                    .backgroundColor('#99000000')
+                } else if (this.listMediaKind(item) === 'image' && item.images.length > 1) {
+                  Text(item.images.length + '图')
+                    .fontSize(9.5)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(5)
+                    .backgroundColor('#99000000')
+                }
+              }
+              .width('100%')
+              .hitTestBehavior(HitTestMode.None)
+            }
+            .width('100%')
+            .height('100%')
+            .padding(5)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width(124)
+          .height(74)
+          .borderRadius(Tokens.rSm)
+          .clip(true)
+          .onTouch((ev: TouchEvent) => {
+            const bvid: string = this.listMediaKind(item) === 'video'
+              ? item.videoBvid
+              : (this.listMediaKind(item) === 'orig_video' ? item.origVideoBvid : '');
+            if (bvid !== '') {
+              if (ev.type === TouchType.Down) {
+                PlayPreloadCache.warmOnTouch(bvid, 0);
+              } else if (ev.type === TouchType.Cancel) {
+                PlayPreloadCache.cancelTouchPrewarm(bvid, 0);
+              }
+            }
+          })
+          .onClick(() => {
+            const kind: string = this.listMediaKind(item);
+            if (kind === 'video') {
+              Haptics.tap();
+              this.onOpenVideo(
+                item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
+                item.authorName, item.authorMid, item.authorFace
+              );
+            } else if (kind === 'live') {
+              this.onOpenLive(
+                item.liveRoomId ?? 0, item.liveTitle ?? '', item.liveCover ?? '',
+                item.authorName, item.authorMid, item.authorFace
+              );
+            } else if (kind === 'image' && item.images.length > 0) {
+              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+            } else if (kind === 'orig_video') {
+              Haptics.tap();
+              this.onOpenVideo(
+                item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover,
+                item.origAuthorName, 0, ''
+              );
+            }
+          })
+
+          // 右侧标题与副文案
+          Column({ space: 4 }) {
+            if (this.listMediaKind(item) === 'image' && item.text !== '' && item.type !== 'DYNAMIC_TYPE_ARTICLE') {
+              RichEmoteText({
+                content: item.text,
+                fontSizeVal: 13.5,
+                fontColorVal: Tokens.fg,
+                lineHeightVal: 18.5,
+                maxLinesVal: 3
+              })
+            } else if (this.listPrimaryTitle(item, this.listMediaKind(item)) !== '') {
+              Text(this.listPrimaryTitle(item, this.listMediaKind(item)))
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .lineHeight(18.5)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+
+            if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '') {
+              Text(this.listSecondaryLine(item, this.listMediaKind(item)))
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          .justifyContent(FlexAlign.Start)
+          .constraintSize({ minHeight: 74 })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        if (item.text !== '') {
+          RichEmoteText({
+            content: item.text,
+            fontSizeVal: 13.5,
+            fontColorVal: Tokens.fg,
+            lineHeightVal: 19,
+            maxLinesVal: 3
+          })
+        }
+        if (item.origAuthorName !== '' || item.origText !== '') {
+          Column({ space: 3 }) {
+            if (item.origAuthorName !== '') {
+              Text('@' + item.origAuthorName)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+            }
+            if (item.origText !== '') {
+              Text(item.origText)
+                .fontSize(12)
+                .fontColor(Tokens.dim)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }
+          .width('100%')
+          .padding(8)
+          .borderRadius(Tokens.rSm)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(HorizontalAlign.Start)
+        }
+      }
+
+      this.actionBar(item, idx, false, true)
+    }
+    .width('100%')
+    .padding(11)
+  }
+
+  /** 完整卡片 / 瀑布流多列卡片（large / grid2 / grid3 统一宽度自适应渲染） */
+  @Builder
+  verticalCardContent(item: DynamicFeedItem, idx: number, dense: boolean, compact: boolean, isLarge: boolean) {
+    Column({ space: dense ? 6 : (compact ? 8 : 10) }) {
+      // 作者行
+      Row({ space: dense ? 6 : (compact ? 8 : 10) }) {
+        Image(item.authorFace)
+          .width(dense ? 22 : (compact ? 28 : (isLarge ? 38 : 32)))
+          .height(dense ? 22 : (compact ? 28 : (isLarge ? 38 : 32)))
+          .borderRadius(dense ? 11 : (compact ? 14 : (isLarge ? 19 : 16)))
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(Tokens.surface2)
+        Column({ space: dense ? 0 : 2 }) {
+          Text(this.authorDisplayName(item))
+            .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (!dense) {
+            Text((!compact && item.pubTime !== '' && item.pubAction !== '')
+              ? (item.pubTime + ' · ' + item.pubAction)
+              : (item.pubTime !== '' ? item.pubTime : item.pubAction))
+              .fontSize(compact ? 10.5 : 11.5)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (item.authorMid > 0) {
+          this.onOpenAuthor(item);
+        }
+      })
+
+      // 专栏无视频封面时的独立标题兜底
+      if (item.type === 'DYNAMIC_TYPE_ARTICLE' && item.videoBvid === '' && item.videoTitle !== '') {
+        Text(item.videoTitle)
+          .fontSize(dense ? 12 : (compact ? 13 : Tokens.fsBody))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+
+      if (item.text !== '') {
+        RichEmoteText({
+          content: item.text,
+          fontSizeVal: dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)),
+          fontColorVal: Tokens.fg,
+          lineHeightVal: dense ? 16 : (compact ? 18 : (isLarge ? 21 : 19.5)),
+          maxLinesVal: dense ? 2 : (compact ? 3 : (isLarge ? 6 : 4))
+        })
+      }
+
+      // 视频动态卡片
+      if (item.videoBvid !== '' && item.videoCover !== '') {
+        Column({ space: dense ? 4 : 6 }) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Image(item.videoCover)
+              .width('100%')
+              .aspectRatio(1.77)
+              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .geometryTransition(Motion.geoId('dyn_v_' + item.videoBvid), { follow: false })
+
+            if (this.themeDark && this.darkCoverDim) {
+              Row()
+                .width('100%')
+                .aspectRatio(1.77)
+                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .backgroundColor('#38000000')
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            Column() {
+              Row() {
+                Blank()
+                VideoCoverMoreButton({
+                  item: this.toVideoCard(item),
+                  compact: !isLarge
+                })
+              }
+              .width('100%')
+              .hitTestBehavior(HitTestMode.Transparent)
+
+              Blank()
+
+              if (item.videoDurationText !== '') {
+                Row() {
+                  Blank()
+                  Text(item.videoDurationText)
+                    .fontSize(dense ? 9 : 10.5)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: dense ? 4 : 6, right: dense ? 4 : 6, top: 1.5, bottom: 1.5 })
+                    .borderRadius(dense ? 4 : 6)
+                    .backgroundColor('#99000000')
+                }
+                .width('100%')
+                .hitTestBehavior(HitTestMode.None)
+              }
+            }
+            .width('100%')
+            .aspectRatio(1.77)
+            .padding(dense ? 4 : (compact ? 6 : 8))
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width('100%')
+
+          Text(item.videoTitle)
+            .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .lineHeight(dense ? 15.5 : (compact ? 17.5 : 19))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .width('100%')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onTouch((ev: TouchEvent) => {
+          if (item.videoBvid !== '') {
+            if (ev.type === TouchType.Down) {
+              PlayPreloadCache.warmOnTouch(item.videoBvid, 0);
+            } else if (ev.type === TouchType.Cancel) {
+              PlayPreloadCache.cancelTouchPrewarm(item.videoBvid, 0);
+            }
+          }
+        })
+        .onClick(() => {
+          Haptics.tap();
+          this.onOpenVideo(
+            item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
+            item.authorName, item.authorMid, item.authorFace
+          );
+        })
+      }
+
+      // 直播开播动态卡片
+      if ((item.liveRoomId ?? 0) > 0) {
+        Column({ space: dense ? 4 : 6 }) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Image((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
+              .width('100%')
+              .aspectRatio(1.77)
+              .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+
+            if (this.themeDark && this.darkCoverDim) {
+              Row()
+                .width('100%')
+                .aspectRatio(1.77)
+                .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+                .backgroundColor('#38000000')
+                .hitTestBehavior(HitTestMode.None)
+            }
+
+            Row({ space: 5 }) {
+              Text((item.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                .fontSize(dense ? 9 : 10.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: dense ? 5 : 7, right: dense ? 5 : 7, top: 2, bottom: 2 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor((item.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+              if (!dense && item.liveArea !== undefined && item.liveArea !== '') {
+                Text(item.liveArea)
+                  .fontSize(10)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#88000000')
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .padding(dense ? 5 : 8)
+          }
+          .width('100%')
+
+          if (item.liveTitle !== undefined && item.liveTitle !== '') {
+            Text(item.liveTitle)
+              .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          this.onOpenLive(
+            item.liveRoomId ?? 0,
+            item.liveTitle ?? '',
+            item.liveCover ?? '',
+            item.authorName,
+            item.authorMid,
+            item.authorFace
+          );
+        })
+      }
+
+      // 图文图片网格（按卡片宽度智能切换：极窄卡单封+张数角标 / 紧凑卡 2x2+余数 / 宽卡完整九宫格）
+      if (item.images.length === 1) {
+        if (dense) {
+          Image(item.images[0])
+            .width('100%')
+            .aspectRatio(1.25)
+            .borderRadius(Tokens.rSm)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
+            .onClick(() => {
+              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+            })
+        } else {
+          Image(item.images[0])
+            .width('100%')
+            .constraintSize({ maxHeight: compact ? 156 : (isLarge ? 240 : 204) })
+            .borderRadius(Tokens.rMd)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
+            .onClick(() => {
+              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+            })
+        }
+      } else if (item.images.length > 1) {
+        if (dense) {
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Image(item.images[0])
+              .width('100%')
+              .aspectRatio(1.25)
+              .borderRadius(Tokens.rSm)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
+            Text(item.images.length + '图')
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+              .borderRadius(5)
+              .backgroundColor('#99000000')
+              .margin({ right: 5, bottom: 5 })
+          }
+          .width('100%')
+          .onClick(() => {
+            this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+          })
+        } else if (compact) {
+          Column({ space: 4 }) {
+            ForEach(this.chunkCompactImages(item.images), (rowImgs: string[], rIdx: number) => {
+              Row({ space: 4 }) {
+                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                  Stack({ alignContent: Alignment.Center }) {
+                    Image(imgUrl)
+                      .width('100%')
+                      .aspectRatio(1)
+                      .borderRadius(Tokens.rSm)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                      .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 2 + cIdx)), { follow: false })
+                    if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Text('+' + (item.images.length - 4))
+                          .fontSize(14)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                      }
+                      .width('100%')
+                      .aspectRatio(1)
+                      .borderRadius(Tokens.rSm)
+                      .backgroundColor('#80000000')
+                    }
+                  }
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
+                      this.onOpenDetail(item, false);
+                    } else {
+                      this.onOpenImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 2 + cIdx));
+                    }
+                  })
+                }, (_imgUrl: string, cIdx: number) => item.id + '_cr' + rIdx + '_c' + cIdx)
+                if (rowImgs.length < 2) {
+                  Blank().layoutWeight(2 - rowImgs.length)
+                }
+              }
+              .width('100%')
+            }, (_row: string[], rIdx: number) => item.id + '_crow_' + rIdx)
+          }
+          .width('100%')
+        } else {
+          Column({ space: 6 }) {
+            ForEach(this.chunkImages(item.images), (rowImgs: string[], rIdx: number) => {
+              Row({ space: 6 }) {
+                ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                  Image(imgUrl)
+                    .layoutWeight(1)
+                    .aspectRatio(1)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
+                    .onClick(() => {
+                      this.onOpenImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx));
+                    })
+                }, (_imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
+                if (rowImgs.length < ((item.images.length === 2 || item.images.length === 4) ? 2 : 3)) {
+                  Blank().layoutWeight(((item.images.length === 2 || item.images.length === 4) ? 2 : 3) - rowImgs.length)
+                }
+              }
+              .width('100%')
+            }, (_row: string[], rIdx: number) => item.id + '_row_' + rIdx)
+          }
+          .width('100%')
+        }
+      }
+
+      // 转发原动态
+      if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+        Column({ space: dense ? 4 : 6 }) {
+          if (item.origAuthorName !== '') {
+            Text('@' + item.origAuthorName)
+              .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          if (item.origText !== '') {
+            Text(item.origText)
+              .fontSize(dense ? 10.5 : (compact ? 11.5 : Tokens.fsFoot))
+              .fontColor(Tokens.dim)
+              .maxLines(dense ? 2 : 3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
+            if (compact) {
+              Column({ space: 4 }) {
+                Image(item.origVideoCover)
+                  .width('100%')
+                  .aspectRatio(1.77)
+                  .borderRadius(Tokens.rSm)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface3)
+                Text(item.origVideoTitle)
+                  .fontSize(dense ? 10.5 : 11.5)
+                  .fontColor(Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .width('100%')
+              .onTouch((ev: TouchEvent) => {
+                if (item.origVideoBvid !== '') {
+                  if (ev.type === TouchType.Down) {
+                    PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
+                  } else if (ev.type === TouchType.Cancel) {
+                    PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
+                  }
+                }
+              })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
+              })
+            } else {
+              Row({ space: 10 }) {
+                Image(item.origVideoCover)
+                  .width(isLarge ? 104 : 88)
+                  .height(isLarge ? 62 : 52)
+                  .borderRadius(Tokens.rSm)
+                  .objectFit(ImageFit.Cover)
+                Text(item.origVideoTitle)
+                  .fontSize(isLarge ? Tokens.fsFoot : 12.5)
+                  .fontColor(Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .onTouch((ev: TouchEvent) => {
+                if (item.origVideoBvid !== '') {
+                  if (ev.type === TouchType.Down) {
+                    PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
+                  } else if (ev.type === TouchType.Cancel) {
+                    PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
+                  }
+                }
+              })
+              .onClick(() => {
+                Haptics.tap();
+                this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
+              })
+            }
+          }
+        }
+        .width('100%')
+        .padding(dense ? 6 : (compact ? 8 : 10))
+        .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(HorizontalAlign.Start)
+      }
+
+      // 底部互动栏
+      this.actionBar(item, idx, dense, compact)
+    }
+    .width('100%')
+    .padding(dense ? 7 : (compact ? 10 : (isLarge ? 14 : 12)))
+  }
+
+  build() {
+    Column() {
+      if (this.layoutMode === 'list') {
+        this.listCardContent(this.curItem(), this.curIndex())
+      } else {
+        this.verticalCardContent(
+          this.curItem(),
+          this.curIndex(),
+          this.isDenseCard(),
+          this.isCompactCard(),
+          this.layoutMode === 'large'
+        )
+      }
+    }
+    .width('100%')
+    .borderRadius(this.isDenseCard() ? Tokens.rMd : Tokens.rCard)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: this.layoutMode === 'large' ? 0.985 : 0.975 })
+    .onClick(() => {
+      this.onOpenDetail(this.curItem(), false);
+    })
+  }
+}

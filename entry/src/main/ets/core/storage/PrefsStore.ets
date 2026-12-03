@@ -218,6 +218,7 @@ export interface AppSettings {
   homeFilter: HomeFilterConfig;
 
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
+  dynLayout: string; // '' (自动: 平板多列/手机大卡) | 'list' | 'grid2' | 'grid3' | 'large'
   dynShowUpBar: boolean;
   blockGoodsDyn: boolean;
   blockChargeDyn: boolean;
@@ -437,6 +438,7 @@ export function defaultAppSettings(): AppSettings {
     storyDanmakuOn: false,
     homeFilter: defaultHomeFilterConfig(),
 
+    dynLayout: '',
     dynShowUpBar: true,
     blockGoodsDyn: false,
     blockChargeDyn: false,
@@ -1050,6 +1052,10 @@ export class PrefsStore {
           };
         }
 
+        const rawDynLayout: string = mergeStr('dynLayout', def.dynLayout);
+        out.dynLayout = (rawDynLayout === 'list' || rawDynLayout === 'grid2' || rawDynLayout === 'grid3' || rawDynLayout === 'large')
+          ? rawDynLayout
+          : '';
         out.dynShowUpBar = mergeBool('dynShowUpBar', def.dynShowUpBar);
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
@@ -1270,6 +1276,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('swapSearchStoryBtn', cfg.swapSearchStoryBtn);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
+    AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
