@@ -987,6 +987,15 @@ export struct DynamicTabPage {
         }
         .width('100%')
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onTouch((ev: TouchEvent) => {
+          if (item.videoBvid !== '') {
+            if (ev.type === TouchType.Down) {
+              PlayPreloadCache.warmOnTouch(item.videoBvid, 0);
+            } else if (ev.type === TouchType.Cancel) {
+              PlayPreloadCache.cancelTouchPrewarm(item.videoBvid, 0);
+            }
+          }
+        })
         .onClick(() => {
           Haptics.tap();
           this.openVideoCard(
@@ -1120,6 +1129,15 @@ export struct DynamicTabPage {
                 .layoutWeight(1)
             }
             .width('100%')
+            .onTouch((ev: TouchEvent) => {
+              if (item.origVideoBvid !== '') {
+                if (ev.type === TouchType.Down) {
+                  PlayPreloadCache.warmOnTouch(item.origVideoBvid, 0);
+                } else if (ev.type === TouchType.Cancel) {
+                  PlayPreloadCache.cancelTouchPrewarm(item.origVideoBvid, 0);
+                }
+              }
+            })
             .onClick(() => {
               Haptics.tap();
               this.openVideoCard(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');

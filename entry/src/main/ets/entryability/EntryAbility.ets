@@ -28,6 +28,7 @@ export default class EntryAbility extends UIAbility {
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
     AvPlayerController.warmPool();
+    void LocalMpdServer.shared().warmUp();
     const cfg: AppSettings = PrefsStore.settings();
     PrefsStore.syncRuntimeAppStorage(cfg);
     applyAccentColor(cfg.accentId);

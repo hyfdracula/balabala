@@ -3,20 +3,47 @@ import { PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../comm
 import { BiliVideoApi, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
-import { computeAudioPrewarmEnd, computeVideoPrewarmEnd, LocalMpdServer } from './DashMpdBuilder';
+import { AvPlayerController } from './AvPlayerController';
+import {
+  computeAudioPrewarmEnd,
+  computeTrackSidxEnd,
+  computeVideoPrewarmEnd,
+  LocalMpdServer
+} from './DashMpdBuilder';
 
 export interface WarmVideoEntry {
   bvid: string;
   cid: number;
   qn: number;
   createdAt: number;
+  confirmed: boolean;
+  touchCancelled: boolean;
+  prewarmUrls: string[];
   detailTask: Promise<VideoDetailModel | null> | null;
   streamTask: Promise<PlayStreamBundle | null>;
   mp4Task: Promise<string> | null;
 }
 
+export interface WarmBangumiEntry {
+  seasonId: number;
+  epId: number;
+  qn: number;
+  createdAt: number;
+  confirmed: boolean;
+  touchCancelled: boolean;
+  prewarmUrls: string[];
+  detailTask: Promise<VideoDetailModel | null>;
+  streamTask: Promise<PlayStreamBundle | null>;
+}
+
+interface WarmTrackPair {
+  initial: VideoStreamTrack | null;
+  upgradeTarget: VideoStreamTrack | null;
+}
+
 const CACHE_TTL_MS: number = 90000;
-const MAX_CACHE_SIZE: number = 6;
+const MAX_CACHE_SIZE: number = 8;
+const MAX_BANGUMI_CACHE_SIZE: number = 4;
 
 function matchesCodecPref(codecs: string, prefer: string): boolean {
   const low: string = codecs.toLowerCase().trim();
@@ -82,14 +109,14 @@ function codecFamilyForWarm(codecs: string): string {
   return 'avc';
 }
 
-function pickInitialTrackForWarm(
+function pickInitialAndTargetTracksForWarm(
   tracks: VideoStreamTrack[],
   targetQn: number,
   cfg: AppSettings,
   allowFastStart: boolean
-): VideoStreamTrack | null {
+): WarmTrackPair {
   if (tracks.length === 0) {
-    return null;
+    return { initial: null, upgradeTarget: null };
   }
   const isCell: boolean = NetUtil.isCellular();
   let effectiveQn: number = targetQn;
@@ -162,26 +189,17 @@ function pickInitialTrackForWarm(
         q360 = t;
       }
     }
+    let quick: VideoStreamTrack | null = null;
     if (isCell) {
-      if (q360 !== null) {
-        return q360;
-      }
-      if (q480 !== null) {
-        return q480;
-      }
+      quick = q360 !== null ? q360 : (q480 !== null ? q480 : lowestBelow);
     } else {
-      if (q480 !== null) {
-        return q480;
-      }
-      if (q360 !== null) {
-        return q360;
-      }
+      quick = q480 !== null ? q480 : (q360 !== null ? q360 : lowestBelow);
     }
-    if (lowestBelow !== null) {
-      return lowestBelow;
+    if (quick !== null && quick.id !== target.id) {
+      return { initial: quick, upgradeTarget: target };
     }
   }
-  return target;
+  return { initial: target, upgradeTarget: null };
 }
 
 function pickAudioTrackForWarm(tracks: VideoStreamTrack[], targetQn: number): VideoStreamTrack | null {
@@ -202,36 +220,66 @@ function pickAudioTrackForWarm(tracks: VideoStreamTrack[], targetQn: number): Vi
   return best;
 }
 
+function resolveDefaultQuality(cfg: AppSettings, qualityOverride?: number): number {
+  const isCell: boolean = NetUtil.isCellular();
+  let qn: number = qualityOverride !== undefined && qualityOverride > 0
+    ? qualityOverride
+    : (isCell ? cfg.cellularQuality : cfg.wifiQuality);
+  if ((qualityOverride === undefined || qualityOverride <= 0) && !isCell &&
+    cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && qn === 120) {
+    qn = 125;
+  }
+  return qn;
+}
+
 /**
- * 点击瞬间零等待预热引擎（对齐官方 B 站 / 抖音秒开链路）：
- * 1. 用户点击视频卡片瞬间（路由转场动画开始前）即并发发出 detail + playurl；
- * 2. playurl 返回瞬间立即经由 rcp HTTP/2 热连接池并行流式预拉取「视频首段 256~512KB + 音频首段 64KB」到本机 RAM；
- * 3. 转场完毕 AVPlayer.prepare() 发起时，MPD + 视频/音频 init + sidx + 首分片全部 < 1ms 从本机 RAM 命中并支持前缀无缝拼接！
+ * 一触即缓 + 点击零等待积极预热引擎（对齐官方 B 站 / 抖音秒开链路）：
+ * 1. 手指触及视频卡片瞬间（TouchType.Down，早于 onClick 100~160ms）即启动 playurl + RAM 积极缓存；
+ *    若用户实际拖动列表滚动（位移 > 14vp），立即中止未固定的字节流零耗流，同时保留已取到的元数据；
+ * 2. 确认点击瞬间固定缓存槽并并行拉满「首播视频轨 1.5~4MB + 音轨 256KB + 升清高画质轨 init+sidx 32KB」；
+ * 3. 转场完毕 AVPlayer.prepare() 发起时，MPD + init + sidx + 完整首分片直接从本机 RAM 实时跟流秒开！
  */
 export class PlayPreloadCache {
   private static entries: Map<string, WarmVideoEntry> = new Map<string, WarmVideoEntry>();
   private static order: string[] = [];
+  private static bangumiEntries: Map<string, WarmBangumiEntry> = new Map<string, WarmBangumiEntry>();
+  private static bangumiOrder: string[] = [];
 
   private static makeKey(bvid: string, cid: number): string {
     return cid > 0 ? (bvid + '_' + cid) : bvid;
   }
 
-  /** 对已拿到的 PlayStreamBundle 立即启动视频首段 + 音频首段流式 RAM 预热（与 AvPlayerController 选轨逻辑严格对齐） */
-  static prewarmBundle(bundle: PlayStreamBundle | null, targetQn: number, allowFastStart: boolean = true): void {
+  private static makeBangumiKey(seasonId: number, epId: number): string {
+    return epId > 0 ? ('ep_' + epId) : ('ss_' + seasonId);
+  }
+
+  private static shouldSkipSpeculativePrewarm(cfg: AppSettings): boolean {
+    return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
+  }
+
+  /** 对已拿到的 PlayStreamBundle 立即启动「首播轨 + 音轨 + 升清轨 sidx」并行流式 RAM 预缓存，返回预热主 URL 列表 */
+  static prewarmBundle(
+    bundle: PlayStreamBundle | null,
+    targetQn: number,
+    allowFastStart: boolean = true,
+    pinned: boolean = true
+  ): string[] {
     void LocalMpdServer.shared().warmUp();
     if (bundle === null || bundle.dashVideos.length === 0) {
-      return;
+      return [];
     }
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.playerEngine === 'direct_mp4') {
-      return;
+      return [];
     }
     let effQn: number = targetQn;
     if (cfg.smoothPriority === 'on' && effQn > 64) {
       effQn = 64;
     }
-    const vTrack: VideoStreamTrack | null = pickInitialTrackForWarm(bundle.dashVideos, effQn, cfg, allowFastStart);
-    if (vTrack !== null) {
+    const urls: string[] = [];
+    const pair: WarmTrackPair = pickInitialAndTargetTracksForWarm(bundle.dashVideos, effQn, cfg, allowFastStart);
+    if (pair.initial !== null) {
+      const vTrack: VideoStreamTrack = pair.initial;
       const vOrdered: string[] = NetUtil.buildOrderedCdnUrls(
         vTrack.baseUrl,
         vTrack.backupUrls,
@@ -244,8 +292,30 @@ export class PlayPreloadCache {
           vOrdered[0],
           vTrack.mimeType !== '' ? vTrack.mimeType : 'video/mp4',
           computeVideoPrewarmEnd(vTrack),
-          vOrdered.slice(1)
+          vOrdered.slice(1),
+          pinned
         );
+        urls.push(vOrdered[0]);
+      }
+    }
+    if (pair.upgradeTarget !== null) {
+      const upTrack: VideoStreamTrack = pair.upgradeTarget;
+      const uOrdered: string[] = NetUtil.buildOrderedCdnUrls(
+        upTrack.baseUrl,
+        upTrack.backupUrls,
+        cfg.cdnNode,
+        cfg.biliDirectTraffic,
+        cfg.customCdnHost
+      );
+      if (uOrdered.length > 0) {
+        LocalMpdServer.shared().prewarmTrackUrl(
+          uOrdered[0],
+          upTrack.mimeType !== '' ? upTrack.mimeType : 'video/mp4',
+          computeTrackSidxEnd(upTrack),
+          uOrdered.slice(1),
+          pinned
+        );
+        urls.push(uOrdered[0]);
       }
     }
     const aQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
@@ -265,75 +335,27 @@ export class PlayPreloadCache {
           aOrdered[0],
           aTrack.mimeType !== '' ? aTrack.mimeType : 'audio/mp4',
           computeAudioPrewarmEnd(aTrack),
-          aOrdered.slice(1)
+          aOrdered.slice(1),
+          pinned
         );
+        urls.push(aOrdered[0]);
       }
+    }
+    return urls;
+  }
+
+  private static pinEntrySlots(entry: WarmVideoEntry): void {
+    for (let i = 0; i < entry.prewarmUrls.length; i++) {
+      LocalMpdServer.shared().pinSlotByUrl(entry.prewarmUrls[i]);
     }
   }
 
-  /** 在卡片点击或 Story 下一条预取时调用，立即并发起飞网络与首帧分片预热 */
-  static warmVideo(bvid: string, cid: number, qualityOverride?: number, includeDetail: boolean = true): WarmVideoEntry | null {
-    const cleanBv: string = bvid.trim();
-    if (cleanBv === '') {
-      return null;
-    }
-    const cfg: AppSettings = PrefsStore.settings();
-    const isCell: boolean = NetUtil.isCellular();
-    let qn: number = qualityOverride !== undefined && qualityOverride > 0
-      ? qualityOverride
-      : (isCell ? cfg.cellularQuality : cfg.wifiQuality);
-    if ((qualityOverride === undefined || qualityOverride <= 0) && !isCell &&
-      cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && qn === 120) {
-      qn = 125;
-    }
-    const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
-    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
-    const now: number = Date.now();
-    const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key);
-    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
-      return existing;
-    }
-
-    // 同步预启动 127.0.0.1 MPD 监听端口与 rcp HTTP/2 会话
-    void LocalMpdServer.shared().warmUp();
-
-    let detailTask: Promise<VideoDetailModel | null> | null = includeDetail ? BiliVideoApi.fetchDetail(cleanBv) : null;
-    let streamTask: Promise<PlayStreamBundle | null>;
-    let mp4Task: Promise<string> | null = null;
-
-    if (cid > 0) {
-      streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
-        PlayPreloadCache.prewarmBundle(bundle, qn, allowFast);
-        return bundle;
-      });
-      if (cfg.playerEngine === 'direct_mp4') {
-        mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, cid, Math.min(qn, 64));
-      }
-    } else {
-      if (detailTask === null) {
-        detailTask = BiliVideoApi.fetchDetail(cleanBv);
-      }
-      streamTask = detailTask.then((d: VideoDetailModel | null) => {
-        if (d !== null && d.cid > 0) {
-          return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
-            PlayPreloadCache.prewarmBundle(bundle, qn, allowFast);
-            return bundle;
-          });
-        }
-        return null;
-      });
-    }
-
-    const entry: WarmVideoEntry = {
-      bvid: cleanBv,
-      cid: cid,
-      qn: qn,
-      createdAt: now,
-      detailTask: detailTask,
-      streamTask: streamTask,
-      mp4Task: mp4Task
-    };
+  private static storeVideoEntry(key: string, entry: WarmVideoEntry): void {
     PlayPreloadCache.entries.set(key, entry);
+    const oldIdx: number = PlayPreloadCache.order.indexOf(key);
+    if (oldIdx >= 0) {
+      PlayPreloadCache.order.splice(oldIdx, 1);
+    }
     PlayPreloadCache.order.push(key);
     while (PlayPreloadCache.order.length > MAX_CACHE_SIZE) {
       const oldKey: string | undefined = PlayPreloadCache.order.shift();
@@ -341,7 +363,311 @@ export class PlayPreloadCache {
         PlayPreloadCache.entries.delete(oldKey);
       }
     }
+  }
+
+  /**
+   * 手指刚触及视频卡片（TouchType.Down）时立即起飞预缓存，抢跑 onClick 100~160ms：
+   * - cid 已知时仅发 playurl + 积极 RAM 预拉取（不发重型 detail 节省滚动开销）；
+   * - 若后续变成滑动而非点击，由 cancelTouchPrewarm 立即中止字节流。
+   */
+  static warmOnTouch(bvid: string, cid: number, qualityOverride?: number): void {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '') {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (PlayPreloadCache.shouldSkipSpeculativePrewarm(cfg)) {
+      return;
+    }
+    void LocalMpdServer.shared().warmUp();
+    AvPlayerController.warmPool();
+    const qn: number = resolveDefaultQuality(cfg, qualityOverride);
+    const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
+    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const now: number = Date.now();
+    const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
+      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+      existing.touchCancelled = false;
+      if (existing.prewarmUrls.length === 0) {
+        void existing.streamTask.then((bundle: PlayStreamBundle | null) => {
+          if (bundle !== null && !existing.touchCancelled && existing.prewarmUrls.length === 0) {
+            existing.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, existing.qn, allowFast, existing.confirmed);
+          }
+        });
+      }
+      return;
+    }
+
+    const entry: WarmVideoEntry = {
+      bvid: cleanBv,
+      cid: cid,
+      qn: qn,
+      createdAt: now,
+      confirmed: false,
+      touchCancelled: false,
+      prewarmUrls: [],
+      detailTask: null,
+      streamTask: Promise.resolve(null),
+      mp4Task: null
+    };
+
+    if (cid > 0) {
+      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
+        if (bundle !== null && !entry.touchCancelled) {
+          entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+        }
+        return bundle;
+      });
+      if (cfg.playerEngine === 'direct_mp4') {
+        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, cid, Math.min(qn, 64));
+      }
+    } else {
+      entry.detailTask = BiliVideoApi.fetchDetail(cleanBv);
+      entry.streamTask = entry.detailTask.then((d: VideoDetailModel | null) => {
+        if (d !== null && d.cid > 0) {
+          entry.cid = d.cid;
+          return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
+            if (bundle !== null && !entry.touchCancelled) {
+              entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+            }
+            return bundle;
+          });
+        }
+        return null;
+      });
+    }
+    PlayPreloadCache.storeVideoEntry(key, entry);
+  }
+
+  /** 用户手指按下后发生列表滑动（非点击）时，中止未确认的触屏字节下载，避免滚动浪费流量 */
+  static cancelTouchPrewarm(bvid: string, cid: number): void {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '') {
+      return;
+    }
+    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const entry: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
+      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+    if (entry === undefined || entry.confirmed) {
+      return;
+    }
+    entry.touchCancelled = true;
+    const urls: string[] = entry.prewarmUrls;
+    entry.prewarmUrls = [];
+    for (let i = 0; i < urls.length; i++) {
+      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
+    }
+  }
+
+  /** 在卡片确认点击或 Story 下一条预取时调用，立即晋升并全速并发预热详情 + 播放流 + 完整首分片 */
+  static warmVideo(
+    bvid: string,
+    cid: number,
+    qualityOverride?: number,
+    includeDetail: boolean = true,
+    pinned: boolean = true
+  ): WarmVideoEntry | null {
+    const cleanBv: string = bvid.trim();
+    if (cleanBv === '') {
+      return null;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const qn: number = resolveDefaultQuality(cfg, qualityOverride);
+    const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
+    const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
+    const now: number = Date.now();
+    const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??
+      (cid > 0 ? PlayPreloadCache.entries.get(cleanBv) : undefined);
+
+    void LocalMpdServer.shared().warmUp();
+    AvPlayerController.warmPool();
+
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+      existing.touchCancelled = false;
+      if (pinned) {
+        existing.confirmed = true;
+        PlayPreloadCache.pinEntrySlots(existing);
+      }
+      if (includeDetail && existing.detailTask === null) {
+        existing.detailTask = BiliVideoApi.fetchDetail(cleanBv);
+      }
+      if (existing.prewarmUrls.length === 0) {
+        void existing.streamTask.then((bundle: PlayStreamBundle | null) => {
+          if (bundle !== null && !existing.touchCancelled && existing.prewarmUrls.length === 0) {
+            existing.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, existing.qn, allowFast, existing.confirmed);
+          }
+        });
+      }
+      return existing;
+    }
+
+    const entry: WarmVideoEntry = {
+      bvid: cleanBv,
+      cid: cid,
+      qn: qn,
+      createdAt: now,
+      confirmed: pinned,
+      touchCancelled: false,
+      prewarmUrls: [],
+      detailTask: includeDetail ? BiliVideoApi.fetchDetail(cleanBv) : null,
+      streamTask: Promise.resolve(null),
+      mp4Task: null
+    };
+
+    if (cid > 0) {
+      entry.streamTask = BiliVideoApi.fetchPlayUrl(cleanBv, cid, qn).then((bundle: PlayStreamBundle | null) => {
+        if (bundle !== null && !entry.touchCancelled) {
+          entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+        }
+        return bundle;
+      });
+      if (cfg.playerEngine === 'direct_mp4') {
+        entry.mp4Task = BiliVideoApi.fetchDirectMp4Url(cleanBv, cid, Math.min(qn, 64));
+      }
+    } else {
+      if (entry.detailTask === null) {
+        entry.detailTask = BiliVideoApi.fetchDetail(cleanBv);
+      }
+      entry.streamTask = entry.detailTask.then((d: VideoDetailModel | null) => {
+        if (d !== null && d.cid > 0) {
+          entry.cid = d.cid;
+          return BiliVideoApi.fetchPlayUrl(cleanBv, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
+            if (bundle !== null && !entry.touchCancelled) {
+              entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, allowFast, entry.confirmed);
+            }
+            return bundle;
+          });
+        }
+        return null;
+      });
+    }
+
+    PlayPreloadCache.storeVideoEntry(key, entry);
     return entry;
+  }
+
+  /** Wi-Fi 下当前视频首帧稳定后，在后台静默预缓存下一分 P / 下一连播视频（不固定槽位，随 LRU 弹性回收） */
+  static warmNextInBackground(bvid: string, cid: number): void {
+    if (NetUtil.isCellular() || bvid.trim() === '') {
+      return;
+    }
+    PlayPreloadCache.warmVideo(bvid, cid, undefined, false, false);
+  }
+
+  /** 番剧卡片按下/点击瞬间并发预拉取番剧详情 + 剧集播放流 + 首分片 RAM 缓存 */
+  static warmBangumi(seasonId: number, epId: number, fromTouch: boolean = false): WarmBangumiEntry | null {
+    if (seasonId <= 0 && epId <= 0) {
+      return null;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (fromTouch && PlayPreloadCache.shouldSkipSpeculativePrewarm(cfg)) {
+      return null;
+    }
+    void LocalMpdServer.shared().warmUp();
+    AvPlayerController.warmPool();
+    const qn: number = resolveDefaultQuality(cfg);
+    const key: string = PlayPreloadCache.makeBangumiKey(seasonId, epId);
+    const now: number = Date.now();
+    const existing: WarmBangumiEntry | undefined = PlayPreloadCache.bangumiEntries.get(key);
+    if (existing !== undefined && (now - existing.createdAt) < CACHE_TTL_MS) {
+      existing.touchCancelled = false;
+      if (!fromTouch) {
+        existing.confirmed = true;
+        for (let i = 0; i < existing.prewarmUrls.length; i++) {
+          LocalMpdServer.shared().pinSlotByUrl(existing.prewarmUrls[i]);
+        }
+      }
+      if (existing.prewarmUrls.length === 0) {
+        void existing.streamTask.then((bundle: PlayStreamBundle | null) => {
+          if (bundle !== null && !existing.touchCancelled && existing.prewarmUrls.length === 0) {
+            existing.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, existing.qn, true, existing.confirmed);
+          }
+        });
+      }
+      return existing;
+    }
+
+    const detailTask: Promise<VideoDetailModel | null> = BiliVideoApi.fetchBangumiDetail(seasonId, epId);
+    const entry: WarmBangumiEntry = {
+      seasonId: seasonId,
+      epId: epId,
+      qn: qn,
+      createdAt: now,
+      confirmed: !fromTouch,
+      touchCancelled: false,
+      prewarmUrls: [],
+      detailTask: detailTask,
+      streamTask: Promise.resolve(null)
+    };
+    entry.streamTask = detailTask.then((d: VideoDetailModel | null) => {
+      if (d === null) {
+        return null;
+      }
+      let activeEpId: number = epId;
+      if (activeEpId <= 0 && d.seasonEpisodes !== undefined && d.seasonEpisodes.length > 0) {
+        activeEpId = d.seasonEpisodes[0].epId ?? 0;
+      }
+      entry.epId = activeEpId;
+      return BiliVideoApi.fetchBangumiPlayUrl(activeEpId, d.cid, qn).then((bundle: PlayStreamBundle | null) => {
+        if (bundle !== null && !entry.touchCancelled) {
+          entry.prewarmUrls = PlayPreloadCache.prewarmBundle(bundle, qn, true, entry.confirmed);
+        }
+        return bundle;
+      });
+    });
+
+    PlayPreloadCache.bangumiEntries.set(key, entry);
+    const oldIdx: number = PlayPreloadCache.bangumiOrder.indexOf(key);
+    if (oldIdx >= 0) {
+      PlayPreloadCache.bangumiOrder.splice(oldIdx, 1);
+    }
+    PlayPreloadCache.bangumiOrder.push(key);
+    while (PlayPreloadCache.bangumiOrder.length > MAX_BANGUMI_CACHE_SIZE) {
+      const oldKey: string | undefined = PlayPreloadCache.bangumiOrder.shift();
+      if (oldKey !== undefined && oldKey !== key) {
+        PlayPreloadCache.bangumiEntries.delete(oldKey);
+      }
+    }
+    return entry;
+  }
+
+  static cancelTouchBangumi(seasonId: number, epId: number): void {
+    const key: string = PlayPreloadCache.makeBangumiKey(seasonId, epId);
+    const entry: WarmBangumiEntry | undefined = PlayPreloadCache.bangumiEntries.get(key);
+    if (entry === undefined || entry.confirmed) {
+      return;
+    }
+    entry.touchCancelled = true;
+    const urls: string[] = entry.prewarmUrls;
+    entry.prewarmUrls = [];
+    for (let i = 0; i < urls.length; i++) {
+      LocalMpdServer.shared().cancelUnpinnedSlot(urls[i]);
+    }
+  }
+
+  static takeBangumi(seasonId: number, epId: number): WarmBangumiEntry | null {
+    const now: number = Date.now();
+    const key: string = PlayPreloadCache.makeBangumiKey(seasonId, epId);
+    let hit: WarmBangumiEntry | undefined = PlayPreloadCache.bangumiEntries.get(key);
+    let hitKey: string = key;
+    if (hit === undefined && epId > 0 && seasonId > 0) {
+      hitKey = PlayPreloadCache.makeBangumiKey(seasonId, 0);
+      hit = PlayPreloadCache.bangumiEntries.get(hitKey);
+    }
+    if (hit === undefined) {
+      return null;
+    }
+    PlayPreloadCache.bangumiEntries.delete(hitKey);
+    if ((now - hit.createdAt) > CACHE_TTL_MS) {
+      return null;
+    }
+    hit.confirmed = true;
+    hit.touchCancelled = false;
+    for (let i = 0; i < hit.prewarmUrls.length; i++) {
+      LocalMpdServer.shared().pinSlotByUrl(hit.prewarmUrls[i]);
+    }
+    return hit;
   }
 
   /** 将已拉取完成的 detail + stream 直接移交下一页面（如 PlayerPage 自动跳转 StoryPage 零重复请求） */
@@ -357,24 +683,20 @@ export class PlayPreloadCache {
       return;
     }
     const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
-    PlayPreloadCache.prewarmBundle(stream, qn, qn > 32);
+    const urls: string[] = PlayPreloadCache.prewarmBundle(stream, qn, qn > 32, true);
     const entry: WarmVideoEntry = {
       bvid: cleanBv,
       cid: cid,
       qn: qn,
       createdAt: Date.now(),
+      confirmed: true,
+      touchCancelled: false,
+      prewarmUrls: urls,
       detailTask: detail !== null ? Promise.resolve(detail) : null,
       streamTask: Promise.resolve(stream),
       mp4Task: null
     };
-    PlayPreloadCache.entries.set(key, entry);
-    PlayPreloadCache.order.push(key);
-    while (PlayPreloadCache.order.length > MAX_CACHE_SIZE) {
-      const oldKey: string | undefined = PlayPreloadCache.order.shift();
-      if (oldKey !== undefined && oldKey !== key) {
-        PlayPreloadCache.entries.delete(oldKey);
-      }
-    }
+    PlayPreloadCache.storeVideoEntry(key, entry);
   }
 
   /** 取出并消费匹配该视频的预热任务（支持精确 bvid+cid 或仅 bvid 匹配） */
@@ -391,6 +713,16 @@ export class PlayPreloadCache {
       hit = PlayPreloadCache.entries.get(cleanBv);
       hitKey = cleanBv;
     }
+    if (hit === undefined && cid <= 0) {
+      // 兼容仅传 bvid 取回按 bvid_cid 缓存的条目
+      const prefix: string = cleanBv + '_';
+      PlayPreloadCache.entries.forEach((v: WarmVideoEntry, k: string) => {
+        if (hit === undefined && k.startsWith(prefix)) {
+          hit = v;
+          hitKey = k;
+        }
+      });
+    }
     if (hit === undefined) {
       return null;
     }
@@ -398,6 +730,9 @@ export class PlayPreloadCache {
     if ((now - hit.createdAt) > CACHE_TTL_MS) {
       return null;
     }
+    hit.confirmed = true;
+    hit.touchCancelled = false;
+    PlayPreloadCache.pinEntrySlots(hit);
     return hit;
   }
 }

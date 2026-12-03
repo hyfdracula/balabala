@@ -26,6 +26,7 @@ import {
   UpSpaceRouteParam,
   WhisperChatRouteParam
 } from '../common/Types';
+import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
 import { PrefsStore } from '../core/storage/PrefsStore';
 import { ArticleDetailPage } from '../feature/article/ArticleDetailPage';
 import { DynamicDetailPage } from '../feature/dynamic/DynamicDetailPage';
@@ -307,8 +308,10 @@ struct Index {
     const startMs: number = parts.length > 2 ? Number(parts[2]) : 0;
     const cid: number = parts.length > 3 ? Number(parts[3]) : 0;
     if (bvid.startsWith('BV1')) {
+      const safeCid: number = Number.isFinite(cid) ? cid : 0;
+      PlayPreloadCache.warmVideo(bvid, safeCid);
       const p: PlayerRouteParam = {
-        bvid: bvid, aid: 0, cid: Number.isFinite(cid) ? cid : 0, title: bvid, cover: '',
+        bvid: bvid, aid: 0, cid: safeCid, title: bvid, cover: '',
         ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
         startMs: Number.isFinite(startMs) && startMs > 0 ? startMs : 0
       };
@@ -596,6 +599,11 @@ struct Index {
       // 应用内可拖曳缩放悬浮视频/直播小窗（对齐 PiliNara）
       InAppPipOverlay({
         onExpand: (p: PlayerRouteParam) => {
+          if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
+            PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
+          } else if (p.isLive !== true && p.bvid !== '') {
+            PlayPreloadCache.warmVideo(p.bvid, p.cid);
+          }
           this.stack.pushPathByName('player', p);
         }
       })

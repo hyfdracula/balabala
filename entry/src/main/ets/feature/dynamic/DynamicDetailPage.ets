@@ -1071,6 +1071,15 @@ export struct DynamicDetailPage {
                   }
                   .width('100%')
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onTouch((ev: TouchEvent) => {
+                    if (this.dyn.videoBvid !== '') {
+                      if (ev.type === TouchType.Down) {
+                        PlayPreloadCache.warmOnTouch(this.dyn.videoBvid, 0);
+                      } else if (ev.type === TouchType.Cancel) {
+                        PlayPreloadCache.cancelTouchPrewarm(this.dyn.videoBvid, 0);
+                      }
+                    }
+                  })
                   .onClick(() => {
                     this.openVideo(
                       this.dyn.videoBvid, this.dyn.videoAid, this.dyn.videoTitle, this.dyn.videoCover,
@@ -1147,6 +1156,15 @@ export struct DynamicDetailPage {
                           .layoutWeight(1)
                       }
                       .width('100%')
+                      .onTouch((ev: TouchEvent) => {
+                        if (this.dyn.origVideoBvid !== '') {
+                          if (ev.type === TouchType.Down) {
+                            PlayPreloadCache.warmOnTouch(this.dyn.origVideoBvid, 0);
+                          } else if (ev.type === TouchType.Cancel) {
+                            PlayPreloadCache.cancelTouchPrewarm(this.dyn.origVideoBvid, 0);
+                          }
+                        }
+                      })
                       .onClick(() => {
                         this.openVideo(this.dyn.origVideoBvid, 0, this.dyn.origVideoTitle, this.dyn.origVideoCover, this.dyn.origAuthorName, 0, '');
                       })

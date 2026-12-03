@@ -8,6 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
@@ -338,6 +339,31 @@ export struct MorphVideoCard {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+  private touchWarmed: boolean = false;
+
+  private handleCardTouch(ev: TouchEvent): void {
+    if (this.item.isLive || this.item.bvid === '') {
+      return;
+    }
+    if (ev.type === TouchType.Down && ev.touches.length > 0) {
+      this.touchDownX = ev.touches[0].displayX;
+      this.touchDownY = ev.touches[0].displayY;
+      this.touchWarmed = true;
+      PlayPreloadCache.warmOnTouch(this.item.bvid, this.item.cid);
+    } else if (ev.type === TouchType.Move && this.touchWarmed && ev.touches.length > 0) {
+      const dx: number = Math.abs(ev.touches[0].displayX - this.touchDownX);
+      const dy: number = Math.abs(ev.touches[0].displayY - this.touchDownY);
+      if (dx > 14 || dy > 14) {
+        this.touchWarmed = false;
+        PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
+      }
+    } else if (ev.type === TouchType.Cancel && this.touchWarmed) {
+      this.touchWarmed = false;
+      PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
+    }
+  }
 
   private ownerDisplayName(): string {
     const _rev: number = this.upRemarkRev;
@@ -769,7 +795,14 @@ export struct MorphVideoCard {
             this.menuOpen = true;
           })
       )
+      .onTouch((ev: TouchEvent) => {
+        this.handleCardTouch(ev);
+      })
       .onClick(() => {
+        this.touchWarmed = false;
+        if (!this.item.isLive && this.item.bvid !== '') {
+          PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
+        }
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })
@@ -823,6 +856,31 @@ export struct VideoCardView {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+  private touchWarmed: boolean = false;
+
+  private handleCardTouch(ev: TouchEvent): void {
+    if (this.item.isLive || this.item.bvid === '') {
+      return;
+    }
+    if (ev.type === TouchType.Down && ev.touches.length > 0) {
+      this.touchDownX = ev.touches[0].displayX;
+      this.touchDownY = ev.touches[0].displayY;
+      this.touchWarmed = true;
+      PlayPreloadCache.warmOnTouch(this.item.bvid, this.item.cid);
+    } else if (ev.type === TouchType.Move && this.touchWarmed && ev.touches.length > 0) {
+      const dx: number = Math.abs(ev.touches[0].displayX - this.touchDownX);
+      const dy: number = Math.abs(ev.touches[0].displayY - this.touchDownY);
+      if (dx > 14 || dy > 14) {
+        this.touchWarmed = false;
+        PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
+      }
+    } else if (ev.type === TouchType.Cancel && this.touchWarmed) {
+      this.touchWarmed = false;
+      PlayPreloadCache.cancelTouchPrewarm(this.item.bvid, this.item.cid);
+    }
+  }
 
   private ownerDisplayName(): string {
     const _rev: number = this.upRemarkRev;
@@ -1167,7 +1225,14 @@ export struct VideoCardView {
             this.menuOpen = true;
           })
       )
+      .onTouch((ev: TouchEvent) => {
+        this.handleCardTouch(ev);
+      })
       .onClick(() => {
+        this.touchWarmed = false;
+        if (!this.item.isLive && this.item.bvid !== '') {
+          PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
+        }
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })
@@ -1240,7 +1305,14 @@ export struct VideoCardView {
             this.menuOpen = true;
           })
       )
+      .onTouch((ev: TouchEvent) => {
+        this.handleCardTouch(ev);
+      })
       .onClick(() => {
+        this.touchWarmed = false;
+        if (!this.item.isLive && this.item.bvid !== '') {
+          PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
+        }
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })
@@ -1301,7 +1373,14 @@ export struct VideoCardView {
             this.menuOpen = true;
           })
       )
+      .onTouch((ev: TouchEvent) => {
+        this.handleCardTouch(ev);
+      })
       .onClick(() => {
+        this.touchWarmed = false;
+        if (!this.item.isLive && this.item.bvid !== '') {
+          PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
+        }
         Haptics.tap();
         this.onOpen(this.item, this.geoKey());
       })

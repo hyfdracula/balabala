@@ -1123,10 +1123,14 @@ export struct StoryPage {
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(false);
     }
+    const resolvedCid: number = this.currentCid > 0 ? this.currentCid : it.cid;
+    if (it.bvid !== '') {
+      PlayPreloadCache.warmVideo(it.bvid, resolvedCid);
+    }
     const p: PlayerRouteParam = {
       bvid: it.bvid,
       aid: it.aid,
-      cid: it.cid,
+      cid: resolvedCid,
       title: it.title,
       cover: it.cover,
       ownerName: it.ownerName,

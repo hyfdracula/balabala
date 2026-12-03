@@ -3,7 +3,8 @@ import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
-import { NetUtil } from '../net/NetUtil';
+import { CDN_PRESET_NODES, NetUtil } from '../net/NetUtil';
+import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 
 function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;')
@@ -66,20 +67,37 @@ function toExactArrayBuffer(view: Uint8Array): ArrayBuffer {
   return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
 }
 
-/** 根据清晰度与 sidx 边界计算首帧预热字节终点（覆盖 init + sidx + 首个完整 GOP） */
+function canonicalSlotKey(url: string): string {
+  const m = url.match(/^https?:\/\/[^\/]+(\/[^?#]*)/i);
+  if (m !== null && m.length > 1) {
+    const path: string = m[1];
+    if (path.length > 16 && (path.indexOf('/upgcxcode/') >= 0 || /\.(m4s|mp4|flv)$/i.test(path))) {
+      return path;
+    }
+  }
+  return url;
+}
+
+/** 根据清晰度、网络与 sidx 边界计算积极首段预热字节终点（覆盖 init + sidx + 完整首 1~2 个 GOP 分片） */
 export function computeVideoPrewarmEnd(track: VideoStreamTrack): number {
   const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
   const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
-  // 480P/360P 约 256KB 即含 3~5s 完整首段；720P/1080P 预拉 384KB；4K/HDR 预拉 512KB
-  const gopBudget: number = track.id <= 32 ? 262144 : (track.id <= 80 ? 393216 : 524288);
-  return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + gopBudget));
+  const isCell: boolean = NetUtil.isCellular();
+  // Wi-Fi 积极缓存整段首分片：480P=1.5MB, 720P/1080P=2.5MB, 1080P60/4K/HDR=4MB；蜂窝适度收敛防耗流
+  const gopBudget: number = isCell
+    ? (track.id <= 32 ? 524288 : (track.id <= 80 ? 1048576 : 1572864))
+    : (track.id <= 32 ? 1572864 : (track.id <= 80 ? 2621440 : 4194304));
+  return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + gopBudget - 1));
 }
 
-/** 计算音轨首段预热字节终点（覆盖 init + sidx + 首 3~4s 音频帧） */
+/** 计算音轨首段预热字节终点（完整覆盖 init + sidx + 首 1~2 个完整音频分片，杜绝音频分片二次回源） */
 export function computeAudioPrewarmEnd(track: VideoStreamTrack): number {
   const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
   const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
-  return Math.min(131071, Math.max(65535, baseOffset + 65535));
+  const isCell: boolean = NetUtil.isCellular();
+  const budget: number = isCell ? 131072 : 262144;
+  const cap: number = isCell ? 196607 : 327679;
+  return Math.min(cap, Math.max(budget - 1, baseOffset + budget - 1));
 }
 
 /** 计算平滑升清高画质轨的轻量 sidx 预热字节终点（仅 init + sidx，用于秒切高画质零卡顿） */
@@ -170,6 +188,7 @@ export function buildBiliDashMpd(
 }
 
 interface TrackHeadSlot {
+  key: string;
   urls: string[];
   resolvedUrl: string;
   maxEnd: number;
@@ -177,8 +196,13 @@ interface TrackHeadSlot {
   contentType: string;
   chunks: Uint8Array[];
   receivedBytes: number;
+  headerReady: boolean;
   done: boolean;
   failed: boolean;
+  pinned: boolean;
+  activeReaders: number;
+  aborted: boolean;
+  cancelFn: (() => void) | null;
   waiters: Array<() => void>;
 }
 
@@ -201,9 +225,11 @@ interface DashProxySession {
 
 const TCP_SEND_SLICE: number = 262144;         // 256KB 本机回环发送片，减少 4x IPC 往返
 const DEFAULT_SIDX_PREFETCH_END: number = 4095;
-const MAX_PREWARM_END: number = 655359;        // 640KB 单轨上限，兼顾 4K/HDR 首帧与低内存
+const MAX_PREWARM_END: number = 4456447;       // ~4.25MB 单轨积极预缓存上限，完整覆盖 4K/HDR 首分片
 const MAX_HEAD_CACHE_SLOTS: number = 8;
+const MAX_TOTAL_CACHE_BYTES: number = 14 * 1024 * 1024; // 全局 RAM 预热上限 14MB，LRU 自动回收防内存膨胀
 const HEALTH_CHECK_INTERVAL_MS: number = 15000;
+const PRECONNECT_COOLDOWN_MS: number = 180000;
 
 /**
  * 合并写入泵：
@@ -309,10 +335,12 @@ export class LocalMpdServer {
   private sessionOrder: number[] = [];
   private headCache: Map<string, TrackHeadSlot> = new Map<string, TrackHeadSlot>();
   private headCacheOrder: string[] = [];
+  private totalCachedBytes: number = 0;
   private seq: number = 0;
   private started: boolean = false;
   private startPromise: Promise<void> | null = null;
   private lastHealthyCheckMs: number = 0;
+  private lastPreconnectMs: number = 0;
   private forceHealthCheck: boolean = false;
 
   static shared(): LocalMpdServer {
@@ -356,6 +384,60 @@ export class LocalMpdServer {
   async warmUp(): Promise<void> {
     this.getMediaSession();
     await this.ensureStarted();
+  }
+
+  /** Wi-Fi 空闲期静默预热国内主流 B 站 CDN 的 DNS+TCP+TLS+HTTP/2 热连接，让首条视频点击免去冷握手 */
+  preconnectCdn(): void {
+    if (NetUtil.isCellular()) {
+      return;
+    }
+    const now: number = Date.now();
+    if ((now - this.lastPreconnectMs) < PRECONNECT_COOLDOWN_MS) {
+      return;
+    }
+    this.lastPreconnectMs = now;
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.cdnNode === 'mcdn') {
+      return;
+    }
+    const hosts: string[] = [];
+    const addHost = (h: string): void => {
+      const clean: string = h.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+      if (clean !== '' && hosts.indexOf(clean) < 0) {
+        hosts.push(clean);
+      }
+    };
+    const fast: string = NetUtil.getPreferredFastHost();
+    if (fast !== '') {
+      addHost(fast);
+    }
+    if (cfg.cdnNode === 'custom' && cfg.customCdnHost.trim() !== '') {
+      addHost(cfg.customCdnHost);
+    } else if (cfg.cdnNode !== 'auto') {
+      for (let i = 0; i < CDN_PRESET_NODES.length; i++) {
+        if (CDN_PRESET_NODES[i].id === cfg.cdnNode && CDN_PRESET_NODES[i].host !== '') {
+          addHost(CDN_PRESET_NODES[i].host);
+          break;
+        }
+      }
+    }
+    addHost('upos-sz-mirrorcos.bilivideo.com');
+    addHost('upos-sz-mirrorhw.bilivideo.com');
+    const sess: rcp.Session = this.getMediaSession();
+    const limit: number = Math.min(2, hosts.length);
+    for (let i = 0; i < limit; i++) {
+      const req: rcp.Request = new rcp.Request('https://' + hosts[i] + '/', 'HEAD', this.buildUpstreamHeaders(''));
+      req.configuration = {
+        transfer: {
+          autoRedirect: false,
+          timeout: {
+            connectMs: 2200,
+            transferMs: 2600
+          }
+        }
+      };
+      void sess.fetch(req).catch(() => {});
+    }
   }
 
   /** 检测本机 127.0.0.1 监听套接字是否仍然存活（活跃期 15s 内免重复 IPC 检查，后台切回强制校验） */
@@ -505,27 +587,137 @@ export class LocalMpdServer {
     return out;
   }
 
+  private removeSlotFromCache(key: string): void {
+    const slot: TrackHeadSlot | undefined = this.headCache.get(key);
+    if (slot === undefined) {
+      return;
+    }
+    this.headCache.delete(key);
+    const ordIdx: number = this.headCacheOrder.indexOf(key);
+    if (ordIdx >= 0) {
+      this.headCacheOrder.splice(ordIdx, 1);
+    }
+    if (slot.receivedBytes > 0) {
+      this.totalCachedBytes = Math.max(0, this.totalCachedBytes - slot.receivedBytes);
+    }
+    if (slot.activeReaders === 0) {
+      slot.chunks = [];
+    }
+  }
+
+  private evictHeadCache(keepKey: string): void {
+    // 优先驱逐未固定且无活跃读者的旧槽位，严控 RAM 占用在 14MB 内
+    let guard: number = 0;
+    while ((this.headCacheOrder.length > MAX_HEAD_CACHE_SLOTS || this.totalCachedBytes > MAX_TOTAL_CACHE_BYTES) && guard < 16) {
+      guard += 1;
+      let victimKey: string = '';
+      for (let i = 0; i < this.headCacheOrder.length; i++) {
+        const k: string = this.headCacheOrder[i];
+        if (k === keepKey) {
+          continue;
+        }
+        const s: TrackHeadSlot | undefined = this.headCache.get(k);
+        if (s !== undefined && !s.pinned && s.activeReaders === 0) {
+          victimKey = k;
+          break;
+        }
+      }
+      if (victimKey === '') {
+        for (let i = 0; i < this.headCacheOrder.length; i++) {
+          const k: string = this.headCacheOrder[i];
+          if (k === keepKey) {
+            continue;
+          }
+          const s: TrackHeadSlot | undefined = this.headCache.get(k);
+          if (s !== undefined && s.activeReaders === 0) {
+            victimKey = k;
+            break;
+          }
+        }
+      }
+      if (victimKey === '') {
+        break;
+      }
+      const victim: TrackHeadSlot | undefined = this.headCache.get(victimKey);
+      if (victim !== undefined && !victim.done && victim.cancelFn !== null) {
+        victim.aborted = true;
+        victim.cancelFn();
+      }
+      this.removeSlotFromCache(victimKey);
+    }
+  }
+
+  /** 将用户已点击确认或播放器已挂载的预热槽标记为固定，防止触屏取消误伤 */
+  pinSlotByUrl(url: string): void {
+    if (url === '') {
+      return;
+    }
+    const key: string = canonicalSlotKey(url);
+    const slot: TrackHeadSlot | undefined = this.headCache.get(key);
+    if (slot !== undefined) {
+      slot.pinned = true;
+    }
+  }
+
+  /** 当用户手指按下后实际发生列表滑动（非点击）时，立即中止未固定的触屏预热流量并释放内存 */
+  cancelUnpinnedSlot(url: string): void {
+    if (url === '') {
+      return;
+    }
+    const key: string = canonicalSlotKey(url);
+    const slot: TrackHeadSlot | undefined = this.headCache.get(key);
+    if (slot === undefined || slot.pinned || slot.activeReaders > 0) {
+      return;
+    }
+    slot.aborted = true;
+    slot.done = true;
+    slot.failed = true;
+    if (slot.cancelFn !== null) {
+      slot.cancelFn();
+    }
+    this.wakeSlotWaiters(slot);
+    this.removeSlotFromCache(key);
+  }
+
   /**
-   * 流式首段预热（带多 CDN 自动故障切换）：
-   * - 首批 4KB 到达瞬间即通过 waiters 唤醒 init/sidx 请求，同时继续在后台拉满首段 256~512KB；
-   * - 403/5xx/超时在 1.8s 内自动切备链并记录健康节点，避免 HiStreamer 陷入 30s 死等。
+   * 积极流式首段预热（带规范路径键、多 CDN 故障转移与实时边下边吐）：
+   * - 按规范路径（/upgcxcode/.../*.m4s）索引，CDN 故障切换或热节点重排后 100% 命中同一 RAM 槽；
+   * - 首批字节到达瞬间即唤醒 HiStreamer 请求，并持续向 RAM 拉满 1.5~4MB 完整首分片，不中途杀断 HTTP/2 复用连接。
    */
   prewarmTrackUrl(
     url: string,
     defaultMime: string,
     prefetchEnd: number,
-    backupUrls: string[] = []
+    backupUrls: string[] = [],
+    pinned: boolean = true
   ): TrackHeadSlot | null {
     if (url === '' || prefetchEnd <= 0) {
       return null;
     }
     const clampedEnd: number = Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, Math.floor(prefetchEnd)));
-    const existing: TrackHeadSlot | undefined = this.headCache.get(url);
-    if (existing !== undefined && !existing.failed && existing.maxEnd >= clampedEnd) {
+    const key: string = canonicalSlotKey(url);
+    const existing: TrackHeadSlot | undefined = this.headCache.get(key);
+    if (existing !== undefined && !existing.failed && !existing.aborted && existing.maxEnd >= clampedEnd) {
+      if (pinned) {
+        existing.pinned = true;
+      }
+      const idx: number = this.headCacheOrder.indexOf(key);
+      if (idx >= 0) {
+        this.headCacheOrder.splice(idx, 1);
+        this.headCacheOrder.push(key);
+      }
       return existing;
+    }
+    if (existing !== undefined) {
+      if (existing.activeReaders === 0 && !existing.done && existing.cancelFn !== null) {
+        existing.aborted = true;
+        existing.cancelFn();
+      }
+      this.removeSlotFromCache(key);
     }
     const urls: string[] = this.buildCandidateUrls(url, backupUrls);
     const slot: TrackHeadSlot = {
+      key: key,
       urls: urls,
       resolvedUrl: '',
       maxEnd: clampedEnd,
@@ -533,18 +725,18 @@ export class LocalMpdServer {
       contentType: defaultMime,
       chunks: [],
       receivedBytes: 0,
+      headerReady: false,
       done: false,
       failed: false,
+      pinned: pinned,
+      activeReaders: 0,
+      aborted: false,
+      cancelFn: null,
       waiters: []
     };
-    this.headCache.set(url, slot);
-    this.headCacheOrder.push(url);
-    while (this.headCacheOrder.length > MAX_HEAD_CACHE_SLOTS) {
-      const oldUrl: string | undefined = this.headCacheOrder.shift();
-      if (oldUrl !== undefined && oldUrl !== url) {
-        this.headCache.delete(oldUrl);
-      }
-    }
+    this.headCache.set(key, slot);
+    this.headCacheOrder.push(key);
+    this.evictHeadCache(key);
     void this.runPrewarmSlot(slot, defaultMime);
     return slot;
   }
@@ -555,14 +747,25 @@ export class LocalMpdServer {
     const rangeHdr: string = 'bytes=0-' + String(slot.maxEnd);
 
     for (let ui = 0; ui < slot.urls.length; ui++) {
+      if (slot.aborted) {
+        slot.done = true;
+        slot.failed = true;
+        this.wakeSlotWaiters(slot);
+        return;
+      }
       const candidateUrl: string = slot.urls[ui];
       let aborted: boolean = false;
       let upstreamStatus: number = 0;
       let headerAccepted: boolean = false;
+      let receivedContentRange: boolean = false;
+      if (slot.receivedBytes > 0) {
+        this.totalCachedBytes = Math.max(0, this.totalCachedBytes - slot.receivedBytes);
+      }
       slot.chunks = [];
       slot.receivedBytes = 0;
       slot.totalSize = -1;
       slot.resolvedUrl = '';
+      slot.headerReady = false;
 
       const req: rcp.Request = new rcp.Request(candidateUrl, 'GET', this.buildUpstreamHeaders(rangeHdr));
       const cancelReq = (): void => {
@@ -575,6 +778,7 @@ export class LocalMpdServer {
         } catch (_ce) {
         }
       };
+      slot.cancelFn = cancelReq;
 
       const events: rcp.HttpEventsHandler = {
         onStatusCodeReceive: (code: number) => {
@@ -584,7 +788,8 @@ export class LocalMpdServer {
           }
         },
         onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
-          if (aborted) {
+          if (aborted || slot.aborted) {
+            cancelReq();
             return;
           }
           if (upstreamStatus >= 400) {
@@ -605,11 +810,12 @@ export class LocalMpdServer {
           const cr: string = hm['content-range'] ?? '';
           const sl: number = cr.indexOf('/');
           if (sl > 0) {
+            receivedContentRange = true;
             const parsedTotal: number = Number(cr.substring(sl + 1).trim());
             if (Number.isFinite(parsedTotal) && parsedTotal > 0) {
               slot.totalSize = Math.floor(parsedTotal);
             }
-          } else if (upstreamStatus === 200 && hm['content-length'] !== undefined) {
+          } else if ((upstreamStatus === 0 || upstreamStatus === 200) && hm['content-length'] !== undefined) {
             const parsedLen: number = Number(hm['content-length'].trim());
             if (Number.isFinite(parsedLen) && parsedLen > 0) {
               slot.totalSize = Math.floor(parsedLen);
@@ -617,30 +823,40 @@ export class LocalMpdServer {
           }
           slot.contentType = hm['content-type'] ?? defaultMime;
           slot.resolvedUrl = candidateUrl;
+          slot.headerReady = true;
           headerAccepted = true;
           NetUtil.reportHostSuccess(candidateUrl);
           this.wakeSlotWaiters(slot);
         },
         onDataReceive: (incomingData: ArrayBuffer): number => {
           const len: number = incomingData.byteLength;
+          if (slot.aborted) {
+            cancelReq();
+            return len;
+          }
           if (aborted || upstreamStatus >= 400 || len === 0) {
             return len;
           }
-          if (!headerAccepted && upstreamStatus >= 200 && upstreamStatus < 300) {
+          if (!headerAccepted && upstreamStatus < 400) {
             slot.resolvedUrl = candidateUrl;
+            slot.headerReady = true;
             headerAccepted = true;
             NetUtil.reportHostSuccess(candidateUrl);
           }
           const remain: number = targetBytes - slot.receivedBytes;
           if (remain <= 0) {
-            cancelReq();
+            // 仅当上游无视 Range 返回整文件 200 时主动中止；206 响应任由自然 EOF 保持 HTTP/2 复用连接活跃
+            if (!receivedContentRange) {
+              cancelReq();
+            }
             return len;
           }
           const take: number = Math.min(len, remain);
           slot.chunks.push(new Uint8Array(incomingData.slice(0, take)));
           slot.receivedBytes += take;
+          this.totalCachedBytes += take;
           this.wakeSlotWaiters(slot);
-          if (slot.receivedBytes >= targetBytes) {
+          if (!receivedContentRange && slot.receivedBytes >= targetBytes) {
             cancelReq();
           }
           return len;
@@ -652,7 +868,7 @@ export class LocalMpdServer {
           autoRedirect: true,
           timeout: {
             connectMs: 1800,
-            inactivityMs: 3500
+            inactivityMs: 4500
           }
         },
         tracing: {
@@ -663,10 +879,21 @@ export class LocalMpdServer {
       try {
         await sess.fetch(req);
       } catch (_fe) {
+      } finally {
+        if (slot.cancelFn === cancelReq) {
+          slot.cancelFn = null;
+        }
+      }
+      if (slot.aborted) {
+        slot.done = true;
+        slot.failed = true;
+        this.wakeSlotWaiters(slot);
+        return;
       }
       if (slot.receivedBytes > 0) {
         slot.done = true;
         slot.failed = false;
+        this.evictHeadCache(slot.key);
         this.wakeSlotWaiters(slot);
         return;
       }
@@ -813,6 +1040,12 @@ export class LocalMpdServer {
       return '';
     }
     const sid: number = ++this.seq;
+    // 新会话发布前解绑旧会话槽位固定标记，允许 LRU 及时回收内存
+    this.headCache.forEach((s: TrackHeadSlot) => {
+      if (s.activeReaders === 0) {
+        s.pinned = false;
+      }
+    });
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
     const vOverrides: string[] = [];
     const vTargets: ProxyTrackTarget[] = [];
@@ -822,7 +1055,7 @@ export class LocalMpdServer {
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
       const head: TrackHeadSlot | null = i === 0
         ? this.createVideoPrewarmSlot(vt, mime)
-        : (this.headCache.get(vt.baseUrl) ?? null);
+        : this.prewarmTrackUrl(vt.baseUrl, mime, computeTrackSidxEnd(vt), vt.backupUrls, true);
       vTargets.push({
         primaryUrl: vt.baseUrl,
         backupUrls: vt.backupUrls,
@@ -863,14 +1096,15 @@ export class LocalMpdServer {
       return;
     }
     const target: ProxyTrackTarget = sess.videoTargets[trackIdx];
-    if (target.head !== null && !target.head.failed) {
+    if (target.head !== null && !target.head.failed && !target.head.aborted) {
       return;
     }
     target.head = this.prewarmTrackUrl(
       track.baseUrl,
       target.mimeType,
       computeTrackSidxEnd(track),
-      track.backupUrls
+      track.backupUrls,
+      true
     );
   }
 
@@ -973,10 +1207,10 @@ export class LocalMpdServer {
   }
 
   /**
-   * RAM 首段命中 + HTTP 206 前缀无缝拼接（Prefix-Splice）：
-   * - Case A：完整落入预热窗口（如 init / sidx / 首分片），<1ms 直接零网络返回；
-   * - Case B：请求起点落入预热窗口但终点更大（或开放 Range），立即吐出 RAM 中已就绪的 256~512KB 让硬解秒出首帧，
-   *           再无缝在同一次 206 响应中续传剩余尾部字节。
+   * 统一流式 RAM 命中 + 实时跟流 + HTTP 206 前缀无缝拼接：
+   * - 微小元数据请求（init/sidx <= 64KB）：<1ms 合并单包回环吐出；
+   * - 常规首分片 / 大范围 / 开放区间请求：响应头就绪瞬间即开始从 RAM 实时边下边吐，零等待整段下完、零重复拉流，
+   *   超出预热窗口（1.5~4MB）时再无缝衔接尾段代理续传剩余字节。
    */
   private async tryServeFromHeadCache(
     conn: socket.TCPSocketConnection,
@@ -987,104 +1221,140 @@ export class LocalMpdServer {
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<boolean> {
     const slot: TrackHeadSlot | null = target.head;
-    if (slot === null || slot.failed) {
+    if (slot === null || slot.failed || slot.aborted) {
       return false;
     }
-    const parsed: ParsedByteRange | null = parseHttpRangeHeader(rangeHdr);
+    const isRangeReq: boolean = rangeHdr !== '';
+    const parsed: ParsedByteRange | null = isRangeReq
+      ? parseHttpRangeHeader(rangeHdr)
+      : { start: 0, end: -1 };
     if (parsed === null || parsed.start > slot.maxEnd) {
       return false;
     }
 
-    // Case A：请求完全落在预热区间内（100% 覆盖 init、sidx 与常规首分片）
-    if (parsed.end >= 0 && parsed.end <= slot.maxEnd) {
-      if (slot.receivedBytes <= parsed.end && !slot.done) {
-        await this.waitForSlotProgress(slot, parsed.end + 1, false, 2400, isConnDead);
-      }
-      if (isConnDead()) {
-        return true;
-      }
-      let serveEnd: number = parsed.end;
-      if (serveEnd >= slot.receivedBytes) {
-        if (slot.done && slot.totalSize > 0 && slot.receivedBytes === slot.totalSize && parsed.start < slot.receivedBytes) {
-          serveEnd = slot.receivedBytes - 1;
-        } else {
-          return false;
+    slot.pinned = true;
+    slot.activeReaders += 1;
+    setActiveCancel(() => {
+      this.wakeSlotWaiters(slot);
+    });
+    try {
+      // 快路径：init / sidx 等 <=64KB 小块元数据，单次合并 syscall 极速返回
+      const isTinyMeta: boolean = isRangeReq && parsed.end >= 0 && parsed.end <= slot.maxEnd &&
+        (parsed.end - parsed.start + 1) <= 65536;
+      if (isTinyMeta) {
+        if (slot.receivedBytes <= parsed.end && !slot.done) {
+          await this.waitForSlotProgress(slot, parsed.end + 1, false, 2400, isConnDead);
         }
-      }
-      const sliceLen: number = serveEnd - parsed.start + 1;
-      const totalStr: string = slot.totalSize > 0 ? String(slot.totalSize) : '*';
-      const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-      const respHdr: string =
-        'HTTP/1.1 206 Partial Content\r\n' +
-        'Content-Type: ' + slot.contentType + '\r\n' +
-        'Accept-Ranges: bytes\r\n' +
-        'Access-Control-Allow-Origin: *\r\n' +
-        'Content-Range: bytes ' + String(parsed.start) + '-' + String(serveEnd) + '/' + totalStr + '\r\n' +
-        'Content-Length: ' + String(sliceLen) + '\r\n' +
-        'Connection: close\r\n\r\n';
-      const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
-      const bodySlice: Uint8Array = this.copySlotRange(slot, parsed.start, serveEnd);
-      if ((hdrBytes.byteLength + bodySlice.byteLength) <= TCP_SEND_SLICE) {
+        if (isConnDead()) {
+          return true;
+        }
+        let serveEnd: number = parsed.end;
+        if (serveEnd >= slot.receivedBytes) {
+          if (slot.done && slot.totalSize > 0 && slot.receivedBytes === slot.totalSize && parsed.start < slot.receivedBytes) {
+            serveEnd = slot.receivedBytes - 1;
+          } else {
+            return false;
+          }
+        }
+        const sliceLen: number = serveEnd - parsed.start + 1;
+        const totalStr: string = slot.totalSize > 0 ? String(slot.totalSize) : '*';
+        const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+        const respHdr: string =
+          'HTTP/1.1 206 Partial Content\r\n' +
+          'Content-Type: ' + slot.contentType + '\r\n' +
+          'Accept-Ranges: bytes\r\n' +
+          'Access-Control-Allow-Origin: *\r\n' +
+          'Content-Range: bytes ' + String(parsed.start) + '-' + String(serveEnd) + '/' + totalStr + '\r\n' +
+          'Content-Length: ' + String(sliceLen) + '\r\n' +
+          'Connection: close\r\n\r\n';
+        const hdrBytes: Uint8Array = enc.encodeInto(respHdr);
+        const bodySlice: Uint8Array = this.copySlotRange(slot, parsed.start, serveEnd);
         const merged: Uint8Array = new Uint8Array(hdrBytes.byteLength + bodySlice.byteLength);
         merged.set(hdrBytes, 0);
         merged.set(bodySlice, hdrBytes.byteLength);
         await this.sendBytesChunked(conn, merged);
-      } else {
-        await this.sendBytesChunked(conn, hdrBytes);
-        await this.sendBytesChunked(conn, bodySlice);
+        this.recordSlotHit(sess, target, slot);
+        return true;
       }
+
+      // 统一实时跟流路径：仅等待上游响应头（总字节数）就绪，不等待整段下完，立即边下边吐给硬解
+      if ((!slot.headerReady || slot.totalSize <= 0) && !slot.done) {
+        await this.waitForSlotProgress(slot, 0, true, 2200, isConnDead);
+      }
+      if (isConnDead()) {
+        return true;
+      }
+      if (slot.failed || slot.aborted || slot.totalSize <= 0 || parsed.start >= slot.totalSize) {
+        return false;
+      }
+      // 若此时首字节尚未抵达且预热已结束，回退常规代理避免写出空响应头
+      if (slot.done && slot.receivedBytes <= parsed.start) {
+        return false;
+      }
+
+      const actualEnd: number = parsed.end >= 0
+        ? Math.min(parsed.end, slot.totalSize - 1)
+        : (slot.totalSize - 1);
+      if (actualEnd < parsed.start) {
+        return false;
+      }
+      const totalRespLen: number = actualEnd - parsed.start + 1;
+      const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
+      const statusLine: string = isRangeReq ? '206 Partial Content' : '200 OK';
+      let respHdr: string =
+        'HTTP/1.1 ' + statusLine + '\r\n' +
+        'Content-Type: ' + slot.contentType + '\r\n' +
+        'Accept-Ranges: bytes\r\n' +
+        'Access-Control-Allow-Origin: *\r\n';
+      if (isRangeReq) {
+        respHdr += 'Content-Range: bytes ' + String(parsed.start) + '-' + String(actualEnd) + '/' + String(slot.totalSize) + '\r\n';
+      }
+      respHdr += 'Content-Length: ' + String(totalRespLen) + '\r\n' +
+        'Connection: close\r\n\r\n';
+
+      const writer: CoalescedTcpWriter = new CoalescedTcpWriter(conn, isConnDead, () => {});
+      writer.enqueue(enc.encodeInto(respHdr));
       this.recordSlotHit(sess, target, slot);
-      return true;
-    }
 
-    // Case B：前缀拼接（Prefix-Splice）— 请求起点命中预热区但跨出 maxEnd（如 480KB/1MB 大首片或 bytes=X-）
-    const minReady: number = Math.min(slot.maxEnd + 1, parsed.start + 32768);
-    if ((slot.receivedBytes < minReady || slot.totalSize <= 0) && !slot.done) {
-      await this.waitForSlotProgress(slot, minReady, true, 1200, isConnDead);
-    }
-    if (isConnDead()) {
-      return true;
-    }
-    if (slot.receivedBytes <= parsed.start || slot.totalSize <= 0) {
-      return false;
-    }
-    const actualEnd: number = parsed.end >= 0
-      ? Math.min(parsed.end, slot.totalSize - 1)
-      : (slot.totalSize - 1);
-    if (actualEnd < parsed.start) {
-      return false;
-    }
-    const prefixEnd: number = Math.min(actualEnd, slot.receivedBytes - 1);
-    const totalRespLen: number = actualEnd - parsed.start + 1;
-    const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    const respHdr: string =
-      'HTTP/1.1 206 Partial Content\r\n' +
-      'Content-Type: ' + slot.contentType + '\r\n' +
-      'Accept-Ranges: bytes\r\n' +
-      'Access-Control-Allow-Origin: *\r\n' +
-      'Content-Range: bytes ' + String(parsed.start) + '-' + String(actualEnd) + '/' + String(slot.totalSize) + '\r\n' +
-      'Content-Length: ' + String(totalRespLen) + '\r\n' +
-      'Connection: close\r\n\r\n';
-    await this.sendBytesChunked(conn, enc.encodeInto(respHdr));
-    const prefixSlice: Uint8Array = this.copySlotRange(slot, parsed.start, prefixEnd);
-    await this.sendBytesChunked(conn, prefixSlice);
-    this.recordSlotHit(sess, target, slot);
+      let cursor: number = parsed.start;
+      const slotCapEnd: number = Math.min(actualEnd, slot.maxEnd);
+      while (cursor <= slotCapEnd && !isConnDead()) {
+        if (slot.receivedBytes > cursor) {
+          const chunkEnd: number = Math.min(slotCapEnd, slot.receivedBytes - 1);
+          writer.enqueue(this.copySlotRange(slot, cursor, chunkEnd));
+          cursor = chunkEnd + 1;
+          continue;
+        }
+        if (slot.done) {
+          break;
+        }
+        const prevBytes: number = slot.receivedBytes;
+        await this.waitForSlotProgress(slot, cursor + 1, false, 4500, isConnDead);
+        if (!slot.done && slot.receivedBytes === prevBytes) {
+          break;
+        }
+      }
+      await writer.finish();
 
-    if (prefixEnd < actualEnd && !isConnDead()) {
-      const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, slot.resolvedUrl);
-      await this.proxyTailBodyWithFailover(
-        conn,
-        urls,
-        prefixEnd + 1,
-        actualEnd,
-        isConnDead,
-        setActiveCancel
-      );
+      if (cursor <= actualEnd && !isConnDead()) {
+        const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, slot.resolvedUrl);
+        await this.proxyTailBodyWithFailover(
+          conn,
+          urls,
+          cursor,
+          actualEnd,
+          isConnDead,
+          setActiveCancel
+        );
+      }
+      return true;
+    } finally {
+      setActiveCancel(null);
+      slot.activeReaders = Math.max(0, slot.activeReaders - 1);
     }
-    return true;
   }
 
-  /** 在 Prefix-Splice 已写出 206 响应头和前半段 RAM 数据后，无缝续传剩余 [tailStart..tailEnd] 字节 */
+  /** 在 Prefix-Splice 已写出响应头和前半段 RAM 数据后，无缝续传剩余 [tailStart..tailEnd] 字节 */
   private async proxyTailBodyWithFailover(
     conn: socket.TCPSocketConnection,
     urls: string[],
@@ -1098,6 +1368,7 @@ export class LocalMpdServer {
       return;
     }
     const tailRange: string = 'bytes=' + String(tailStart) + '-' + String(tailEnd);
+    const expectedCrPrefix: string = 'bytes ' + String(tailStart) + '-';
     const sess: rcp.Session = this.getMediaSession();
 
     for (let ui = 0; ui < urls.length; ui++) {
@@ -1128,7 +1399,7 @@ export class LocalMpdServer {
       const events: rcp.HttpEventsHandler = {
         onStatusCodeReceive: (code: number) => {
           upstreamStatus = code;
-          if (code >= 400) {
+          if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
             cancelUpstream();
           }
         },
@@ -1139,12 +1410,21 @@ export class LocalMpdServer {
           if (upstreamStatus >= 300 && upstreamStatus < 400) {
             return;
           }
-          if (upstreamStatus !== 206) {
+          if (upstreamStatus >= 400 || (upstreamStatus > 0 && upstreamStatus !== 206)) {
             cancelUpstream();
             return;
           }
           const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+          if (hm['location'] !== undefined && hm['location'] !== '' && hm['content-range'] === undefined) {
+            return;
+          }
           if (this.isRejectedErrorHeader(hm, tailRange)) {
+            cancelUpstream();
+            return;
+          }
+          // 直接校验 Content-Range 起点（不强依赖 onStatusCodeReceive 回调先后顺序），确保字节严格对齐
+          const crLow: string = (hm['content-range'] ?? '').trim().toLowerCase();
+          if (!crLow.startsWith(expectedCrPrefix)) {
             cancelUpstream();
             return;
           }
@@ -1153,20 +1433,16 @@ export class LocalMpdServer {
         },
         onDataReceive: (incomingData: ArrayBuffer): number => {
           const len: number = incomingData.byteLength;
-          if (aborted || !rangeVerified || isConnDead() || len === 0) {
+          if (aborted || !rangeVerified || upstreamStatus >= 400 || isConnDead() || len === 0) {
             return len;
           }
           const remain: number = expectedLen - tailSent;
           if (remain <= 0) {
-            cancelUpstream();
             return len;
           }
           const take: number = Math.min(len, remain);
           writer.enqueue(new Uint8Array(incomingData.slice(0, take)));
           tailSent += take;
-          if (tailSent >= expectedLen) {
-            cancelUpstream();
-          }
           return len;
         }
       };
@@ -1376,7 +1652,7 @@ export class LocalMpdServer {
     isConnDead: () => boolean
   ): Promise<void> {
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
-    if (target.head !== null && !target.head.failed) {
+    if (target.head !== null && !target.head.failed && !target.head.aborted) {
       if (target.head.totalSize <= 0 && !target.head.done) {
         await this.waitForSlotProgress(target.head, 0, true, 1600, isConnDead);
       }
@@ -1514,18 +1790,16 @@ export class LocalMpdServer {
             return;
           }
 
-          if (rangeHdr !== '') {
-            const hit: boolean = await this.tryServeFromHeadCache(
-              conn,
-              sess,
-              target,
-              rangeHdr,
-              isConnDead,
-              setActiveCancel
-            );
-            if (hit) {
-              return;
-            }
+          const hit: boolean = await this.tryServeFromHeadCache(
+            conn,
+            sess,
+            target,
+            rangeHdr,
+            isConnDead,
+            setActiveCancel
+          );
+          if (hit) {
+            return;
           }
 
           if (target.redirectSegments) {

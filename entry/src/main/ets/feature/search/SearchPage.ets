@@ -222,6 +222,7 @@ export struct SearchPage {
       const sid: number = Number(ss[1]);
       if (sid > 0) {
         Haptics.success();
+        PlayPreloadCache.warmBangumi(sid, 0, false);
         const p: PlayerRouteParam = {
           bvid: '', aid: 0, cid: 0, title: '番剧 ss' + sid, cover: '',
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
@@ -236,6 +237,7 @@ export struct SearchPage {
       const eid: number = Number(ep[1]);
       if (eid > 0) {
         Haptics.success();
+        PlayPreloadCache.warmBangumi(0, eid, false);
         const p: PlayerRouteParam = {
           bvid: '', aid: 0, cid: 0, title: '番剧 ep' + eid, cover: '',
           ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
@@ -379,6 +381,7 @@ export struct SearchPage {
 
   private openBangumi(b: BangumiCardItem): void {
     Haptics.tap();
+    PlayPreloadCache.warmBangumi(b.seasonId, b.epId, false);
     const p: PlayerRouteParam = {
       bvid: '',
       aid: 0,

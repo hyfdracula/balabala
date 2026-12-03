@@ -177,6 +177,7 @@ export class AvPlayerController {
   private firstFrameEmitted: boolean = false;
   private loadStartTs: number = 0;
   private startupWatchdogTimer: number = -1;
+  private deferredSessionTimer: number = -1;
 
   // 双层代数隔离：loadGen 隔离不同视频切换，attemptGen/sourceGen 隔离旧流异步回调与同次失败重复上报
   private loadGen: number = 0;
@@ -250,6 +251,44 @@ export class AvPlayerController {
       clearTimeout(this.startupWatchdogTimer);
       this.startupWatchdogTimer = -1;
     }
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+      this.deferredSessionTimer = -1;
+    }
+  }
+
+  private flushDeferredAvSession(gen: number): void {
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+      this.deferredSessionTimer = -1;
+    }
+    if (this.disposed || gen !== this.loadGen) {
+      return;
+    }
+    const av: media.AVPlayer | null = this.player;
+    if (av !== null) {
+      void this.probeTrackHdr(av, gen);
+    }
+    const playingNow: boolean = this.currentState === 'playing';
+    let curMs: number = 0;
+    if (av !== null) {
+      try {
+        curMs = av.currentTime > 0 ? av.currentTime : 0;
+      } catch (_e) {
+      }
+    }
+    void this.ensureAvSession();
+    void this.syncAvSessionState(playingNow, curMs);
+  }
+
+  private scheduleDeferredAvSession(gen: number): void {
+    if (this.deferredSessionTimer >= 0) {
+      clearTimeout(this.deferredSessionTimer);
+    }
+    this.deferredSessionTimer = setTimeout(() => {
+      this.deferredSessionTimer = -1;
+      this.flushDeferredAvSession(gen);
+    }, 600);
   }
 
   private armPrepareWatchdog(gen: number, attempt: number): void {
@@ -334,6 +373,8 @@ export class AvPlayerController {
       : 0;
     DiagLog.record('PLAYER', 'firstFrame mode=' + this.currentDashMode + ' qn=' + String(this.activeQualityId) +
       ' cost=' + String(costMs) + 'ms ram=' + String(ramHits));
+    // 首帧渲染后再激活 AVSession 与 HDR 轨道探测，避免首帧前 Binder IPC 抢占解码线程
+    this.flushDeferredAvSession(gen);
     // 首帧渲染完毕后，在后台轻量预热平滑升清目标高画质轨的 init+sidx，消除升清切轨卡顿
     if (this.currentDashMode === 'proxy' && this.pendingUpgradeTarget !== null && this.activeVideoLadder.length > 1) {
       LocalMpdServer.shared().prewarmUpgradeTrack(
@@ -866,7 +907,6 @@ export class AvPlayerController {
           av.setVolume(this.currentVolume);
         } catch (_pe) {
         }
-        void this.probeTrackHdr(av, boundGen);
         if (this.autoPlayNextPrepare) {
           if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen || this.getNativeState(av) !== 'prepared') {
             return;
@@ -884,13 +924,12 @@ export class AvPlayerController {
             this.hadFatalError = true;
             this.handlePlaybackError(boundGen, boundAttempt, '启动播放失败: ' + err.message);
           });
-          void this.ensureAvSession();
-          void this.syncAvSessionState(true, 0);
+          // 将 AVSession 跨进程注册与 HDR 轨道探测延后至首帧后（600ms 兜底），让首帧解码零竞争
+          this.scheduleDeferredAvSession(boundGen);
         } else {
           this.clearStartupWatchdog();
           this.callbacks.onBuffering(false);
-          void this.ensureAvSession();
-          void this.syncAvSessionState(false, 0);
+          this.flushDeferredAvSession(boundGen);
         }
       } else if (state === 'playing') {
         if (this.disposed || AvPlayerController.activeOwner !== this) {
@@ -1719,7 +1758,7 @@ export class AvPlayerController {
         const wantHdr: boolean = this.activeIsHdr && SafeArea.isDisplayHdrSupported();
         const strategy: media.PlaybackStrategy = {
           preferredBufferDuration: bufDur,
-          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.08 : 0.15,
+          preferredBufferDurationForPlaying: quickStartTrack !== null ? 0.1 : 0.15,
           showFirstFrameOnPrepare: this.pendingSeekMs <= 1500,
           preferredHdr: wantHdr
         };

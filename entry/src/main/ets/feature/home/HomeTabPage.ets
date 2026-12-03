@@ -10,6 +10,7 @@ import { BangumiCardItem, PlayerRouteParam, StoryRouteParam, UpSpaceRouteParam, 
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
@@ -542,6 +543,8 @@ export struct HomeTabPage {
       }
       this.pageNum += 1;
       this.errorMsg = '';
+      // 首屏推荐就绪后静默预热国内 CDN HTTP/2 TLS 热连接，首条点击视频免冷握手
+      LocalMpdServer.shared().preconnectCdn();
     } else if (isRefresh) {
       if (tabAtStart === 'live' && areaAtStart === -1) {
         this.setFeedItems([], false);
@@ -705,6 +708,7 @@ export struct HomeTabPage {
     if (this.isSwipeClickBlocked()) {
       return;
     }
+    PlayPreloadCache.warmBangumi(b.seasonId, b.epId, false);
     const param: PlayerRouteParam = {
       bvid: '',
       aid: 0,
@@ -996,6 +1000,13 @@ export struct HomeTabPage {
                   .width('33.33%')
                   .padding({ left: 4, right: 4, bottom: 12 })
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onTouch((ev: TouchEvent) => {
+                    if (ev.type === TouchType.Down) {
+                      PlayPreloadCache.warmBangumi(b.seasonId, b.epId, true);
+                    } else if (ev.type === TouchType.Cancel) {
+                      PlayPreloadCache.cancelTouchBangumi(b.seasonId, b.epId);
+                    }
+                  })
                   .onClick(() => {
                     Haptics.tap();
                     this.openBangumi(b);
@@ -1038,6 +1049,15 @@ export struct HomeTabPage {
                       .width('100%')
                       .height('100%')
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                      .onTouch((ev: TouchEvent) => {
+                        if (!hero.isLive && hero.bvid !== '') {
+                          if (ev.type === TouchType.Down) {
+                            PlayPreloadCache.warmOnTouch(hero.bvid, hero.cid);
+                          } else if (ev.type === TouchType.Cancel) {
+                            PlayPreloadCache.cancelTouchPrewarm(hero.bvid, hero.cid);
+                          }
+                        }
+                      })
                       .onClick(() => {
                         if ((Date.now() - this.lastHeroSwipeAt) < 380) {
                           return;
