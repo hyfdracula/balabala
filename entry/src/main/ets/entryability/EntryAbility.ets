@@ -47,11 +47,17 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     DiagLog.record('APP', 'onForeground');
+    AvPlayerController.notifyAppBackground(false);
     LocalMpdServer.shared().markNeedsHealthCheck();
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
     }
+  }
+
+  onBackground(): void {
+    DiagLog.record('APP', 'onBackground');
+    AvPlayerController.notifyAppBackground(true);
   }
 
   /** 鸿蒙原生分布式应用接续（手机/平板跨设备流转断点续播） */
@@ -171,6 +177,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    AvPlayerController.teardownBackgroundTasks();
     Adaptive.detach();
     SafeArea.detach();
     AppCtx.clearWindow();

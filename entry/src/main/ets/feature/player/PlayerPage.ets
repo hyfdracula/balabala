@@ -353,8 +353,18 @@ export struct PlayerPage {
   private liveClockStartMs: number = 0;
   private liveChatScroller: Scroller = new Scroller();
   private pageActive: boolean = true;
+  private appBackgrounded: boolean = false;
+  private willHideNavPending: boolean = false;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
+
+  private canBackgroundPlay(): boolean {
+    return this.audioOnlyMode || this.enteringPip || PrefsStore.settings().bgPlay;
+  }
+
+  private isPlaybackPermitted(): boolean {
+    return !this.pageDisposed && this.pageActive && (!this.appBackgrounded || this.canBackgroundPlay());
+  }
   private castUnsub: (() => void) | null = null;
   private panelSwiperCtrl: SwiperController = new SwiperController();
   private panelSwiperInitIdx: number = 0;
@@ -385,12 +395,12 @@ export struct PlayerPage {
       clearTimeout(this.nextPrewarmTimer);
       this.nextPrewarmTimer = -1;
     }
-    if (NetUtil.isCellular() || !this.pageActive || this.param.isLive === true) {
+    if (NetUtil.isCellular() || !this.pageActive || this.appBackgrounded || this.param.isLive === true) {
       return;
     }
     this.nextPrewarmTimer = setTimeout(() => {
       this.nextPrewarmTimer = -1;
-      if (!this.pageActive || this.currentBvid !== bvid || NetUtil.isCellular()) {
+      if (!this.pageActive || this.appBackgrounded || this.currentBvid !== bvid || NetUtil.isCellular()) {
         return;
       }
       // 1. 多分 P 视频：静默预缓存下一 P
@@ -418,14 +428,11 @@ export struct PlayerPage {
   private deferredServicesBooted: boolean = false;
 
   private ensureDeferredPlayerServices(): void {
-    if (this.deferredServicesBooted || !this.pageActive) {
+    if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
       return;
     }
     this.deferredServicesBooted = true;
     this.initSystemVolume();
-    if (PrefsStore.settings().bgPlay && this.avCtrl !== null) {
-      void this.avCtrl.enableBackgroundAudio(true);
-    }
   }
 
   private flushPendingSecondaryLoads(): void {
@@ -433,6 +440,9 @@ export struct PlayerPage {
       return;
     }
     this.ensureDeferredPlayerServices();
+    if (this.appBackgrounded) {
+      return;
+    }
     if (this.secondaryFallbackTimer >= 0) {
       clearTimeout(this.secondaryFallbackTimer);
       this.secondaryFallbackTimer = -1;
@@ -826,7 +836,7 @@ export struct PlayerPage {
   private syncHdrDisplayState(active: boolean): void {
     const allowBoost: boolean = active && (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
     this.isHdrActive = allowBoost;
-    if (allowBoost && this.pageActive) {
+    if (allowBoost && this.pageActive && !this.appBackgrounded) {
       SafeArea.enterWideGamut(this.wideGamutToken);
     } else {
       SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -861,7 +871,7 @@ export struct PlayerPage {
   }
 
   private async refreshActiveStreamForRecovery(resumeMs: number): Promise<boolean> {
-    if (this.pageDisposed || !this.pageActive || this.avCtrl === null) {
+    if (!this.isPlaybackPermitted() || this.avCtrl === null) {
       return false;
     }
     const sessionSeq: number = this.videoSessionSeq;
@@ -870,7 +880,7 @@ export struct PlayerPage {
 
     if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
       const liveUrl: string = await BiliVideoApi.fetchLivePlayUrl(this.param.roomId!, PrefsStore.settings().liveQuality);
-      if (this.pageDisposed || !this.pageActive || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl || liveUrl === '') {
+      if (!this.isPlaybackPermitted() || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl || liveUrl === '') {
         return false;
       }
       await ctrl.loadDirectUrl(liveUrl, 0, true, true);
@@ -891,7 +901,7 @@ export struct PlayerPage {
     } else {
       freshStream = await BiliVideoApi.fetchPlayUrl(bvid, cid, targetQn);
     }
-    if (this.pageDisposed || !this.pageActive || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl) {
+    if (!this.isPlaybackPermitted() || sessionSeq !== this.videoSessionSeq || this.avCtrl !== ctrl) {
       return false;
     }
     const latestPos: number = this.currentMs > 0 ? this.currentMs : resumeMs;
@@ -918,7 +928,7 @@ export struct PlayerPage {
     }
     if (!isBangumi && bvid !== '' && cid > 0) {
       const freshMp4: string = await BiliVideoApi.fetchDirectMp4Url(bvid, cid, Math.min(targetQn, 64));
-      if (!this.pageDisposed && this.pageActive && sessionSeq === this.videoSessionSeq && this.avCtrl === ctrl && freshMp4 !== '') {
+      if (this.isPlaybackPermitted() && sessionSeq === this.videoSessionSeq && this.avCtrl === ctrl && freshMp4 !== '') {
         await ctrl.loadDirectUrl(freshMp4, latestPos, true, true);
         return true;
       }
@@ -2263,7 +2273,7 @@ export struct PlayerPage {
       this.avCtrl.setMetadata(detail.title, detail.ownerName, detail.cover, this.durationMs);
       if (stream !== null) {
         const bCfg: AppSettings = PrefsStore.settings();
-        const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.pageActive;
+        const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.isPlaybackPermitted();
         const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, 0, allowAutoPlay, this.audioOnlyMode);
         if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
           return;
@@ -2358,7 +2368,7 @@ export struct PlayerPage {
     }
     if (this.avCtrl !== null) {
       this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
-      await this.avCtrl.loadDirectUrl(liveUrl, 0, this.pageActive);
+      await this.avCtrl.loadDirectUrl(liveUrl, 0, this.isPlaybackPermitted());
     }
   }
 
@@ -2719,7 +2729,7 @@ export struct PlayerPage {
       const tTitle: string = this.detail !== null ? this.detail.title : this.param.title;
       const tAuthor: string = this.detail !== null ? this.detail.ownerName : this.param.ownerName;
       const tCover: string = this.detail !== null ? this.detail.cover : this.param.cover;
-      const allowAutoPlay: boolean = cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.pageActive;
+      const allowAutoPlay: boolean = cfg.autoPlayOnEnter && (!cfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.isPlaybackPermitted();
       willAutoPlay = allowAutoPlay;
       this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
 
@@ -8729,13 +8739,25 @@ export struct PlayerPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
-    .onShown(() => {
+    .onWillHide(() => {
+      this.willHideNavPending = true;
+    })
+    .onShown((_reason?: VisibilityChangeReason) => {
+      this.willHideNavPending = false;
+      this.appBackgrounded = false;
       this.pageActive = true;
       this.enteringPip = false;
       SafeArea.refreshCurrentInsets();
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
+      }
+      if (this.avCtrl !== null) {
+        const st: string = this.avCtrl.getState();
+        this.isPlaying = st === 'playing';
+        if (st === 'paused' || st === 'prepared' || st === 'stopped') {
+          this.isBuffering = false;
+        }
       }
       if (this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
@@ -8744,7 +8766,28 @@ export struct PlayerPage {
         this.syncHighEnergyForCurrentMode();
       }
     })
-    .onHidden(() => {
+    .onHidden((reason?: VisibilityChangeReason) => {
+      const navWillHide: boolean = this.willHideNavPending;
+      this.willHideNavPending = false;
+      if (reason === VisibilityChangeReason.CONTENT_COVER) {
+        // 查看评论大图等全屏模态遮挡时保留当前播放状态，不误静音/暂停
+        return;
+      }
+      const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
+        (reason === undefined && !navWillHide);
+      if (isAppBackground) {
+        // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
+        this.appBackgrounded = true;
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+        if (!this.enteringPip && this.avCtrl !== null) {
+          if (this.canBackgroundPlay()) {
+            this.avCtrl.prepareForBackgroundPlay();
+          } else {
+            this.avCtrl.pauseForBackgroundDisabled();
+          }
+        }
+        return;
+      }
       this.pageActive = false;
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);

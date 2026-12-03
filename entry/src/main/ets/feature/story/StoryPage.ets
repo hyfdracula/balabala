@@ -259,6 +259,8 @@ export struct StoryPage {
   private nextPreloadDelayTimer: number = -1;
   private preloadWindowOpen: boolean = false;
   private pageActive: boolean = true;
+  private appBackgrounded: boolean = false;
+  private willHideNavPending: boolean = false;
   private pageDisposed: boolean = false;
   private lastTouchX: number = 195;
   private lastTouchY: number = 420;
@@ -3462,7 +3464,12 @@ export struct StoryPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor('#000000')
-    .onShown(() => {
+    .onWillHide(() => {
+      this.willHideNavPending = true;
+    })
+    .onShown((_reason?: VisibilityChangeReason) => {
+      this.willHideNavPending = false;
+      this.appBackgrounded = false;
       this.pageActive = true;
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
@@ -3477,7 +3484,45 @@ export struct StoryPage {
         }
       }
     })
-    .onHidden(() => {
+    .onHidden((reason?: VisibilityChangeReason) => {
+      const navWillHide: boolean = this.willHideNavPending;
+      this.willHideNavPending = false;
+      if (reason === VisibilityChangeReason.CONTENT_COVER) {
+        return;
+      }
+      const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
+        (reason === undefined && !navWillHide);
+      if (isAppBackground) {
+        this.appBackgrounded = true;
+        this.clearSingleTapTimer();
+        this.clearStallWatchdog();
+        this.clearPendingNextPrefetch();
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+        const active: StoryPlayerSlot | null = this.activeSlot();
+        this.slots.forEach((slot: StoryPlayerSlot) => {
+          if (active !== null && slot === active) {
+            return;
+          }
+          slot.wantPlay = false;
+          slot.ctrl.setAvSessionEnabled(false);
+          slot.ctrl.silenceAndPauseNow(false);
+          if (slot.loadState === 'playing') {
+            slot.loadState = 'paused';
+          }
+        });
+        if (active !== null) {
+          if (PrefsStore.settings().bgPlay) {
+            active.ctrl.prepareForBackgroundPlay();
+          } else {
+            active.wantPlay = false;
+            active.ctrl.pauseForBackgroundDisabled();
+            if (active.loadState === 'playing') {
+              active.loadState = 'paused';
+            }
+          }
+        }
+        return;
+      }
       this.pageActive = false;
       this.clearSingleTapTimer();
       this.clearStallWatchdog();
