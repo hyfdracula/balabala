@@ -543,14 +543,16 @@ export class BiliHttp {
       return out;
     }
     const keys: string[] = Object.keys(out).sort();
+    const sortedOut: Record<string, string> = {};
     const parts: string[] = [];
     for (let i = 0; i < keys.length; i++) {
       const k: string = keys[i];
       const cleaned: string = out[k].replace(/[!'()*]/g, '');
+      sortedOut[k] = cleaned;
       parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(cleaned));
     }
-    out['w_rid'] = md5Hex(parts.join('&') + mixin);
-    return out;
+    sortedOut['w_rid'] = md5Hex(parts.join('&') + mixin);
+    return sortedOut;
   }
 
   private static guestCookieHeader(): string {

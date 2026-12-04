@@ -242,6 +242,7 @@ export class Adaptive {
   private static widthVp: number = 390;
   private static heightVp: number = 844;
   private static fold: FoldState = 'folded';
+  private static metricsRev: number = 0;
 
   private static readonly handleResize: (size: window.Size) => void = (size: window.Size): void => {
     const prevW: number = Adaptive.widthVp;
@@ -307,6 +308,8 @@ export class Adaptive {
   }
 
   private static updateFromPx(widthPx: number, heightPx: number): void {
+    const prevW: number = Adaptive.widthVp;
+    const prevH: number = Adaptive.heightVp;
     if (widthPx > 0) {
       const vp: number = Math.round(AppCtx.px2vp(widthPx));
       if (vp > 0) {
@@ -319,10 +322,11 @@ export class Adaptive {
         Adaptive.heightVp = vpH;
       }
     }
-    Adaptive.publish();
+    const sizeChanged: boolean = Adaptive.widthVp !== prevW || Adaptive.heightVp !== prevH;
+    Adaptive.publish(sizeChanged);
   }
 
-  private static publish(): void {
+  private static publish(bumpMetricsRev: boolean = false): void {
     // 仅以真实视口宽度判断大屏分栏，防止华为 Pura X 等 16:10 阔折叠展开时因 fold==='expanded' 误触平板双栏导致裁切
     const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
     const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
@@ -331,6 +335,10 @@ export class Adaptive {
     AppStorage.setOrCreate('foldState', Adaptive.fold);
     AppStorage.setOrCreate('wideScreen', wide);
     AppStorage.setOrCreate('wideAspect', wideAspect);
+    if (bumpMetricsRev || AppStorage.get<number>('winMetricsRev') === undefined) {
+      Adaptive.metricsRev += 1;
+      AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
+    }
   }
 
   static attach(win: window.Window): void {

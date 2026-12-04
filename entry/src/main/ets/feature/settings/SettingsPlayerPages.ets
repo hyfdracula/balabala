@@ -780,6 +780,7 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '播放页自动旋转',
+                  subtitle: '手机未开启系统旋转锁定时，横置自动进入全屏，竖置自动退出全屏',
                   isOn: this.cfg.autoRotatePlayer,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
                 })

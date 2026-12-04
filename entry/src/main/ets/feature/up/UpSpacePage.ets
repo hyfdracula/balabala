@@ -9,6 +9,7 @@ import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  ArticleDetailRouteParam,
   DynamicDetailRouteParam,
   DynamicFeedItem,
   PlayerRouteParam,
@@ -138,8 +139,45 @@ export struct UpSpacePage {
 
   private openDynamicDetail(d: DynamicFeedItem): void {
     Haptics.tap();
+    if (d.type === 'DYNAMIC_TYPE_ARTICLE' && d.id !== '') {
+      const ap: ArticleDetailRouteParam = {
+        id: d.id,
+        isOpus: true,
+        title: d.videoTitle !== '' ? d.videoTitle : d.text.substring(0, 36),
+        cover: d.images.length > 0 ? d.images[0] : '',
+        authorName: d.authorName,
+        authorMid: d.authorMid
+      };
+      this.stack.pushPathByName('article_detail', ap);
+      return;
+    }
     const p: DynamicDetailRouteParam = { item: d, focusComment: false };
     this.stack.pushPathByName('dynamic_detail', p);
+  }
+
+  private canOpenOrigDetail(d: DynamicFeedItem): boolean {
+    return d.origItem !== undefined && d.origItem.id !== '' && d.origItem.id !== '0' && d.origItem.type !== 'DYNAMIC_TYPE_NONE';
+  }
+
+  private openOrigAuthor(d: DynamicFeedItem): void {
+    if (d.origItem !== undefined && d.origItem.authorMid > 0) {
+      if (d.origItem.authorMid === this.param.mid) {
+        return;
+      }
+      Haptics.tap();
+      const p: UpSpaceRouteParam = {
+        mid: d.origItem.authorMid,
+        name: d.origItem.authorName !== '' ? d.origItem.authorName : d.origAuthorName,
+        face: d.origItem.authorFace
+      };
+      this.stack.pushPathByName('up_space', p);
+      return;
+    }
+    if (this.canOpenOrigDetail(d) && d.origItem !== undefined) {
+      this.openDynamicDetail(d.origItem);
+    } else {
+      this.openDynamicDetail(d);
+    }
   }
 
   private openDynVideo(bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
@@ -710,6 +748,92 @@ export struct UpSpacePage {
                           }, (img: string, idx: number) => d.id + '_uimg_' + idx)
                         }
                         .width('100%')
+                      }
+
+                      if (d.origAuthorName !== '' || d.origText !== '' || d.origVideoTitle !== '') {
+                        Column({ space: 6 }) {
+                          if (d.origAuthorName !== '' || this.canOpenOrigDetail(d)) {
+                            Row({ space: 4 }) {
+                              if (d.origAuthorName !== '') {
+                                Text('@' + (d.origItem !== undefined && d.origItem.authorMid > 0
+                                  ? PrefsStore.formatUpName(d.origItem.authorMid, d.origItem.authorName !== '' ? d.origItem.authorName : d.origAuthorName)
+                                  : d.origAuthorName))
+                                  .fontSize(Tokens.fsCaption)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(Tokens.accent)
+                                  .maxLines(1)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                  .constraintSize({ maxWidth: '72%' })
+                                  .padding({ top: 1, bottom: 1, right: 6 })
+                                  .onClick(() => {
+                                    this.openOrigAuthor(d);
+                                  })
+                              }
+                              Blank()
+                              if (this.canOpenOrigDetail(d)) {
+                                Row({ space: 1 }) {
+                                  Text('原动态')
+                                    .fontSize(10.5)
+                                    .fontColor(Tokens.dim2)
+                                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                                    .fontSize(10)
+                                    .fontColor([Tokens.dim2])
+                                }
+                              }
+                            }
+                            .width('100%')
+                            .alignItems(VerticalAlign.Center)
+                          }
+                          if (d.origText !== '') {
+                            Text(d.origText)
+                              .fontSize(Tokens.fsFoot)
+                              .fontColor(Tokens.dim)
+                              .lineHeight(19)
+                              .maxLines(3)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .width('100%')
+                          }
+                          if (d.origVideoCover !== '' && d.origVideoTitle !== '') {
+                            Row({ space: 8 }) {
+                              Image(d.origVideoCover)
+                                .width(92)
+                                .height(54)
+                                .borderRadius(Tokens.rSm)
+                                .objectFit(ImageFit.Cover)
+                              Text(d.origVideoTitle)
+                                .fontSize(Tokens.fsFoot)
+                                .fontColor(Tokens.fg)
+                                .maxLines(2)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .layoutWeight(1)
+                            }
+                            .width('100%')
+                            .onClick(() => {
+                              this.openDynVideo(
+                                d.origVideoBvid,
+                                d.origItem !== undefined ? d.origItem.videoAid : 0,
+                                d.origVideoTitle,
+                                d.origVideoCover,
+                                d.origAuthorName,
+                                d.origItem !== undefined ? d.origItem.authorMid : 0,
+                                d.origItem !== undefined ? d.origItem.authorFace : ''
+                              );
+                            })
+                          }
+                        }
+                        .width('100%')
+                        .padding(10)
+                        .borderRadius(Tokens.rMd)
+                        .backgroundColor(Tokens.surface2)
+                        .alignItems(HorizontalAlign.Start)
+                        .clickEffect(this.canOpenOrigDetail(d) ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
+                        .onClick(() => {
+                          if (this.canOpenOrigDetail(d) && d.origItem !== undefined) {
+                            this.openDynamicDetail(d.origItem);
+                          } else {
+                            this.openDynamicDetail(d);
+                          }
+                        })
                       }
 
                       if (d.reserve !== undefined) {

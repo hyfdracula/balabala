@@ -336,6 +336,7 @@ export struct PlayerPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('winMetricsRev') @Watch('onWindowMetricsChange') winMetricsRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -410,6 +411,9 @@ export struct PlayerPage {
   private sessionAppliedResumeMs: number = 0;
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
+  private lastWinLandscape: boolean = false;
+  private autoRotateSuppressUntil: number = 0;
+  private pendingManualOrient: string = ''; // '' | 'landscape' | 'portrait'
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
@@ -988,12 +992,20 @@ export struct PlayerPage {
     }
     this.activeTab = foundInitial ? initialTab : 'intro';
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.lastWinLandscape = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     if (cfg.autoFullscreenOnEnter && !this.isFullscreen) {
       this.isFullscreen = true;
       const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
         ? true
         : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
-      void SafeArea.setFullscreenPlayer(true, isPort);
+      this.pendingManualOrient = isPort ? 'portrait' : 'landscape';
+      this.autoRotateSuppressUntil = Date.now() + 900;
+      void SafeArea.setFullscreenPlayer(true, isPort, false, cfg.autoRotatePlayer);
+    } else if (this.canAutoRotateFullscreen() && this.lastWinLandscape && !this.isFullscreen) {
+      this.isFullscreen = true;
+      void SafeArea.setFullscreenPlayer(true, false, true, cfg.autoRotatePlayer);
+    } else {
+      void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen);
     }
 
     // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
@@ -1231,7 +1243,9 @@ export struct PlayerPage {
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.persistCurrentProgressNow();
     if (this.isFullscreen) {
-      void SafeArea.setFullscreenPlayer(false);
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    } else {
+      void SafeArea.releasePlayerPortraitLock();
     }
     void SafeArea.setKeepScreenOn(false);
     void SafeArea.setScreenBrightness(-1);
@@ -2390,6 +2404,11 @@ export struct PlayerPage {
   private onGlobalSettingsRev(): void {
     this.syncDanmakuStateFromPrefs();
     this.syncAiCommentGuardFromPrefs();
+    const cfg: AppSettings = PrefsStore.settings();
+    void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen);
+    if (cfg.autoRotatePlayer) {
+      this.syncAutoFullscreenFromWindow(true);
+    }
   }
 
   private syncAiCommentGuardFromPrefs(): void {
@@ -4981,9 +5000,92 @@ export struct PlayerPage {
     Toast.info('倍速 ' + sp + 'x');
   }
 
-  private toggleFullscreen(): void {
+  private canAutoRotateFullscreen(): boolean {
+    return PrefsStore.settings().autoRotatePlayer &&
+      !SafeArea.isLargeScreenFormFactor() &&
+      !SafeArea.isCurrentMultiWindow();
+  }
+
+  private onWindowMetricsChange(): void {
+    this.syncAutoFullscreenFromWindow(false);
+  }
+
+  private syncAutoFullscreenFromWindow(isInitial: boolean): void {
+    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+      return;
+    }
+    const openImg: string | undefined = AppStorage.get<string>('bigImg');
+    if (openImg !== undefined && openImg !== '') {
+      return;
+    }
+    const w: number = this.winWidthVp;
+    const h: number = this.winHeightVp;
+    if (w <= 0 || h <= 0) {
+      return;
+    }
+    const isNowLandscape: boolean = w > h;
+    const now: number = Date.now();
+    if (this.pendingManualOrient !== '') {
+      if ((this.pendingManualOrient === 'landscape' && isNowLandscape) ||
+        (this.pendingManualOrient === 'portrait' && !isNowLandscape)) {
+        this.pendingManualOrient = '';
+        this.autoRotateSuppressUntil = 0;
+        this.lastWinLandscape = isNowLandscape;
+        return;
+      }
+      if (now < this.autoRotateSuppressUntil) {
+        return;
+      }
+      this.pendingManualOrient = '';
+    } else if (now < this.autoRotateSuppressUntil) {
+      this.lastWinLandscape = isNowLandscape;
+      return;
+    }
+
+    const wasLandscape: boolean = this.lastWinLandscape;
+    this.lastWinLandscape = isNowLandscape;
+    if (!this.canAutoRotateFullscreen()) {
+      return;
+    }
+    if (isNowLandscape && !this.isFullscreen) {
+      this.applyFullscreenState(true, true);
+    } else if (!isNowLandscape && this.isFullscreen && !this.screenLocked && !isInitial && wasLandscape) {
+      this.applyFullscreenState(false, true);
+    }
+  }
+
+  private toggleScreenLock(): void {
+    Haptics.toggle(!this.screenLocked);
+    this.screenLocked = !this.screenLocked;
+    const cfg: AppSettings = PrefsStore.settings();
+    void SafeArea.setPlayerScreenLockOrientation(
+      this.screenLocked,
+      cfg.autoRotatePlayer,
+      this.isPortraitFullscreen()
+    );
+    Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
+    this.scheduleAutoHideControls();
+  }
+
+  private applyFullscreenState(targetFullscreen: boolean, fromRotation: boolean): void {
+    if (this.isFullscreen === targetFullscreen) {
+      return;
+    }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
-    this.isFullscreen = !this.isFullscreen;
+    if (targetFullscreen && this.heroActive) {
+      if (this.heroPushDoneFn !== null) {
+        const doneFn: () => void = this.heroPushDoneFn;
+        this.heroPushDoneFn = null;
+        try {
+          doneFn();
+        } catch (_e) {
+          this.settleHeroImmediate();
+        }
+      } else {
+        this.settleHeroImmediate();
+      }
+    }
+    this.isFullscreen = targetFullscreen;
     const cfg: AppSettings = PrefsStore.settings();
     if (this.isFullscreen) {
       if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
@@ -5001,12 +5103,20 @@ export struct PlayerPage {
         this.portraitQualityBeforeFs = 0;
       }
     }
-    Haptics.soft();
     const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
       ? true
       : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
-    void SafeArea.setFullscreenPlayer(this.isFullscreen, isPortFs);
+    if (!fromRotation) {
+      Haptics.soft();
+      this.pendingManualOrient = targetFullscreen ? (isPortFs ? 'portrait' : 'landscape') : 'portrait';
+      this.autoRotateSuppressUntil = Date.now() + 900;
+    }
+    void SafeArea.setFullscreenPlayer(this.isFullscreen, isPortFs, fromRotation, cfg.autoRotatePlayer);
     this.scheduleAutoHideControls();
+  }
+
+  private toggleFullscreen(): void {
+    this.applyFullscreenState(!this.isFullscreen, false);
   }
 
   private handleBackAction(): void {
@@ -8805,10 +8915,7 @@ export struct PlayerPage {
             .position({ x: 16, y: '44%' })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
             .onClick(() => {
-              Haptics.toggle(!this.screenLocked);
-              this.screenLocked = !this.screenLocked;
-              Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
-              this.scheduleAutoHideControls();
+              this.toggleScreenLock();
             })
 
             if (PrefsStore.settings().fullscreenRightLock) {
@@ -8825,10 +8932,7 @@ export struct PlayerPage {
               .translate({ x: -54 })
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
-                Haptics.toggle(!this.screenLocked);
-                this.screenLocked = !this.screenLocked;
-                Toast.info(this.screenLocked ? '屏幕已锁定，点击解锁恢复操控' : '已解除屏幕锁定');
-                this.scheduleAutoHideControls();
+                this.toggleScreenLock();
               })
             }
           }
@@ -11380,6 +11484,8 @@ export struct PlayerPage {
         this.syncHighEnergyForCurrentMode();
       }
       this.syncDanmakuStateFromPrefs();
+      void SafeArea.syncPlayerAutoRotatePolicy(PrefsStore.settings().autoRotatePlayer, this.isFullscreen);
+      this.syncAutoFullscreenFromWindow(true);
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       const navWillHide: boolean = this.willHideNavPending;
@@ -11407,6 +11513,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      void SafeArea.releasePlayerPortraitLock();
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       if (!this.enteringPip && this.avCtrl !== null) {

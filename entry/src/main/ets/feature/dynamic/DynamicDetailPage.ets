@@ -14,6 +14,7 @@ import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  ArticleDetailRouteParam,
   CommentItem,
   DynamicDetailRouteParam,
   DynamicFeedItem,
@@ -279,7 +280,8 @@ export struct DynamicDetailPage {
           liveArea: (full.liveArea !== undefined && full.liveArea !== '') ? full.liveArea : prev.liveArea,
           liveStatus: full.liveStatus ?? prev.liveStatus,
           reserve: full.reserve !== undefined ? full.reserve : prev.reserve,
-          origReserve: full.origReserve !== undefined ? full.origReserve : prev.origReserve
+          origReserve: full.origReserve !== undefined ? full.origReserve : prev.origReserve,
+          origItem: full.origItem !== undefined ? full.origItem : prev.origItem
         };
       }
     }
@@ -334,13 +336,70 @@ export struct DynamicDetailPage {
     HeroTransition.openBigImage(this.getUIContext(), url, nodeId, radiusVp);
   }
 
-  private openBigImageGallery(imgs: string[], idx: number, radiusVp: number = Tokens.rSm): void {
+  private openBigImageGallery(imgs: string[], idx: number, radiusVp: number = Tokens.rSm, idPrefix: string = ''): void {
     Haptics.tap();
+    const prefix: string = idPrefix !== '' ? idPrefix : ('hl_dynd_img_' + this.dyn.id + '_');
     const ids: string[] = [];
     for (let i = 0; i < imgs.length; i++) {
-      ids.push('hl_dynd_img_' + this.dyn.id + '_' + String(i));
+      ids.push(prefix + String(i));
     }
     HeroTransition.openBigImageGallery(this.getUIContext(), imgs, idx, ids, radiusVp);
+  }
+
+  private origTarget(): DynamicFeedItem | null {
+    return this.dyn.origItem !== undefined ? this.dyn.origItem : null;
+  }
+
+  private canOpenOrigDetail(): boolean {
+    const orig: DynamicFeedItem | null = this.origTarget();
+    return orig !== null && orig.id !== '' && orig.id !== '0' && orig.type !== 'DYNAMIC_TYPE_NONE';
+  }
+
+  private canOpenOrigAuthor(): boolean {
+    const orig: DynamicFeedItem | null = this.origTarget();
+    return orig !== null && orig.authorMid > 0;
+  }
+
+  private origAuthorDisplayName(): string {
+    const orig: DynamicFeedItem | null = this.origTarget();
+    if (orig !== null && orig.authorMid > 0) {
+      const name: string = orig.authorName !== '' ? orig.authorName : this.dyn.origAuthorName;
+      return PrefsStore.formatUpName(orig.authorMid, name);
+    }
+    return this.dyn.origAuthorName;
+  }
+
+  private openOrigAuthor(): void {
+    const orig: DynamicFeedItem | null = this.origTarget();
+    if (orig !== null && orig.authorMid > 0) {
+      this.openUp(orig.authorMid, orig.authorName !== '' ? orig.authorName : this.dyn.origAuthorName, orig.authorFace);
+      return;
+    }
+    if (this.canOpenOrigDetail()) {
+      this.openOrigDynamic();
+    }
+  }
+
+  private openOrigDynamic(): void {
+    const orig: DynamicFeedItem | null = this.origTarget();
+    if (orig === null || orig.id === '' || orig.id === '0' || orig.type === 'DYNAMIC_TYPE_NONE') {
+      return;
+    }
+    Haptics.tap();
+    if (orig.type === 'DYNAMIC_TYPE_ARTICLE') {
+      const ap: ArticleDetailRouteParam = {
+        id: orig.id,
+        isOpus: true,
+        title: orig.videoTitle !== '' ? orig.videoTitle : orig.text.substring(0, 36),
+        cover: orig.images.length > 0 ? orig.images[0] : '',
+        authorName: orig.authorName,
+        authorMid: orig.authorMid
+      };
+      this.stack.pushPathByName('article_detail', ap);
+      return;
+    }
+    const p: DynamicDetailRouteParam = { item: orig, focusComment: false };
+    this.stack.pushPathByName('dynamic_detail', p);
   }
 
   private openUp(mid: number, name: string, face: string): void {
@@ -440,7 +499,8 @@ export struct DynamicDetailPage {
           liveArea: cur.liveArea,
           liveStatus: cur.liveStatus,
           reserve: cur.reserve,
-          origReserve: cur.origReserve
+          origReserve: cur.origReserve,
+          origItem: cur.origItem
         };
       } else {
         Toast.err('点赞操作失败');
@@ -1374,6 +1434,58 @@ export struct DynamicDetailPage {
                   })
                 }
 
+                // 直播开播动态卡片
+                if ((this.dyn.liveRoomId ?? 0) > 0 && this.dyn.videoBvid === '') {
+                  Column({ space: 8 }) {
+                    Stack({ alignContent: Alignment.TopStart }) {
+                      Image((this.dyn.liveCover !== undefined && this.dyn.liveCover !== '') ? this.dyn.liveCover : this.dyn.authorFace)
+                        .width('100%')
+                        .aspectRatio(1.77)
+                        .borderRadius(Tokens.rMd)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                      Row({ space: 6 }) {
+                        Text((this.dyn.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                          .fontSize(10.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor((this.dyn.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                        if (this.dyn.liveArea !== undefined && this.dyn.liveArea !== '') {
+                          Text(this.dyn.liveArea)
+                            .fontSize(10.5)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor('#88000000')
+                        }
+                      }
+                      .padding(8)
+                    }
+                    .width('100%')
+                    if (this.dyn.liveTitle !== undefined && this.dyn.liveTitle !== '') {
+                      Text(this.dyn.liveTitle)
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.fg)
+                        .width('100%')
+                    }
+                  }
+                  .width('100%')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                  .onClick(() => {
+                    this.openLiveRoom(
+                      this.dyn.liveRoomId ?? 0,
+                      this.dyn.liveTitle ?? '',
+                      this.dyn.liveCover ?? '',
+                      this.dyn.authorName,
+                      this.dyn.authorMid,
+                      this.dyn.authorFace
+                    );
+                  })
+                }
+
                 // 完整图片画廊
                 if (this.dyn.images.length === 1) {
                   Image(this.dyn.images[0])
@@ -1433,21 +1545,49 @@ export struct DynamicDetailPage {
                   })
                 }
 
-                // 转发原动态完整展示
-                if (this.dyn.origAuthorName !== '' || this.dyn.origVideoTitle !== '' || this.dyn.origText !== '' || this.dyn.origReserve !== undefined) {
-                  Column({ space: 6 }) {
-                    if (this.dyn.origAuthorName !== '') {
-                      Text('@' + this.dyn.origAuthorName)
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
+                // 转发原动态完整展示（支持点击发布者进主页、点击引用卡片直达原动态详情）
+                if (this.dyn.origAuthorName !== '' || this.dyn.origVideoTitle !== '' || this.dyn.origText !== '' ||
+                  this.dyn.origReserve !== undefined || this.dyn.origItem !== undefined) {
+                  Column({ space: 8 }) {
+                    if (this.dyn.origAuthorName !== '' || this.canOpenOrigDetail()) {
+                      Row({ space: 6 }) {
+                        if (this.dyn.origAuthorName !== '') {
+                          Text('@' + this.origAuthorDisplayName())
+                            .fontSize(Tokens.fsCaption)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .constraintSize({ maxWidth: '72%' })
+                            .padding({ top: 2, bottom: 2, right: 6 })
+                            .clickEffect(this.canOpenOrigAuthor() ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : null)
+                            .onClick(() => {
+                              this.openOrigAuthor();
+                            })
+                        }
+                        Blank()
+                        if (this.canOpenOrigDetail()) {
+                          Row({ space: 2 }) {
+                            Text('原动态')
+                              .fontSize(11)
+                              .fontColor(Tokens.dim2)
+                            SymbolGlyph($r('sys.symbol.chevron_right'))
+                              .fontSize(11)
+                              .fontColor([Tokens.dim2])
+                          }
+                          .padding({ left: 6, top: 2, bottom: 2 })
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
                     }
                     if (this.dyn.origText !== '') {
-                      Text(this.dyn.origText)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim)
-                        .lineHeight(20)
-                        .width('100%')
+                      RichEmoteText({
+                        content: this.dyn.origText,
+                        fontSizeVal: Tokens.fsFoot,
+                        fontColorVal: Tokens.dim,
+                        lineHeightVal: 20
+                      })
                     }
                     if (this.dyn.origVideoBvid !== '' && this.dyn.origVideoCover !== '') {
                       Row({ space: 10 }) {
@@ -1474,14 +1614,110 @@ export struct DynamicDetailPage {
                         }
                       })
                       .onClick(() => {
+                        const orig: DynamicFeedItem | null = this.origTarget();
                         HeroTransition.captureForPlayer(
                           this.getUIContext(),
                           'hl_dynd_ov_' + this.dyn.id,
                           Tokens.rSm,
                           HeroTransition.playerMatchKey(this.dyn.origVideoBvid)
                         );
-                        this.openVideo(this.dyn.origVideoBvid, 0, this.dyn.origVideoTitle, this.dyn.origVideoCover, this.dyn.origAuthorName, 0, '');
+                        this.openVideo(
+                          this.dyn.origVideoBvid,
+                          orig !== null ? orig.videoAid : 0,
+                          this.dyn.origVideoTitle,
+                          this.dyn.origVideoCover,
+                          this.dyn.origAuthorName,
+                          orig !== null ? orig.authorMid : 0,
+                          orig !== null ? orig.authorFace : ''
+                        );
                       })
+                    } else if (this.dyn.origItem !== undefined && (this.dyn.origItem.liveRoomId ?? 0) > 0) {
+                      Row({ space: 10 }) {
+                        Image((this.dyn.origItem.liveCover !== undefined && this.dyn.origItem.liveCover !== '')
+                          ? this.dyn.origItem.liveCover
+                          : this.dyn.origItem.authorFace)
+                          .width(104)
+                          .height(60)
+                          .borderRadius(Tokens.rSm)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface3)
+                        Column({ space: 4 }) {
+                          Text((this.dyn.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor((this.dyn.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                          Text((this.dyn.origItem.liveTitle !== undefined && this.dyn.origItem.liveTitle !== '')
+                            ? this.dyn.origItem.liveTitle
+                            : (this.dyn.origAuthorName + ' 的直播间'))
+                            .fontSize(Tokens.fsFoot)
+                            .fontColor(Tokens.fg)
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+                      }
+                      .width('100%')
+                      .onClick(() => {
+                        const orig: DynamicFeedItem | null = this.origTarget();
+                        if (orig !== null) {
+                          this.openLiveRoom(
+                            orig.liveRoomId ?? 0,
+                            orig.liveTitle ?? '',
+                            orig.liveCover ?? '',
+                            orig.authorName !== '' ? orig.authorName : this.dyn.origAuthorName,
+                            orig.authorMid,
+                            orig.authorFace
+                          );
+                        }
+                      })
+                    } else if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length === 1) {
+                      Image(this.dyn.origItem.images[0])
+                        .id('hl_dynd_oimg_' + this.dyn.id + '_0')
+                        .width('100%')
+                        .constraintSize({ maxHeight: 240 })
+                        .borderRadius(Tokens.rSm)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface3)
+                        .onClick(() => {
+                          if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
+                            this.openBigImage(this.dyn.origItem.images[0], 'hl_dynd_oimg_' + this.dyn.id + '_0', Tokens.rSm);
+                          }
+                        })
+                    } else if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 1) {
+                      Column({ space: 5 }) {
+                        ForEach(this.chunkImages(this.dyn.origItem.images), (rowImgs: string[], rIdx: number) => {
+                          Row({ space: 5 }) {
+                            ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
+                              Image(imgUrl)
+                                .id('hl_dynd_oimg_' + this.dyn.id + '_' + this.gridFlatIndex(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0, rIdx, cIdx))
+                                .layoutWeight(1)
+                                .aspectRatio(1)
+                                .borderRadius(Tokens.rSm)
+                                .objectFit(ImageFit.Cover)
+                                .backgroundColor(Tokens.surface3)
+                                .onClick(() => {
+                                  if (this.dyn.origItem !== undefined && this.dyn.origItem.images.length > 0) {
+                                    this.openBigImageGallery(
+                                      this.dyn.origItem.images,
+                                      this.gridFlatIndex(this.dyn.origItem.images.length, rIdx, cIdx),
+                                      Tokens.rSm,
+                                      'hl_dynd_oimg_' + this.dyn.id + '_'
+                                    );
+                                  }
+                                })
+                            }, (imgUrl: string, cIdx: number) => 'doimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
+                            if (rowImgs.length < this.gridImageCols(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0)) {
+                              Blank().layoutWeight(this.gridImageCols(this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0) - rowImgs.length)
+                            }
+                          }
+                          .width('100%')
+                        }, (_row: string[], rIdx: number) => 'dorow_' + rIdx + '_' + (this.dyn.origItem !== undefined ? this.dyn.origItem.images.length : 0))
+                      }
+                      .width('100%')
                     }
                     if (this.dyn.origReserve !== undefined) {
                       DynamicReserveCard({
@@ -1489,8 +1725,10 @@ export struct DynamicDetailPage {
                         isDetail: true,
                         inRepost: true,
                         authorName: this.dyn.origAuthorName !== '' ? this.dyn.origAuthorName : this.dyn.authorName,
-                        authorMid: this.dyn.origReserve.upMid,
-                        authorFace: '',
+                        authorMid: this.dyn.origReserve.upMid > 0
+                          ? this.dyn.origReserve.upMid
+                          : (this.dyn.origItem !== undefined ? this.dyn.origItem.authorMid : 0),
+                        authorFace: this.dyn.origItem !== undefined ? this.dyn.origItem.authorFace : '',
                         onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
                           this.openVideo(bvid, aid, title, cover, upName, upMid, upFace);
                         },
@@ -1505,6 +1743,10 @@ export struct DynamicDetailPage {
                   .borderRadius(Tokens.rMd)
                   .backgroundColor(Tokens.surface2)
                   .alignItems(HorizontalAlign.Start)
+                  .clickEffect(this.canOpenOrigDetail() ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
+                  .onClick(() => {
+                    this.openOrigDynamic();
+                  })
                 }
 
                 // 互动栏

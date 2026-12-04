@@ -302,6 +302,39 @@ export struct DynamicFeedCard {
     return PrefsStore.formatUpName(item.authorMid, item.authorName);
   }
 
+  private canOpenOrigDetail(item: DynamicFeedItem): boolean {
+    return item.origItem !== undefined && item.origItem.id !== '' && item.origItem.id !== '0' && item.origItem.type !== 'DYNAMIC_TYPE_NONE';
+  }
+
+  private canOpenOrigAuthor(item: DynamicFeedItem): boolean {
+    return item.origItem !== undefined && item.origItem.authorMid > 0;
+  }
+
+  private origAuthorDisplayName(item: DynamicFeedItem): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev >= 0 && item.origItem !== undefined && item.origItem.authorMid > 0) {
+      const name: string = item.origItem.authorName !== '' ? item.origItem.authorName : item.origAuthorName;
+      return PrefsStore.formatUpName(item.origItem.authorMid, name);
+    }
+    return item.origAuthorName;
+  }
+
+  private openOrigAuthorOrDetail(item: DynamicFeedItem): void {
+    if (item.origItem !== undefined && item.origItem.authorMid > 0) {
+      this.onOpenAuthor(item.origItem);
+      return;
+    }
+    this.openOrigDetailOrSelf(item);
+  }
+
+  private openOrigDetailOrSelf(item: DynamicFeedItem): void {
+    if (this.canOpenOrigDetail(item) && item.origItem !== undefined) {
+      this.onOpenDetail(item.origItem, false);
+      return;
+    }
+    this.onOpenDetail(item, false);
+  }
+
   private toVideoCard(item: DynamicFeedItem): VideoCardItem {
     return {
       id: 'dyn_' + item.id + '_' + item.videoBvid,
@@ -695,8 +728,13 @@ export struct DynamicFeedCard {
                 HeroTransition.playerMatchKey(item.origVideoBvid)
               );
               this.onOpenVideo(
-                item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover,
-                item.origAuthorName, 0, ''
+                item.origVideoBvid,
+                item.origItem !== undefined ? item.origItem.videoAid : 0,
+                item.origVideoTitle,
+                item.origVideoCover,
+                item.origAuthorName,
+                item.origItem !== undefined ? item.origItem.authorMid : 0,
+                item.origItem !== undefined ? item.origItem.authorFace : ''
               );
             }
           })
@@ -748,13 +786,38 @@ export struct DynamicFeedCard {
             maxLinesVal: 3
           })
         }
-        if (item.origAuthorName !== '' || item.origText !== '' || item.origReserve !== undefined) {
+        if (item.origAuthorName !== '' || item.origText !== '' || item.origReserve !== undefined || item.origItem !== undefined) {
           Column({ space: 5 }) {
-            if (item.origAuthorName !== '') {
-              Text('@' + item.origAuthorName)
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+            if (item.origAuthorName !== '' || this.canOpenOrigDetail(item)) {
+              Row({ space: 4 }) {
+                if (item.origAuthorName !== '') {
+                  Text('@' + this.origAuthorDisplayName(item))
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '72%' })
+                    .padding({ top: 1, bottom: 1, right: 6 })
+                    .clickEffect(this.canOpenOrigAuthor(item) ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : null)
+                    .onClick(() => {
+                      this.openOrigAuthorOrDetail(item);
+                    })
+                }
+                Blank()
+                if (this.canOpenOrigDetail(item)) {
+                  Row({ space: 1 }) {
+                    Text('原动态')
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                    SymbolGlyph($r('sys.symbol.chevron_right'))
+                      .fontSize(10)
+                      .fontColor([Tokens.dim2])
+                  }
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
             if (item.origText !== '') {
               Text(item.origText)
@@ -770,8 +833,10 @@ export struct DynamicFeedCard {
                 stacked: this.cardWidthVp < 255,
                 inRepost: true,
                 authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
-                authorMid: item.origReserve.upMid,
-                authorFace: '',
+                authorMid: item.origReserve.upMid > 0
+                  ? item.origReserve.upMid
+                  : (item.origItem !== undefined ? item.origItem.authorMid : 0),
+                authorFace: item.origItem !== undefined ? item.origItem.authorFace : '',
                 onOpenVideo: this.onOpenVideo,
                 onOpenLive: this.onOpenLive
               })
@@ -782,6 +847,10 @@ export struct DynamicFeedCard {
           .borderRadius(Tokens.rSm)
           .backgroundColor(Tokens.surface2)
           .alignItems(HorizontalAlign.Start)
+          .clickEffect(this.canOpenOrigDetail(item) ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
+          .onClick(() => {
+            this.openOrigDetailOrSelf(item);
+          })
         }
       }
 
@@ -1196,16 +1265,42 @@ export struct DynamicFeedCard {
         })
       }
 
-      // 转发原动态
-      if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
+      // 转发原动态（支持点击引用发布者进主页、点击引用卡片直达原动态详情）
+      if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origText !== '' ||
+        item.origReserve !== undefined || item.origItem !== undefined) {
         Column({ space: dense ? 4 : 6 }) {
-          if (item.origAuthorName !== '') {
-            Text('@' + item.origAuthorName)
-              .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (item.origAuthorName !== '' || this.canOpenOrigDetail(item)) {
+            Row({ space: 4 }) {
+              if (item.origAuthorName !== '') {
+                Text('@' + this.origAuthorDisplayName(item))
+                  .fontSize(dense ? 10 : (compact ? 11 : Tokens.fsCaption))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: dense ? '100%' : '74%' })
+                  .padding({ top: 1, bottom: 1, right: dense ? 2 : 6 })
+                  .clickEffect(this.canOpenOrigAuthor(item) ? { level: ClickEffectLevel.LIGHT, scale: 0.96 } : null)
+                  .onClick(() => {
+                    this.openOrigAuthorOrDetail(item);
+                  })
+              }
+              Blank()
+              if (!dense && this.canOpenOrigDetail(item)) {
+                Row({ space: 1 }) {
+                  if (!compact) {
+                    Text('原动态')
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(10)
+                    .fontColor([Tokens.dim2])
+                }
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           if (item.origText !== '') {
             Text(item.origText)
@@ -1249,7 +1344,15 @@ export struct DynamicFeedCard {
                   Tokens.rSm,
                   HeroTransition.playerMatchKey(item.origVideoBvid)
                 );
-                this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
+                this.onOpenVideo(
+                  item.origVideoBvid,
+                  item.origItem !== undefined ? item.origItem.videoAid : 0,
+                  item.origVideoTitle,
+                  item.origVideoCover,
+                  item.origAuthorName,
+                  item.origItem !== undefined ? item.origItem.authorMid : 0,
+                  item.origItem !== undefined ? item.origItem.authorFace : ''
+                );
               })
             } else {
               Row({ space: 10 }) {
@@ -1284,7 +1387,15 @@ export struct DynamicFeedCard {
                   Tokens.rSm,
                   HeroTransition.playerMatchKey(item.origVideoBvid)
                 );
-                this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
+                this.onOpenVideo(
+                  item.origVideoBvid,
+                  item.origItem !== undefined ? item.origItem.videoAid : 0,
+                  item.origVideoTitle,
+                  item.origVideoCover,
+                  item.origAuthorName,
+                  item.origItem !== undefined ? item.origItem.authorMid : 0,
+                  item.origItem !== undefined ? item.origItem.authorFace : ''
+                );
               })
             }
           }
@@ -1296,8 +1407,10 @@ export struct DynamicFeedCard {
               stacked: dense || this.cardWidthVp < 255,
               inRepost: true,
               authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
-              authorMid: item.origReserve.upMid,
-              authorFace: '',
+              authorMid: item.origReserve.upMid > 0
+                ? item.origReserve.upMid
+                : (item.origItem !== undefined ? item.origItem.authorMid : 0),
+              authorFace: item.origItem !== undefined ? item.origItem.authorFace : '',
               onOpenVideo: this.onOpenVideo,
               onOpenLive: this.onOpenLive
             })
@@ -1308,6 +1421,10 @@ export struct DynamicFeedCard {
         .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
         .backgroundColor(Tokens.surface2)
         .alignItems(HorizontalAlign.Start)
+        .clickEffect(this.canOpenOrigDetail(item) ? { level: ClickEffectLevel.LIGHT, scale: 0.985 } : null)
+        .onClick(() => {
+          this.openOrigDetailOrSelf(item);
+        })
       }
 
       // 底部互动栏

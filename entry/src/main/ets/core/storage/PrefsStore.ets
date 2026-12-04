@@ -195,6 +195,7 @@ export interface AppSettings {
   defaultVideoTab: string; // 'intro' | 'comments' | 'related' | 'ai'
   infoPanelTabs: string[]; // subset & order of ['comments', 'related', 'ai']
   autoRotatePlayer: boolean;
+  autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
   fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
   exitFullscreenOnComplete: boolean;
@@ -448,7 +449,8 @@ export function defaultAppSettings(): AppSettings {
     dataSaverReadMode: false,
     defaultVideoTab: 'intro',
     infoPanelTabs: ['comments', 'ai'],
-    autoRotatePlayer: false,
+    autoRotatePlayer: true,
+    autoRotatePlayerMigratedV2: true,
     autoFullscreenOnEnter: false,
     fullscreenOrientation: 'auto',
     exitFullscreenOnComplete: false,
@@ -1277,6 +1279,13 @@ export class PrefsStore {
           out.infoPanelTabs = cleanTabs;
         }
         out.autoRotatePlayer = mergeBool('autoRotatePlayer', def.autoRotatePlayer);
+        out.autoRotatePlayerMigratedV2 = mergeBool('autoRotatePlayerMigratedV2', false);
+        if (!out.autoRotatePlayerMigratedV2) {
+          if (!out.autoRotatePlayer) {
+            out.autoRotatePlayer = true;
+          }
+          out.autoRotatePlayerMigratedV2 = true;
+        }
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
         out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);

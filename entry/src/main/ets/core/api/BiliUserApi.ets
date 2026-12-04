@@ -293,10 +293,10 @@ function parseReserveAdditional(
   return undefined;
 }
 
-function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
+function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): DynamicFeedItem | null {
   const idStr: string = asStr(raw['id_str']);
   const id: string = idStr !== '' ? idStr : asStr(raw['id']);
-  if (id === '') {
+  if (id === '' && depth === 0) {
     return null;
   }
   const modules: Record<string, Object> | null = asObj(raw['modules']);
@@ -523,9 +523,10 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
   let origVideoTitle: string = '';
   let origVideoCover: string = '';
   let origReserve: DynamicReserveInfo | undefined = undefined;
-  const origRaw: Record<string, Object> | null = asObj(raw['orig']);
+  let origItem: DynamicFeedItem | undefined = undefined;
+  const origRaw: Record<string, Object> | null = depth < 1 ? asObj(raw['orig']) : null;
   if (origRaw !== null) {
-    const parsedOrig: DynamicFeedItem | null = parseDynamicItem(origRaw);
+    const parsedOrig: DynamicFeedItem | null = parseDynamicItem(origRaw, depth + 1);
     if (parsedOrig !== null) {
       origAuthor = parsedOrig.authorName;
       origText = parsedOrig.text;
@@ -533,6 +534,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
       origVideoTitle = parsedOrig.videoTitle;
       origVideoCover = parsedOrig.videoCover;
       origReserve = parsedOrig.reserve;
+      origItem = parsedOrig;
       if (parsedOrig.isGoods === true) {
         isGoods = true;
       }
@@ -581,7 +583,8 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
     liveArea: liveArea,
     liveStatus: liveStatus,
     reserve: reserveInfo,
-    origReserve: origReserve
+    origReserve: origReserve,
+    origItem: origItem
   };
 }
 
@@ -1193,42 +1196,40 @@ export class BiliUserApi {
       return { items: [], offset: '', hasMore: false, error: '' };
     }
     const blockGoods: boolean = PrefsStore.settings().blockGoodsDyn;
-    if (BiliHttp.hasLoginCookie()) {
-      const params: Record<string, string> = {
-        'host_mid': String(hostMid),
-        'timezone_offset': '-480',
-        'features': 'itemOpusStyle,opusBigCover,forwardListHidden,cardsEnhance,eva3CardOpus,eva3CardVideo',
-        'web_location': '333.999'
-      };
-      if (offset !== '') {
-        params['offset'] = offset;
-      }
-      const res: HttpJsonResult = await BiliHttp.getWbiJson(
-        BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/space',
-        params,
-        { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
-      );
-      if (res.ok && res.raw !== null) {
-        const data: Record<string, Object> | null = asObj(res.raw['data']);
-        const rawItems = data !== null ? data['items'] : undefined;
-        if (data !== null && Array.isArray(rawItems) && rawItems.length > 0) {
-          const out: DynamicFeedItem[] = [];
-          for (let i = 0; i < rawItems.length; i++) {
-            const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
-            if (obj !== null) {
-              const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
-              if (parsed !== null) {
-                out.push(parsed);
-              }
+    const params: Record<string, string> = {
+      'host_mid': String(hostMid),
+      'timezone_offset': '-480',
+      'features': 'itemOpusStyle,opusBigCover,forwardListHidden,cardsEnhance,eva3CardOpus,eva3CardVideo',
+      'web_location': '333.999'
+    };
+    if (offset !== '') {
+      params['offset'] = offset;
+    }
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/feed/space',
+      params,
+      { 'referer': 'https://space.bilibili.com/' + String(hostMid) + '/dynamic' }
+    );
+    if (res.ok && res.raw !== null) {
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const rawItems = data !== null ? data['items'] : undefined;
+      if (data !== null && Array.isArray(rawItems) && rawItems.length > 0) {
+        const out: DynamicFeedItem[] = [];
+        for (let i = 0; i < rawItems.length; i++) {
+          const obj: Record<string, Object> | null = asObj(rawItems[i] as Object);
+          if (obj !== null) {
+            const parsed: DynamicFeedItem | null = parseDynamicItem(obj);
+            if (parsed !== null) {
+              out.push(parsed);
             }
           }
-          return {
-            items: HomeFilterEngine.filterDynamics(out, true),
-            offset: asStr(data['offset']),
-            hasMore: data['has_more'] === true,
-            error: ''
-          };
         }
+        return {
+          items: HomeFilterEngine.filterDynamics(out, true),
+          offset: asStr(data['offset']),
+          hasMore: data['has_more'] === true,
+          error: ''
+        };
       }
     }
 

@@ -205,6 +205,7 @@ export interface DynamicFeedItem {
   liveStatus?: number;
   reserve?: DynamicReserveInfo;
   origReserve?: DynamicReserveInfo;
+  origItem?: DynamicFeedItem;
 }
 
 export interface CommentItem {
