@@ -933,8 +933,8 @@ export struct SettingsPlayerPage {
             Column() {
               if (!this.simpleSettingsMode) {
                 SettingsToggleRow({
-                  title: '低清秒开→自动升清（推荐）',
-                  subtitle: '开播优先以 480P/360P 极速出首帧，起播稳定后无缝切至目标高画质',
+                  title: '极速首帧预热（推荐）',
+                  subtitle: '点击视频即预热目标画质首分片，开播直接呈现清晰原画，避免低清切高清模糊与卡顿',
                   isOn: this.cfg.smartFastStart,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
                 })

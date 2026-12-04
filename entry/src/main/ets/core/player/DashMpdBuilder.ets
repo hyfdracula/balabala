@@ -189,7 +189,7 @@ export function buildBiliDashMpdMulti(
 
   let mpd: string = '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" ' +
-    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT0.1S" ' +
+    'mediaPresentationDuration="PT' + durSec.toFixed(3) + 'S" minBufferTime="PT1.5S" ' +
     'profiles="urn:mpeg:dash:profile:isoff-on-demand:2011">\n' +
     '  <Period duration="PT' + durSec.toFixed(3) + 'S">\n' +
     '    <AdaptationSet mimeType="' + xmlEscape(vMime) + '" contentType="video" segmentAlignment="true" startWithSAP="1">\n';
@@ -299,16 +299,21 @@ interface BoundedChunkResult {
   sentBytes: number;
   writerErrored: boolean;
   upstreamStatus: number;
+  elapsedMs: number;
 }
 
 const VIDEO_TCP_SEND_SLICE: number = 65536;           // 64KB 视频回环发送片：兼顾低 IPC 与避免 256KB 单次写超时
 const AUDIO_TCP_SEND_SLICE: number = 32768;           // 32KB 音频回环发送片：防低码率音频满缓冲触发 netstack 20s 写超时
-const VIDEO_WRITER_HIGH_WATER: number = 1024 * 1024;  // 1MB 视频写队列背压高水位
-const VIDEO_WRITER_LOW_WATER: number = 256 * 1024;    // 256KB 视频背压恢复低水位
+const VIDEO_WRITER_HIGH_WATER: number = 1536 * 1024;  // 1.5MB 视频写队列背压高水位：支撑 1080P/60fps 持续满速吞吐
+const VIDEO_WRITER_LOW_WATER: number = 512 * 1024;    // 512KB 视频背压恢复低水位：消除高码率分片衔接气泡
 const AUDIO_WRITER_HIGH_WATER: number = 256 * 1024;   // 256KB 音频写队列背压高水位
 const AUDIO_WRITER_LOW_WATER: number = 64 * 1024;     // 64KB 音频背压恢复低水位
 const UPSTREAM_VIDEO_CHUNK_BYTES: number = 2 * 1024 * 1024; // 2MB 视频有界分段拉取窗口，彻底杜绝长连接背压触发 12s inactivity/CDN 断链
 const UPSTREAM_AUDIO_CHUNK_BYTES: number = 512 * 1024;      // 512KB 音频有界分段拉取窗口
+const VIDEO_SPEED_SAMPLE_MIN_BYTES: number = 512 * 1024;    // >=512KB 视频分片才评估节点真实吞吐
+const VIDEO_FAST_HOST_KBPS: number = 450;                   // >=450KB/s (~3.6Mbps) 才认定为 1080P 热节点
+const VIDEO_SLOW_HOST_WIFI_KBPS: number = 220;              // Wi-Fi 实测 <220KB/s 视为限速节点，触发多 CDN 轮转
+const VIDEO_SLOW_HOST_CELL_KBPS: number = 140;              // 蜂窝实测 <140KB/s 视为限速节点
 const MAX_CONSECUTIVE_CHUNK_FAILS: number = 3;
 const DEFAULT_SIDX_PREFETCH_END: number = 4095;
 const MAX_PREWARM_END: number = 4456447;       // ~4.25MB 单轨积极预缓存上限，完整覆盖 4K/HDR 首分片
@@ -728,16 +733,38 @@ export class LocalMpdServer {
       }
     }
     const healthy: string[] = [];
+    const slow: string[] = [];
     const degraded: string[] = [];
     for (let i = 0; i < raw.length; i++) {
       if (NetUtil.isHostBlacklisted(raw[i])) {
         degraded.push(raw[i]);
+      } else if (NetUtil.isHostSlow(raw[i])) {
+        slow.push(raw[i]);
       } else {
         healthy.push(raw[i]);
       }
     }
-    const merged: string[] = healthy.concat(degraded);
+    const merged: string[] = healthy.concat(slow).concat(degraded);
     return merged.length > 4 ? merged.slice(0, 4) : merged;
+  }
+
+  /** 根据实测视频大块吞吐判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死 1080P 十分钟 */
+  private evaluateVideoChunkSpeed(url: string, bytes: number, elapsedMs: number): boolean {
+    if (bytes < VIDEO_SPEED_SAMPLE_MIN_BYTES || elapsedMs < 80) {
+      return false;
+    }
+    const kbps: number = (bytes / 1024) / (elapsedMs / 1000);
+    if (kbps >= VIDEO_FAST_HOST_KBPS) {
+      NetUtil.reportHostSuccess(url, true);
+      return false;
+    }
+    const slowThreshold: number = NetUtil.isCellular() ? VIDEO_SLOW_HOST_CELL_KBPS : VIDEO_SLOW_HOST_WIFI_KBPS;
+    if (kbps < slowThreshold) {
+      NetUtil.reportHostSlow(url);
+      DiagLog.record('PROXY', 'slow-cdn rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(Math.round(kbps)));
+      return true;
+    }
+    return false;
   }
 
   private wakeSlotWaiters(slot: TrackHeadSlot): void {
@@ -930,7 +957,8 @@ export class LocalMpdServer {
     const clampedEnd: number = Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, Math.floor(prefetchEnd)));
     const key: string = canonicalSlotKey(url);
     const existing: TrackHeadSlot | undefined = this.headCache.get(key);
-    if (existing !== undefined && !existing.failed && !existing.aborted && existing.maxEnd >= clampedEnd) {
+    if (existing !== undefined && !existing.failed && !existing.aborted &&
+      (existing.maxEnd >= clampedEnd || existing.activeReaders > 0)) {
       if (pinned) {
         existing.pinned = true;
       }
@@ -989,9 +1017,11 @@ export class LocalMpdServer {
       const candidateUrl: string = slot.urls[ui];
       let aborted: boolean = false;
       let upstreamStatus: number = 0;
+      let inRedirectResponse: boolean = false;
       let headerAccepted: boolean = false;
       let receivedContentRange: boolean = false;
       let mergedHeaders: Record<string, string> = {};
+      const fetchStartMs: number = Date.now();
       if (slot.receivedBytes > 0) {
         this.totalCachedBytes = Math.max(0, this.totalCachedBytes - slot.receivedBytes);
       }
@@ -1042,7 +1072,7 @@ export class LocalMpdServer {
           slot.resolvedUrl = candidateUrl;
           slot.headerReady = true;
           headerAccepted = true;
-          NetUtil.reportHostSuccess(candidateUrl);
+          NetUtil.reportHostSuccess(candidateUrl, false);
           this.wakeSlotWaiters(slot);
         }
         return true;
@@ -1051,6 +1081,8 @@ export class LocalMpdServer {
       const events: rcp.HttpEventsHandler = {
         onStatusCodeReceive: (code: number) => {
           upstreamStatus = code;
+          mergedHeaders = {};
+          inRedirectResponse = code >= 300 && code < 400;
           if (code >= 400) {
             cancelReq();
           }
@@ -1067,9 +1099,8 @@ export class LocalMpdServer {
           const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
           const hasLocation: boolean = (hm['location'] ?? '') !== '';
           const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-          if ((hasLocation && !hasCr) || (upstreamStatus >= 300 && upstreamStatus < 400 && !hasCr)) {
+          if (inRedirectResponse || (hasLocation && !hasCr)) {
             mergedHeaders = {};
-            upstreamStatus = 0;
             return;
           }
           this.mergeNormalizedHeaders(mergedHeaders, hm);
@@ -1141,6 +1172,14 @@ export class LocalMpdServer {
         return;
       }
       if (slot.receivedBytes > 0 && slot.totalSize > 0) {
+        const isAudioPrewarm: boolean = slot.contentType.toLowerCase().indexOf('audio') >= 0 ||
+          defaultMime.toLowerCase().indexOf('audio') >= 0;
+        if (!isAudioPrewarm && slot.receivedBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+          const isSlow: boolean = this.evaluateVideoChunkSpeed(candidateUrl, slot.receivedBytes, Date.now() - fetchStartMs);
+          if (isSlow && slot.urls.length > 1) {
+            slot.resolvedUrl = '';
+          }
+        }
         slot.done = true;
         slot.failed = false;
         this.evictHeadCache(slot.key);
@@ -1337,16 +1376,18 @@ export class LocalMpdServer {
   async publishProxyDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
-    selectedAudio: VideoStreamTrack | null
+    selectedAudio: VideoStreamTrack | null,
+    seekStart: boolean = false
   ): Promise<string> {
-    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false);
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false, seekStart);
   }
 
   private async publishLocalMpdSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null,
-    redirectSegments: boolean
+    redirectSegments: boolean,
+    seekStart: boolean = false
   ): Promise<string> {
     if (videoTracks.length === 0) {
       return '';
@@ -1356,12 +1397,33 @@ export class LocalMpdServer {
       return '';
     }
     const sid: number = ++this.seq;
-    // 新会话发布前解绑旧会话槽位固定标记，允许 LRU 及时回收内存
-    this.headCache.forEach((s: TrackHeadSlot) => {
+    const neededKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < videoTracks.length; i++) {
+      if (videoTracks[i].baseUrl !== '') {
+        neededKeys.add(canonicalSlotKey(videoTracks[i].baseUrl));
+      }
+    }
+    if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
+      neededKeys.add(canonicalSlotKey(selectedAudio.baseUrl));
+    }
+    // 新会话发布前解绑旧会话槽位并立即中止不再使用的在途预热下载，避免旧清晰度预热抢占 1080P 带宽
+    const staleKeys: string[] = [];
+    this.headCache.forEach((s: TrackHeadSlot, k: string) => {
       if (s.activeReaders === 0) {
         s.pinned = false;
+        if (!neededKeys.has(k) && !s.done && s.cancelFn !== null) {
+          s.aborted = true;
+          s.done = true;
+          s.failed = true;
+          s.cancelFn();
+          this.wakeSlotWaiters(s);
+          staleKeys.push(k);
+        }
       }
     });
+    for (let i = 0; i < staleKeys.length; i++) {
+      this.removeSlotFromCache(staleKeys[i]);
+    }
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
     const vOverrides: string[] = [];
     const vTargets: ProxyTrackTarget[] = [];
@@ -1369,7 +1431,8 @@ export class LocalMpdServer {
       const vt: VideoStreamTrack = videoTracks[i];
       vOverrides.push(prefix + '/seg/' + String(sid) + '/v_' + String(i) + '.m4s');
       const mime: string = vt.mimeType !== '' ? vt.mimeType : 'video/mp4';
-      const head: TrackHeadSlot | null = i === 0
+      // 播中切换清晰度 / 断点续播（seekStart=true）仅预热 init+sidx，严禁拉取无用的 0:00 2.5MB 首段挤占跳转分片带宽
+      const head: TrackHeadSlot | null = (i === 0 && !seekStart)
         ? this.createVideoPrewarmSlot(vt, mime)
         : this.prewarmTrackUrl(vt.baseUrl, mime, computeTrackSidxEnd(vt), vt.backupUrls, true);
       vTargets.push({
@@ -1386,11 +1449,14 @@ export class LocalMpdServer {
     if (selectedAudio !== null && selectedAudio.baseUrl !== '') {
       aProxy = prefix + '/seg/' + String(sid) + '/a.m4s';
       const aMime: string = selectedAudio.mimeType !== '' ? selectedAudio.mimeType : 'audio/mp4';
+      const aHead: TrackHeadSlot | null = seekStart
+        ? this.prewarmTrackUrl(selectedAudio.baseUrl, aMime, computeTrackSidxEnd(selectedAudio), selectedAudio.backupUrls, true)
+        : this.createAudioPrewarmSlot(selectedAudio, aMime);
       aTarget = {
         primaryUrl: selectedAudio.baseUrl,
         backupUrls: selectedAudio.backupUrls,
         mimeType: aMime,
-        head: this.createAudioPrewarmSlot(selectedAudio, aMime),
+        head: aHead,
         redirectSegments: redirectSegments,
         isAudio: true
       };
@@ -1677,7 +1743,7 @@ export class LocalMpdServer {
             break;
           }
           const prevBytes: number = slot.receivedBytes;
-          await this.waitForSlotProgress(slot, cursor + 1, false, 4500, isConnDead);
+          await this.waitForSlotProgress(slot, cursor + 1, false, 2500, isConnDead);
           if (!slot.done && slot.receivedBytes === prevBytes) {
             break;
           }
@@ -1766,8 +1832,10 @@ export class LocalMpdServer {
         const chunkLen: number = chunkEnd - curStart + 1;
         const chunkRange: string = 'bytes=' + String(curStart) + '-' + String(chunkEnd);
         const expectedStart: number = curStart;
+        const chunkStartMs: number = Date.now();
         let aborted: boolean = false;
         let upstreamStatus: number = 0;
+        let inRedirectResponse: boolean = false;
         let rangeVerified: boolean = false;
         let attemptSent: number = 0;
         let mergedHeaders: Record<string, string> = {};
@@ -1793,6 +1861,8 @@ export class LocalMpdServer {
         const events: rcp.HttpEventsHandler = {
           onStatusCodeReceive: (code: number) => {
             upstreamStatus = code;
+            mergedHeaders = {};
+            inRedirectResponse = code >= 300 && code < 400;
             if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
               cancelReqOnly();
             }
@@ -1808,9 +1878,8 @@ export class LocalMpdServer {
             const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
             const hasLocation: boolean = (hm['location'] ?? '') !== '';
             const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-            if ((hasLocation && !hasCr) || (upstreamStatus >= 300 && upstreamStatus < 400 && !hasCr)) {
+            if (inRedirectResponse || (hasLocation && !hasCr)) {
               mergedHeaders = {};
-              upstreamStatus = 0;
               return;
             }
             this.mergeNormalizedHeaders(mergedHeaders, hm);
@@ -1836,7 +1905,7 @@ export class LocalMpdServer {
               if (sess !== undefined) {
                 sess.upstreamErrors = 0;
               }
-              NetUtil.reportHostSuccess(targetUrl);
+              NetUtil.reportHostSuccess(targetUrl, false);
             }
             const remain: number = chunkLen - attemptSent;
             if (remain <= 0) {
@@ -1874,8 +1943,15 @@ export class LocalMpdServer {
           });
         }
 
+        const chunkElapsedMs: number = Date.now() - chunkStartMs;
         if (curStart > tailEnd) {
           this.consecutiveUpstreamFailures = 0;
+          if (!target.isAudio && attemptSent >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+            const slowNode: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs);
+            if (slowNode && candidateUrls.length > 1) {
+              this.clearStaleResolvedUrl(target, targetUrl);
+            }
+          }
           if (sess !== undefined) {
             sess.upstreamErrors = 0;
             if (targetUrl === target.primaryUrl) {
@@ -1884,7 +1960,7 @@ export class LocalMpdServer {
               sess.backupHit = true;
             }
           }
-          if (target.head !== null && target.head.resolvedUrl === '') {
+          if (target.head !== null && target.head.resolvedUrl === '' && !NetUtil.isHostSlow(targetUrl)) {
             target.head.resolvedUrl = targetUrl;
           }
           return true;
@@ -1895,6 +1971,8 @@ export class LocalMpdServer {
         if (attemptSent >= chunkLen) {
           progressed = true;
           consecutiveZeroRounds = 0;
+          const slowNode: boolean = !target.isAudio && attemptSent >= VIDEO_SPEED_SAMPLE_MIN_BYTES &&
+            this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs);
           if (sess !== undefined) {
             if (targetUrl === target.primaryUrl) {
               sess.primaryHit = true;
@@ -1902,12 +1980,18 @@ export class LocalMpdServer {
               sess.backupHit = true;
             }
           }
-          if (target.head !== null && target.head.resolvedUrl === '') {
-            target.head.resolvedUrl = targetUrl;
-          }
-          if (ui > 0) {
+          if (slowNode && candidateUrls.length > 1) {
+            this.clearStaleResolvedUrl(target, targetUrl);
             candidateUrls.splice(ui, 1);
-            candidateUrls.unshift(targetUrl);
+            candidateUrls.push(targetUrl);
+          } else {
+            if (target.head !== null && target.head.resolvedUrl === '') {
+              target.head.resolvedUrl = targetUrl;
+            }
+            if (ui > 0) {
+              candidateUrls.splice(ui, 1);
+              candidateUrls.unshift(targetUrl);
+            }
           }
           break;
         }
@@ -1992,11 +2076,17 @@ export class LocalMpdServer {
             : -1;
           const firstChunkHealthy: boolean = res.completedRequested ||
             (firstChunkTargetLen > 0 && res.sentBytes >= firstChunkTargetLen);
+          let firstChunkSlow: boolean = false;
           if (firstChunkHealthy) {
             this.consecutiveUpstreamFailures = 0;
             sess.upstreamErrors = 0;
-            NetUtil.reportHostSuccess(urls[ui]);
-            if (target.head !== null && target.head.resolvedUrl === '') {
+            NetUtil.reportHostSuccess(urls[ui], false);
+            if (!target.isAudio && res.sentBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+              firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs);
+            }
+            if (firstChunkSlow && urls.length > 1) {
+              this.clearStaleResolvedUrl(target, urls[ui]);
+            } else if (target.head !== null && target.head.resolvedUrl === '') {
               target.head.resolvedUrl = urls[ui];
             }
             if (urls[ui] === target.primaryUrl) {
@@ -2014,7 +2104,8 @@ export class LocalMpdServer {
           const nextStart: number = reqStart + res.sentBytes;
           if (res.actualEnd >= nextStart) {
             const tailUrls: string[] = [];
-            if (firstChunkHealthy) {
+            const keepFirstHead: boolean = firstChunkHealthy && !firstChunkSlow;
+            if (keepFirstHead) {
               tailUrls.push(urls[ui]);
             }
             for (let j = 0; j < urls.length; j++) {
@@ -2022,7 +2113,7 @@ export class LocalMpdServer {
                 tailUrls.push(urls[j]);
               }
             }
-            if (!firstChunkHealthy) {
+            if (!keepFirstHead) {
               tailUrls.push(urls[ui]);
             }
             await this.streamBoundedTailWithFailover(
@@ -2122,6 +2213,7 @@ export class LocalMpdServer {
     let aborted: boolean = false;
     let headersSent: boolean = false;
     let upstreamStatus: number = 0;
+    let inRedirectResponse: boolean = false;
     let totalSize: number = -1;
     let actualEnd: number = -1;
     let chunkExpectedBytes: number = -1;
@@ -2129,6 +2221,7 @@ export class LocalMpdServer {
     let fetchFailed: boolean = false;
     let isWhole200Passthrough: boolean = false;
     let mergedHeaders: Record<string, string> = {};
+    const fetchStartMs: number = Date.now();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
     const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(upstreamRangeHdr));
@@ -2152,6 +2245,8 @@ export class LocalMpdServer {
     const events: rcp.HttpEventsHandler = {
       onStatusCodeReceive: (code: number) => {
         upstreamStatus = code;
+        mergedHeaders = {};
+        inRedirectResponse = code >= 300 && code < 400;
         if (code >= 400) {
           cancelReqOnly();
         }
@@ -2167,9 +2262,8 @@ export class LocalMpdServer {
         const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
         const hasLocation: boolean = (hm['location'] ?? '') !== '';
         const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        if ((hasLocation && !hasCr) || (upstreamStatus >= 300 && upstreamStatus < 400 && !hasCr)) {
+        if (inRedirectResponse || (hasLocation && !hasCr)) {
           mergedHeaders = {};
-          upstreamStatus = 0;
           return;
         }
         this.mergeNormalizedHeaders(mergedHeaders, hm);
@@ -2321,7 +2415,8 @@ export class LocalMpdServer {
       actualEnd: actualEnd,
       sentBytes: sentBytes,
       writerErrored: writer.hasError(),
-      upstreamStatus: upstreamStatus
+      upstreamStatus: upstreamStatus,
+      elapsedMs: Date.now() - fetchStartMs
     };
   }
 
@@ -2388,7 +2483,7 @@ export class LocalMpdServer {
           }
         }
         if (resp.statusCode >= 200 && resp.statusCode < 300) {
-          NetUtil.reportHostSuccess(urls[ui]);
+          NetUtil.reportHostSuccess(urls[ui], false);
           let hdr: string =
             'HTTP/1.1 200 OK\r\n' +
             'Content-Type: ' + (hm['content-type'] ?? target.mimeType) + '\r\n' +

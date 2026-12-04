@@ -8,7 +8,6 @@ import {
   computeAudioPrewarmEnd,
   computeTrackSidxEnd,
   computeVideoPrewarmEnd,
-  isFpsCompatibleForSmoothSwitch,
   LocalMpdServer
 } from './DashMpdBuilder';
 
@@ -86,35 +85,11 @@ function codecScoreForWarm(codecs: string, prefer: string, hdrCandidate: boolean
   return 30;
 }
 
-function codecFamilyForWarm(codecs: string): string {
-  const low: string = codecs.toLowerCase().trim();
-  if (low.startsWith('dvh1') || low.startsWith('dvhe') || low.startsWith('dav1')) {
-    return 'dv';
-  }
-  if (low.startsWith('hev1.2.') || low.startsWith('hvc1.2.')) {
-    return 'hevc10';
-  }
-  if (low.startsWith('hev') || low.startsWith('hvc')) {
-    return 'hevc';
-  }
-  if (low.startsWith('av01.')) {
-    const parts: string[] = low.split('.');
-    if (parts.length >= 4 && (parts[3] === '10' || parts[3] === '12')) {
-      return 'av1_10';
-    }
-    return 'av1';
-  }
-  if (low.startsWith('av1')) {
-    return 'av1';
-  }
-  return 'avc';
-}
-
 function pickInitialAndTargetTracksForWarm(
   tracks: VideoStreamTrack[],
   targetQn: number,
   cfg: AppSettings,
-  allowFastStart: boolean
+  _allowFastStart: boolean
 ): WarmTrackPair {
   if (tracks.length === 0) {
     return { initial: null, upgradeTarget: null };
@@ -171,36 +146,7 @@ function pickInitialAndTargetTracksForWarm(
     }
   }
 
-  if (allowFastStart && cfg.smartFastStart && target.id > 32 && !isHdrTrack(target)) {
-    const targetFam: string = codecFamilyForWarm(target.codecs);
-    let q480: VideoStreamTrack | null = null;
-    let q360: VideoStreamTrack | null = null;
-    let lowestBelow: VideoStreamTrack | null = null;
-    for (let i = 0; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
-      if (t.id >= target.id || isHdrTrack(t) || codecFamilyForWarm(t.codecs) !== targetFam ||
-        !isFpsCompatibleForSmoothSwitch(t, target)) {
-        continue;
-      }
-      if (lowestBelow === null || t.id < lowestBelow.id) {
-        lowestBelow = t;
-      }
-      if (t.id === 32 && (q480 === null || t.bandwidth < q480.bandwidth)) {
-        q480 = t;
-      } else if (t.id === 16 && (q360 === null || t.bandwidth < q360.bandwidth)) {
-        q360 = t;
-      }
-    }
-    let quick: VideoStreamTrack | null = null;
-    if (isCell) {
-      quick = q360 !== null ? q360 : (q480 !== null ? q480 : lowestBelow);
-    } else {
-      quick = q480 !== null ? q480 : (q360 !== null ? q360 : lowestBelow);
-    }
-    if (quick !== null && quick.id !== target.id) {
-      return { initial: quick, upgradeTarget: target };
-    }
-  }
+  // 直接预热最终目标清晰度（与单轨目标 MPD 100% 对齐），彻底消除低清预热浪费与升清滞后模糊
   return { initial: target, upgradeTarget: null };
 }
 
@@ -290,10 +236,13 @@ export class PlayPreloadCache {
         cfg.customCdnHost
       );
       if (vOrdered.length > 0) {
+        const prewarmEnd: number = (allowFastStart && cfg.smartFastStart)
+          ? computeVideoPrewarmEnd(vTrack)
+          : computeTrackSidxEnd(vTrack);
         LocalMpdServer.shared().prewarmTrackUrl(
           vOrdered[0],
           vTrack.mimeType !== '' ? vTrack.mimeType : 'video/mp4',
-          computeVideoPrewarmEnd(vTrack),
+          prewarmEnd,
           vOrdered.slice(1),
           pinned
         );

@@ -410,7 +410,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.3.34')
+      Text('BalaBala v1.3.35')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -1209,7 +1209,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.3.34',
+                    valueText: 'v1.3.35',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

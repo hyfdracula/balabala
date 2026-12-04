@@ -69,6 +69,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
+import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
   resolveVideoShotFrame,
@@ -443,6 +444,7 @@ export struct PlayerPage {
   private dblSeekResetTimer: number = -1;
   private fsSwipeAlreadyTriggered: boolean = false;
   private portraitQualityBeforeFs: number = 0;
+  private qualitySwitchSeq: number = 0;
   private liveWs: LiveWsClient | null = null;
   private liveRealRoomId: number = 0;
   private liveClockStartMs: number = 0;
@@ -4303,22 +4305,23 @@ export struct PlayerPage {
 
   private async switchQuality(qn: number): Promise<void> {
     this.qualitySheetOpen = false;
-    if (qn === this.currentQuality) {
+    const forceResync: boolean = qn === this.currentQuality;
+    if (forceResync && this.avCtrl !== null && this.avCtrl.isActualResolutionMatched(qn) &&
+      !this.isBuffering && this.playError === '') {
       return;
     }
     Haptics.tick();
-    // 优先使用原生 DASH 平滑轨道切换（0 网络请求、0 播放器重置、0 黑屏）
-    if (this.avCtrl !== null) {
-      const switchedInPlace: boolean = await this.avCtrl.selectQualityInPlace(qn);
-      if (switchedInPlace) {
-        this.currentQuality = qn;
-        Toast.ok('已平滑切换至 ' + qualityLabelOf(qn));
-        return;
-      }
-    }
+    const switchSeq: number = ++this.qualitySwitchSeq;
+    const sessionSeq: number = this.videoSessionSeq;
     this.currentQuality = qn;
-    const pos: number = this.currentMs;
-    let stream: PlayStreamBundle | null = this.streamBundle;
+    this.playError = '';
+    this.isBuffering = true;
+
+    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+    if (forceResync) {
+      LocalMpdServer.shared().recycleMediaSession();
+    }
+    let stream: PlayStreamBundle | null = forceResync ? null : this.streamBundle;
     let hasTrack: boolean = false;
     if (stream !== null) {
       for (let i = 0; i < stream.dashVideos.length; i++) {
@@ -4329,31 +4332,63 @@ export struct PlayerPage {
       }
     }
     if (!hasTrack) {
-      if (this.detail !== null && this.detail.isBangumi === true && (this.currentEpId > 0 || this.currentCid > 0)) {
+      if (isBangumi && (this.currentEpId > 0 || this.currentCid > 0)) {
         stream = await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, this.currentCid, qn);
       } else {
         stream = await BiliVideoApi.fetchPlayUrl(this.currentBvid, this.currentCid, qn);
+      }
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || switchSeq !== this.qualitySwitchSeq) {
+        return;
       }
       if (stream !== null) {
         this.streamBundle = stream;
       }
     }
-    if (stream !== null && this.avCtrl !== null) {
-      const picked = await this.avCtrl.playBundle(stream, qn, stream.durlFallbackUrl, pos, true, this.audioOnlyMode, false, false, undefined, false, true);
-      if (picked !== null) {
-        this.currentQuality = picked.id;
-        if (picked.id === qn) {
-          if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
-            Toast.ok('已切换至 ' + qualityLabelOf(qn) + '（当前屏幕以 SDR 映射显示）');
-          } else {
-            Toast.ok('已切换至 ' + qualityLabelOf(qn));
-          }
+    if (stream === null || this.avCtrl === null) {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && switchSeq === this.qualitySwitchSeq) {
+        this.isBuffering = false;
+        Toast.err('切换清晰度失败，请稍后重试');
+      }
+      return;
+    }
+    const livePos: number = this.avCtrl.getCurrentPosMs();
+    const pos: number = livePos > 0 ? livePos : this.currentMs;
+    const bvidNow: string = this.currentBvid;
+    const cidNow: number = this.currentCid;
+    const fallbackQn: number = Math.min(qn, 64);
+    const mp4Resolver = (!isBangumi && bvidNow !== '' && cidNow > 0)
+      ? (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvidNow, cidNow, fallbackQn)
+      : undefined;
+    // 采用单轨精确清晰度 + 热池干净重建（forceRebuild=true），确保 1080P 立即生效且彻底规避 SwitchMode.SMOOTH 低清滞留与 reset 残留卡顿
+    const picked = await this.avCtrl.playBundle(
+      stream,
+      qn,
+      stream.durlFallbackUrl,
+      pos,
+      true,
+      this.audioOnlyMode,
+      false,
+      false,
+      mp4Resolver,
+      true,
+      true
+    );
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || switchSeq !== this.qualitySwitchSeq) {
+      return;
+    }
+    if (picked !== null) {
+      this.currentQuality = picked.id;
+      if (picked.id === qn) {
+        if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
+          Toast.ok('已切换至 ' + qualityLabelOf(qn) + '（当前屏幕以 SDR 映射显示）');
         } else {
-          Toast.info('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
+          Toast.ok('已切换至 ' + qualityLabelOf(qn));
         }
       } else {
-        Toast.ok('已切换至 ' + qualityLabelOf(qn));
+        Toast.info('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
       }
+    } else {
+      Toast.ok('已切换至 ' + qualityLabelOf(qn));
     }
   }
 

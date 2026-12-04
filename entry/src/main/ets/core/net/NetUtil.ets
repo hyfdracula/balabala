@@ -36,6 +36,8 @@ export const CDN_PRESET_NODES: CdnNodeSpec[] = [
 export class NetUtil {
   private static badHostUntil: Map<string, number> = new Map<string, number>();
   private static readonly BAD_HOST_TTL_MS: number = 5 * 60 * 1000;
+  private static slowHostUntil: Map<string, number> = new Map<string, number>();
+  private static readonly SLOW_HOST_TTL_MS: number = 90 * 1000;
   private static lastFastHost: string = '';
   private static lastFastHostAt: number = 0;
   private static readonly FAST_HOST_TTL_MS: number = 10 * 60 * 1000;
@@ -65,17 +67,49 @@ export class NetUtil {
     }
   }
 
-  /** 记录近期稳定秒开的国内 CDN 节点，用于后续视频同域复用 HTTP/2 TLS 连接（零冷握手） */
-  static reportHostSuccess(url: string): void {
+  /** 将实测吞吐持续过低（不足以流畅播放 1080P）的限速节点短期软降权（90 秒），优先切换其他健康镜像且不阻断弱网兜底 */
+  static reportHostSlow(url: string): void {
+    const host: string = NetUtil.extractHost(url);
+    if (host === '' || host.startsWith('127.0.0.1')) {
+      return;
+    }
+    NetUtil.slowHostUntil.set(host, Date.now() + NetUtil.SLOW_HOST_TTL_MS);
+    if (NetUtil.lastFastHost === host) {
+      NetUtil.lastFastHost = '';
+      NetUtil.lastFastHostAt = 0;
+    }
+  }
+
+  /** 记录近期稳定秒开的国内 CDN 节点；仅在实测吞吐达标（updateFastAffinity=true）时才提升为热节点，防止限速节点被锁死 10 分钟 */
+  static reportHostSuccess(url: string, updateFastAffinity: boolean = true): void {
     const host: string = NetUtil.extractHost(url);
     if (host === '' || host.startsWith('127.0.0.1')) {
       return;
     }
     NetUtil.badHostUntil.delete(host);
-    if (!NetUtil.isPcdnOrSlowHost(url) && !NetUtil.isOverseasOrSlowMirror(url)) {
-      NetUtil.lastFastHost = host;
-      NetUtil.lastFastHostAt = Date.now();
+    if (updateFastAffinity) {
+      NetUtil.slowHostUntil.delete(host);
+      if (!NetUtil.isPcdnOrSlowHost(url) && !NetUtil.isOverseasOrSlowMirror(url)) {
+        NetUtil.lastFastHost = host;
+        NetUtil.lastFastHostAt = Date.now();
+      }
     }
+  }
+
+  static isHostSlow(url: string): boolean {
+    const host: string = NetUtil.extractHost(url);
+    if (host === '') {
+      return false;
+    }
+    const until: number | undefined = NetUtil.slowHostUntil.get(host);
+    if (until === undefined) {
+      return false;
+    }
+    if (Date.now() >= until) {
+      NetUtil.slowHostUntil.delete(host);
+      return false;
+    }
+    return true;
   }
 
   static getPreferredFastHost(): string {
@@ -246,22 +280,22 @@ export class NetUtil {
       if (fastHost !== '') {
         for (let i = 0; i < candidates.length; i++) {
           const u: string = candidates[i];
-          if (!NetUtil.isHostBlacklisted(u) && NetUtil.extractHost(u) === fastHost) {
+          if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) && NetUtil.extractHost(u) === fastHost) {
             NetUtil.pushUniqueUrl(ordered, u);
           }
         }
       }
-      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN 限速，排除海外/跨境 *ov/-estg）
+      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN 限速，排除海外/跨境 *ov/-estg 及近期实测限速节点）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
-        if (!NetUtil.isHostBlacklisted(u) && NetUtil.isOfficialUposHost(u)) {
+        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) && NetUtil.isOfficialUposHost(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 2: 健康标准直连 CDN（非 PCDN、非 bcache、非海外镜像）
+      // Tier 2: 健康标准直连 CDN（非 PCDN、非 bcache、非海外镜像、非近期限速）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
-        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isPcdnOrSlowHost(u) &&
+        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) && !NetUtil.isPcdnOrSlowHost(u) &&
           !NetUtil.isOverseasOrSlowMirror(u) && !NetUtil.isBcacheHost(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
@@ -269,11 +303,12 @@ export class NetUtil {
       // Tier 3: 健康 bcache 边缘节点（优于家宽 PCDN/MCDN）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
-        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isPcdnOrSlowHost(u) && !NetUtil.isOverseasOrSlowMirror(u)) {
+        if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) &&
+          !NetUtil.isPcdnOrSlowHost(u) && !NetUtil.isOverseasOrSlowMirror(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 4: 若全部原链均为慢速 PCDN/MCDN/已降权，对 /upgcxcode/ 安全生成官方 upos 镜像兜底（同时保留原链在末尾防 403）
+      // Tier 4: 若全部原链均为慢速 PCDN/MCDN/限速/已降权，对 /upgcxcode/ 安全生成官方 upos 镜像兜底（同时保留原链在末尾防 403）
       let upgcxSource: string = '';
       for (let i = 0; i < candidates.length; i++) {
         if (candidates[i].indexOf('/upgcxcode/') >= 0) {
@@ -296,12 +331,12 @@ export class NetUtil {
         }
         for (let r = 0; r < rescueHosts.length; r++) {
           const rewritten: string = upgcxSource.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
-          if (!NetUtil.isHostBlacklisted(rewritten)) {
+          if (!NetUtil.isHostBlacklisted(rewritten) && !NetUtil.isHostSlow(rewritten)) {
             NetUtil.pushUniqueUrl(ordered, rewritten);
           }
         }
       }
-      // Tier 5: 补齐其余未降权候选，最后补齐已降权候选确保永不断链
+      // Tier 5: 补齐未黑名单候选（含软降权限速节点），最后补齐已降权候选确保永不断链
       for (let i = 0; i < candidates.length; i++) {
         if (!NetUtil.isHostBlacklisted(candidates[i])) {
           NetUtil.pushUniqueUrl(ordered, candidates[i]);
