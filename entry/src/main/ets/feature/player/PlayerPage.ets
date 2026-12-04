@@ -2996,6 +2996,9 @@ export struct PlayerPage {
     this.surfaceId = sid;
     if (this.avCtrl !== null) {
       await this.avCtrl.init(sid);
+      if (this.initialSessionBooted && !this.appBackgrounded) {
+        void this.avCtrl.handleForegroundReturn(sid);
+      }
     }
     if (this.param.isLive === true && this.param.roomId !== undefined && this.param.roomId > 0 && !this.initialSessionBooted) {
       this.initialSessionBooted = true;
@@ -6887,9 +6890,10 @@ export struct PlayerPage {
               void this.onSurfaceReady(sid);
             })
             .onDestroy(() => {
+              const oldSid: string = this.surfaceId;
               this.surfaceId = '';
               if (this.avCtrl !== null) {
-                this.avCtrl.markSurfaceDetached();
+                this.avCtrl.markSurfaceDetached(oldSid);
               }
             })
 
@@ -10368,11 +10372,21 @@ export struct PlayerPage {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
       if (this.avCtrl !== null) {
+        let liveSid: string = this.surfaceId;
+        try {
+          const queried: string = this.xController.getXComponentSurfaceId();
+          if (queried !== '') {
+            liveSid = queried;
+            this.surfaceId = queried;
+          }
+        } catch (_se) {
+        }
         const st: string = this.avCtrl.getState();
         this.isPlaying = st === 'playing';
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
         }
+        void this.avCtrl.handleForegroundReturn(liveSid);
       }
       if (this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();

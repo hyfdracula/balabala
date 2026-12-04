@@ -174,6 +174,7 @@ export struct InAppPipOverlay {
 
   @StorageLink('inAppPipPayload') payload: InAppPipPayload | undefined = undefined;
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
+  @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;
@@ -229,6 +230,22 @@ export struct InAppPipOverlay {
     const h: number = this.cardHeight();
     this.posX = this.clampX(this.posX, w);
     this.posY = this.clampY(this.posY, h);
+  }
+
+  private onAppForegroundResume(): void {
+    if (this.payload === undefined || this.avCtrl === null) {
+      return;
+    }
+    let liveSid: string = this.surfaceId;
+    try {
+      const queried: string = this.xController.getXComponentSurfaceId();
+      if (queried !== '') {
+        liveSid = queried;
+        this.surfaceId = queried;
+      }
+    } catch (_se) {
+    }
+    void this.avCtrl.handleForegroundReturn(liveSid);
   }
 
   private cardWidth(): number {
@@ -563,13 +580,15 @@ export struct InAppPipOverlay {
                 void this.startPlayback(this.payload, true);
               } else if (this.avCtrl !== null) {
                 this.avCtrl.updateSurface(this.surfaceId);
+                void this.avCtrl.handleForegroundReturn(this.surfaceId);
               }
             }
           })
           .onDestroy(() => {
+            const oldSid: string = this.surfaceId;
             this.surfaceId = '';
             if (this.avCtrl !== null) {
-              this.avCtrl.markSurfaceDetached();
+              this.avCtrl.markSurfaceDetached(oldSid);
             }
           })
 

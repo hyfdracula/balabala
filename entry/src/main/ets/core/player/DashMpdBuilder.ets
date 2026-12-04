@@ -235,6 +235,7 @@ interface ProxyTrackTarget {
 }
 
 interface DashProxySession {
+  boundPort: number;
   mpdXml: string;
   videoTargets: ProxyTrackTarget[];
   audioTarget: ProxyTrackTarget | null;
@@ -461,12 +462,16 @@ export class LocalMpdServer {
     return this.seq;
   }
 
-  /** 判断指定代理会话与本机回环监听是否仍然健康存活 */
+  /** 判断指定代理会话与本机回环监听是否仍然健康存活（严格校验会话绑定端口与当前监听端口一致） */
   isSessionAlive(sid: number): boolean {
-    if (sid <= 0) {
-      return this.started && this.port > 0 && this.server !== null;
+    if (!this.started || this.port <= 0 || this.server === null) {
+      return false;
     }
-    return this.started && this.port > 0 && this.server !== null && this.sessions.has(sid);
+    if (sid <= 0) {
+      return true;
+    }
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    return sess !== undefined && sess.boundPort === this.port;
   }
 
   /** 指定代理会话近期是否出现过上游全链路失败（如 URL 签名过期 403 或节点全挂） */
@@ -604,13 +609,24 @@ export class LocalMpdServer {
     }
   }
 
-  /** 强制重建本机回环监听套接字 */
+  /** 强制立即检测本机 127.0.0.1 监听套接字活性（切回前台时调用，返回当前端口是否保持未重启） */
+  async checkHealthNow(): Promise<boolean> {
+    const prevPort: number = this.port;
+    this.forceHealthCheck = true;
+    await this.ensureHealthy();
+    return this.started && this.port > 0 && prevPort > 0 && this.port === prevPort;
+  }
+
+  /** 强制重建本机回环监听套接字（端口变更后旧会话 URL 全部失效，同步清理并回收陈旧上游连接池） */
   async restart(): Promise<void> {
     const oldSrv: socket.TCPSocketServer | null = this.server;
     this.server = null;
     this.started = false;
     this.port = 0;
     this.lastHealthyCheckMs = 0;
+    this.sessions.clear();
+    this.sessionOrder = [];
+    this.recycleMediaSession();
     if (oldSrv !== null) {
       try {
         oldSrv.off('connect');
@@ -1140,6 +1156,7 @@ export class LocalMpdServer {
     const prefix: string = 'http://127.0.0.1:' + String(this.port);
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio);
     this.registerSession(sid, {
+      boundPort: this.port,
       mpdXml: mpdXml,
       videoTargets: [],
       audioTarget: null,
@@ -1226,6 +1243,7 @@ export class LocalMpdServer {
     }
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
     this.registerSession(sid, {
+      boundPort: this.port,
       mpdXml: mpdXml,
       videoTargets: vTargets,
       audioTarget: aTarget,
@@ -1272,6 +1290,7 @@ export class LocalMpdServer {
     }
     const sid: number = ++this.seq;
     this.registerSession(sid, {
+      boundPort: this.port,
       mpdXml: mpdXml,
       videoTargets: [],
       audioTarget: null,

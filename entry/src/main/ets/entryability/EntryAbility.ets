@@ -64,8 +64,9 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     DiagLog.record('APP', 'onForeground');
-    AvPlayerController.notifyAppBackground(false);
     LocalMpdServer.shared().markNeedsHealthCheck();
+    AvPlayerController.notifyAppBackground(false);
+    AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
@@ -166,7 +167,13 @@ export default class EntryAbility extends UIAbility {
       } else if (ev === window.WindowStageEventType.SHOWN ||
         ev === window.WindowStageEventType.ACTIVE ||
         ev === window.WindowStageEventType.RESUMED) {
-        AvPlayerController.notifyAppBackground(false);
+        if (AvPlayerController.isAppInBackground()) {
+          LocalMpdServer.shared().markNeedsHealthCheck();
+          AvPlayerController.notifyAppBackground(false);
+          AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
+        } else {
+          AvPlayerController.notifyAppBackground(false);
+        }
       }
     };
     this.windowStageEventCb = stageCb;

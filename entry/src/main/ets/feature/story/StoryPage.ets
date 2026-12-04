@@ -764,6 +764,14 @@ export struct StoryPage {
     if (slot !== undefined) {
       slot.idx = resolvedIdx;
       slot.surfaceId = surfaceId;
+      if (this.activeSlotId === itemId && slot.wantPlay) {
+        const curSt: string = slot.ctrl.getState();
+        if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
+          slot.ctrl.updateSurface(surfaceId);
+          void slot.ctrl.handleForegroundReturn(surfaceId);
+          return;
+        }
+      }
       void slot.ctrl.init(surfaceId);
     } else {
       const initW: number = (item !== null && item.width !== undefined && item.width > 0) ? item.width : 9;
@@ -805,9 +813,11 @@ export struct StoryPage {
       return;
     }
     // 开启后台播放且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
-    if (this.appBackgrounded && PrefsStore.settings().bgPlay && this.activeSlotId === itemId && !this.pageDisposed) {
+    if ((this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
+      PrefsStore.settings().bgPlay && this.activeSlotId === itemId && !this.pageDisposed) {
+      const oldSid: string = slot.surfaceId;
       slot.surfaceId = '';
-      slot.ctrl.markSurfaceDetached();
+      slot.ctrl.markSurfaceDetached(oldSid);
       return;
     }
     this.slots.delete(itemId);
@@ -4004,13 +4014,15 @@ export struct StoryPage {
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
-      const ctrl: AvPlayerController | null = this.activeCtrl();
+      const active: StoryPlayerSlot | null = this.activeSlot();
+      const ctrl: AvPlayerController | null = active !== null ? active.ctrl : null;
       if (ctrl !== null) {
         const st: string = ctrl.getState();
         this.isPlaying = st === 'playing';
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
         }
+        void ctrl.handleForegroundReturn(active !== null ? active.surfaceId : '');
       }
     })
     .onHidden((reason?: VisibilityChangeReason) => {
