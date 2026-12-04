@@ -2,6 +2,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
@@ -1418,6 +1419,9 @@ export struct StoryPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    if (InAppPipManager.isActive()) {
+      InAppPipManager.close();
+    }
     SafeArea.enterDarkSurface(this.darkBarToken);
     void SafeArea.setKeepScreenOn(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
@@ -3672,6 +3676,9 @@ export struct StoryPage {
       this.willHideNavPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
+      if (InAppPipManager.isActive()) {
+        InAppPipManager.close();
+      }
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);

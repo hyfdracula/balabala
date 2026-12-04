@@ -393,6 +393,7 @@ export struct PlayerPage {
   private willHideNavPending: boolean = false;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
+  private openingInAppPip: boolean = false;
 
   private canBackgroundPlay(): boolean {
     return this.audioOnlyMode || this.enteringPip || PrefsStore.settings().bgPlay;
@@ -545,6 +546,7 @@ export struct PlayerPage {
     this.pageActive = true;
     this.pageDisposed = false;
     this.enteringPip = false;
+    this.openingInAppPip = false;
     // 进入完整播放页时先关闭已有应用内悬浮小窗，避免双路音频叠加
     InAppPipManager.close();
     const cfg: AppSettings = PrefsStore.settings();
@@ -2716,9 +2718,41 @@ export struct PlayerPage {
     });
   }
 
-  private async openInAppMiniWindow(): Promise<void> {
-    Haptics.tap();
+  private canOpenInAppMiniWindow(): boolean {
+    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+    const epId: number = this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0);
+    if (this.param.isLive === true) {
+      return rid > 0;
+    }
+    if ((this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true) {
+      return epId > 0 || (this.currentBvid !== '' && this.currentCid > 0);
+    }
+    return this.currentBvid !== '' && this.currentCid > 0;
+  }
+
+  private shouldAutoOpenInAppMiniWindow(): boolean {
+    if (!PrefsStore.settings().autoPip) {
+      return false;
+    }
+    if (!this.canOpenInAppMiniWindow()) {
+      return false;
+    }
+    if (this.castState.protocol !== 'none') {
+      return false;
+    }
+    return this.isPlaying || (this.avCtrl !== null && this.avCtrl.getState() === 'playing');
+  }
+
+  private async openInAppMiniWindow(silentAuto: boolean = false, customToast: string = ''): Promise<void> {
+    if (this.openingInAppPip || this.pageDisposed || !this.canOpenInAppMiniWindow()) {
+      return;
+    }
+    this.openingInAppPip = true;
+    if (!silentAuto) {
+      Haptics.tap();
+    }
     const d: VideoDetailModel | null = this.detail;
+    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     const payload: InAppPipPayload = {
       bvid: this.currentBvid,
       aid: d !== null ? d.aid : this.param.aid,
@@ -2732,21 +2766,31 @@ export struct PlayerPage {
       startMs: this.param.isLive === true ? 0 : this.currentMs,
       quality: this.currentQuality,
       isLive: this.param.isLive,
-      roomId: this.param.roomId,
+      roomId: rid > 0 ? rid : this.param.roomId,
       isBangumi: d !== null ? d.isBangumi : this.param.isBangumi,
       seasonId: d !== null ? d.seasonId : this.param.seasonId,
       epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId
     };
-    if (this.avCtrl !== null) {
-      const old: AvPlayerController = this.avCtrl;
-      this.avCtrl = null;
-      old.silenceAndPauseNow(true);
-      await old.release();
-    }
     this.pageActive = false;
-    InAppPipManager.open(payload);
-    Toast.ok('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
-    this.stack.pop();
+    try {
+      if (this.avCtrl !== null) {
+        const old: AvPlayerController = this.avCtrl;
+        this.avCtrl = null;
+        old.silenceAndPauseNow(true);
+        await old.release();
+      }
+      InAppPipManager.open(payload);
+      if (customToast !== '') {
+        Toast.info(customToast);
+      } else if (!silentAuto) {
+        Toast.ok('已切入应用内悬浮小窗（可拖曳 / 双指缩放）');
+      }
+      if (!this.pageDisposed) {
+        this.stack.pop();
+      }
+    } finally {
+      this.openingInAppPip = false;
+    }
   }
 
   private async loadVideoSession(bvid: string, preferredCid: number, preferredAid: number = 0): Promise<void> {
@@ -3397,6 +3441,9 @@ export struct PlayerPage {
   }
 
   private handleBackAction(): void {
+    if (this.openingInAppPip) {
+      return;
+    }
     Haptics.soft();
     const openImg: string | undefined = AppStorage.get<string>('bigImg');
     if (openImg !== undefined && openImg !== '') {
@@ -3407,13 +3454,13 @@ export struct PlayerPage {
       this.toggleFullscreen();
       return;
     }
-    if (PrefsStore.settings().autoPip && this.isPlaying) {
-      this.triggerPiP();
-    } else {
-      this.pageActive = false;
-      if (this.avCtrl !== null) {
-        this.avCtrl.silenceAndPauseNow(true);
-      }
+    if (this.shouldAutoOpenInAppMiniWindow()) {
+      void this.openInAppMiniWindow(true);
+      return;
+    }
+    this.pageActive = false;
+    if (this.avCtrl !== null) {
+      this.avCtrl.silenceAndPauseNow(true);
     }
     this.stack.pop();
   }
@@ -3425,9 +3472,16 @@ export struct PlayerPage {
     }
     this.enteringPip = true;
     void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
       if (!ok) {
         this.enteringPip = false;
-        Toast.info('当前设备暂不支持系统画中画');
+        if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
+          void this.openInAppMiniWindow(false, '当前窗口暂不支持系统画中画，已切入应用内小窗');
+        } else {
+          Toast.info('当前设备或窗口模式暂不支持系统画中画');
+        }
       }
     });
   }
@@ -9354,6 +9408,10 @@ export struct PlayerPage {
       this.appBackgrounded = false;
       this.pageActive = true;
       this.enteringPip = false;
+      this.openingInAppPip = false;
+      if (InAppPipManager.isActive()) {
+        InAppPipManager.close();
+      }
       SafeArea.refreshCurrentInsets();
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
@@ -9404,6 +9462,9 @@ export struct PlayerPage {
       }
     })
     .onBackPressed(() => {
+      if (this.openingInAppPip) {
+        return true;
+      }
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
       if (openImg !== undefined && openImg !== '') {
         AppStorage.setOrCreate('bigImgCloseReq', Date.now());
@@ -9417,13 +9478,13 @@ export struct PlayerPage {
         this.toggleFullscreen();
         return true;
       }
-      if (PrefsStore.settings().autoPip && this.isPlaying) {
-        this.triggerPiP();
-      } else {
-        this.pageActive = false;
-        if (this.avCtrl !== null) {
-          this.avCtrl.silenceAndPauseNow(true);
-        }
+      if (this.shouldAutoOpenInAppMiniWindow()) {
+        void this.openInAppMiniWindow(true);
+        return true;
+      }
+      this.pageActive = false;
+      if (this.avCtrl !== null) {
+        this.avCtrl.silenceAndPauseNow(true);
       }
       return false;
     })

@@ -15,14 +15,18 @@ import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
  * 直播刷新、空降助手自动跳过及一键还原回完整播放页。
  */
 export class InAppPipManager {
+  private static revSeq: number = 0;
+
   static open(payload: InAppPipPayload): void {
+    InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', payload);
-    AppStorage.setOrCreate('inAppPipRev', Date.now());
+    AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
   }
 
   static close(): void {
+    InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', undefined);
-    AppStorage.setOrCreate('inAppPipRev', Date.now());
+    AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
   }
 
   static isActive(): boolean {
@@ -38,12 +42,12 @@ export class InAppPipManager {
 export struct InAppPipOverlay {
   onExpand: (param: PlayerRouteParam) => void = () => {};
 
-  @StorageLink('inAppPipPayload') @Watch('onPayloadChanged') payload: InAppPipPayload | undefined = undefined;
+  @StorageLink('inAppPipPayload') payload: InAppPipPayload | undefined = undefined;
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
-  @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 412;
-  @StorageLink('winHeightVp') winHeightVp: number = 915;
+  @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
+  @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
+  @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;
+  @StorageLink('winHeightVp') @Watch('onViewportChanged') winHeightVp: number = 915;
 
   @State private posX: number = 180;
   @State private posY: number = 560;
@@ -65,9 +69,20 @@ export struct InAppPipOverlay {
   private pinchBaseScale: number = 1.0;
   private sponsorSegs: SponsorSegment[] = [];
   private activeKey: string = '';
+  private playSeq: number = 0;
+  private expanding: boolean = false;
   private hideTimer: number = -1;
 
   aboutToAppear(): void {
+    this.syncPositionForOpen();
+  }
+
+  aboutToDisappear(): void {
+    this.clearHideTimer();
+    void this.releasePlayer(true);
+  }
+
+  private syncPositionForOpen(): void {
     const savedX: number | undefined = AppStorage.get<number>('inAppPipLastX');
     const savedY: number | undefined = AppStorage.get<number>('inAppPipLastY');
     const savedS: number | undefined = AppStorage.get<number>('inAppPipLastScale');
@@ -78,17 +93,20 @@ export struct InAppPipOverlay {
     this.posY = savedY !== undefined ? this.clampY(savedY, h) : Math.max(this.topInset + 20, this.winHeightVp - h - this.bottomInset - 96);
   }
 
-  aboutToDisappear(): void {
-    this.clearHideTimer();
-    void this.releasePlayer();
+  private onViewportChanged(): void {
+    const w: number = this.cardWidth();
+    const h: number = this.cardHeight();
+    this.posX = this.clampX(this.posX, w);
+    this.posY = this.clampY(this.posY, h);
   }
 
   private cardWidth(): number {
-    return Math.round(196 * this.pipScale);
+    const maxW: number = Math.max(140, Math.round(this.winWidthVp - 16));
+    return Math.min(Math.round(196 * this.pipScale), maxW);
   }
 
   private cardHeight(): number {
-    return Math.round(112 * this.pipScale);
+    return Math.round(this.cardWidth() * 112 / 196);
   }
 
   private clampX(x: number, w: number): number {
@@ -120,8 +138,16 @@ export struct InAppPipOverlay {
     const p: InAppPipPayload | undefined = this.payload;
     if (p === undefined) {
       this.activeKey = '';
-      void this.releasePlayer();
+      this.surfaceId = '';
+      this.clearHideTimer();
+      void this.releasePlayer(true);
       return;
+    }
+    if (this.activeKey === '') {
+      this.syncPositionForOpen();
+      this.controlsShown = true;
+    } else {
+      this.onViewportChanged();
     }
     const nextKey: string = p.bvid + '_' + p.cid + '_' + (p.roomId ?? 0) + '_' + this.rev;
     if (nextKey !== this.activeKey && this.surfaceId !== '') {
@@ -130,7 +156,10 @@ export struct InAppPipOverlay {
     }
   }
 
-  private async releasePlayer(): Promise<void> {
+  private async releasePlayer(invalidateSeq: boolean = true): Promise<void> {
+    if (invalidateSeq) {
+      this.playSeq += 1;
+    }
     if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
@@ -144,16 +173,20 @@ export struct InAppPipOverlay {
   }
 
   private async startPlayback(p: InAppPipPayload): Promise<void> {
+    const seq: number = ++this.playSeq;
     this.isBuffering = true;
     this.currentMs = p.startMs;
     this.durationMs = p.duration * 1000;
     this.sponsorSegs = [];
-    await this.releasePlayer();
-    if (this.surfaceId === '') {
+    await this.releasePlayer(false);
+    if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
       return;
     }
     const ctrl: AvPlayerController = new AvPlayerController({
       onStateChange: (st: string) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         this.isPlaying = st === 'playing';
         if (st === 'playing') {
           this.isBuffering = false;
@@ -161,25 +194,43 @@ export struct InAppPipOverlay {
         }
       },
       onTimeUpdate: (ms: number) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         this.currentMs = ms;
         this.checkSponsorSkip(ms);
       },
       onDuration: (durMs: number) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         if (durMs > 0) {
           this.durationMs = durMs;
         }
       },
       onBuffering: (b: boolean) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         this.isBuffering = b;
       },
       onCompleted: () => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         this.isPlaying = false;
         this.controlsShown = true;
       },
       onError: () => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         this.isBuffering = false;
       },
       onHdrStateChange: (isHdr: boolean) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
         const allow: boolean = isHdr && PrefsStore.settings().hdrPlayEnabled;
         this.isHdrActive = allow;
         if (allow) {
@@ -191,6 +242,9 @@ export struct InAppPipOverlay {
     });
     this.avCtrl = ctrl;
     await ctrl.init(this.surfaceId);
+    if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+      return;
+    }
     ctrl.setMetadata(p.title, p.ownerName, p.cover, p.duration * 1000);
 
     if (p.isLive === true && (p.roomId ?? 0) > 0) {
@@ -199,9 +253,9 @@ export struct InAppPipOverlay {
       for (let i = 0; i < liveInfo.candidates.length; i++) {
         liveUrls.push(liveInfo.candidates[i].url);
       }
-      if (liveUrls.length > 0 && this.avCtrl === ctrl) {
+      if (liveUrls.length > 0 && seq === this.playSeq && this.avCtrl === ctrl) {
         await ctrl.loadLiveStream(liveUrls, true, true);
-      } else if (this.avCtrl === ctrl) {
+      } else if (seq === this.playSeq && this.avCtrl === ctrl) {
         this.isBuffering = false;
       }
       return;
@@ -210,7 +264,9 @@ export struct InAppPipOverlay {
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.sponsorBlockOn && p.bvid !== '') {
       void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
-        this.sponsorSegs = segs;
+        if (seq === this.playSeq) {
+          this.sponsorSegs = segs;
+        }
       });
     }
 
@@ -220,14 +276,16 @@ export struct InAppPipOverlay {
     } else if (p.bvid !== '' && p.cid > 0) {
       bundle = await BiliVideoApi.fetchPlayUrl(p.bvid, p.cid, p.quality);
     }
-    if (this.avCtrl !== ctrl) {
+    if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
     }
     if (bundle !== null) {
-      await ctrl.playBundle(bundle, p.quality, bundle.durlFallbackUrl, p.startMs, true, false);
+      const fallbackQn: number = Math.min(p.quality, 64);
+      const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, fallbackQn);
+      await ctrl.playBundle(bundle, p.quality, bundle.durlFallbackUrl, p.startMs, true, false, false, true, mp4Resolver);
     } else if (p.bvid !== '' && p.cid > 0) {
       const mp4: string = await BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, 64);
-      if (mp4 !== '' && this.avCtrl === ctrl) {
+      if (mp4 !== '' && seq === this.playSeq && this.avCtrl === ctrl) {
         await ctrl.loadDirectUrl(mp4, p.startMs, true);
       }
     }
@@ -252,32 +310,41 @@ export struct InAppPipOverlay {
   }
 
   private async handleExpand(): Promise<void> {
+    if (this.expanding) {
+      return;
+    }
     const p: InAppPipPayload | undefined = this.payload;
     if (p === undefined) {
       return;
     }
+    this.expanding = true;
     Haptics.tap();
     const resumeMs: number = this.currentMs > 1000 ? this.currentMs : p.startMs;
-    await this.releasePlayer();
-    InAppPipManager.close();
-    const routeParam: PlayerRouteParam = {
-      bvid: p.bvid,
-      aid: p.aid,
-      cid: p.cid,
-      title: p.title,
-      cover: p.cover,
-      ownerName: p.ownerName,
-      ownerMid: p.ownerMid,
-      ownerFace: p.ownerFace,
-      duration: p.duration,
-      startMs: resumeMs,
-      isLive: p.isLive,
-      roomId: p.roomId,
-      isBangumi: p.isBangumi,
-      seasonId: p.seasonId,
-      epId: p.epId
-    };
-    this.onExpand(routeParam);
+    this.clearHideTimer();
+    try {
+      await this.releasePlayer(true);
+      InAppPipManager.close();
+      const routeParam: PlayerRouteParam = {
+        bvid: p.bvid,
+        aid: p.aid,
+        cid: p.cid,
+        title: p.title,
+        cover: p.cover,
+        ownerName: p.ownerName,
+        ownerMid: p.ownerMid,
+        ownerFace: p.ownerFace,
+        duration: p.duration,
+        startMs: resumeMs,
+        isLive: p.isLive,
+        roomId: p.roomId,
+        isBangumi: p.isBangumi,
+        seasonId: p.seasonId,
+        epId: p.epId
+      };
+      this.onExpand(routeParam);
+    } finally {
+      this.expanding = false;
+    }
   }
 
   build() {
@@ -294,9 +361,15 @@ export struct InAppPipOverlay {
           .onLoad(() => {
             this.surfaceId = this.xController.getXComponentSurfaceId();
             if (this.payload !== undefined) {
-              this.activeKey = this.payload.bvid + '_' + this.payload.cid + '_' + (this.payload.roomId ?? 0) + '_' + this.rev;
-              void this.startPlayback(this.payload);
+              const nextKey: string = this.payload.bvid + '_' + this.payload.cid + '_' + (this.payload.roomId ?? 0) + '_' + this.rev;
+              if (nextKey !== this.activeKey) {
+                this.activeKey = nextKey;
+                void this.startPlayback(this.payload);
+              }
             }
+          })
+          .onDestroy(() => {
+            this.surfaceId = '';
           })
 
         if (this.isBuffering) {
@@ -356,7 +429,14 @@ export struct InAppPipOverlay {
               .backgroundColor('#73000000')
               .onClick(() => {
                 Haptics.soft();
-                void this.releasePlayer();
+                if (this.payload !== undefined && this.payload.isLive !== true && this.payload.bvid !== '' &&
+                  this.currentMs > 2000 && !PrefsStore.settings().incognitoMode) {
+                  PrefsStore.saveProgressSec(this.payload.bvid, this.currentMs / 1000);
+                  AppStorage.setOrCreate('mineAssetsTick', Date.now());
+                  void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, this.currentMs / 1000);
+                }
+                this.clearHideTimer();
+                void this.releasePlayer(true);
                 InAppPipManager.close();
               })
             }

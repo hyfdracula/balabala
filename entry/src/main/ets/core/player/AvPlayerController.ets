@@ -3459,6 +3459,7 @@ export class AvPlayerController {
   async startPiP(xController: XComponentController, navigationId: string): Promise<boolean> {
     try {
       if (!PiPWindow.isPiPEnabled()) {
+        DiagLog.record('PLAYER', 'PiP disabled by OS (isPiPEnabled=false)');
         return false;
       }
       const ctx = AppCtx.abilityOrNull();
@@ -3500,8 +3501,22 @@ export class AvPlayerController {
       await this.pipCtrl.startPiP();
       this.pipActive = true;
       return true;
-    } catch (_e) {
+    } catch (e) {
+      const be: BusinessError = e as BusinessError;
+      DiagLog.record('PLAYER', 'startPiP failed code=' + String(be.code ?? '') + ' msg=' + String(be.message ?? e));
       this.pipActive = false;
+      if (this.pipCtrl !== null) {
+        const failedCtrl: PiPWindow.PiPController = this.pipCtrl;
+        this.pipCtrl = null;
+        try {
+          failedCtrl.off('stateChange');
+        } catch (_oe) {
+        }
+        try {
+          failedCtrl.off('controlPanelActionEvent');
+        } catch (_ce) {
+        }
+      }
       return false;
     }
   }
@@ -3509,12 +3524,18 @@ export class AvPlayerController {
   async stopPiP(): Promise<void> {
     this.pipActive = false;
     if (this.pipCtrl !== null) {
+      const ctrl: PiPWindow.PiPController = this.pipCtrl;
+      this.pipCtrl = null;
       try {
-        this.pipCtrl.off('stateChange');
+        ctrl.off('stateChange');
       } catch (_oe) {
       }
       try {
-        await this.pipCtrl.stopPiP();
+        ctrl.off('controlPanelActionEvent');
+      } catch (_ce) {
+      }
+      try {
+        await ctrl.stopPiP();
       } catch (_e) {
       }
     }

@@ -887,6 +887,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '返回自动小窗',
+                subtitle: '播放中返回时自动切入应用内悬浮小窗',
                 isOn: this.cfg.autoPip,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
               })
