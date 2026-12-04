@@ -110,6 +110,14 @@ export interface UpSpaceInfo {
   liveCover?: string;
 }
 
+export interface OwnerCardStats {
+  mid: number;
+  fans: number;
+  videos: number;
+  following: boolean;
+  hasFollowState: boolean;
+}
+
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
     return v as Record<string, Object>;
@@ -1830,6 +1838,82 @@ export class BiliUserApi {
       });
     }
     return out;
+  }
+
+  /** 轻量拉取 UP 主粉丝数、发布视频数与关注态（主走 /x/web-interface/card，异常时回退 relation/stat + space/navnum） */
+  static async fetchOwnerCardStats(mid: number): Promise<OwnerCardStats | null> {
+    if (!Number.isFinite(mid) || mid <= 0) {
+      return null;
+    }
+    const cleanMid: number = Math.floor(mid);
+    let fans: number = -1;
+    let videos: number = -1;
+    let following: boolean = false;
+    let hasFollowState: boolean = false;
+
+    const cardRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/card',
+      { 'mid': String(cleanMid), 'photo': 'false' },
+      { 'referer': 'https://www.bilibili.com/' }
+    );
+    if (cardRes.ok && cardRes.raw !== null) {
+      const d: Record<string, Object> | null = asObj(cardRes.raw['data']);
+      if (d !== null) {
+        const cardObj: Record<string, Object> | null = asObj(d['card']);
+        if (d['follower'] !== undefined && d['follower'] !== null) {
+          fans = Math.max(0, Math.floor(asNum(d['follower'], -1)));
+        } else if (cardObj !== null && cardObj['fans'] !== undefined && cardObj['fans'] !== null) {
+          fans = Math.max(0, Math.floor(asNum(cardObj['fans'], -1)));
+        }
+        if (d['archive_count'] !== undefined && d['archive_count'] !== null) {
+          videos = Math.max(0, Math.floor(asNum(d['archive_count'], -1)));
+        }
+        if (typeof d['following'] === 'boolean') {
+          following = d['following'] === true;
+          hasFollowState = true;
+        }
+      }
+    }
+
+    if (fans < 0 || videos < 0) {
+      const tasks: Promise<void>[] = [];
+      if (fans < 0) {
+        tasks.push(
+          BiliHttp.getJson(BILI_API_BASE + '/x/relation/stat', { 'vmid': String(cleanMid) }).then((sr: HttpJsonResult) => {
+            if (sr.ok && sr.raw !== null) {
+              const sd: Record<string, Object> | null = asObj(sr.raw['data']);
+              if (sd !== null && sd['follower'] !== undefined && sd['follower'] !== null) {
+                fans = Math.max(0, Math.floor(asNum(sd['follower'], -1)));
+              }
+            }
+          })
+        );
+      }
+      if (videos < 0) {
+        tasks.push(
+          BiliHttp.getJson(BILI_API_BASE + '/x/space/navnum', { 'mid': String(cleanMid) }).then((nr: HttpJsonResult) => {
+            if (nr.ok && nr.raw !== null) {
+              const nd: Record<string, Object> | null = asObj(nr.raw['data']);
+              if (nd !== null && nd['video'] !== undefined && nd['video'] !== null) {
+                videos = Math.max(0, Math.floor(asNum(nd['video'], -1)));
+              }
+            }
+          })
+        );
+      }
+      await Promise.all(tasks);
+    }
+
+    if (fans < 0 && videos < 0) {
+      return null;
+    }
+    return {
+      mid: cleanMid,
+      fans: fans,
+      videos: videos,
+      following: following,
+      hasFollowState: hasFollowState
+    };
   }
 
   static async fetchUpSpaceInfo(mid: number): Promise<UpSpaceInfo | null> {

@@ -67,6 +67,23 @@ export class Format {
     return d.getFullYear() + '-' + mon + '-' + day;
   }
 
+  /** 格式化视频发布日期时间（YYYY-MM-DD HH:mm），用于视频详情页标题下方独立日期行 */
+  static pubDateTime(unixSec: number): string {
+    if (!Number.isFinite(unixSec) || unixSec <= 0) {
+      return '';
+    }
+    const d: Date = new Date(unixSec * 1000);
+    const monNum: number = d.getMonth() + 1;
+    const dayNum: number = d.getDate();
+    const hrNum: number = d.getHours();
+    const minNum: number = d.getMinutes();
+    const mon: string = monNum < 10 ? ('0' + monNum) : String(monNum);
+    const day: string = dayNum < 10 ? ('0' + dayNum) : String(dayNum);
+    const hr: string = hrNum < 10 ? ('0' + hrNum) : String(hrNum);
+    const min: string = minNum < 10 ? ('0' + minNum) : String(minNum);
+    return d.getFullYear() + '-' + mon + '-' + day + ' ' + hr + ':' + min;
+  }
+
   static bytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) {
       return '0 B';
