@@ -1,5 +1,6 @@
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { RichEmoteText } from '../../common/RichEmoteText';
@@ -249,6 +250,8 @@ export struct DynamicFeedCard {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+
+  private readonly heroPrefix: string = HeroTransition.allocId('dyn');
 
   private curItem(): DynamicFeedItem {
     const _rev: number = this.dynItemRev;
@@ -527,18 +530,11 @@ export struct DynamicFeedCard {
                   ? ((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
                   : (this.listMediaKind(item) === 'image' ? item.images[0] : item.origVideoCover))
             )
+              .id(this.heroPrefix + '_lm')
               .width('100%')
               .height('100%')
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
-              .geometryTransition(
-                this.listMediaKind(item) === 'video'
-                  ? Motion.geoId('dyn_v_' + item.videoBvid)
-                  : (this.listMediaKind(item) === 'image'
-                    ? Motion.geoId('dyn_img_' + item.id + '_0')
-                    : Motion.geoId('dyn_l_' + item.id)),
-                { follow: false }
-              )
 
             if (this.themeDark && this.darkCoverDim &&
               (this.listMediaKind(item) === 'video' || this.listMediaKind(item) === 'live' || this.listMediaKind(item) === 'orig_video')) {
@@ -619,19 +615,38 @@ export struct DynamicFeedCard {
             const kind: string = this.listMediaKind(item);
             if (kind === 'video') {
               Haptics.tap();
+              HeroTransition.captureForPlayer(
+                this.getUIContext(),
+                this.heroPrefix + '_lm',
+                Tokens.rSm,
+                HeroTransition.playerMatchKey(item.videoBvid)
+              );
               this.onOpenVideo(
                 item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
                 item.authorName, item.authorMid, item.authorFace
               );
             } else if (kind === 'live') {
+              HeroTransition.captureForPlayer(
+                this.getUIContext(),
+                this.heroPrefix + '_lm',
+                Tokens.rSm,
+                HeroTransition.playerMatchKey('', item.liveRoomId ?? 0)
+              );
               this.onOpenLive(
                 item.liveRoomId ?? 0, item.liveTitle ?? '', item.liveCover ?? '',
                 item.authorName, item.authorMid, item.authorFace
               );
             } else if (kind === 'image' && item.images.length > 0) {
-              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+              Haptics.tap();
+              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_lm', Tokens.rSm);
             } else if (kind === 'orig_video') {
               Haptics.tap();
+              HeroTransition.captureForPlayer(
+                this.getUIContext(),
+                this.heroPrefix + '_lm',
+                Tokens.rSm,
+                HeroTransition.playerMatchKey(item.origVideoBvid)
+              );
               this.onOpenVideo(
                 item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover,
                 item.origAuthorName, 0, ''
@@ -782,12 +797,12 @@ export struct DynamicFeedCard {
         Column({ space: dense ? 4 : 6 }) {
           Stack({ alignContent: Alignment.TopStart }) {
             Image(item.videoCover)
+              .id(this.heroPrefix + '_v')
               .width('100%')
               .aspectRatio(1.77)
               .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
-              .geometryTransition(Motion.geoId('dyn_v_' + item.videoBvid), { follow: false })
 
             if (this.themeDark && this.darkCoverDim) {
               Row()
@@ -854,6 +869,12 @@ export struct DynamicFeedCard {
         })
         .onClick(() => {
           Haptics.tap();
+          HeroTransition.captureForPlayer(
+            this.getUIContext(),
+            this.heroPrefix + '_v',
+            dense ? Tokens.rSm : Tokens.rMd,
+            HeroTransition.playerMatchKey(item.videoBvid)
+          );
           this.onOpenVideo(
             item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
             item.authorName, item.authorMid, item.authorFace
@@ -866,6 +887,7 @@ export struct DynamicFeedCard {
         Column({ space: dense ? 4 : 6 }) {
           Stack({ alignContent: Alignment.TopStart }) {
             Image((item.liveCover !== undefined && item.liveCover !== '') ? item.liveCover : item.authorFace)
+              .id(this.heroPrefix + '_live')
               .width('100%')
               .aspectRatio(1.77)
               .borderRadius(dense ? Tokens.rSm : Tokens.rMd)
@@ -917,6 +939,12 @@ export struct DynamicFeedCard {
         .width('100%')
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
         .onClick(() => {
+          HeroTransition.captureForPlayer(
+            this.getUIContext(),
+            this.heroPrefix + '_live',
+            dense ? Tokens.rSm : Tokens.rMd,
+            HeroTransition.playerMatchKey('', item.liveRoomId ?? 0)
+          );
           this.onOpenLive(
             item.liveRoomId ?? 0,
             item.liveTitle ?? '',
@@ -932,37 +960,39 @@ export struct DynamicFeedCard {
       if (item.images.length === 1) {
         if (dense) {
           Image(item.images[0])
+            .id(this.heroPrefix + '_i0')
             .width('100%')
             .aspectRatio(1.25)
             .borderRadius(Tokens.rSm)
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
-            .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
             .onClick(() => {
-              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+              Haptics.tap();
+              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
             })
         } else {
           Image(item.images[0])
+            .id(this.heroPrefix + '_i0')
             .width('100%')
             .constraintSize({ maxHeight: compact ? 156 : (isLarge ? 240 : 204) })
             .borderRadius(Tokens.rMd)
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
-            .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
             .onClick(() => {
-              this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+              Haptics.tap();
+              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rMd);
             })
         }
       } else if (item.images.length > 1) {
         if (dense) {
           Stack({ alignContent: Alignment.BottomEnd }) {
             Image(item.images[0])
+              .id(this.heroPrefix + '_i0')
               .width('100%')
               .aspectRatio(1.25)
               .borderRadius(Tokens.rSm)
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
-              .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_0'), { follow: false })
             Text(item.images.length + '图')
               .fontSize(9.5)
               .fontWeight(FontWeight.Medium)
@@ -974,7 +1004,8 @@ export struct DynamicFeedCard {
           }
           .width('100%')
           .onClick(() => {
-            this.onOpenImage(item.images[0], 'dyn_img_' + item.id + '_0');
+            Haptics.tap();
+            HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
           })
         } else if (compact) {
           Column({ space: 4 }) {
@@ -983,12 +1014,12 @@ export struct DynamicFeedCard {
                 ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
                   Stack({ alignContent: Alignment.Center }) {
                     Image(imgUrl)
+                      .id(this.heroPrefix + '_ic_' + (rIdx * 2 + cIdx))
                       .width('100%')
                       .aspectRatio(1)
                       .borderRadius(Tokens.rSm)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
-                      .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 2 + cIdx)), { follow: false })
                     if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
                       Stack({ alignContent: Alignment.Center }) {
                         Text('+' + (item.images.length - 4))
@@ -1007,7 +1038,13 @@ export struct DynamicFeedCard {
                     if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
                       this.onOpenDetail(item, false);
                     } else {
-                      this.onOpenImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 2 + cIdx));
+                      Haptics.tap();
+                      HeroTransition.openBigImage(
+                        this.getUIContext(),
+                        imgUrl,
+                        this.heroPrefix + '_ic_' + (rIdx * 2 + cIdx),
+                        Tokens.rSm
+                      );
                     }
                   })
                 }, (_imgUrl: string, cIdx: number) => item.id + '_cr' + rIdx + '_c' + cIdx)
@@ -1025,14 +1062,20 @@ export struct DynamicFeedCard {
               Row({ space: 6 }) {
                 ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
                   Image(imgUrl)
+                    .id(this.heroPrefix + '_ig_' + (rIdx * 3 + cIdx))
                     .layoutWeight(1)
                     .aspectRatio(1)
                     .borderRadius(Tokens.rSm)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
-                    .geometryTransition(Motion.geoId('dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
                     .onClick(() => {
-                      this.onOpenImage(imgUrl, 'dyn_img_' + item.id + '_' + (rIdx * 3 + cIdx));
+                      Haptics.tap();
+                      HeroTransition.openBigImage(
+                        this.getUIContext(),
+                        imgUrl,
+                        this.heroPrefix + '_ig_' + (rIdx * 3 + cIdx),
+                        Tokens.rSm
+                      );
                     })
                 }, (_imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
                 if (rowImgs.length < ((item.images.length === 2 || item.images.length === 4) ? 2 : 3)) {
@@ -1068,6 +1111,7 @@ export struct DynamicFeedCard {
             if (compact) {
               Column({ space: 4 }) {
                 Image(item.origVideoCover)
+                  .id(this.heroPrefix + '_ov')
                   .width('100%')
                   .aspectRatio(1.77)
                   .borderRadius(Tokens.rSm)
@@ -1092,11 +1136,18 @@ export struct DynamicFeedCard {
               })
               .onClick(() => {
                 Haptics.tap();
+                HeroTransition.captureForPlayer(
+                  this.getUIContext(),
+                  this.heroPrefix + '_ov',
+                  Tokens.rSm,
+                  HeroTransition.playerMatchKey(item.origVideoBvid)
+                );
                 this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
               })
             } else {
               Row({ space: 10 }) {
                 Image(item.origVideoCover)
+                  .id(this.heroPrefix + '_ov')
                   .width(isLarge ? 104 : 88)
                   .height(isLarge ? 62 : 52)
                   .borderRadius(Tokens.rSm)
@@ -1120,6 +1171,12 @@ export struct DynamicFeedCard {
               })
               .onClick(() => {
                 Haptics.tap();
+                HeroTransition.captureForPlayer(
+                  this.getUIContext(),
+                  this.heroPrefix + '_ov',
+                  Tokens.rSm,
+                  HeroTransition.playerMatchKey(item.origVideoBvid)
+                );
                 this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
               })
             }

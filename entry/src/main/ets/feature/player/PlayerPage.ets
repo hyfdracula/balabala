@@ -5,6 +5,7 @@ import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroPlayerGeom, HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -74,6 +75,7 @@ import {
 } from '../../core/player/VideoShotPreview';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
 import { VideoCardView } from '../home/VideoCardView';
@@ -163,6 +165,30 @@ export struct PlayerPage {
   @State private videoW: number = 16;
   @State private videoH: number = 9;
   @State private videoMirrored: boolean = false;
+  // 一镜到底共享元素转场态（仅在 PUSH/POP 约 300ms 转场期间激活，播放期零额外开销）
+  @State private heroActive: boolean = false;
+  @State private heroScrimAlpha: number = 0;
+  @State private heroScale: number = 1;
+  @State private heroTx: number = 0;
+  @State private heroTy: number = 0;
+  @State private heroClipW: number = 390;
+  @State private heroClipH: number = 844;
+  @State private heroInnerX: number = 0;
+  @State private heroInnerY: number = 0;
+  @State private heroRadius: number = 0;
+  @State private heroWinW: number = 390;
+  @State private heroWinH: number = 844;
+  @State private heroPanelOpacity: number = 1;
+  @State private heroOverlayOpacity: number = 1;
+
+  private navDestId: string = '';
+  private heroSource: HeroSourceSnapshot | null = null;
+  private heroPushStarted: boolean = false;
+  private heroPushRunning: boolean = false;
+  private heroGuardTimer: number = -1;
+  private switchedInPlace: boolean = false;
+  private rootBoxW: number = 0;
+  private rootBoxH: number = 0;
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
@@ -801,6 +827,8 @@ export struct PlayerPage {
       void this.avCtrl.ensureCreated();
     }
 
+    this.armHeroPushIfAvailable();
+
     void SafeArea.setKeepScreenOn(true);
     SafeArea.enterDarkSurface(this.darkBarToken);
     // 将 AudioKit 音量监听与后台音频保活 IPC 延后至首帧后启动，缩短进页到 XComponent 挂载耗时
@@ -925,6 +953,11 @@ export struct PlayerPage {
   aboutToDisappear(): void {
     this.pageActive = false;
     this.pageDisposed = true;
+    this.clearHeroGuardTimer();
+    if (this.navDestId !== '') {
+      HeroTransition.unregisterPlayer(this.navDestId);
+      this.navDestId = '';
+    }
     this.clearHideTimer();
     this.clearSleepTimer();
     this.clearPendingSecondaryLoads();
@@ -965,6 +998,256 @@ export struct PlayerPage {
       void this.avCtrl.release();
       this.avCtrl = null;
     }
+  }
+
+  private clearHeroGuardTimer(): void {
+    if (this.heroGuardTimer >= 0) {
+      clearTimeout(this.heroGuardTimer);
+      this.heroGuardTimer = -1;
+    }
+  }
+
+  private resolvedStageCover(): string {
+    const raw: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+    if (raw === '') {
+      return '';
+    }
+    return HomeRcmdCache.resolveCover(raw);
+  }
+
+  private stageCoverFit(): ImageFit {
+    if (this.heroSource !== null && this.param.isBangumi !== true) {
+      const sr: HeroRectVp = this.heroSource.rect;
+      const w: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
+      const h: number = this.portraitStageHeight();
+      if (sr.width > sr.height * 1.08 && h > 0 && (w / h) <= 2.08) {
+        return ImageFit.Cover;
+      }
+    }
+    return ImageFit.Contain;
+  }
+
+  private settleHeroImmediate(): void {
+    this.clearHeroGuardTimer();
+    this.heroPushRunning = false;
+    this.heroActive = false;
+    this.heroScale = 1;
+    this.heroTx = 0;
+    this.heroTy = 0;
+    this.heroInnerX = 0;
+    this.heroInnerY = 0;
+    this.heroRadius = 0;
+    this.heroScrimAlpha = 0;
+    this.heroPanelOpacity = 1;
+    this.heroOverlayOpacity = 1;
+  }
+
+  private armHeroPushIfAvailable(): void {
+    if (this.adoptedFromInAppPip || this.isFullscreen || !HeroTransition.isEnabled()) {
+      HeroTransition.clearPendingPlayerSource();
+      return;
+    }
+    const matchKey: string = HeroTransition.playerMatchKey(
+      this.currentBvid,
+      this.param.roomId,
+      this.param.seasonId,
+      this.currentEpId
+    );
+    const snap: HeroSourceSnapshot | null = HeroTransition.consumePendingPlayerSource(matchKey);
+    if (snap === null) {
+      return;
+    }
+    this.heroSource = snap;
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : snap.winW;
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
+    const stageH: number = this.portraitStageHeight();
+    const geom: HeroPlayerGeom = HeroTransition.computePlayerGeom(
+      snap.rect,
+      snap.radiusVp,
+      winW,
+      winH,
+      this.topInset,
+      stageH
+    );
+    this.heroWinW = winW;
+    this.heroWinH = winH;
+    this.heroScale = geom.scale;
+    this.heroTx = geom.tx;
+    this.heroTy = geom.ty;
+    this.heroClipW = geom.clipW;
+    this.heroClipH = geom.clipH;
+    this.heroInnerX = geom.innerX;
+    this.heroInnerY = geom.innerY;
+    this.heroRadius = geom.radius;
+    this.heroScrimAlpha = 0;
+    this.heroPanelOpacity = 0;
+    this.heroOverlayOpacity = 0;
+    this.heroPushStarted = false;
+    this.heroPushRunning = false;
+    this.heroActive = true;
+
+    this.clearHeroGuardTimer();
+    this.heroGuardTimer = setTimeout(() => {
+      this.heroGuardTimer = -1;
+      if (!this.heroPushStarted && this.heroActive) {
+        this.settleHeroImmediate();
+      }
+    }, 240);
+  }
+
+  private registerHeroHandlers(destId: string): void {
+    HeroTransition.registerPlayer(destId, {
+      canPush: (): boolean => {
+        return this.heroSource !== null &&
+          HeroTransition.isEnabled() &&
+          !this.isFullscreen &&
+          !this.adoptedFromInAppPip &&
+          !this.heroPushStarted;
+      },
+      runPush: (proxy: NavigationTransitionProxy): void => {
+        this.heroPushStarted = true;
+        this.heroPushRunning = true;
+        this.clearHeroGuardTimer();
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : this.heroWinW);
+        const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : this.heroWinH);
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroActive = true;
+
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          this.settleHeroImmediate();
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+
+        try {
+          this.getUIContext().animateTo({
+            curve: HeroTransition.openSpring,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroScale = 1;
+            this.heroTx = 0;
+            this.heroTy = 0;
+            this.heroClipW = winW;
+            this.heroClipH = winH;
+            this.heroInnerX = 0;
+            this.heroInnerY = 0;
+            this.heroRadius = 0;
+          });
+          this.getUIContext().animateTo({ duration: 180, curve: Motion.std }, () => {
+            this.heroScrimAlpha = this.themeDark ? 0.44 : 0.28;
+          });
+          this.getUIContext().animateTo({ duration: 240, delay: 65, curve: Motion.std }, () => {
+            this.heroPanelOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 200, delay: 110, curve: Motion.std }, () => {
+            this.heroOverlayOpacity = 1;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPushEnded: (): void => {
+        this.settleHeroImmediate();
+      },
+      canPop: (): boolean => {
+        if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
+          this.switchedInPlace || this.enteringPip || this.openingInAppPip || this.heroPushRunning) {
+          return false;
+        }
+        const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+        const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+        if (Math.abs(curW - this.heroSource.winW) > 6 || Math.abs(curH - this.heroSource.winH) > 6) {
+          return false;
+        }
+        return true;
+      },
+      runPop: (proxy: NavigationTransitionProxy): void => {
+        const snap: HeroSourceSnapshot | null = this.heroSource;
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+        if (snap === null) {
+          done();
+          return;
+        }
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
+        const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : snap.winH);
+        const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId);
+        const targetRect: HeroRectVp = liveRect !== null ? liveRect : snap.rect;
+        const target: HeroPlayerGeom = HeroTransition.computePlayerGeom(
+          targetRect,
+          snap.radiusVp,
+          winW,
+          winH,
+          this.topInset,
+          this.portraitStageHeight()
+        );
+
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroClipW = winW;
+        this.heroClipH = winH;
+        this.heroScale = 1;
+        this.heroTx = 0;
+        this.heroTy = 0;
+        this.heroInnerX = 0;
+        this.heroInnerY = 0;
+        this.heroRadius = 0;
+        this.heroScrimAlpha = this.themeDark ? 0.44 : 0.28;
+        this.heroPanelOpacity = 1;
+        this.heroOverlayOpacity = 1;
+        this.heroActive = true;
+
+        try {
+          this.getUIContext().animateTo({
+            duration: 280,
+            curve: HeroTransition.closeCurve,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroScale = target.scale;
+            this.heroTx = target.tx;
+            this.heroTy = target.ty;
+            this.heroClipW = target.clipW;
+            this.heroClipH = target.clipH;
+            this.heroInnerX = target.innerX;
+            this.heroInnerY = target.innerY;
+            this.heroRadius = target.radius;
+          });
+          this.getUIContext().animateTo({ duration: 105, curve: Motion.std }, () => {
+            this.heroPanelOpacity = 0;
+            this.heroOverlayOpacity = 0;
+          });
+          this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+            this.heroScrimAlpha = 0;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPopEnded: (): void => {
+        this.heroActive = false;
+      }
+    });
   }
 
   private syncHdrDisplayState(active: boolean): void {
@@ -1832,6 +2115,8 @@ export struct PlayerPage {
 
   private switchSeasonEpisode(ep: VideoSeasonEpisode): void {
     Haptics.tick();
+    this.switchedInPlace = true;
+    HeroTransition.clearPendingPlayerSource();
     this.currentEpId = ep.epId !== undefined ? ep.epId : 0;
     this.hasPlayerDuration = false;
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
@@ -3702,6 +3987,8 @@ export struct PlayerPage {
     if (targetBvid === '') {
       return;
     }
+    this.switchedInPlace = true;
+    HeroTransition.clearPendingPlayerSource();
     this.liked = false;
     this.coined = false;
     this.faved = false;
@@ -6176,8 +6463,7 @@ export struct PlayerPage {
             const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
             if (cov !== '') {
               this.moreSheetOpen = false;
-              AppStorage.setOrCreate('bigImgGeoId', 'cover_big_' + this.currentBvid);
-              AppStorage.setOrCreate('bigImg', cov);
+              HeroTransition.openBigImage(this.getUIContext(), cov, '', 0);
             }
           })
         }.width('100%')
@@ -6419,7 +6705,17 @@ export struct PlayerPage {
 
   build() {
     NavDestination() {
-      Stack({ alignContent: Alignment.Top }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.heroActive) {
+          Row()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(this.heroScrimAlpha)
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        Stack({ alignContent: Alignment.TopStart }) {
         Column() {
         // 状态栏黑色顶衬（竖屏视频上方留出安全区）
         if (!this.isFullscreen) {
@@ -6456,13 +6752,12 @@ export struct PlayerPage {
               }
             })
 
-          // 首帧前封面占位（与列表卡片一镜到底衔接，Contain 保持原比例绝不拉伸）
+          // 首帧前封面占位（与列表卡片一镜到底衔接，支持缓存图零延迟直出）
           if (!this.firstFrameReady && !this.audioOnlyMode) {
-            Image(this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover)
+            Image(this.resolvedStageCover())
               .width('100%')
               .height('100%')
-              .objectFit(ImageFit.Contain)
-              .geometryTransition(Motion.geoId(this.param.geoId ?? ('v_' + this.param.bvid)), { follow: false })
+              .objectFit(this.stageCoverFit())
           }
 
           // 原生 60/120Hz 弹幕画布层（视频 + 直播 WS 实时弹幕 / 自适应字号 / 描边阴影 / Pakku 合并 / 正则 / 发送者哈希 / 点击命中）
@@ -7970,6 +8265,7 @@ export struct PlayerPage {
             .width('100%')
             .height('100%')
             .justifyContent(FlexAlign.SpaceBetween)
+            .opacity(this.heroOverlayOpacity)
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
@@ -8517,6 +8813,7 @@ export struct PlayerPage {
           .layoutWeight(1)
           .width('100%')
           .backgroundColor(Tokens.bg)
+          .opacity(this.heroPanelOpacity)
         } else if (!this.isFullscreen) {
           Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
           Column() {
@@ -9242,16 +9539,20 @@ export struct PlayerPage {
                                 Row({ space: 6 }) {
                                   ForEach(c.images, (imgUrl: string, imgIdx: number) => {
                                     Image(imgUrl)
+                                      .id('hl_pcmt_' + c.rpid + '_' + imgIdx)
                                       .width(84)
                                       .height(84)
                                       .borderRadius(8)
                                       .objectFit(ImageFit.Cover)
                                       .backgroundColor(Tokens.surface2)
-                                      .geometryTransition(Motion.geoId('cmt_img_' + c.rpid + '_' + imgIdx), { follow: false })
                                       .onClick(() => {
                                         Haptics.tap();
-                                        AppStorage.setOrCreate('bigImgGeoId', 'cmt_img_' + c.rpid + '_' + imgIdx);
-                                        AppStorage.setOrCreate('bigImg', imgUrl);
+                                        HeroTransition.openBigImage(
+                                          this.getUIContext(),
+                                          imgUrl,
+                                          'hl_pcmt_' + c.rpid + '_' + imgIdx,
+                                          8
+                                        );
                                       })
                                   }, (imgUrl: string, imgIdx: number) => c.rpid + '_' + imgIdx)
                                 }
@@ -9770,11 +10071,20 @@ export struct PlayerPage {
           }
           .layoutWeight(1)
           .width('100%')
+          .opacity(this.heroPanelOpacity)
         }
         }
-        .width('100%')
-        .height('100%')
+        .width(this.heroActive ? this.heroWinW : '100%')
+        .height(this.heroActive ? this.heroWinH : '100%')
+        .position(this.heroActive ? { x: this.heroInnerX, y: this.heroInnerY } : { x: 0, y: 0 })
         .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+        }
+        .width(this.heroActive ? this.heroClipW : '100%')
+        .height(this.heroActive ? this.heroClipH : '100%')
+        .borderRadius(this.heroActive ? this.heroRadius : 0)
+        .clip(this.heroActive)
+        .scale({ x: this.heroScale, y: this.heroScale, centerX: 0, centerY: 0 })
+        .translate({ x: this.heroTx, y: this.heroTy })
 
         // 鸿蒙原生系统媒体音量面板（仅在音量滑动调节期间挂载，彻底与系统音量同步且不影响物理键原生面板）
         if (this.volPanelMounted) {
@@ -9845,16 +10155,31 @@ export struct PlayerPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        const h: number = Number(n.height);
+        if (Number.isFinite(w) && w > 100) {
+          this.rootBoxW = w;
+        }
+        if (Number.isFinite(h) && h > 100) {
+          this.rootBoxH = h;
+        }
+      })
     }
     .hideTitleBar(true)
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
-    .onReady((_ctx: NavDestinationContext) => {
+    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+    .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       this.willDisappearPending = false;
+      const destId: string = ctx.navDestinationId !== undefined ? ctx.navDestinationId : '';
+      if (destId !== '') {
+        this.navDestId = destId;
+        this.registerHeroHandlers(destId);
+      }
     })
     .onWillShow(() => {
       this.willHideNavPending = false;

@@ -2,6 +2,7 @@ import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chr
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -456,24 +457,38 @@ export struct ArticleDetailPage {
 
               if (this.cover !== '' && this.blocks.length === 0) {
                 Image(this.cover)
+                  .id('hl_art_cover_' + this.param.id)
                   .width('100%')
                   .borderRadius(Tokens.rCard)
                   .objectFit(ImageFit.Cover)
+                  .onClick(() => {
+                    Haptics.tap();
+                    HeroTransition.openBigImage(
+                      this.getUIContext(),
+                      this.cover,
+                      'hl_art_cover_' + this.param.id,
+                      Tokens.rCard
+                    );
+                  })
               }
 
               // 正文块渲染
               ForEach(this.blocks, (blk: ArticleBlock, idx: number) => {
                 if (blk.kind === 'image' && blk.imageUrl !== '') {
                   Image(blk.imageUrl)
+                    .id('hl_art_img_' + this.param.id + '_' + idx)
                     .width('100%')
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Contain)
                     .backgroundColor(Tokens.surface2)
-                    .geometryTransition(Motion.geoId('art_img_' + idx), { follow: false })
                     .onClick(() => {
                       Haptics.tap();
-                      AppStorage.setOrCreate('bigImgGeoId', 'art_img_' + idx);
-                      AppStorage.setOrCreate('bigImg', blk.imageUrl);
+                      HeroTransition.openBigImage(
+                        this.getUIContext(),
+                        blk.imageUrl,
+                        'hl_art_img_' + this.param.id + '_' + idx,
+                        Tokens.rMd
+                      );
                     })
                 } else if (blk.kind === 'heading') {
                   Text(blk.text)

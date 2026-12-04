@@ -1,6 +1,7 @@
 import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -179,6 +180,7 @@ export struct SearchPage {
   private tryOpenDirectTarget(clean: string): boolean {
     const bv = clean.match(/BV1[0-9A-Za-z]{9}/);
     if (bv !== null && bv.length > 0) {
+      HeroTransition.clearPendingPlayerSource();
       Haptics.success();
       PlayPreloadCache.warmVideo(bv[0], 0);
       const p: PlayerRouteParam = {
@@ -192,6 +194,7 @@ export struct SearchPage {
     if (av !== null && av.length > 1) {
       const aidNum: number = Number(av[1]);
       if (aidNum > 0) {
+        HeroTransition.clearPendingPlayerSource();
         Haptics.success();
         const convertedBv: string = avToBv(aidNum);
         PlayPreloadCache.warmVideo(convertedBv, 0);
@@ -207,6 +210,7 @@ export struct SearchPage {
     if (liveMatch !== null && liveMatch.length > 1) {
       const rid: number = Number(liveMatch[1]);
       if (rid > 0) {
+        HeroTransition.clearPendingPlayerSource();
         Haptics.success();
         const p: PlayerRouteParam = {
           bvid: '', aid: rid, cid: rid, title: '直播间 ' + rid, cover: '',
@@ -221,6 +225,7 @@ export struct SearchPage {
     if (ss !== null && ss.length > 1) {
       const sid: number = Number(ss[1]);
       if (sid > 0) {
+        HeroTransition.clearPendingPlayerSource();
         Haptics.success();
         PlayPreloadCache.warmBangumi(sid, 0, false);
         const p: PlayerRouteParam = {
@@ -236,6 +241,7 @@ export struct SearchPage {
     if (ep !== null && ep.length > 1) {
       const eid: number = Number(ep[1]);
       if (eid > 0) {
+        HeroTransition.clearPendingPlayerSource();
         Haptics.success();
         PlayPreloadCache.warmBangumi(0, eid, false);
         const p: PlayerRouteParam = {
@@ -379,8 +385,16 @@ export struct SearchPage {
     this.stack.pushPathByName('player', param);
   }
 
-  private openBangumi(b: BangumiCardItem): void {
+  private openBangumi(b: BangumiCardItem, coverNodeId: string = ''): void {
     Haptics.tap();
+    if (coverNodeId !== '') {
+      HeroTransition.captureForPlayer(
+        this.getUIContext(),
+        coverNodeId,
+        Tokens.rMd,
+        HeroTransition.playerMatchKey('', 0, b.seasonId, b.epId)
+      );
+    }
     PlayPreloadCache.warmBangumi(b.seasonId, b.epId, false);
     const p: PlayerRouteParam = {
       bvid: '',
@@ -844,6 +858,7 @@ export struct SearchPage {
                   ListItem() {
                     Row({ space: 12 }) {
                       Image(b.cover)
+                        .id('hl_sbgm_' + b.seasonId)
                         .width(78)
                         .height(104)
                         .borderRadius(Tokens.rMd)
@@ -895,7 +910,7 @@ export struct SearchPage {
                     .border(Mat.cardBorder(this.hdsOn))
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
                     .onClick(() => {
-                      this.openBangumi(b);
+                      this.openBangumi(b, 'hl_sbgm_' + b.seasonId);
                     })
                   }
                 }, (b: BangumiCardItem) => String(b.seasonId))

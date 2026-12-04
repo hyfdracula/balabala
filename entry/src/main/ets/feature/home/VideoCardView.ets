@@ -1,6 +1,7 @@
 import { resolveFeedColumns } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
@@ -8,6 +9,7 @@ import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -345,6 +347,7 @@ export struct MorphVideoCard {
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
+  private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   private handleCardTouch(ev: TouchEvent): void {
     if (this.item.isLive || this.item.bvid === '') {
@@ -388,6 +391,15 @@ export struct MorphVideoCard {
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
+  }
+
+  private playerMatchKey(): string {
+    const bv: string = this.item.bvid !== '' ? this.item.bvid : (this.item.aid > 0 ? avToBv(this.item.aid) : '');
+    return HeroTransition.playerMatchKey(bv, this.item.roomId);
+  }
+
+  private captureCoverForPlayer(radiusVp: number): void {
+    HeroTransition.captureForPlayer(this.getUIContext(), this.heroCoverId, radiusVp, this.playerMatchKey());
   }
 
   private resolvedCoverSrc(): string {
@@ -607,7 +619,6 @@ export struct MorphVideoCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
-            .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
             .onError(() => {
               this.handleCoverLoadError();
             })
@@ -720,6 +731,7 @@ export struct MorphVideoCard {
             )
           )
         }
+        .id(this.heroCoverId)
         .position({
           x: this.layoutMode === 'list' ? 10 : 0,
           y: this.layoutMode === 'list' ? 10 : 0
@@ -845,6 +857,7 @@ export struct MorphVideoCard {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
+        this.captureCoverForPlayer(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     }
@@ -902,6 +915,7 @@ export struct VideoCardView {
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
+  private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   private handleCardTouch(ev: TouchEvent): void {
     if (this.item.isLive || this.item.bvid === '') {
@@ -945,6 +959,15 @@ export struct VideoCardView {
 
   private geoKey(): string {
     return this.item.bvid !== '' ? ('v_' + this.item.bvid) : ('live_' + this.item.roomId);
+  }
+
+  private playerMatchKey(): string {
+    const bv: string = this.item.bvid !== '' ? this.item.bvid : (this.item.aid > 0 ? avToBv(this.item.aid) : '');
+    return HeroTransition.playerMatchKey(bv, this.item.roomId);
+  }
+
+  private captureCoverForPlayer(radiusVp: number): void {
+    HeroTransition.captureForPlayer(this.getUIContext(), this.heroCoverId, radiusVp, this.playerMatchKey());
   }
 
   private resolvedCoverSrc(): string {
@@ -1098,12 +1121,12 @@ export struct VideoCardView {
   coverBox(radius: number, aspect: number) {
     Stack({ alignContent: Alignment.BottomStart }) {
       Image(this.resolvedCoverSrc())
+        .id(this.heroCoverId)
         .width('100%')
         .aspectRatio(aspect)
         .objectFit(ImageFit.Cover)
         .backgroundColor(Tokens.surface2)
         .borderRadius(radius)
-        .geometryTransition(Motion.geoId(this.geoKey()), { follow: false })
         .onError(() => {
           this.handleCoverLoadError();
         })
@@ -1315,6 +1338,7 @@ export struct VideoCardView {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
+        this.captureCoverForPlayer(Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     } else if (this.columns === 1) {
@@ -1395,6 +1419,7 @@ export struct VideoCardView {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
+        this.captureCoverForPlayer(Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     } else {
@@ -1463,6 +1488,7 @@ export struct VideoCardView {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
         }
         Haptics.tap();
+        this.captureCoverForPlayer(this.columns >= 3 ? Tokens.rSm : Tokens.rMd);
         this.onOpen(this.item, this.geoKey());
       })
     }

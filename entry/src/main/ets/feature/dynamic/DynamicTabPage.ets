@@ -9,6 +9,7 @@ import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -499,10 +500,7 @@ export struct DynamicTabPage {
 
   private openBigImage(url: string, geoId: string): void {
     Haptics.tap();
-    this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
-      AppStorage.setOrCreate('bigImgGeoId', geoId);
-      AppStorage.setOrCreate('bigImg', url);
-    });
+    HeroTransition.openBigImage(this.getUIContext(), url, geoId, Tokens.rSm);
   }
 
   private toggleLike(item: DynamicFeedItem, idx: number): void {
@@ -1238,6 +1236,7 @@ export struct DynamicTabPage {
                         .border(Mat.cardBorder(this.hdsOn))
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                         .onClick(() => {
+                          HeroTransition.clearPendingPlayerSource();
                           this.openLiveRoom(lu.roomId, lu.title, lu.cover, lu.uname, lu.mid, lu.face);
                         })
                       }, (lu: DynamicLiveUpItem) => 'dlive_' + lu.roomId)

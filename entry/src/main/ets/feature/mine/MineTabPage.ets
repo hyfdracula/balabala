@@ -1,6 +1,7 @@
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
@@ -750,6 +751,7 @@ export struct MineTabPage {
                       Column({ space: 5 }) {
                         Stack({ alignContent: Alignment.BottomStart }) {
                           Image(item.cover)
+                            .id('hl_mine_wl_' + item.id)
                             .width(156)
                             .height(90)
                             .borderRadius(Tokens.rMd)
@@ -814,6 +816,12 @@ export struct MineTabPage {
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                       .onClick(() => {
                         Haptics.tap();
+                        HeroTransition.captureForPlayer(
+                          this.getUIContext(),
+                          'hl_mine_wl_' + item.id,
+                          Tokens.rMd,
+                          HeroTransition.playerMatchKey(item.bvid, item.roomId)
+                        );
                         if (!item.isLive && item.bvid !== '') {
                           PlayPreloadCache.warmVideo(item.bvid, item.cid);
                         }

@@ -2,6 +2,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -2082,6 +2083,7 @@ export struct StoryPage {
     if (it === null) {
       return;
     }
+    HeroTransition.clearPendingPlayerSource();
     Haptics.tap();
     this.pageActive = false;
     this.clearPendingNextPrefetch();

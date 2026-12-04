@@ -1,5 +1,6 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { Haptics } from './Haptics';
+import { HeroTransition } from './HeroTransition';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { UploadedDynPic } from './Types';
@@ -156,12 +157,15 @@ export struct CommentImageStrip {
   @Prop thumbSize: number = 76;
   @Prop keyPrefix: string = 'cimg';
 
+  private readonly heroPrefix: string = HeroTransition.allocId('cimg');
+
   build() {
     if (this.images.length > 0) {
       Scroll() {
         Row({ space: 6 }) {
           ForEach(this.images, (imgUrl: string, imgIdx: number) => {
             Image(imgUrl)
+              .id(this.heroPrefix + '_' + imgIdx)
               .width(this.thumbSize)
               .height(this.thumbSize)
               .borderRadius(8)
@@ -169,8 +173,7 @@ export struct CommentImageStrip {
               .backgroundColor(Tokens.surface2)
               .onClick(() => {
                 Haptics.tap();
-                AppStorage.setOrCreate('bigImgGeoId', '');
-                AppStorage.setOrCreate('bigImg', imgUrl);
+                HeroTransition.openBigImage(this.getUIContext(), imgUrl, this.heroPrefix + '_' + imgIdx, 8);
               })
           }, (imgUrl: string, imgIdx: number) => this.keyPrefix + '_' + imgIdx + '_' + imgUrl)
         }

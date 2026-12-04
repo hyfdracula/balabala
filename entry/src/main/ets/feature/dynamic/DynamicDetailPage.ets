@@ -2,6 +2,7 @@ import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chr
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -179,12 +180,9 @@ export struct DynamicDetailPage {
     return rows;
   }
 
-  private openBigImage(url: string, geoId: string): void {
+  private openBigImage(url: string, nodeId: string, radiusVp: number = Tokens.rSm): void {
     Haptics.tap();
-    this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
-      AppStorage.setOrCreate('bigImgGeoId', geoId);
-      AppStorage.setOrCreate('bigImg', url);
-    });
+    HeroTransition.openBigImage(this.getUIContext(), url, nodeId, radiusVp);
   }
 
   private openUp(mid: number, name: string, face: string): void {
@@ -1092,6 +1090,7 @@ export struct DynamicDetailPage {
                   Column({ space: 8 }) {
                     Stack({ alignContent: Alignment.TopStart }) {
                       Image(this.dyn.videoCover)
+                        .id('hl_dynd_v_' + this.dyn.id)
                         .width('100%')
                         .aspectRatio(1.77)
                         .borderRadius(Tokens.rMd)
@@ -1150,6 +1149,12 @@ export struct DynamicDetailPage {
                     }
                   })
                   .onClick(() => {
+                    HeroTransition.captureForPlayer(
+                      this.getUIContext(),
+                      'hl_dynd_v_' + this.dyn.id,
+                      Tokens.rMd,
+                      HeroTransition.playerMatchKey(this.dyn.videoBvid)
+                    );
                     this.openVideo(
                       this.dyn.videoBvid, this.dyn.videoAid, this.dyn.videoTitle, this.dyn.videoCover,
                       this.dyn.authorName, this.dyn.authorMid, this.dyn.authorFace
@@ -1160,14 +1165,14 @@ export struct DynamicDetailPage {
                 // 完整图片画廊
                 if (this.dyn.images.length === 1) {
                   Image(this.dyn.images[0])
+                    .id('hl_dynd_img_' + this.dyn.id + '_0')
                     .width('100%')
                     .constraintSize({ maxHeight: 360 })
                     .borderRadius(Tokens.rMd)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
-                    .geometryTransition(Motion.geoId('dynd_img_' + this.dyn.id + '_0'), { follow: false })
                     .onClick(() => {
-                      this.openBigImage(this.dyn.images[0], 'dynd_img_' + this.dyn.id + '_0');
+                      this.openBigImage(this.dyn.images[0], 'hl_dynd_img_' + this.dyn.id + '_0', Tokens.rMd);
                     })
                 } else if (this.dyn.images.length > 1) {
                   Column({ space: 6 }) {
@@ -1175,14 +1180,14 @@ export struct DynamicDetailPage {
                       Row({ space: 6 }) {
                         ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
                           Image(imgUrl)
+                            .id('hl_dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx))
                             .layoutWeight(1)
                             .aspectRatio(1)
                             .borderRadius(Tokens.rSm)
                             .objectFit(ImageFit.Cover)
                             .backgroundColor(Tokens.surface2)
-                            .geometryTransition(Motion.geoId('dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx)), { follow: false })
                             .onClick(() => {
-                              this.openBigImage(imgUrl, 'dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx));
+                              this.openBigImage(imgUrl, 'hl_dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx), Tokens.rSm);
                             })
                         }, (imgUrl: string, cIdx: number) => 'dimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
                         if (rowImgs.length < ((this.dyn.images.length === 2 || this.dyn.images.length === 4) ? 2 : 3)) {
@@ -1214,6 +1219,7 @@ export struct DynamicDetailPage {
                     if (this.dyn.origVideoBvid !== '' && this.dyn.origVideoCover !== '') {
                       Row({ space: 10 }) {
                         Image(this.dyn.origVideoCover)
+                          .id('hl_dynd_ov_' + this.dyn.id)
                           .width(116)
                           .height(68)
                           .borderRadius(Tokens.rSm)
@@ -1235,6 +1241,12 @@ export struct DynamicDetailPage {
                         }
                       })
                       .onClick(() => {
+                        HeroTransition.captureForPlayer(
+                          this.getUIContext(),
+                          'hl_dynd_ov_' + this.dyn.id,
+                          Tokens.rSm,
+                          HeroTransition.playerMatchKey(this.dyn.origVideoBvid)
+                        );
                         this.openVideo(this.dyn.origVideoBvid, 0, this.dyn.origVideoTitle, this.dyn.origVideoCover, this.dyn.origAuthorName, 0, '');
                       })
                     }

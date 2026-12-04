@@ -1,6 +1,7 @@
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption } from '../../common/SlidingSegment';
@@ -847,9 +848,17 @@ export struct HomeTabPage {
     return this.horizontalSwiping || (Date.now() - this.lastHorizontalSwipeAt) < 460;
   }
 
-  private openBangumi(b: BangumiCardItem): void {
+  private openBangumi(b: BangumiCardItem, coverNodeId: string = ''): void {
     if (this.isSwipeClickBlocked()) {
       return;
+    }
+    if (coverNodeId !== '') {
+      HeroTransition.captureForPlayer(
+        this.getUIContext(),
+        coverNodeId,
+        Tokens.rMd,
+        HeroTransition.playerMatchKey('', 0, b.seasonId, b.epId)
+      );
     }
     PlayPreloadCache.warmBangumi(b.seasonId, b.epId, false);
     const param: PlayerRouteParam = {
@@ -964,6 +973,7 @@ export struct HomeTabPage {
       item.width !== undefined &&
       item.height !== undefined &&
       item.height > item.width * 1.05) {
+      HeroTransition.clearPendingPlayerSource();
       const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
       this.stack.pushPathByName('story', sp);
       return;
@@ -1097,6 +1107,7 @@ export struct HomeTabPage {
                   Column({ space: 5 }) {
                     Stack({ alignContent: Alignment.BottomStart }) {
                       Image(b.cover)
+                        .id('hl_home_bgm_' + b.seasonId + '_' + this.bangumiType)
                         .width('100%')
                         .aspectRatio(0.74)
                         .objectFit(ImageFit.Cover)
@@ -1157,7 +1168,7 @@ export struct HomeTabPage {
                   })
                   .onClick(() => {
                     Haptics.tap();
-                    this.openBangumi(b);
+                    this.openBangumi(b, 'hl_home_bgm_' + b.seasonId + '_' + this.bangumiType);
                   })
                 }, (b: BangumiCardItem) => 'bgm_' + b.seasonId + '_' + this.bangumiType)
               }
@@ -1171,6 +1182,7 @@ export struct HomeTabPage {
                     ForEach(this.heroItems(), (hero: VideoCardItem) => {
                       Stack({ alignContent: Alignment.BottomStart }) {
                         Image(this.resolveHeroCover(hero.cover))
+                          .id('hl_home_hero_' + hero.id)
                           .width('100%')
                           .height('100%')
                           .objectFit(ImageFit.Cover)
@@ -1214,6 +1226,12 @@ export struct HomeTabPage {
                           return;
                         }
                         Haptics.tap();
+                        HeroTransition.captureForPlayer(
+                          this.getUIContext(),
+                          'hl_home_hero_' + hero.id,
+                          Tokens.rLg,
+                          HeroTransition.playerMatchKey(hero.bvid, hero.roomId)
+                        );
                         this.openVideo(hero, 'hero_' + hero.bvid);
                       })
                     }, (hero: VideoCardItem) => 'hero_' + hero.id)

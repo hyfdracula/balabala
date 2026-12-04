@@ -1,6 +1,7 @@
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -327,6 +328,7 @@ export struct UpSpacePage {
     if (this.info === null || (this.info.liveRoomId ?? 0) <= 0) {
       return;
     }
+    HeroTransition.clearPendingPlayerSource();
     Haptics.tap();
     const rid: number = this.info.liveRoomId ?? 0;
     const upName: string = this.rawUpName();

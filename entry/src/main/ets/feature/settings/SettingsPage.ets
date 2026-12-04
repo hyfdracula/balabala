@@ -30,7 +30,7 @@ interface SearchableSettingItem {
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/AMOLED纯黑/启动页/防误触/列数/底栏/震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance' },
+  { title: '外观设置（主题/AMOLED纯黑/一镜到底/启动页/防误触/列数/底栏/震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 一镜到底 转场 共享元素 卡片 展开 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance' },
   { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon' },
   { title: '播放设置（分辨率/HDR/音质/直播画质/解码/缓冲/倍速/全屏/线路）', keywords: '播放 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
   { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku' },
@@ -344,7 +344,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.3.25')
+      Text('BalaBala v1.3.26')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -517,6 +517,19 @@ export struct SettingsPage {
                         Motion.popupMenuTransition(this.motionMode, true)
                       )
                     )
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                    title: '一镜到底转场',
+                    subtitle: '视频卡片进播放页与查看大图平滑展开及归位，关闭则保留默认转场',
+                    isOn: this.cfg.longTakeTransitionOn,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('sc_appear', 36),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
+                      Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
+                    }
+                  })
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.paintbrush'),
@@ -1062,7 +1075,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.3.25',
+                    valueText: 'v1.3.26',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

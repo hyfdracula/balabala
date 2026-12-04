@@ -1,0 +1,356 @@
+import { componentUtils, curves, UIContext } from '@kit.ArkUI';
+import { AppCtx } from './AppCtx';
+import { PrefsStore } from '../core/storage/PrefsStore';
+
+/** 窗口坐标系下的组件矩形（单位：vp） */
+export interface HeroRectVp {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** 视频卡片跳转播放页时捕获的源封面快照 */
+export interface HeroSourceSnapshot {
+  nodeId: string;
+  matchKey: string;
+  rect: HeroRectVp;
+  radiusVp: number;
+  winW: number;
+  winH: number;
+  capturedAt: number;
+}
+
+/** 播放页在 centerX=0 / centerY=0 锚点下与源封面像素对齐的变换与裁切参数 */
+export interface HeroPlayerGeom {
+  scale: number;
+  tx: number;
+  ty: number;
+  clipW: number;
+  clipH: number;
+  innerX: number;
+  innerY: number;
+  radius: number;
+}
+
+/** 播放页注册给根 Navigation.customNavContentTransition 的转场代理回调 */
+export interface HeroPlayerHandler {
+  canPush: () => boolean;
+  runPush: (proxy: NavigationTransitionProxy) => void;
+  onPushEnded: () => void;
+  canPop: () => boolean;
+  runPop: (proxy: NavigationTransitionProxy) => void;
+  onPopEnded: () => void;
+}
+
+/** 大图查看器打开时捕获的源缩略图快照 */
+export interface BigImageOpenSnapshot {
+  url: string;
+  nodeId: string;
+  rect: HeroRectVp | null;
+  radiusVp: number;
+  winW: number;
+  winH: number;
+}
+
+/**
+ * 全站一镜到底共享元素转场协调中心：
+ * 1. 视频卡片 -> PlayerPage：基于组件实时窗口坐标 + Navigation.customNavContentTransition，
+ *    完整覆盖 NavBar（首页/动态/我的）与所有 NavDestination 子页到播放页的平滑展开与归位；
+ * 2. 图片缩略图 -> 全屏大图查看器：覆盖动态九宫格、动态详情、专栏正文与全部评论/楼中楼半模态抽屉，
+ *    支持真实原图比例平滑裁切展开、下拉跟手缩放与归位回弹；
+ * 3. 受「设置 -> 外观 -> 一镜到底转场」总开关统一控制，关闭时零介入，100% 保留默认系统转场。
+ */
+export class HeroTransition {
+  private static idSeq: number = 0;
+  private static pendingPlayer: HeroSourceSnapshot | null = null;
+  private static pendingBigImg: BigImageOpenSnapshot | null = null;
+  private static playerHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
+
+  /** 卡片展开至播放页的舒展弹簧（快启稳落，无明显过冲） */
+  static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 36);
+  /** 播放页 / 大图归位至源卡片的利落无过冲曲线 */
+  static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.82, 0.30, 1.0);
+  /** 大图展开的轻盈弹簧 */
+  static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 360, 36);
+  /** 开关判断（实时读取最新设置） */
+  static isEnabled(): boolean {
+    return PrefsStore.settings().longTakeTransitionOn;
+  }
+
+  /** 为组件封面 / 缩略图分配全站唯一的组件 id，避免多页同 BV/同图冲突 */
+  static allocId(prefix: string): string {
+    HeroTransition.idSeq += 1;
+    return 'hl_' + prefix + '_' + String(HeroTransition.idSeq);
+  }
+
+  static currentWinW(): number {
+    const w: number | undefined = AppStorage.get<number>('winWidthVp');
+    return w !== undefined && Number.isFinite(w) && w > 100 ? w : 390;
+  }
+
+  static currentWinH(): number {
+    const h: number | undefined = AppStorage.get<number>('winHeightVp');
+    return h !== undefined && Number.isFinite(h) && h > 100 ? h : 844;
+  }
+
+  /** 生成视频/直播/番剧路由匹配键，确保预捕获快照绝不误配到其他视频 */
+  static playerMatchKey(bvid: string, roomId?: number, seasonId?: number, epId?: number): string {
+    if (bvid !== '') {
+      return 'bv:' + bvid;
+    }
+    if (roomId !== undefined && roomId > 0) {
+      return 'live:' + String(roomId);
+    }
+    if (seasonId !== undefined && seasonId > 0) {
+      return 'bgm:' + String(seasonId);
+    }
+    if (epId !== undefined && epId > 0) {
+      return 'ep:' + String(epId);
+    }
+    return '';
+  }
+
+  /** 精确抓取指定 id 组件相对窗口左上角的实际视觉矩形（单位：vp） */
+  static measureRectById(uiCtx: UIContext | null, nodeId: string): HeroRectVp | null {
+    if (nodeId === '') {
+      return null;
+    }
+    const ctx: UIContext | null = uiCtx !== null ? uiCtx : AppCtx.ui();
+    if (ctx === null) {
+      return null;
+    }
+    try {
+      const info: componentUtils.ComponentInfo = ctx.getComponentUtils().getRectangleById(nodeId);
+      if (info === undefined || info === null || info.size === undefined) {
+        return null;
+      }
+      const rawW: number = Number(info.size.width);
+      const rawH: number = Number(info.size.height);
+      if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 2 || rawH <= 2) {
+        return null;
+      }
+      const sx: number = (info.scale !== undefined && Number.isFinite(info.scale.x) && info.scale.x > 0.05)
+        ? info.scale.x
+        : 1.0;
+      const sy: number = (info.scale !== undefined && Number.isFinite(info.scale.y) && info.scale.y > 0.05)
+        ? info.scale.y
+        : 1.0;
+      const tx: number = info.translate !== undefined && Number.isFinite(info.translate.x) ? info.translate.x : 0;
+      const ty: number = info.translate !== undefined && Number.isFinite(info.translate.y) ? info.translate.y : 0;
+      const wx: number = info.windowOffset !== undefined && Number.isFinite(info.windowOffset.x) ? info.windowOffset.x : 0;
+      const wy: number = info.windowOffset !== undefined && Number.isFinite(info.windowOffset.y) ? info.windowOffset.y : 0;
+
+      const gapW: number = rawW * (1 - sx) * 0.5;
+      const gapH: number = rawH * (1 - sy) * 0.5;
+      const leftPx: number = wx + tx + gapW;
+      const topPx: number = wy + ty + gapH;
+      const widthPx: number = rawW * sx;
+      const heightPx: number = rawH * sy;
+
+      const leftVp: number = ctx.px2vp(leftPx);
+      const topVp: number = ctx.px2vp(topPx);
+      const widthVp: number = ctx.px2vp(widthPx);
+      const heightVp: number = ctx.px2vp(heightPx);
+
+      if (!Number.isFinite(leftVp) || !Number.isFinite(topVp) ||
+        !Number.isFinite(widthVp) || !Number.isFinite(heightVp)) {
+        return null;
+      }
+      if (widthVp < 18 || heightVp < 18) {
+        return null;
+      }
+      const winW: number = HeroTransition.currentWinW();
+      const winH: number = HeroTransition.currentWinH();
+      // 过滤完全滚出屏幕或超出合理视口范围的节点
+      if (leftVp + widthVp <= 2 || leftVp >= winW - 2 || topVp + heightVp <= 2 || topVp >= winH - 2) {
+        return null;
+      }
+      if (widthVp > winW + 24 || heightVp > winH + 24) {
+        return null;
+      }
+      return {
+        left: leftVp,
+        top: topVp,
+        width: widthVp,
+        height: heightVp
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /** 在点击视频/番剧/直播卡片打开 PlayerPage 前捕获封面位置 */
+  static captureForPlayer(
+    uiCtx: UIContext | null,
+    nodeId: string,
+    radiusVp: number,
+    matchKey: string
+  ): void {
+    HeroTransition.pendingPlayer = null;
+    if (!HeroTransition.isEnabled() || nodeId === '' || matchKey === '') {
+      return;
+    }
+    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId);
+    if (rect === null) {
+      return;
+    }
+    HeroTransition.pendingPlayer = {
+      nodeId: nodeId,
+      matchKey: matchKey,
+      rect: rect,
+      radiusVp: Math.max(0, radiusVp),
+      winW: HeroTransition.currentWinW(),
+      winH: HeroTransition.currentWinH(),
+      capturedAt: Date.now()
+    };
+  }
+
+  static clearPendingPlayerSource(): void {
+    HeroTransition.pendingPlayer = null;
+  }
+
+  /** PlayerPage.aboutToAppear 认领本次点击预捕获的源封面快照 */
+  static consumePendingPlayerSource(matchKey: string): HeroSourceSnapshot | null {
+    const snap: HeroSourceSnapshot | null = HeroTransition.pendingPlayer;
+    HeroTransition.pendingPlayer = null;
+    if (snap === null || !HeroTransition.isEnabled() || matchKey === '') {
+      return null;
+    }
+    if ((Date.now() - snap.capturedAt) > 900) {
+      return null;
+    }
+    if (snap.matchKey !== matchKey) {
+      return null;
+    }
+    return snap;
+  }
+
+  /**
+   * 计算 PlayerPage 在 centerX=0 / centerY=0 缩放锚点下与源封面完全重合的初始几何参数：
+   * - 将顶部状态栏黑衬偏移至裁切框之外，仅精确露出视频舞台内的封面图像；
+   * - 自动兼容手机竖屏、阔折叠、横屏平板（宽黑边舞台）以及 0.74 竖版番剧海报。
+   */
+  static computePlayerGeom(
+    srcRect: HeroRectVp,
+    radiusVp: number,
+    winW: number,
+    winH: number,
+    topInset: number,
+    stageH: number
+  ): HeroPlayerGeom {
+    const safeW: number = winW > 100 ? winW : 390;
+    const safeH: number = winH > 100 ? winH : 844;
+    const safeStageH: number = stageH > 60 ? stageH : 220;
+    const scaleW: number = srcRect.width / safeW;
+    const scaleH: number = srcRect.height / safeStageH;
+    const scale: number = Math.max(0.08, Math.min(1.8, Math.max(scaleW, scaleH)));
+    const clipW: number = Math.min(safeW, Math.max(24, srcRect.width / scale));
+    const clipH: number = Math.min(safeH, Math.max(24, srcRect.height / scale));
+    const innerX: number = (clipW - safeW) * 0.5;
+    const innerY: number = -topInset + (clipH - safeStageH) * 0.5;
+    const radius: number = Math.min(64, Math.max(0, radiusVp / scale));
+    return {
+      scale: scale,
+      tx: srcRect.left,
+      ty: srcRect.top,
+      clipW: clipW,
+      clipH: clipH,
+      innerX: innerX,
+      innerY: innerY,
+      radius: radius
+    };
+  }
+
+  static registerPlayer(navDestId: string, handler: HeroPlayerHandler): void {
+    if (navDestId === '') {
+      return;
+    }
+    HeroTransition.playerHandlers.set(navDestId, handler);
+  }
+
+  static unregisterPlayer(navDestId: string): void {
+    if (navDestId === '') {
+      return;
+    }
+    HeroTransition.playerHandlers.delete(navDestId);
+  }
+
+  static getPlayerHandler(navDestId: string | undefined): HeroPlayerHandler | undefined {
+    if (navDestId === undefined || navDestId === '') {
+      return undefined;
+    }
+    return HeroTransition.playerHandlers.get(navDestId);
+  }
+
+  /**
+   * 统一全站大图打开入口：
+   * - 一镜到底开启且提供有效缩略图节点 id 时，捕获实时坐标并以一镜到底展开；
+   * - 关闭或无源节点（如更多菜单「看高清封面」）时，保留原有优雅居中缩放淡入。
+   */
+  static openBigImage(
+    uiCtx: UIContext | null,
+    url: string,
+    nodeId: string = '',
+    radiusVp: number = 8
+  ): void {
+    if (url === '') {
+      return;
+    }
+    const winW: number = HeroTransition.currentWinW();
+    const winH: number = HeroTransition.currentWinH();
+    let rect: HeroRectVp | null = null;
+    if (HeroTransition.isEnabled() && nodeId !== '') {
+      rect = HeroTransition.measureRectById(uiCtx, nodeId);
+    }
+    HeroTransition.pendingBigImg = {
+      url: url,
+      nodeId: rect !== null ? nodeId : '',
+      rect: rect,
+      radiusVp: rect !== null ? Math.max(0, radiusVp) : 0,
+      winW: winW,
+      winH: winH
+    };
+    AppStorage.setOrCreate('bigImgGeoId', rect !== null ? nodeId : '');
+    AppStorage.setOrCreate('bigImg', url);
+    AppStorage.setOrCreate('bigImgOpenTick', Date.now());
+  }
+
+  static consumePendingBigImage(expectedUrl: string): BigImageOpenSnapshot | null {
+    const snap: BigImageOpenSnapshot | null = HeroTransition.pendingBigImg;
+    HeroTransition.pendingBigImg = null;
+    if (snap === null) {
+      return null;
+    }
+    if (expectedUrl !== '' && snap.url !== expectedUrl) {
+      return null;
+    }
+    return snap;
+  }
+
+  /** 计算指定宽高比的图片在全屏视口内 ImageFit.Contain 居中后的精确目标矩形 */
+  static computeImageTargetRect(natW: number, natH: number, winW: number, winH: number): HeroRectVp {
+    const safeWinW: number = winW > 100 ? winW : 390;
+    const safeWinH: number = winH > 100 ? winH : 844;
+    if (!Number.isFinite(natW) || !Number.isFinite(natH) || natW <= 0 || natH <= 0) {
+      return { left: 0, top: 0, width: safeWinW, height: safeWinH };
+    }
+    const imgRatio: number = natW / natH;
+    const winRatio: number = safeWinW / safeWinH;
+    let dstW: number = safeWinW;
+    let dstH: number = safeWinH;
+    if (imgRatio >= winRatio) {
+      dstW = safeWinW;
+      dstH = Math.max(24, safeWinW / imgRatio);
+    } else {
+      dstH = safeWinH;
+      dstW = Math.max(24, safeWinH * imgRatio);
+    }
+    return {
+      left: (safeWinW - dstW) * 0.5,
+      top: (safeWinH - dstH) * 0.5,
+      width: dstW,
+      height: dstH
+    };
+  }
+}

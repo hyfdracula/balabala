@@ -7,6 +7,7 @@ import { FloatingBarSpec } from '../common/Chrome';
 import { DiagLog } from '../common/DiagLog';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
+import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } from '../common/HeroTransition';
 import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { Motion, MOTION_VIVID } from '../common/Motion';
@@ -81,10 +82,13 @@ struct Index {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') @Watch('onBigImgViewportChange') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') @Watch('onBigImgViewportChange') winHeightVp: number = 844;
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
   @StorageLink('bigImg') @Watch('onBigImgChange') bigImg: string = '';
   @StorageLink('bigImgGeoId') bigImgGeoId: string = '';
+  @StorageLink('bigImgOpenTick') @Watch('onBigImgOpenTick') bigImgOpenTick: number = 0;
   @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
@@ -98,9 +102,31 @@ struct Index {
   @State private bigImgOpen: boolean = false;
   @State private viewerImgUrl: string = '';
   @State private savingBigImg: boolean = false;
+  // 大图一镜到底 / 默认缩放淡入双模式状态
+  @State private bigImgHeroMode: boolean = false;
+  @State private bigImgBgOpacity: number = 0;
+  @State private bigImgChromeOpacity: number = 0;
+  @State private bigImgBoxX: number = 0;
+  @State private bigImgBoxY: number = 0;
+  @State private bigImgBoxW: number = 390;
+  @State private bigImgBoxH: number = 844;
+  @State private bigImgBoxRadius: number = 0;
+  @State private bigImgFadeScale: number = 1;
+  @State private bigImgFadeAlpha: number = 1;
+  @State private bigImgDragX: number = 0;
+  @State private bigImgDragY: number = 0;
+  @State private bigImgDragScale: number = 1;
 
   private themeSwapSeq: number = 0;
   private themeSwapTimers: number[] = [];
+  private bigImgSource: BigImageOpenSnapshot | null = null;
+  private bigImgNatW: number = 0;
+  private bigImgNatH: number = 0;
+  private bigImgAnimSeq: number = 0;
+  private bigImgClosing: boolean = false;
+  private bigImgDragging: boolean = false;
+  private bigImgLastDragEndAt: number = 0;
+  private bigImgTimers: number[] = [];
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
   aboutToAppear(): void {
@@ -113,6 +139,7 @@ struct Index {
   aboutToDisappear(): void {
     SmartGrip.dispose();
     SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
+    this.clearBigImgTimers();
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
   }
@@ -144,16 +171,208 @@ struct Index {
     return false;
   }
 
+  private clearBigImgTimers(): void {
+    for (let i = 0; i < this.bigImgTimers.length; i++) {
+      clearTimeout(this.bigImgTimers[i]);
+    }
+    this.bigImgTimers = [];
+  }
+
+  private scheduleBigImgTimer(fn: () => void, ms: number): void {
+    const id: number = setTimeout(() => {
+      const idx: number = this.bigImgTimers.indexOf(id);
+      if (idx >= 0) {
+        this.bigImgTimers.splice(idx, 1);
+      }
+      fn();
+    }, ms);
+    this.bigImgTimers.push(id);
+  }
+
+  private onBigImgViewportChange(): void {
+    if (!this.bigImgOpen || this.bigImgClosing || !this.bigImgHeroMode) {
+      return;
+    }
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    const wRef: number = this.bigImgNatW > 0 ? this.bigImgNatW : this.bigImgBoxW;
+    const hRef: number = this.bigImgNatH > 0 ? this.bigImgNatH : this.bigImgBoxH;
+    const target: HeroRectVp = HeroTransition.computeImageTargetRect(wRef, hRef, winW, winH);
+    this.bigImgBoxX = target.left;
+    this.bigImgBoxY = target.top;
+    this.bigImgBoxW = target.width;
+    this.bigImgBoxH = target.height;
+  }
+
+  private onBigImgOpenTick(): void {
+    if (this.bigImg !== '' && !this.bigImgOpen) {
+      this.openBigImgViewer(this.bigImg);
+    }
+  }
+
   private onBigImgChange(): void {
     if (this.bigImg !== '') {
-      this.viewerImgUrl = this.bigImg;
-      this.savingBigImg = false;
-      this.bigImgOpen = true;
-      SafeArea.enterDarkSurface(this.bigImgDarkToken);
-    } else {
-      this.bigImgOpen = false;
-      SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
+      this.openBigImgViewer(this.bigImg);
+    } else if (!this.bigImgClosing && this.bigImgOpen) {
+      this.finalizeBigImgClosed(this.bigImgAnimSeq);
     }
+  }
+
+  private openBigImgViewer(url: string): void {
+    this.clearBigImgTimers();
+    this.bigImgAnimSeq += 1;
+    const seq: number = this.bigImgAnimSeq;
+    this.bigImgClosing = false;
+    this.bigImgDragging = false;
+    this.bigImgDragX = 0;
+    this.bigImgDragY = 0;
+    this.bigImgDragScale = 1;
+    this.bigImgNatW = 0;
+    this.bigImgNatH = 0;
+    this.viewerImgUrl = url;
+    this.savingBigImg = false;
+
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    const snap: BigImageOpenSnapshot | null = HeroTransition.consumePendingBigImage(url);
+    this.bigImgSource = snap;
+
+    const useHero: boolean = HeroTransition.isEnabled() && snap !== null && snap.rect !== null;
+    this.bigImgHeroMode = useHero;
+    SafeArea.enterDarkSurface(this.bigImgDarkToken);
+
+    if (useHero && snap !== null && snap.rect !== null) {
+      const r: HeroRectVp = snap.rect;
+      this.bigImgBoxX = r.left;
+      this.bigImgBoxY = r.top;
+      this.bigImgBoxW = r.width;
+      this.bigImgBoxH = r.height;
+      this.bigImgBoxRadius = snap.radiusVp;
+      this.bigImgBgOpacity = 0;
+      this.bigImgChromeOpacity = 0;
+      this.bigImgFadeScale = 1;
+      this.bigImgFadeAlpha = 1;
+      this.bigImgOpen = true;
+
+      const initTarget: HeroRectVp = HeroTransition.computeImageTargetRect(r.width, r.height, winW, winH);
+      this.scheduleBigImgTimer(() => {
+        if (seq !== this.bigImgAnimSeq || this.bigImgClosing) {
+          return;
+        }
+        const finalTarget: HeroRectVp = (this.bigImgNatW > 0 && this.bigImgNatH > 0)
+          ? HeroTransition.computeImageTargetRect(this.bigImgNatW, this.bigImgNatH, winW, winH)
+          : initTarget;
+        try {
+          this.getUIContext().animateTo({ curve: HeroTransition.imageOpenSpring }, () => {
+            this.bigImgBoxX = finalTarget.left;
+            this.bigImgBoxY = finalTarget.top;
+            this.bigImgBoxW = finalTarget.width;
+            this.bigImgBoxH = finalTarget.height;
+            this.bigImgBoxRadius = 0;
+          });
+          this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+            this.bigImgBgOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 200, delay: 90, curve: Motion.std }, () => {
+            this.bigImgChromeOpacity = 1;
+          });
+        } catch (_e) {
+          this.bigImgBoxX = finalTarget.left;
+          this.bigImgBoxY = finalTarget.top;
+          this.bigImgBoxW = finalTarget.width;
+          this.bigImgBoxH = finalTarget.height;
+          this.bigImgBoxRadius = 0;
+          this.bigImgBgOpacity = 1;
+          this.bigImgChromeOpacity = 1;
+        }
+      }, 16);
+    } else {
+      this.bigImgBoxX = 0;
+      this.bigImgBoxY = 0;
+      this.bigImgBoxW = winW;
+      this.bigImgBoxH = winH;
+      this.bigImgBoxRadius = 0;
+      this.bigImgBgOpacity = 0;
+      this.bigImgChromeOpacity = 0;
+      this.bigImgFadeScale = 0.94;
+      this.bigImgFadeAlpha = 0;
+      this.bigImgOpen = true;
+
+      this.scheduleBigImgTimer(() => {
+        if (seq !== this.bigImgAnimSeq || this.bigImgClosing) {
+          return;
+        }
+        try {
+          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
+            this.bigImgBgOpacity = 1;
+            this.bigImgChromeOpacity = 1;
+            this.bigImgFadeScale = 1;
+            this.bigImgFadeAlpha = 1;
+          });
+        } catch (_e) {
+          this.bigImgBgOpacity = 1;
+          this.bigImgChromeOpacity = 1;
+          this.bigImgFadeScale = 1;
+          this.bigImgFadeAlpha = 1;
+        }
+      }, 16);
+    }
+  }
+
+  private handleBigImgDecoded(natW: number, natH: number): void {
+    if (!Number.isFinite(natW) || !Number.isFinite(natH) || natW <= 0 || natH <= 0) {
+      return;
+    }
+    if (this.bigImgNatW === natW && this.bigImgNatH === natH) {
+      return;
+    }
+    this.bigImgNatW = natW;
+    this.bigImgNatH = natH;
+    if (!this.bigImgHeroMode || this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
+      return;
+    }
+    const seq: number = this.bigImgAnimSeq;
+    // 异步延后一拍更新状态，避免命中缓存时在 onComplete 同步构建期修改 @State
+    this.scheduleBigImgTimer(() => {
+      if (seq !== this.bigImgAnimSeq || this.bigImgClosing || this.bigImgDragging || !this.bigImgOpen) {
+        return;
+      }
+      const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+      const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+      const target: HeroRectVp = HeroTransition.computeImageTargetRect(natW, natH, winW, winH);
+      try {
+        this.getUIContext().animateTo({ curve: HeroTransition.imageOpenSpring }, () => {
+          this.bigImgBoxX = target.left;
+          this.bigImgBoxY = target.top;
+          this.bigImgBoxW = target.width;
+          this.bigImgBoxH = target.height;
+          this.bigImgBoxRadius = 0;
+        });
+      } catch (_e) {
+        this.bigImgBoxX = target.left;
+        this.bigImgBoxY = target.top;
+        this.bigImgBoxW = target.width;
+        this.bigImgBoxH = target.height;
+      }
+    }, 0);
+  }
+
+  private finalizeBigImgClosed(seq: number): void {
+    if (seq !== this.bigImgAnimSeq) {
+      return;
+    }
+    this.clearBigImgTimers();
+    this.bigImgClosing = false;
+    this.bigImgDragging = false;
+    this.bigImgOpen = false;
+    this.bigImg = '';
+    this.bigImgGeoId = '';
+    this.viewerImgUrl = '';
+    this.bigImgSource = null;
+    this.bigImgDragX = 0;
+    this.bigImgDragY = 0;
+    this.bigImgDragScale = 1;
+    SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
   }
 
   private onBigImgCloseReq(): void {
@@ -308,6 +527,7 @@ struct Index {
     const startMs: number = parts.length > 2 ? Number(parts[2]) : 0;
     const cid: number = parts.length > 3 ? Number(parts[3]) : 0;
     if (bvid.startsWith('BV1')) {
+      HeroTransition.clearPendingPlayerSource();
       const safeCid: number = Number.isFinite(cid) ? cid : 0;
       PlayPreloadCache.warmVideo(bvid, safeCid);
       const p: PlayerRouteParam = {
@@ -319,14 +539,91 @@ struct Index {
     }
   }
 
+  private resolveBigImgReturnRect(): HeroRectVp | null {
+    const snap: BigImageOpenSnapshot | null = this.bigImgSource;
+    if (!this.bigImgHeroMode || !HeroTransition.isEnabled() || snap === null || snap.rect === null) {
+      return null;
+    }
+    const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    if (Math.abs(curW - snap.winW) > 6 || Math.abs(curH - snap.winH) > 6) {
+      return null;
+    }
+    if (snap.nodeId !== '') {
+      const live: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId);
+      if (live !== null) {
+        return live;
+      }
+    }
+    return snap.rect;
+  }
+
   private closeBigImg(): void {
     if (!this.bigImgOpen && this.bigImg === '') {
       return;
     }
+    if (this.bigImgClosing) {
+      // 再次触发关闭时立即落地，防止动画被打断导致卡住
+      this.finalizeBigImgClosed(this.bigImgAnimSeq);
+      return;
+    }
     Haptics.soft();
-    this.bigImgOpen = false;
-    this.bigImg = '';
-    this.bigImgGeoId = '';
+    this.bigImgClosing = true;
+    this.bigImgDragging = false;
+    this.clearBigImgTimers();
+    const seq: number = this.bigImgAnimSeq;
+    const retRect: HeroRectVp | null = this.resolveBigImgReturnRect();
+
+    // 兜底定时器，确保即使切后台打断 animateTo 也能安全关闭模态层
+    this.scheduleBigImgTimer(() => {
+      this.finalizeBigImgClosed(seq);
+    }, 360);
+
+    if (retRect !== null && this.bigImgSource !== null) {
+      const retRadius: number = this.bigImgSource.radiusVp;
+      try {
+        this.getUIContext().animateTo({
+          duration: 245,
+          curve: HeroTransition.closeCurve,
+          onFinish: () => {
+            this.finalizeBigImgClosed(seq);
+          }
+        }, () => {
+          this.bigImgBoxX = retRect.left;
+          this.bigImgBoxY = retRect.top;
+          this.bigImgBoxW = retRect.width;
+          this.bigImgBoxH = retRect.height;
+          this.bigImgBoxRadius = retRadius;
+          this.bigImgDragX = 0;
+          this.bigImgDragY = 0;
+          this.bigImgDragScale = 1;
+        });
+        this.getUIContext().animateTo({ duration: 190, curve: Motion.std }, () => {
+          this.bigImgBgOpacity = 0;
+          this.bigImgChromeOpacity = 0;
+        });
+      } catch (_e) {
+        this.finalizeBigImgClosed(seq);
+      }
+    } else {
+      try {
+        this.getUIContext().animateTo({
+          duration: 185,
+          curve: Motion.std,
+          onFinish: () => {
+            this.finalizeBigImgClosed(seq);
+          }
+        }, () => {
+          this.bigImgBgOpacity = 0;
+          this.bigImgChromeOpacity = 0;
+          this.bigImgFadeScale = 0.92;
+          this.bigImgFadeAlpha = 0;
+          this.bigImgDragY = this.bigImgDragY > 0 ? this.bigImgDragY + 36 : 0;
+        });
+      } catch (_e) {
+        this.finalizeBigImgClosed(seq);
+      }
+    }
   }
 
   private showViewerToast(msg: string, isErr: boolean = false): void {
@@ -391,19 +688,70 @@ struct Index {
 
   @Builder
   bigImgViewerCover() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Image(this.viewerImgUrl)
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Contain)
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 背景暗幕（随展开/下拉跟手/归位平滑渐变）
+      Row()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#F2000000')
+        .opacity(this.bigImgBgOpacity)
+        .onClick(() => {
+          if (this.bigImgDragging || (Date.now() - this.bigImgLastDragEndAt) < 180) {
+            return;
+          }
+          this.closeBigImg();
+        })
+
+      if (this.bigImgHeroMode) {
+        // 一镜到底共享几何容器：从缩略图原始位置/圆角无缝飞出并按真实原图比例展开
+        Stack({ alignContent: Alignment.Center }) {
+          Image(this.viewerImgUrl)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .onComplete((ev) => {
+              if (ev !== undefined && ev.width > 0 && ev.height > 0) {
+                this.handleBigImgDecoded(ev.width, ev.height);
+              }
+            })
+        }
+        .position({ x: this.bigImgBoxX, y: this.bigImgBoxY })
+        .width(this.bigImgBoxW)
+        .height(this.bigImgBoxH)
+        .borderRadius(this.bigImgBoxRadius)
+        .clip(true)
+        .scale({
+          x: this.bigImgDragScale * this.bigImgFadeScale,
+          y: this.bigImgDragScale * this.bigImgFadeScale
+        })
+        .translate({ x: this.bigImgDragX, y: this.bigImgDragY })
+        .opacity(this.bigImgFadeAlpha)
+        .onClick(() => {
+          if (this.bigImgDragging || (Date.now() - this.bigImgLastDragEndAt) < 180) {
+            return;
+          }
+          this.closeBigImg();
+        })
+      } else {
+        // 默认模式 / 无源锚点（如「看高清封面」）：保留清爽居中缩放淡入体验
+        Stack({ alignContent: Alignment.Center }) {
+          Image(this.viewerImgUrl)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Contain)
+        }
+        .width('100%')
+        .height('100%')
+        .scale({ x: this.bigImgFadeScale * this.bigImgDragScale, y: this.bigImgFadeScale * this.bigImgDragScale })
+        .translate({ x: this.bigImgDragX, y: this.bigImgDragY })
+        .opacity(this.bigImgFadeAlpha)
+        .onClick(() => {
+          if (this.bigImgDragging || (Date.now() - this.bigImgLastDragEndAt) < 180) {
+            return;
+          }
+          this.closeBigImg();
+        })
       }
-      .width('100%')
-      .height('100%')
-      .backgroundColor('#F2000000')
-      .onClick(() => {
-        this.closeBigImg();
-      })
 
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.xmark'))
@@ -416,6 +764,7 @@ struct Index {
       .backgroundColor('#73000000')
       .border({ width: 0.5, color: '#33FFFFFF' })
       .position({ right: 16, top: this.topInset + 10 })
+      .opacity(this.bigImgChromeOpacity)
       .onClick(() => {
         this.closeBigImg();
       })
@@ -458,11 +807,74 @@ struct Index {
             void this.onSaveBigImgClick(result, error);
           })
       }
+      .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .margin({ bottom: Math.max(24, this.bottomInset + 18) })
+      .position({ x: 0, bottom: Math.max(24, this.bottomInset + 18) })
+      .opacity(this.bigImgChromeOpacity)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')
+    .parallelGesture(
+      PanGesture({ direction: PanDirection.Down, distance: 12 })
+        .onActionStart(() => {
+          if (this.bigImgClosing || this.savingBigImg) {
+            return;
+          }
+          this.bigImgDragging = true;
+        })
+        .onActionUpdate((ev: GestureEvent) => {
+          if (!this.bigImgDragging || this.bigImgClosing) {
+            return;
+          }
+          const dy: number = Math.max(0, ev.offsetY);
+          const dx: number = ev.offsetX * 0.65;
+          const prog: number = Math.min(1, dy / 340);
+          this.bigImgDragX = dx;
+          this.bigImgDragY = dy;
+          this.bigImgDragScale = Math.max(0.68, 1 - prog * 0.28);
+          this.bigImgBgOpacity = Math.max(0.18, 1 - prog * 0.82);
+          this.bigImgChromeOpacity = Math.max(0, 1 - prog * 2.5);
+        })
+        .onActionEnd((ev: GestureEvent) => {
+          if (!this.bigImgDragging || this.bigImgClosing) {
+            return;
+          }
+          this.bigImgDragging = false;
+          this.bigImgLastDragEndAt = Date.now();
+          if (ev.offsetY > 92 || ev.velocityY > 620) {
+            this.closeBigImg();
+          } else {
+            try {
+              this.getUIContext().animateTo(Motion.flagshipFollow(), () => {
+                this.bigImgDragX = 0;
+                this.bigImgDragY = 0;
+                this.bigImgDragScale = 1;
+                this.bigImgBgOpacity = 1;
+                this.bigImgChromeOpacity = 1;
+              });
+            } catch (_e) {
+              this.bigImgDragX = 0;
+              this.bigImgDragY = 0;
+              this.bigImgDragScale = 1;
+              this.bigImgBgOpacity = 1;
+              this.bigImgChromeOpacity = 1;
+            }
+          }
+        })
+        .onActionCancel(() => {
+          if (!this.bigImgDragging || this.bigImgClosing) {
+            return;
+          }
+          this.bigImgDragging = false;
+          this.bigImgLastDragEndAt = Date.now();
+          this.bigImgDragX = 0;
+          this.bigImgDragY = 0;
+          this.bigImgDragScale = 1;
+          this.bigImgBgOpacity = 1;
+          this.bigImgChromeOpacity = 1;
+        })
+    )
   }
 
   @Builder
@@ -558,6 +970,47 @@ struct Index {
       .id('balabala_nav_root')
       .navDestination(this.pageMap)
       .mode(NavigationMode.Stack)
+      .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined => {
+        if (!HeroTransition.isEnabled()) {
+          return undefined;
+        }
+        if (from.mode === NavDestinationMode.DIALOG || to.mode === NavDestinationMode.DIALOG) {
+          return undefined;
+        }
+        if (operation === NavigationOperation.PUSH && to.name === 'player') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId);
+          if (handler !== undefined && handler.canPush()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 700,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPush(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPushEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
+        if (operation === NavigationOperation.POP && from.name === 'player') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId);
+          if (handler !== undefined && handler.canPop()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 700,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPop(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPopEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
+        return undefined;
+      })
       .title(
         {
           builder: () => {
@@ -599,6 +1052,7 @@ struct Index {
       // 应用内可拖曳缩放悬浮视频/直播小窗（对齐 PiliNara）
       InAppPipOverlay({
         onExpand: (p: PlayerRouteParam) => {
+          HeroTransition.clearPendingPlayerSource();
           if (!InAppPipManager.hasExpandHandoff()) {
             if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
               PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
@@ -618,21 +1072,26 @@ struct Index {
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
 
-      // 独立 0x0 锚点挂载全屏模态大图查看器（覆盖半模态评论抽屉，内置 SaveButton 一键保存原图至相册）
+      // 独立 0x0 锚点挂载全屏模态大图查看器（覆盖半模态评论抽屉，支持一镜到底与默认平滑淡入双态 + SaveButton 保存原图）
       Row()
         .width(0)
         .height(0)
         .bindContentCover($$this.bigImgOpen, this.bigImgViewerCover(), {
-          modalTransition: ModalTransition.ALPHA,
+          modalTransition: ModalTransition.NONE,
           backgroundColor: Color.Transparent,
           onWillDismiss: (action: DismissContentCoverAction) => {
+            if (this.bigImgClosing) {
+              this.finalizeBigImgClosed(this.bigImgAnimSeq);
+              action.dismiss();
+              return;
+            }
             this.closeBigImg();
-            action.dismiss();
           },
           onDisappear: () => {
-            if (this.bigImg === '') {
+            if (!this.bigImgClosing && this.bigImg === '') {
               this.bigImgOpen = false;
               this.viewerImgUrl = '';
+              this.bigImgSource = null;
               SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
             }
           }

@@ -524,6 +524,19 @@ export struct SettingsAppearancePage {
                     )
                   )
                 SettingsDivider()
+                SettingsToggleRow({
+                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                  title: '一镜到底转场',
+                  subtitle: '视频卡片进入播放页与查看大图平滑展开及归位（关闭则保留默认转场）',
+                  isOn: this.cfg.longTakeTransitionOn,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_motion', 180),
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
+                    Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
+                  }
+                })
+                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.rectangle_stack'),
                   title: '视觉皮肤',

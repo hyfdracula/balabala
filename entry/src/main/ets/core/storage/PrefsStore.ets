@@ -101,6 +101,7 @@ export interface AppSettings {
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   motionMode: string; // 'vivid' | 'classic'
+  longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 图片全屏查看，关闭则保留原默认转场）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
@@ -341,6 +342,7 @@ export function defaultAppSettings(): AppSettings {
     hdsOn: true,
     materialQuality: 'exquisite',
     motionMode: MOTION_VIVID,
+    longTakeTransitionOn: true,
     itemEnterAnim: 'scale',
     homeLayout: 'grid2',
     homeColumns: 2,
@@ -992,6 +994,7 @@ export class PrefsStore {
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
+        out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
         out.itemEnterAnim = mergeStr('itemEnterAnim', def.itemEnterAnim);
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
         out.homeColumns = out.homeLayout === 'grid3' ? 3 : (out.homeLayout === 'grid2' ? 2 : 1);
@@ -1394,6 +1397,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('hdsOn', cfg.hdsOn);
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
+    AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
     AppStorage.setOrCreate('itemEnterAnim', cfg.itemEnterAnim);
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);

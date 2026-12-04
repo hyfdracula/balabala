@@ -3,6 +3,7 @@ import { AppCtx } from '../../common/AppCtx';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -111,6 +112,7 @@ export struct WatchLaterPage {
     if (list.length === 0) {
       return;
     }
+    HeroTransition.clearPendingPlayerSource();
     Haptics.confirm();
     pushVideoFromCard(this.stack, list[0], list, 0);
   }
@@ -787,6 +789,7 @@ export struct FavoritesPage {
                   ListItem() {
                     Row({ space: 12 }) {
                       Image(item.cover)
+                        .id('hl_fav_bgm_' + item.id)
                         .width(74)
                         .height(100)
                         .borderRadius(Tokens.rMd)
@@ -824,6 +827,12 @@ export struct FavoritesPage {
                     .onClick(() => {
                       if (item.aid > 0) {
                         Haptics.tap();
+                        HeroTransition.captureForPlayer(
+                          this.getUIContext(),
+                          'hl_fav_bgm_' + item.id,
+                          Tokens.rMd,
+                          HeroTransition.playerMatchKey('', 0, item.aid, 0)
+                        );
                         const p: PlayerRouteParam = {
                           bvid: '',
                           aid: 0,
@@ -1261,6 +1270,7 @@ export struct FavDetailPage {
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accent)
               .onClick(() => {
+                HeroTransition.clearPendingPlayerSource();
                 Haptics.confirm();
                 pushVideoFromCard(this.stack, this.items[0], this.items, 0);
               })
@@ -1921,6 +1931,7 @@ export struct PersonalHubPage {
   }
 
   private openByBvid(bvid: string, title: string, cover: string): void {
+    HeroTransition.clearPendingPlayerSource();
     const p: PlayerRouteParam = {
       bvid: bvid,
       aid: 0,
@@ -2101,6 +2112,7 @@ export struct PersonalHubPage {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accent)
                   .onClick(() => {
+                    HeroTransition.clearPendingPlayerSource();
                     Haptics.confirm();
                     const list: OfflineCacheItem[] = this.activeFolderId !== ''
                       ? this.cachesInFolder(this.activeFolderId)
@@ -2236,6 +2248,7 @@ export struct PersonalHubPage {
                     ListItem() {
                       Row({ space: 10 }) {
                         Image(c.cover)
+                          .id('hl_off_' + c.bvid + '_' + c.cid)
                           .width(116)
                           .height(68)
                           .borderRadius(Tokens.rMd)
@@ -2292,6 +2305,12 @@ export struct PersonalHubPage {
                       .border(Mat.cardBorder(this.hdsOn))
                       .onClick(() => {
                         Haptics.tap();
+                        HeroTransition.captureForPlayer(
+                          this.getUIContext(),
+                          'hl_off_' + c.bvid + '_' + c.cid,
+                          Tokens.rMd,
+                          HeroTransition.playerMatchKey(c.bvid)
+                        );
                         const list: OfflineCacheItem[] = this.activeFolderId !== ''
                           ? this.cachesInFolder(this.activeFolderId)
                           : this.caches;
