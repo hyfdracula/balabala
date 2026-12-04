@@ -1,3 +1,4 @@
+import { resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -64,7 +65,8 @@ export struct SettingsHeader {
 
   private titlePillMaxW(): number {
     const rightReserve: number = this.showSearch ? 54 : 12;
-    return Math.max(150, this.winWidthVp - Tokens.pagePad * 2 - 40 - 10 - rightReserve);
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(150, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   build() {
@@ -169,8 +171,8 @@ export struct SettingsHeader {
     }
     .width('100%')
     .padding({
-      left: Tokens.pagePad,
-      right: Tokens.pagePad,
+      left: resolvePagePad(this.winWidthVp),
+      right: resolvePagePad(this.winWidthVp),
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })

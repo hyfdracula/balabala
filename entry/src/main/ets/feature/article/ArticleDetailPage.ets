@@ -1,3 +1,4 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -79,6 +80,7 @@ export struct ArticleDetailPage {
   @Prop param: ArticleDetailRouteParam = { id: '' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
@@ -740,9 +742,12 @@ export struct ArticleDetailPage {
               Blank().height(this.bottomInset + 20)
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6 })
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 6 })
           }
           .layoutWeight(1)
+          .width('100%')
+          .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
 
@@ -818,9 +823,11 @@ export struct ArticleDetailPage {
                   .onClick(() => { this.submitComment(); })
               }
               .width('100%')
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
             }
             .width('100%')
-            .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 10 })
+            .alignItems(HorizontalAlign.Center)
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 10 })
             .backgroundColor(Tokens.bg)
             .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
           }

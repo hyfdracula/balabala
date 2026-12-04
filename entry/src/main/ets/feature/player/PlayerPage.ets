@@ -2,6 +2,7 @@ import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
+import { BREAKPOINT_SM_END, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { AppCtx } from '../../common/AppCtx';
@@ -1093,12 +1094,13 @@ export struct PlayerPage {
   }
 
   private canHeroPopToMiniWindow(): boolean {
-    return HeroTransition.isEnabled() && !this.isFullscreen && !this.heroPushRunning;
+    return HeroTransition.isEnabled() && !this.isFullscreen && !this.isWideSplitLayout() && !this.heroPushRunning;
   }
 
   private canHeroPopToCard(): boolean {
     if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
-      this.switchedInPlace || this.enteringPip || this.exitingToMiniWindow || this.heroPushRunning) {
+      this.isWideSplitLayout() || this.switchedInPlace || this.enteringPip ||
+      this.exitingToMiniWindow || this.heroPushRunning) {
       return false;
     }
     const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
@@ -1160,7 +1162,7 @@ export struct PlayerPage {
     this.heroPopTargetPip = false;
     this.exitingToMiniWindow = false;
     this.popCommitted = false;
-    if (this.adoptedFromInAppPip || this.isFullscreen || !HeroTransition.isEnabled()) {
+    if (this.adoptedFromInAppPip || this.isFullscreen || this.isWideSplitLayout() || !HeroTransition.isEnabled()) {
       HeroTransition.clearPendingPlayerSource();
       return;
     }
@@ -1742,10 +1744,36 @@ export struct PlayerPage {
     return this.isFullscreen && this.winWidthVp > this.winHeightVp;
   }
 
+  private isWideSplitLayout(): boolean {
+    return !this.isFullscreen && this.winWidthVp >= 820 && this.winWidthVp > this.winHeightVp;
+  }
+
+  private splitStageWidth(): number {
+    const w: number = this.winWidthVp > 100 ? this.winWidthVp : 840;
+    return Math.max(440, Math.min(Math.round(w * 0.58), w - 360));
+  }
+
+  private relatedGridCols(): number {
+    if (this.isWideSplitLayout()) {
+      return 1;
+    }
+    return resolveListColumns(this.winWidthVp);
+  }
+
+  private relatedRows(): VideoCardItem[][] {
+    const cols: number = this.relatedGridCols();
+    const rows: VideoCardItem[][] = [];
+    for (let i = 0; i < this.related.length; i += cols) {
+      rows.push(this.related.slice(i, i + cols));
+    }
+    return rows;
+  }
+
   private portraitStageHeight(): number {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
     const byRatio: number = Math.round(w / 1.777);
-    const maxH: number = Math.max(200, Math.round(this.winHeightVp * 0.44));
+    const maxRatio: number = (w >= BREAKPOINT_SM_END && this.winHeightVp >= BREAKPOINT_SM_END) ? 0.50 : 0.44;
+    const maxH: number = Math.max(200, Math.round(this.winHeightVp * maxRatio));
     return Math.max(180, Math.min(byRatio, maxH));
   }
 
@@ -7228,7 +7256,7 @@ export struct PlayerPage {
 
         Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-        // 状态栏黑色顶衬（竖屏视频上方留出安全区）
+        // 状态栏黑色顶衬（竖屏及横屏分栏播放页顶部留出高对比安全区）
         if (!this.isFullscreen) {
           Row()
             .width('100%')
@@ -7236,7 +7264,8 @@ export struct PlayerPage {
             .backgroundColor('#000000')
         }
 
-        // 1. 顶部原生视频舞台（精确原比例 XComponent + DanmakuOverlay + 实时字幕 + 听视频 + 锁屏 + 高能条）
+        Flex({ direction: this.isWideSplitLayout() ? FlexDirection.Row : FlexDirection.Column }) {
+        // 1. 原生视频舞台（直板机/方形内屏置顶，宽横屏展开态左侧分栏；单树保活避免开合重建表面）
         Stack({ alignContent: Alignment.Center }) {
           if (!this.shouldHideVideoSurfaceForHero()) {
             XComponent({
@@ -8811,7 +8840,7 @@ export struct PlayerPage {
                   left: this.isLandscapeFullscreen() ? 18 : 10,
                   right: this.isLandscapeFullscreen() ? 18 : 10,
                   top: 14,
-                  bottom: this.isPortraitFullscreen() ? (this.bottomInset + 8) : 8
+                  bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 8) : 8
                 })
                 .linearGradient({
                   angle: 180,
@@ -8917,8 +8946,8 @@ export struct PlayerPage {
             .translate({ y: this.controlsVisible ? -108 : -62 })
           }
         }
-        .width('100%')
-        .height(this.isFullscreen ? '100%' : this.portraitStageHeight())
+        .width(this.isWideSplitLayout() ? this.splitStageWidth() : '100%')
+        .height((this.isFullscreen || this.isWideSplitLayout()) ? '100%' : this.portraitStageHeight())
         .backgroundColor('#000000')
         .clip(true)
         .onAreaChange((_o: Area, n: Area) => {
@@ -9372,7 +9401,9 @@ export struct PlayerPage {
           }
           .layoutWeight(1)
           .width('100%')
+          .height(this.isWideSplitLayout() ? '100%' : undefined)
           .backgroundColor(Tokens.bg)
+          .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
           .opacity(this.heroPanelOpacity)
         } else if (!this.isFullscreen) {
           Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
@@ -9928,25 +9959,58 @@ export struct PlayerPage {
                       .width('100%')
                       .padding({ top: 4 })
 
-                    Column({ space: 10 }) {
-                      ForEach(this.related, (item: VideoCardItem) => {
-                        VideoCardView({
-                          item: item,
-                          columns: 1,
-                          entered: true,
-                          onOpen: (v: VideoCardItem) => {
-                            this.switchToVideo(v);
+                    if (this.relatedGridCols() <= 1) {
+                      Column({ space: 10 }) {
+                        ForEach(this.related, (item: VideoCardItem) => {
+                          VideoCardView({
+                            item: item,
+                            columns: 1,
+                            entered: true,
+                            onOpen: (v: VideoCardItem) => {
+                              this.switchToVideo(v);
+                            }
+                          })
+                        }, (item: VideoCardItem) => item.id)
+                      }
+                      .width('100%')
+                    } else {
+                      Column({ space: 10 }) {
+                        ForEach(this.relatedRows(), (rowItems: VideoCardItem[], rIdx: number) => {
+                          Row({ space: 10 }) {
+                            ForEach(rowItems, (item: VideoCardItem) => {
+                              Column() {
+                                VideoCardView({
+                                  item: item,
+                                  columns: 1,
+                                  compactList: this.winWidthVp < 740,
+                                  entered: true,
+                                  onOpen: (v: VideoCardItem) => {
+                                    this.switchToVideo(v);
+                                  }
+                                })
+                              }
+                              .layoutWeight(1)
+                            }, (item: VideoCardItem) => 'rel_' + item.id)
+                            if (rowItems.length < this.relatedGridCols()) {
+                              Blank().layoutWeight(this.relatedGridCols() - rowItems.length)
+                            }
                           }
-                        })
-                      }, (item: VideoCardItem) => item.id)
+                          .width('100%')
+                          .alignItems(VerticalAlign.Top)
+                        }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.length + '_' + this.relatedGridCols())
+                      }
+                      .width('100%')
                     }
-                    .width('100%')
                   }
 
                   Blank().height(this.bottomInset + 24)
                 }
                 .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10 })
+                .padding({
+                  left: this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp),
+                  right: this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp),
+                  top: 10
+                })
               }
               .width('100%')
               .height('100%')
@@ -10686,8 +10750,13 @@ export struct PlayerPage {
           }
           .layoutWeight(1)
           .width('100%')
+          .height(this.isWideSplitLayout() ? '100%' : undefined)
+          .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
           .opacity(this.heroPanelOpacity)
         }
+        }
+        .layoutWeight(1)
+        .width('100%')
         }
         .width(this.heroActive ? this.heroWinW : '100%')
         .height(this.heroActive ? this.heroWinH : '100%')

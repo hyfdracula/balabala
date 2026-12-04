@@ -1,5 +1,6 @@
 import uiMaterial from '@ohos.arkui.uiMaterial';
 import { hdsMaterial } from '@kit.UIDesignKit';
+import { BREAKPOINT_SM_END } from './Adaptive';
 import { Tokens } from './Tokens';
 
 /**
@@ -510,8 +511,10 @@ export class Mat {
     dragBar: boolean = true
   ): SheetOptions {
     const native: boolean = glass && Mat.isNativeSupported();
+    const winW: number = AppStorage.get<number>('winWidthVp') ?? 390;
     const opts: SheetOptions = {
       height: height,
+      preferType: winW >= BREAKPOINT_SM_END ? SheetType.CENTER : SheetType.BOTTOM,
       dragBar: dragBar,
       showClose: showClose,
       backgroundColor: glass

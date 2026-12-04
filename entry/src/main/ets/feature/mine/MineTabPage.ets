@@ -1,3 +1,4 @@
+import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -39,6 +40,7 @@ export struct MineTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -610,7 +612,168 @@ export struct MineTabPage {
               }
             })
 
-            // 2. 首屏上半区 2+2 统一高频快捷区（统一无底块大气图标 + 磨砂胶囊风格）
+            // 2. 首屏高频快捷区（手机保持 2+2 双行，折叠屏展开内屏与平板自适应四列单行释放纵向空间）
+            if (this.winWidthVp >= BREAKPOINT_SM_END) {
+              Row({ space: 10 }) {
+                Row({ space: 9 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.clock_fill'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 120), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 24,
+                    slotSize: 26
+                  })
+                  Column({ space: 2 }) {
+                    Text('历史记录')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Row({ space: 2 }) {
+                      Text(String(this.historyItems.length))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .contentTransition(Motion.numTransitionIfPos(this.historyItems.length))
+                      Text('条')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .layoutWeight(1)
+                .padding({ left: 12, right: 10, top: 13, bottom: 13 })
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.stack.pushPathByName('history', null);
+                })
+
+                Row({ space: 9 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.arrow_down_circle'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 140), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 24,
+                    slotSize: 26
+                  })
+                  Column({ space: 2 }) {
+                    Text('离线缓存')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Row({ space: 2 }) {
+                      Text(String(this.offlineCount))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .contentTransition(Motion.numTransitionIfPos(this.offlineCount))
+                      Text('个')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .layoutWeight(1)
+                .padding({ left: 12, right: 10, top: 13, bottom: 13 })
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.stack.pushPathByName('hub_offline', null);
+                })
+
+                Row({ space: 9 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.wand_and_stars'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 160), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 24,
+                    slotSize: 26
+                  })
+                  Column({ space: 2 }) {
+                    Text('AI 总结')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Row({ space: 2 }) {
+                      Text(String(this.aiSummaryCount))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .contentTransition(Motion.numTransitionIfPos(this.aiSummaryCount))
+                      Text('篇')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .layoutWeight(1)
+                .padding({ left: 12, right: 10, top: 13, bottom: 13 })
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.stack.pushPathByName('hub_ai', null);
+                })
+
+                Row({ space: 9 }) {
+                  VividSpinIcon({
+                    symbol: $r('sys.symbol.square_and_pencil'),
+                    entered: this.entered,
+                    cardDelay: Motion.bloomDelayByDistance(this.wave.distanceOf('mine_row1', 180), Motion.BASE_DELAY_PRIMARY),
+                    glyphSize: 24,
+                    slotSize: 26
+                  })
+                  Column({ space: 2 }) {
+                    Text('视频笔记')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Row({ space: 2 }) {
+                      Text(String(this.noteCount))
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                        .contentTransition(Motion.numTransitionIfPos(this.noteCount))
+                      Text('条')
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .layoutWeight(1)
+                .padding({ left: 12, right: 10, top: 13, bottom: 13 })
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.stack.pushPathByName('hub_notes', null);
+                })
+              }
+              .width('100%')
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row1', n); })
+            } else {
             Column({ space: 9 }) {
               // Row 1：历史记录 + 离线缓存（与下方 AI 总结 / 视频笔记完全统一风格，大气 25vp 图标）
               Row({ space: 9 }) {
@@ -763,6 +926,7 @@ export struct MineTabPage {
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('mine_row2', n); })
             }
             .width('100%')
+            }
 
             // 3. 稍后再看（与历史记录互换位置，紧凑横向轨道直接预览播放队列）
             Column({ space: 8 }) {
@@ -1076,7 +1240,8 @@ export struct MineTabPage {
             Blank().height(this.bottomInset + Tokens.dockReserve + 22)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+          .constraintSize(this.winWidthVp >= 1080 ? { maxWidth: 960 } : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         }
         .width('100%')
         .height('100%')

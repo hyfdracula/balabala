@@ -1,3 +1,4 @@
+import { resolvePagePad } from './Adaptive';
 import { Haptics } from './Haptics';
 import { Mat } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
@@ -337,7 +338,8 @@ export struct SubPageHeader {
 
   private titlePillMaxW(): number {
     const rightReserve: number = this.rightLabel !== '' ? 96 : (this.rightSymbol !== undefined ? 54 : 12);
-    return Math.max(140, this.winWidthVp - Tokens.pagePad * 2 - 40 - 10 - rightReserve);
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(140, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   build() {
@@ -410,8 +412,8 @@ export struct SubPageHeader {
     }
     .width('100%')
     .padding({
-      left: Tokens.pagePad,
-      right: Tokens.pagePad,
+      left: resolvePagePad(this.winWidthVp),
+      right: resolvePagePad(this.winWidthVp),
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })

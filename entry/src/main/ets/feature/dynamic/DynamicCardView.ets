@@ -1,3 +1,4 @@
+import { resolvePagePad } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -64,7 +65,7 @@ export class DynamicLayoutCalc {
   }
 
   static effectiveFeedWidth(winWidthVp: number, effectiveLayout: string): number {
-    const raw: number = Math.max(240, winWidthVp - Tokens.pagePad * 2);
+    const raw: number = Math.max(240, winWidthVp - resolvePagePad(winWidthVp) * 2);
     if (effectiveLayout === 'large') {
       const cap: number = DynamicLayoutCalc.largeReadingMaxWidth(winWidthVp);
       return cap > 0 ? Math.min(raw, cap) : raw;

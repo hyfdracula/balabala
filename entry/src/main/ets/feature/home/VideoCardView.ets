@@ -1,4 +1,8 @@
-import { resolveFeedColumns } from '../../common/Adaptive';
+import {
+  resolveFeedColumns,
+  resolveHomeLargeMaxWidth,
+  resolveListColumns
+} from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -33,8 +37,11 @@ export interface CardRect {
  */
 export class HomeLayoutCalc {
   static colsFor(layout: string, winWidthVp: number): number {
-    if (layout === 'large' || layout === 'list') {
+    if (layout === 'large') {
       return 1;
+    }
+    if (layout === 'list') {
+      return resolveListColumns(winWidthVp);
     }
     const pref: number = layout === 'grid3' ? 3 : 2;
     return resolveFeedColumns(winWidthVp, pref);
@@ -45,29 +52,37 @@ export class HomeLayoutCalc {
     const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
 
     if (layout === 'list') {
-      const cardH: number = 112;
+      const cols: number = resolveListColumns(winWidthVp);
+      const gapX: number = 10;
       const gapY: number = 10;
+      const cardH: number = 112;
+      const cardW: number = cols > 1 ? (width - gapX * (cols - 1)) / cols : width;
+      const col: number = safeIdx % cols;
+      const row: number = Math.floor(safeIdx / cols);
       return {
-        x: 0,
-        y: safeIdx * (cardH + gapY),
-        w: width,
+        x: col * (cardW + gapX),
+        y: row * (cardH + gapY),
+        w: cardW,
         h: cardH,
         coverH: 92,
         infoH: 92,
-        cols: 1,
+        cols: cols,
         gapY: gapY
       };
     }
 
     if (layout === 'large') {
-      const coverH: number = Math.round(width / 1.77);
+      const cap: number = resolveHomeLargeMaxWidth(winWidthVp);
+      const cardW: number = cap > 0 ? Math.min(width, cap) : width;
+      const x: number = Math.max(0, Math.round((width - cardW) / 2));
+      const coverH: number = Math.round(cardW / 1.77);
       const infoH: number = 84;
       const cardH: number = coverH + infoH;
       const gapY: number = 12;
       return {
-        x: 0,
+        x: x,
         y: safeIdx * (cardH + gapY),
-        w: width,
+        w: cardW,
         h: cardH,
         coverH: coverH,
         infoH: infoH,
@@ -447,6 +462,10 @@ export struct MorphVideoCard {
     return HomeLayoutCalc.rectOf(this.currentIndex(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
   }
 
+  private listCoverW(): number {
+    return this.currentRect().w < 340 ? 124 : 148;
+  }
+
   private visibleRank(): number {
     const idx: number = this.currentIndex();
     const diff: number = idx - this.morphAnchorIdx;
@@ -736,7 +755,7 @@ export struct MorphVideoCard {
           x: this.layoutMode === 'list' ? 10 : 0,
           y: this.layoutMode === 'list' ? 10 : 0
         })
-        .width(this.layoutMode === 'list' ? 148 : this.currentRect().w)
+        .width(this.layoutMode === 'list' ? this.listCoverW() : this.currentRect().w)
         .height(this.layoutMode === 'list' ? 92 : this.currentRect().coverH)
         .borderRadius(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd)
         .clip(true)
@@ -808,10 +827,10 @@ export struct MorphVideoCard {
           .alignItems(HorizontalAlign.Start)
         }
         .position({
-          x: this.layoutMode === 'list' ? 168 : 0,
+          x: this.layoutMode === 'list' ? (this.listCoverW() + 20) : 0,
           y: this.layoutMode === 'list' ? 10 : this.currentRect().coverH
         })
-        .width(this.layoutMode === 'list' ? Math.max(120, this.currentRect().w - 178) : this.currentRect().w)
+        .width(this.layoutMode === 'list' ? Math.max(100, this.currentRect().w - this.listCoverW() - 30) : this.currentRect().w)
         .height(this.layoutMode === 'list' ? 92 : this.currentRect().infoH)
         .padding(
           this.layoutMode === 'list'
@@ -890,6 +909,7 @@ export struct VideoCardView {
   };
   @Prop columns: number = 2;
   @Prop largeCover: boolean = false;
+  @Prop compactList: boolean = false;
   @Prop entered: boolean = true;
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
@@ -1342,11 +1362,11 @@ export struct VideoCardView {
         this.onOpen(this.item, this.geoKey());
       })
     } else if (this.columns === 1) {
-      Row({ space: 12 }) {
+      Row({ space: this.compactList ? 10 : 12 }) {
         Column() {
           this.coverBox(Tokens.rMd, 1.6)
         }
-        .width(148)
+        .width(this.compactList ? 124 : 148)
         .flexShrink(0)
 
         Column({ space: 4 }) {
@@ -1385,7 +1405,7 @@ export struct VideoCardView {
           .alignItems(VerticalAlign.Center)
         }
         .layoutWeight(1)
-        .height(92)
+        .height(this.compactList ? 78 : 92)
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')

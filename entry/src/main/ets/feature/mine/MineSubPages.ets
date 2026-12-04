@@ -1,4 +1,10 @@
 import { fileIo, picker } from '@kit.CoreFileKit';
+import {
+  columnsTemplateOf,
+  resolveFolderColumns,
+  resolveListColumns,
+  resolvePagePad
+} from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -63,6 +69,7 @@ export struct WatchLaterPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -205,7 +212,7 @@ export struct WatchLaterPage {
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
         }
 
         if (this.loading) {
@@ -239,6 +246,7 @@ export struct WatchLaterPage {
                     VideoCardView({
                       item: item,
                       columns: 1,
+                      compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
                       entered: true,
                       hideWatchLater: true,
                       onOpen: (v: VideoCardItem) => {
@@ -267,9 +275,10 @@ export struct WatchLaterPage {
               }
             }, (item: VideoCardItem) => item.id + '_' + this.filterMode)
           }
+          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
         }
       }
@@ -294,6 +303,7 @@ export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -372,6 +382,29 @@ export struct HistoryPage {
   }
 
   @Builder
+  historyLoadMoreFooter() {
+    Column() {
+      if (this.hasMore && this.keyword.trim() === '') {
+        Row() {
+          Text('加载更早记录')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              void this.load(false);
+            })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ top: 10, bottom: this.bottomInset + 20 })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
   pageTopBar() {
     SubPageHeader({
       title: '观看历史',
@@ -422,7 +455,7 @@ export struct HistoryPage {
               })
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
           .alignItems(VerticalAlign.Center)
         }
 
@@ -440,61 +473,46 @@ export struct HistoryPage {
           })
         } else {
           List({ space: 10 }) {
-            ForEach(this.filteredItems(), (item: VideoCardItem) => {
-              ListItem() {
-                Row({ space: 8 }) {
-                  Column() {
-                    VideoCardView({
-                      item: item,
-                      columns: 1,
-                      entered: true,
-                      onOpen: (v: VideoCardItem) => {
-                        pushVideoFromCard(this.stack, v);
-                      }
-                    })
-                  }
-                  .layoutWeight(1)
+            ListItemGroup({ space: 10, footer: () => { this.historyLoadMoreFooter(); } }) {
+              ForEach(this.filteredItems(), (item: VideoCardItem) => {
+                ListItem() {
+                  Row({ space: 8 }) {
+                    Column() {
+                      VideoCardView({
+                        item: item,
+                        columns: 1,
+                        compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                        entered: true,
+                        onOpen: (v: VideoCardItem) => {
+                          pushVideoFromCard(this.stack, v);
+                        }
+                      })
+                    }
+                    .layoutWeight(1)
 
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.trash'))
-                      .fontSize(15)
-                      .fontColor([Tokens.dim2])
-                  }
-                  .width(32)
-                  .height(32)
-                  .borderRadius(16)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.deleteOne(item);
-                  })
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-            }, (item: VideoCardItem) => item.id)
-
-            if (this.hasMore && this.keyword.trim() === '') {
-              ListItem() {
-                Row() {
-                  Text('加载更早记录')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.trash'))
+                        .fontSize(15)
+                        .fontColor([Tokens.dim2])
+                    }
+                    .width(32)
+                    .height(32)
+                    .borderRadius(16)
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
-                      void this.load(false);
+                      this.deleteOne(item);
                     })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 8, bottom: this.bottomInset + 20 })
-              }
+              }, (item: VideoCardItem) => item.id)
             }
           }
+          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
         }
       }
@@ -526,6 +544,7 @@ export struct FavoritesPage {
   @Prop initialTab: string = 'folder';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -766,13 +785,13 @@ export struct FavoritesPage {
                 }
               }, (f: FavFolderItem) => String(f.id))
             }
-            .columnsTemplate('1fr 1fr')
+            .columnsTemplate(columnsTemplateOf(resolveFolderColumns(this.winWidthVp)))
             .columnsGap(10)
             .rowsGap(10)
             .layoutWeight(1)
             .width('100%')
             .align(Alignment.TopStart)
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 24 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 24 })
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring)
           }
@@ -853,9 +872,10 @@ export struct FavoritesPage {
                   }
                 }, (item: VideoCardItem) => item.id)
               }
+              .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
               .scrollBar(BarState.Off)
             }
           }
@@ -901,6 +921,7 @@ export struct FavDetailPage {
   @Prop param: FavDetailRouteParam = { mediaId: 0, title: '', cover: '', mediaCount: 0 };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -1196,6 +1217,46 @@ export struct FavDetailPage {
   }
 
   @Builder
+  favDetailFooter() {
+    Row({ space: 10 }) {
+      if (this.loadingMore || this.loadingAll) {
+        LoadingProgress().width(18).height(18).color(Tokens.accent)
+        Text('正在加载更多收藏视频（已载 ' + this.items.length + ' 个）...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      } else if (this.hasMore) {
+        Text('加载更多')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            void this.load(false);
+          })
+        Text('一键加载全部')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            void this.loadAllRemaining();
+          })
+      } else {
+        Text('已展示全部 ' + this.items.length + ' 个视频')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: this.bottomInset + 20 })
+  }
+
+  @Builder
   pageTopBar() {
     SubPageHeader({
       title: this.folderTitle,
@@ -1306,103 +1367,68 @@ export struct FavDetailPage {
           EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '该收藏夹暂无匹配视频' })
         } else {
           List({ space: 10 }) {
-            ForEach(this.items, (item: VideoCardItem, idx: number) => {
-              ListItem() {
-                Row({ space: 8 }) {
-                  if (this.batchMode) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      if (this.selectedAids.indexOf(item.aid) >= 0) {
-                        SymbolGlyph($r('sys.symbol.checkmark'))
-                          .fontSize(13)
-                          .fontColor([Tokens.accentInk])
-                      }
-                    }
-                    .width(24)
-                    .height(24)
-                    .borderRadius(12)
-                    .backgroundColor(this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.surface2)
-                    .border({ width: 1, color: this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.line })
-                    .onClick(() => { this.toggleSelectAid(item.aid); })
-                  }
-
-                  Column() {
-                    VideoCardView({
-                      item: item,
-                      columns: 1,
-                      entered: true,
-                      onOpen: (v: VideoCardItem) => {
-                        if (this.batchMode) {
-                          this.toggleSelectAid(v.aid);
-                        } else {
-                          pushVideoFromCard(this.stack, v, this.items, idx);
+            ListItemGroup({ space: 10, footer: () => { this.favDetailFooter(); } }) {
+              ForEach(this.items, (item: VideoCardItem, idx: number) => {
+                ListItem() {
+                  Row({ space: 8 }) {
+                    if (this.batchMode) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (this.selectedAids.indexOf(item.aid) >= 0) {
+                          SymbolGlyph($r('sys.symbol.checkmark'))
+                            .fontSize(13)
+                            .fontColor([Tokens.accentInk])
                         }
                       }
-                    })
-                  }
-                  .layoutWeight(1)
-
-                  if (!this.batchMode) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.trash'))
-                        .fontSize(15)
-                        .fontColor([Tokens.dim2])
+                      .width(24)
+                      .height(24)
+                      .borderRadius(12)
+                      .backgroundColor(this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.surface2)
+                      .border({ width: 1, color: this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.line })
+                      .onClick(() => { this.toggleSelectAid(item.aid); })
                     }
-                    .width(32)
-                    .height(32)
-                    .borderRadius(16)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      this.removeOne(item);
-                    })
-                  }
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-            }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
 
-            ListItem() {
-              Row({ space: 10 }) {
-                if (this.loadingMore || this.loadingAll) {
-                  LoadingProgress().width(18).height(18).color(Tokens.accent)
-                  Text('正在加载更多收藏视频（已载 ' + this.items.length + ' 个）...')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                } else if (this.hasMore) {
-                  Text('加载更多')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim)
-                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      void this.load(false);
-                    })
-                  Text('一键加载全部')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
-                    .onClick(() => {
-                      void this.loadAllRemaining();
-                    })
-                } else {
-                  Text('已展示全部 ' + this.items.length + ' 个视频')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
+                    Column() {
+                      VideoCardView({
+                        item: item,
+                        columns: 1,
+                        compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                        entered: true,
+                        onOpen: (v: VideoCardItem) => {
+                          if (this.batchMode) {
+                            this.toggleSelectAid(v.aid);
+                          } else {
+                            pushVideoFromCard(this.stack, v, this.items, idx);
+                          }
+                        }
+                      })
+                    }
+                    .layoutWeight(1)
+
+                    if (!this.batchMode) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(15)
+                          .fontColor([Tokens.dim2])
+                      }
+                      .width(32)
+                      .height(32)
+                      .borderRadius(16)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => {
+                        this.removeOne(item);
+                      })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-              .padding({ top: 10, bottom: this.bottomInset + 20 })
+              }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
             }
           }
+          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
           .onReachEnd(() => {
             if (this.hasMore && !this.loading && !this.loadingMore) {
@@ -2366,6 +2392,7 @@ export struct RelationsPage {
   @Prop param: RelationsRouteParam = { mid: 0, mode: 'following', title: '关注与粉丝' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -2542,6 +2569,24 @@ export struct RelationsPage {
   }
 
   @Builder
+  relationsLoadMoreFooter() {
+    Row() {
+      Text('加载更多')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          void this.load(false);
+        })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({ top: 10, bottom: this.bottomInset + 20 })
+  }
+
+  @Builder
   pageTopBar() {
     SubPageHeader({
       title: this.param.title !== '' ? this.param.title : '关注与粉丝',
@@ -2583,7 +2628,7 @@ export struct RelationsPage {
           }
         }
         .width('100%')
-        .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 8 })
 
         // 关注分组筛选与长按删除条（本人账号）
         if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
@@ -2640,7 +2685,7 @@ export struct RelationsPage {
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 10 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
         }
 
         if (this.loading && this.list.length === 0) {
@@ -2656,91 +2701,77 @@ export struct RelationsPage {
           })
         } else {
           List({ space: 10 }) {
-            ForEach(this.list, (u: RelationUserItem, idx: number) => {
-              ListItem() {
-                Row({ space: 10 }) {
-                  Image(u.face)
-                    .width(42)
-                    .height(42)
-                    .borderRadius(21)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                  Column({ space: 3 }) {
-                    Text(PrefsStore.formatUpName(u.mid, u.uname))
-                      .fontSize(Tokens.fsBody)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (u.sign !== '') {
-                      Text(u.sign)
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim2)
+            ListItemGroup({ space: 10, footer: () => { this.relationsLoadMoreFooter(); } }) {
+              ForEach(this.list, (u: RelationUserItem, idx: number) => {
+                ListItem() {
+                  Row({ space: 10 }) {
+                    Image(u.face)
+                      .width(42)
+                      .height(42)
+                      .borderRadius(21)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                    Column({ space: 3 }) {
+                      Text(PrefsStore.formatUpName(u.mid, u.uname))
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (u.sign !== '') {
+                        Text(u.sign)
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
                     }
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
 
-                  if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
-                    Text('分组')
-                      .fontSize(11)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                    if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
+                      Text('分组')
+                        .fontSize(11)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.assignTarget = u;
+                          this.assignSheetOpen = true;
+                        })
+                    }
+
+                    Text(u.isFollowed ? '已关注' : '+ 关注')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(u.isFollowed ? Tokens.dim : Tokens.accentInk)
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                       .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
+                      .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
                       .onClick(() => {
-                        Haptics.tap();
-                        this.assignTarget = u;
-                        this.assignSheetOpen = true;
+                        this.toggleFollow(u, idx);
                       })
                   }
-
-                  Text(u.isFollowed ? '已关注' : '+ 关注')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(u.isFollowed ? Tokens.dim : Tokens.accentInk)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
-                    .onClick(() => {
-                      this.toggleFollow(u, idx);
-                    })
-                }
-                .width('100%')
-                .padding(12)
-                .borderRadius(Tokens.rCard)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .onClick(() => {
-                  Haptics.tap();
-                  const p: UpSpaceRouteParam = { mid: u.mid, name: u.uname, face: u.face };
-                  this.stack.pushPathByName('up_space', p);
-                })
-              }
-            }, (u: RelationUserItem) => this.mode + '_' + u.mid)
-
-            ListItem() {
-              Row() {
-                Text('加载更多')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.dim2)
-                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(Tokens.rCard)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
                   .onClick(() => {
-                    void this.load(false);
+                    Haptics.tap();
+                    const p: UpSpaceRouteParam = { mid: u.mid, name: u.uname, face: u.face };
+                    this.stack.pushPathByName('up_space', p);
                   })
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding({ top: 6, bottom: this.bottomInset + 20 })
+                }
+              }, (u: RelationUserItem) => this.mode + '_' + u.mid)
             }
           }
+          .lanes(resolveListColumns(this.winWidthVp), 10)
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
           .scrollBar(BarState.Off)
         }
 

@@ -1,3 +1,4 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -51,6 +52,7 @@ export struct DynamicDetailPage {
   };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1801,7 +1803,8 @@ export struct DynamicDetailPage {
               Blank().height(this.bottomInset + 86)
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4 })
           }
         .width('100%')
         .height('100%')

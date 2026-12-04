@@ -1,3 +1,4 @@
+import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
@@ -83,6 +84,9 @@ export struct ShellPage {
       return 182;
     }
     const base: number = this.storyEntryOn ? 204 : 236;
+    if (this.winWidthVp >= BREAKPOINT_SM_END) {
+      return this.storyEntryOn ? 220 : 256;
+    }
     return this.winWidthVp < 370 ? base - 16 : base;
   }
 
@@ -286,7 +290,8 @@ export struct ShellPage {
         }
       }
       .width(this.dockLayout === 'split' ? '100%' : undefined)
-      .padding(this.dockLayout === 'split' ? { left: Tokens.pagePad, right: Tokens.pagePad } : 0)
+      .constraintSize(this.dockLayout === 'split' && this.winWidthVp >= BREAKPOINT_SM_END ? { maxWidth: 680 } : {})
+      .padding(this.dockLayout === 'split' ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) } : 0)
       .margin({ bottom: this.bottomInset + 10 })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)

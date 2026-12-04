@@ -1,3 +1,4 @@
+import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -795,6 +796,26 @@ export struct SearchPage {
   }
 
   @Builder
+  videoLoadMoreFooter() {
+    Row() {
+      Text(this.loading ? '加载中...' : '加载更多')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          if (!this.loading) {
+            void this.doSearch(this.query, false);
+          }
+        })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({ top: 10, bottom: this.bottomInset + 20 })
+  }
+
+  @Builder
   pageTopBar() {
     Row({ space: 8 }) {
       GlassSymbolButton({
@@ -1026,7 +1047,7 @@ export struct SearchPage {
                     }
                     .width('100%')
 
-                    Column({ space: 2 }) {
+                    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
                       ForEach(this.hotWords, (kw: string, idx: number) => {
                         Row({ space: 12 }) {
                           Text(String(idx + 1))
@@ -1042,7 +1063,7 @@ export struct SearchPage {
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .layoutWeight(1)
                         }
-                        .width('100%')
+                        .width(this.winWidthVp >= 640 ? '50%' : '100%')
                         .padding({ left: 12, right: 12, top: 11, bottom: 11 })
                         .borderRadius(Tokens.rMd)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
@@ -1062,7 +1083,7 @@ export struct SearchPage {
                 }
               }
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: this.bottomInset + 24 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 24 })
             }
             .layoutWeight(1)
             .align(Alignment.Top)
@@ -1204,44 +1225,29 @@ export struct SearchPage {
               })
             } else {
               List({ space: 10 }) {
-                ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
-                  ListItem() {
-                    VideoCardView({
-                      item: item,
-                      columns: 1,
-                      entered: true,
-                      onOpen: (v: VideoCardItem, gid: string) => {
-                        this.openVideo(v, gid);
-                      },
-                      onOpenUp: (v: VideoCardItem) => {
-                        this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
-                      }
-                    })
-                  }
-                }, (item: VideoCardItem) => item.id)
-
-                ListItem() {
-                  Row() {
-                    Text(this.loading ? '加载中...' : '加载更多')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim2)
-                      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.surface2)
-                      .onClick(() => {
-                        if (!this.loading) {
-                          void this.doSearch(this.query, false);
+                ListItemGroup({ space: 10, footer: () => { this.videoLoadMoreFooter(); } }) {
+                  ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
+                    ListItem() {
+                      VideoCardView({
+                        item: item,
+                        columns: 1,
+                        compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                        entered: true,
+                        onOpen: (v: VideoCardItem, gid: string) => {
+                          this.openVideo(v, gid);
+                        },
+                        onOpenUp: (v: VideoCardItem) => {
+                          this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
                         }
                       })
-                  }
-                  .width('100%')
-                  .justifyContent(FlexAlign.Center)
-                  .padding({ top: 6, bottom: this.bottomInset + 20 })
+                    }
+                  }, (item: VideoCardItem) => item.id)
                 }
               }
+              .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
             }
           } else if (this.activeTab === 'bangumi') {
@@ -1310,9 +1316,10 @@ export struct SearchPage {
                   }
                 }, (b: BangumiCardItem) => String(b.seasonId))
               }
+              .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
               .scrollBar(BarState.Off)
             }
           } else if (this.activeTab === 'live') {
@@ -1325,6 +1332,7 @@ export struct SearchPage {
                     VideoCardView({
                       item: lv,
                       columns: 1,
+                      compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
                       entered: true,
                       onOpen: (v: VideoCardItem, gid: string) => {
                         this.openVideo(v, gid);
@@ -1333,9 +1341,10 @@ export struct SearchPage {
                   }
                 }, (lv: VideoCardItem) => lv.id)
               }
+              .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
               .scrollBar(BarState.Off)
             }
           } else {
@@ -1392,9 +1401,10 @@ export struct SearchPage {
                   }
                 }, (up: SearchUpItem) => String(up.mid))
               }
+              .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
               .scrollBar(BarState.Off)
             }
           }

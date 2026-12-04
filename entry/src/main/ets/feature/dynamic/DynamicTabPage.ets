@@ -3,7 +3,8 @@ import {
   dynLayoutLabel,
   nextDynLayout,
   resolveDynamicColumns,
-  resolveEffectiveDynLayout
+  resolveEffectiveDynLayout,
+  resolvePagePad
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -1780,7 +1781,7 @@ export struct DynamicTabPage {
                 .listDirection(Axis.Horizontal)
                 .scrollBar(BarState.Off)
                 .edgeEffect(EdgeEffect.Spring)
-                .contentStartOffset(Tokens.pagePad)
+                .contentStartOffset(resolvePagePad(this.winWidthVp))
                 .contentEndOffset(this.upBarEndOffsetVp())
                 .alignListItem(ListItemAlign.Center)
                 .width('100%')
@@ -1815,7 +1816,7 @@ export struct DynamicTabPage {
                       })
                   }
                   .width('100%')
-                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
 
                   Scroll() {
                     Row({ space: 10 }) {
@@ -1870,7 +1871,7 @@ export struct DynamicTabPage {
                         })
                       }, (lu: DynamicLiveUpItem) => 'dlive_' + lu.roomId)
                     }
-                    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 2 })
+                    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 2 })
                   }
                   .scrollable(ScrollDirection.Horizontal)
                   .align(Alignment.Start)
@@ -1957,7 +1958,7 @@ export struct DynamicTabPage {
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Center)
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
                 .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
                 .gesture(
                   SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })

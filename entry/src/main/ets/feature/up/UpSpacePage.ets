@@ -1,3 +1,4 @@
+import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -42,6 +43,7 @@ export struct UpSpacePage {
   @Prop param: UpSpaceRouteParam = { mid: 0, name: '', face: '' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -119,6 +121,19 @@ export struct UpSpacePage {
       this.dynamics = merged;
     }
     this.dynLoading = false;
+  }
+
+  private videoCols(): number {
+    return resolveListColumns(this.winWidthVp);
+  }
+
+  private videoRows(): VideoCardItem[][] {
+    const cols: number = this.videoCols();
+    const rows: VideoCardItem[][] = [];
+    for (let i = 0; i < this.videos.length; i += cols) {
+      rows.push(this.videos.slice(i, i + cols));
+    }
+    return rows;
   }
 
   private openDynamicDetail(d: DynamicFeedItem): void {
@@ -765,6 +780,7 @@ export struct UpSpacePage {
                   }
                 }
                 .width('100%')
+                .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
               }
             } else {
             // 空间内投稿搜索（对齐 PiliPlus）
@@ -813,30 +829,70 @@ export struct UpSpacePage {
               EmptyStateView({ symbol: $r('sys.symbol.play_video'), title: '暂无投稿视频' })
             } else {
               Column({ space: 10 }) {
-                ForEach(this.videos, (item: VideoCardItem) => {
-                  VideoCardView({
-                    item: item,
-                    columns: 1,
-                    entered: true,
-                    onOpen: (v: VideoCardItem) => {
-                      if (!v.isLive && v.bvid !== '') {
-                        PlayPreloadCache.warmVideo(v.bvid, v.cid);
+                if (this.videoCols() <= 1) {
+                  ForEach(this.videos, (item: VideoCardItem) => {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      entered: true,
+                      onOpen: (v: VideoCardItem) => {
+                        if (!v.isLive && v.bvid !== '') {
+                          PlayPreloadCache.warmVideo(v.bvid, v.cid);
+                        }
+                        const p: PlayerRouteParam = {
+                          bvid: v.bvid,
+                          aid: v.aid,
+                          cid: v.cid,
+                          title: v.title,
+                          cover: v.cover,
+                          ownerName: v.ownerName,
+                          ownerMid: v.ownerMid,
+                          ownerFace: this.info !== null ? this.info.face : this.param.face,
+                          duration: v.duration
+                        };
+                        this.stack.pushPathByName('player', p);
                       }
-                      const p: PlayerRouteParam = {
-                        bvid: v.bvid,
-                        aid: v.aid,
-                        cid: v.cid,
-                        title: v.title,
-                        cover: v.cover,
-                        ownerName: v.ownerName,
-                        ownerMid: v.ownerMid,
-                        ownerFace: this.info !== null ? this.info.face : this.param.face,
-                        duration: v.duration
-                      };
-                      this.stack.pushPathByName('player', p);
+                    })
+                  }, (item: VideoCardItem) => item.id)
+                } else {
+                  ForEach(this.videoRows(), (rowItems: VideoCardItem[], rIdx: number) => {
+                    Row({ space: 10 }) {
+                      ForEach(rowItems, (item: VideoCardItem) => {
+                        Column() {
+                          VideoCardView({
+                            item: item,
+                            columns: 1,
+                            compactList: this.winWidthVp < 760,
+                            entered: true,
+                            onOpen: (v: VideoCardItem) => {
+                              if (!v.isLive && v.bvid !== '') {
+                                PlayPreloadCache.warmVideo(v.bvid, v.cid);
+                              }
+                              const p: PlayerRouteParam = {
+                                bvid: v.bvid,
+                                aid: v.aid,
+                                cid: v.cid,
+                                title: v.title,
+                                cover: v.cover,
+                                ownerName: v.ownerName,
+                                ownerMid: v.ownerMid,
+                                ownerFace: this.info !== null ? this.info.face : this.param.face,
+                                duration: v.duration
+                              };
+                              this.stack.pushPathByName('player', p);
+                            }
+                          })
+                        }
+                        .layoutWeight(1)
+                      }, (item: VideoCardItem) => item.id)
+                      if (rowItems.length < this.videoCols()) {
+                        Blank().layoutWeight(this.videoCols() - rowItems.length)
+                      }
                     }
-                  })
-                }, (item: VideoCardItem) => item.id)
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top)
+                  }, (rowItems: VideoCardItem[], rIdx: number) => 'uvr_' + rIdx + '_' + rowItems.length + '_' + this.videoCols())
+                }
 
                 Row() {
                   Text('加载更多投稿')
@@ -860,7 +916,7 @@ export struct UpSpacePage {
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4 })
         }
         .width('100%')
         .height('100%')

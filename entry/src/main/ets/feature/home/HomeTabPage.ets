@@ -1,3 +1,4 @@
+import { BREAKPOINT_SM_END, resolveBangumiColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -160,11 +161,20 @@ export struct HomeTabPage {
     return this.heroCount() > 0 ? 220 : 0;
   }
 
+  private pagePadVp(): number {
+    return resolvePagePad(this.winWidthVp);
+  }
+
+  private bangumiItemWidthPercent(): string {
+    const cols: number = resolveBangumiColumns(this.winWidthVp);
+    return (100 / cols).toFixed(4) + '%';
+  }
+
   private onWinWidthChange(): void {
     const prevWinW: number = this.feedWinWidthVp;
     const prevFeedW: number = this.feedWidthVp;
     const nextWinW: number = this.winWidthVp;
-    const nextFeedW: number = Math.max(240, nextWinW - Tokens.pagePad * 2);
+    const nextFeedW: number = Math.max(240, nextWinW - resolvePagePad(nextWinW) * 2);
 
     const gridCount: number = this.gridItems().length;
     const scrollY: number = this.scroller.currentOffset().yOffset;
@@ -256,7 +266,7 @@ export struct HomeTabPage {
   aboutToAppear(): void {
     this.layoutMode = this.homeLayout;
     this.feedWinWidthVp = this.winWidthVp;
-    this.feedWidthVp = Math.max(240, this.winWidthVp - Tokens.pagePad * 2);
+    this.feedWidthVp = Math.max(240, this.winWidthVp - resolvePagePad(this.winWidthVp) * 2);
 
     const defTab: string = PrefsStore.settings().defaultHomeTab;
     if (defTab === 'hot' || defTab === 'bangumi' || defTab === 'rank' || defTab === 'live') {
@@ -925,7 +935,11 @@ export struct HomeTabPage {
       const label: string = nextLayout === 'list'
         ? '长条'
         : (nextLayout === 'grid2' ? '双列卡' : (nextLayout === 'grid3' ? '三列卡' : '大封面'));
-      Toast.info('已切换为「' + label + '」');
+      const actualCols: number = HomeLayoutCalc.colsFor(nextLayout, this.winWidthVp);
+      const showColsSuffix: boolean = (nextLayout === 'list' && actualCols > 1)
+        || (nextLayout === 'grid2' && actualCols > 2)
+        || (nextLayout === 'grid3' && actualCols > 3);
+      Toast.info('已切换为「' + (showColsSuffix ? (label + ' · ' + actualCols + '列') : label) + '」');
     }
   }
 
@@ -1156,7 +1170,7 @@ export struct HomeTabPage {
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
                   }
-                  .width('33.33%')
+                  .width(this.bangumiItemWidthPercent())
                   .padding({ left: 4, right: 4, bottom: 12 })
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onTouch((ev: TouchEvent) => {
@@ -1173,7 +1187,7 @@ export struct HomeTabPage {
                 }, (b: BangumiCardItem) => 'bgm_' + b.seasonId + '_' + this.bangumiType)
               }
               .width('100%')
-              .padding({ left: Tokens.pagePad - 4, right: Tokens.pagePad - 4 })
+              .padding({ left: this.pagePadVp() - 4, right: this.pagePadVp() - 4 })
             } else {
               // 可选：首页沉浸封面推荐大横幅轮播（显式固定 210vp 高度 + 防外层横滑切频道误触 + 下方列表自动去重）
               if (this.heroCount() > 0) {
@@ -1211,6 +1225,8 @@ export struct HomeTabPage {
                       }
                       .width('100%')
                       .height('100%')
+                      .borderRadius(Tokens.rLg)
+                      .clip(true)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                       .onTouch((ev: TouchEvent) => {
                         if (!hero.isLive && hero.bvid !== '') {
@@ -1238,6 +1254,8 @@ export struct HomeTabPage {
                   }
                   .width('100%')
                   .height(210)
+                  .displayCount(this.winWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 2 : 1)
+                  .itemSpace(this.winWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 10 : 0)
                   .borderRadius(Tokens.rLg)
                   .clip(true)
                   .autoPlay(this.immersiveCoverAutoPlay)
@@ -1256,7 +1274,7 @@ export struct HomeTabPage {
                 }
                 .width('100%')
                 .height(210)
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+                .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
                 .onTouch((ev: TouchEvent) => {
                   const now: number = Date.now();
                   if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
@@ -1308,7 +1326,7 @@ export struct HomeTabPage {
                 })
               }
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+              .padding({ left: this.pagePadVp(), right: this.pagePadVp() })
 
               if (this.supportsLoadMore()) {
                 Row({ space: 8 }) {

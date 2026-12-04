@@ -1,5 +1,7 @@
 import { display, window } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
+import { SafeArea } from './SafeArea';
+import { Tokens } from './Tokens';
 
 export const BREAKPOINT_XS_END: number = 320;
 export const BREAKPOINT_SM_END: number = 600;
@@ -125,6 +127,98 @@ export function resolveDynamicColumns(widthVp: number, effectiveLayout: string):
   return 2;
 }
 
+/**
+ * 页面左右水平留白（直板机严格沿用 Tokens.pagePad=14vp，折叠屏展开态与平板适度舒展边距）。
+ */
+export function resolvePagePad(widthVp: number): number {
+  if (widthVp >= BREAKPOINT_MD_END) {
+    return 24;
+  }
+  if (widthVp >= BREAKPOINT_SM_END) {
+    return 18;
+  }
+  return Tokens.pagePad;
+}
+
+/**
+ * 通用横向视频/信息卡片列表列数（搜索结果、UP 投稿、相关推荐、历史/稍后再看/收藏夹详情）：
+ * - 直板机与外屏保持单列；
+ * - 折叠屏展开内屏（如 PXM 665/940vp、Mate X8 ~740vp）自动升级双列，超宽屏三列。
+ */
+export function resolveListColumns(widthVp: number, minTwoColVp: number = 640): number {
+  if (widthVp >= 1160) {
+    return 3;
+  }
+  if (widthVp >= minTwoColVp) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * 番剧 / 影视 3:4 竖版海报宫格自适应列数：
+ * 手机 3 列，PXM 竖态 4 列，Mate X8 方形内屏 / PXM 横态 5 列，大平板 6 列。
+ */
+export function resolveBangumiColumns(widthVp: number): number {
+  if (widthVp >= 1040) {
+    return 6;
+  }
+  if (widthVp >= 740) {
+    return 5;
+  }
+  if (widthVp >= BREAKPOINT_SM_END) {
+    return 4;
+  }
+  return 3;
+}
+
+/**
+ * 收藏夹封面网格自适应列数（手机 2 列，折叠屏内屏 3~4 列，超宽屏 5 列）。
+ */
+export function resolveFolderColumns(widthVp: number): number {
+  if (widthVp >= 1040) {
+    return 5;
+  }
+  if (widthVp >= BREAKPOINT_MD_END) {
+    return 4;
+  }
+  if (widthVp >= BREAKPOINT_SM_END) {
+    return 3;
+  }
+  return 2;
+}
+
+/**
+ * 单栏阅读与表单页面（动态详情、专栏阅读、设置页）大屏居中限宽，避免折叠屏展开态图文过度拉宽。
+ * 返回 0 表示不限宽（铺满容器）。
+ */
+export function resolveReadingMaxWidth(widthVp: number): number {
+  if (widthVp >= 1200) {
+    return 740;
+  }
+  if (widthVp >= 680) {
+    return 660;
+  }
+  return 0;
+}
+
+/**
+ * 首页「大封面」模式大屏居中限宽，防止 16:9 单卡在折叠屏展开态撑满整屏高度。
+ */
+export function resolveHomeLargeMaxWidth(widthVp: number): number {
+  return widthVp >= BREAKPOINT_SM_END ? 540 : 0;
+}
+
+/** 生成 ArkUI Grid 的 `1fr 1fr ...` 等分列模板字符串 */
+export function columnsTemplateOf(cols: number): string {
+  const safe: number = cols < 1 ? 1 : (cols > 6 ? 6 : Math.floor(cols));
+  const parts: string[] = [];
+  for (let i = 0; i < safe; i++) {
+    parts.push('1fr');
+  }
+  return parts.join(' ');
+}
+
 export function foldStateOf(status: number): FoldState {
   if (status <= 0) {
     return 'folded';
@@ -143,18 +237,74 @@ export class Adaptive {
   private static boundWin: window.Window | null = null;
   private static sizeListening: boolean = false;
   private static foldListening: boolean = false;
+  private static modeListening: boolean = false;
+  private static foldSettleTimer: number = -1;
   private static widthVp: number = 390;
   private static heightVp: number = 844;
   private static fold: FoldState = 'folded';
 
   private static readonly handleResize: (size: window.Size) => void = (size: window.Size): void => {
+    const prevW: number = Adaptive.widthVp;
+    const prevH: number = Adaptive.heightVp;
     Adaptive.updateFromPx(size.width, size.height);
+    if (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20) {
+      SafeArea.refreshCurrentInsets();
+    }
   };
 
   private static readonly handleFold: (status: display.FoldStatus) => void = (status: display.FoldStatus): void => {
     Adaptive.fold = foldStateOf(status as number);
-    Adaptive.publish();
+    Adaptive.refreshFromWindow(true);
+    Adaptive.scheduleFoldSettleRefresh();
   };
+
+  private static readonly handleDisplayMode: (_mode: display.FoldDisplayMode) => void =
+    (_mode: display.FoldDisplayMode): void => {
+      try {
+        if (display.isFoldable()) {
+          Adaptive.fold = foldStateOf(display.getFoldStatus() as number);
+        }
+      } catch (_e) {
+      }
+      Adaptive.refreshFromWindow(true);
+      Adaptive.scheduleFoldSettleRefresh();
+    };
+
+  private static clearFoldSettleTimer(): void {
+    if (Adaptive.foldSettleTimer >= 0) {
+      clearTimeout(Adaptive.foldSettleTimer);
+      Adaptive.foldSettleTimer = -1;
+    }
+  }
+
+  private static scheduleFoldSettleRefresh(): void {
+    Adaptive.clearFoldSettleTimer();
+    Adaptive.foldSettleTimer = setTimeout(() => {
+      Adaptive.foldSettleTimer = -1;
+      Adaptive.refreshFromWindow(true);
+    }, 120);
+  }
+
+  static refreshFromWindow(syncInsets: boolean = false): void {
+    const win: window.Window | null = Adaptive.boundWin;
+    if (win !== null) {
+      try {
+        const rect = win.getWindowProperties().windowRect;
+        if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+          Adaptive.updateFromPx(rect.width, rect.height);
+          if (syncInsets) {
+            SafeArea.refreshInsets(win);
+          }
+          return;
+        }
+      } catch (_e) {
+      }
+    }
+    Adaptive.publish();
+    if (syncInsets) {
+      SafeArea.refreshCurrentInsets();
+    }
+  }
 
   private static updateFromPx(widthPx: number, heightPx: number): void {
     if (widthPx > 0) {
@@ -224,9 +374,19 @@ export class Adaptive {
       } catch (_e) {
       }
     }
+    if (!Adaptive.modeListening) {
+      try {
+        if (display.isFoldable()) {
+          display.on('foldDisplayModeChange', Adaptive.handleDisplayMode);
+          Adaptive.modeListening = true;
+        }
+      } catch (_e) {
+      }
+    }
   }
 
   static detach(): void {
+    Adaptive.clearFoldSettleTimer();
     if (Adaptive.boundWin !== null && Adaptive.sizeListening) {
       try {
         Adaptive.boundWin.off('windowSizeChange', Adaptive.handleResize);
@@ -240,6 +400,13 @@ export class Adaptive {
       } catch (_e) {
       }
       Adaptive.foldListening = false;
+    }
+    if (Adaptive.modeListening) {
+      try {
+        display.off('foldDisplayModeChange', Adaptive.handleDisplayMode);
+      } catch (_e) {
+      }
+      Adaptive.modeListening = false;
     }
     Adaptive.boundWin = null;
   }

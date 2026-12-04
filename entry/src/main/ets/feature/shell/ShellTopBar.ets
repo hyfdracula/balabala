@@ -1,4 +1,4 @@
-import { resolveEffectiveDynLayout } from '../../common/Adaptive';
+import { resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -314,7 +314,7 @@ export struct ShellTopBar {
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
-          .width('100%')
+          .constraintSize({ maxWidth: '100%' })
           .padding(3)
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
@@ -353,7 +353,7 @@ export struct ShellTopBar {
           }
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
-          .width('100%')
+          .constraintSize({ maxWidth: '100%' })
           .padding(3)
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
@@ -542,8 +542,8 @@ export struct ShellTopBar {
     }
     .width('100%')
     .padding({
-      left: Tokens.pagePad,
-      right: Tokens.pagePad,
+      left: resolvePagePad(this.winWidthVp),
+      right: resolvePagePad(this.winWidthVp),
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })

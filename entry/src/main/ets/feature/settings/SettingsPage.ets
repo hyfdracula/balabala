@@ -1,3 +1,4 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -80,6 +81,7 @@ export struct SettingsPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -412,7 +414,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.4.0')
+      Text('BalaBala v1.4.1')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -582,7 +584,8 @@ export struct SettingsPage {
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           } else {
             Column({ space: 9 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -1219,7 +1222,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.4.0',
+                    valueText: 'v1.4.1',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
@@ -1311,7 +1314,8 @@ export struct SettingsPage {
                 Blank().height(this.bottomInset + 24)
               }
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
             }
           }
         .width('100%')
