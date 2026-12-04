@@ -8,6 +8,7 @@ import {
   computeAudioPrewarmEnd,
   computeTrackSidxEnd,
   computeVideoPrewarmEnd,
+  isFpsCompatibleForSmoothSwitch,
   LocalMpdServer
 } from './DashMpdBuilder';
 
@@ -177,7 +178,8 @@ function pickInitialAndTargetTracksForWarm(
     let lowestBelow: VideoStreamTrack | null = null;
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      if (t.id >= target.id || isHdrTrack(t) || codecFamilyForWarm(t.codecs) !== targetFam) {
+      if (t.id >= target.id || isHdrTrack(t) || codecFamilyForWarm(t.codecs) !== targetFam ||
+        !isFpsCompatibleForSmoothSwitch(t, target)) {
         continue;
       }
       if (lowestBelow === null || t.id < lowestBelow.id) {

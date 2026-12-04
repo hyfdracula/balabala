@@ -14,7 +14,7 @@ import { isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
-import { LocalMpdServer } from './DashMpdBuilder';
+import { isFpsCompatibleForSmoothSwitch, LocalMpdServer } from './DashMpdBuilder';
 
 export interface VideoRenderBox {
   w: number;
@@ -653,6 +653,9 @@ export class AvPlayerController {
   private seekStartTs: number = 0;
   private midStallWatchdogTimer: number = -1;
   private seekWatchdogTimer: number = -1;
+  private progressStallTimer: number = -1;
+  private progressWatchLastPosMs: number = -1;
+  private progressWatchStallSinceTs: number = 0;
   private midRecoveryCount: number = 0;
   private lastMidRecoveryTs: number = 0;
   private recoveringMidPlayback: boolean = false;
@@ -857,6 +860,132 @@ export class AvPlayerController {
     }
   }
 
+  private clearProgressStallWatchdog(): void {
+    if (this.progressStallTimer >= 0) {
+      clearInterval(this.progressStallTimer);
+      this.progressStallTimer = -1;
+    }
+    this.progressWatchLastPosMs = -1;
+    this.progressWatchStallSinceTs = 0;
+  }
+
+  private armProgressStallWatchdog(gen: number, attempt: number): void {
+    this.clearProgressStallWatchdog();
+    if (this.disposed || AvPlayerController.appInBackground || gen !== this.loadGen || attempt !== this.attemptGen ||
+      this.player === null || AvPlayerController.activeOwner !== this || this.liveStreamMode ||
+      !this.hasRecoverableSource()) {
+      return;
+    }
+    this.progressWatchLastPosMs = this.getBestResumePosMs();
+    this.progressWatchStallSinceTs = 0;
+    this.progressStallTimer = setInterval(() => {
+      if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+        this.player === null || AvPlayerController.activeOwner !== this) {
+        this.clearProgressStallWatchdog();
+        return;
+      }
+      if (AvPlayerController.appInBackground || this.userPausedIntent || this.liveStreamMode ||
+        this.recoveringMidPlayback || !this.firstFrameEmitted || this.seekPending) {
+        this.progressWatchLastPosMs = -1;
+        this.progressWatchStallSinceTs = 0;
+        return;
+      }
+      if (this.isBufferingNow && this.midStallWatchdogTimer >= 0) {
+        this.progressWatchStallSinceTs = 0;
+        return;
+      }
+      const av: media.AVPlayer = this.player;
+      const st: string = this.getNativeState(av);
+      if (st !== 'playing') {
+        if (st === 'paused' || st === 'stopped' || st === 'completed' || st === 'idle' || st === 'error' || st === 'released') {
+          this.clearProgressStallWatchdog();
+        }
+        return;
+      }
+      let curMs: number = -1;
+      try {
+        const rawCur: number = av.currentTime;
+        if (Number.isFinite(rawCur) && rawCur >= 0) {
+          curMs = Math.floor(rawCur);
+        }
+      } catch (_ce) {
+      }
+      if (curMs < 0) {
+        return;
+      }
+      if (this.currentDurationMs > 0 && curMs >= this.currentDurationMs - 2500) {
+        this.progressWatchLastPosMs = curMs;
+        this.progressWatchStallSinceTs = 0;
+        return;
+      }
+      if (this.progressWatchLastPosMs < 0 || (curMs - this.progressWatchLastPosMs) >= 100) {
+        this.progressWatchLastPosMs = curMs;
+        this.progressWatchStallSinceTs = 0;
+        return;
+      }
+      const now: number = Date.now();
+      if (this.progressWatchStallSinceTs <= 0) {
+        this.progressWatchStallSinceTs = now;
+        return;
+      }
+      const frozenMs: number = now - this.progressWatchStallSinceTs;
+      if (frozenMs < 4800) {
+        return;
+      }
+      const proxyDead: boolean = this.currentDashMode === 'proxy' &&
+        this.activeDashSid > 0 &&
+        !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
+      const proxyErr: boolean = this.currentDashMode === 'proxy' &&
+        this.activeDashSid > 0 &&
+        LocalMpdServer.shared().hasSessionUpstreamError(this.activeDashSid);
+      if (proxyDead || proxyErr) {
+        const why: string = proxyDead ? 'silent-stall-proxy-dead' : 'silent-stall-proxy-err';
+        DiagLog.record('PLAYER', 'silent-stall-watchdog reason=' + why + ' frozen=' + String(frozenMs) + 'ms pos=' + String(curMs));
+        this.clearProgressStallWatchdog();
+        void this.recoverPlaybackAt(this.getBestResumePosMs(), why, true, false);
+        return;
+      }
+      void av.getPlaybackInfo().then((info: media.PlaybackInfo) => {
+        if (this.disposed || AvPlayerController.appInBackground || gen !== this.loadGen || attempt !== this.attemptGen ||
+          this.player !== av || this.recoveringMidPlayback || this.userPausedIntent || this.seekPending) {
+          return;
+        }
+        if (this.getNativeState(av) !== 'playing') {
+          return;
+        }
+        let checkCur: number = -1;
+        try {
+          const rawCheck: number = av.currentTime;
+          if (Number.isFinite(rawCheck) && rawCheck >= 0) {
+            checkCur = Math.floor(rawCheck);
+          }
+        } catch (_ce2) {
+        }
+        if (checkCur >= 0 && (checkCur - curMs) >= 100) {
+          this.progressWatchLastPosMs = checkCur;
+          this.progressWatchStallSinceTs = 0;
+          return;
+        }
+        const curRate: number = Number(info[media.PlaybackInfoKey.DOWNLOAD_RATE] ?? 0);
+        const avgRate: number = Number(info[media.PlaybackInfoKey.AVG_DOWNLOAD_RATE] ?? 0);
+        const bestRate: number = Math.max(curRate, avgRate);
+        if (frozenMs >= 9500 || bestRate < 64000) {
+          DiagLog.record('PLAYER', 'silent-stall-watchdog frozen=' + String(frozenMs) + 'ms pos=' + String(curMs) +
+            ' rate=' + String(bestRate));
+          this.clearProgressStallWatchdog();
+          void this.recoverPlaybackAt(this.getBestResumePosMs(), 'silent-play-stall', true, false);
+        }
+      }).catch(() => {
+        if (!this.disposed && !AvPlayerController.appInBackground && gen === this.loadGen &&
+          attempt === this.attemptGen && !this.recoveringMidPlayback && !this.userPausedIntent && !this.seekPending) {
+          DiagLog.record('PLAYER', 'silent-stall-watchdog frozen=' + String(frozenMs) + 'ms pos=' + String(curMs) + ' info-err');
+          this.clearProgressStallWatchdog();
+          void this.recoverPlaybackAt(this.getBestResumePosMs(), 'silent-play-stall', true, false);
+        }
+      });
+    }, 2500);
+  }
+
   private resetBufferingTracking(): void {
     this.isBufferingNow = false;
     this.bufferingStartTs = 0;
@@ -869,6 +998,7 @@ export class AvPlayerController {
     this.clearInitialSeekTimer();
     this.clearFgHealthTimer();
     this.clearMidRecoveryWatchdogs();
+    this.clearProgressStallWatchdog();
   }
 
   private getBestResumePosMs(): number {
@@ -1042,6 +1172,7 @@ export class AvPlayerController {
     this.clearStartupWatchdog();
     this.clearFgHealthTimer();
     this.clearMidRecoveryWatchdogs();
+    this.clearProgressStallWatchdog();
     this.pendingUpgradeTarget = null;
     this.seekPending = false;
     this.seekTargetMs = -1;
@@ -1158,6 +1289,7 @@ export class AvPlayerController {
   /** 记录应用切入后台时的播放快照，供切回前台时精准决定是否恢复及触发卡死巡检 */
   private markEnteredBackground(): void {
     this.clearFgHealthTimer();
+    this.clearProgressStallWatchdog();
     this.bgEpoch += 1;
     this.bgEnteredAtTs = Date.now();
     this.bgInterruptedByAudioFocus = false;
@@ -1348,6 +1480,7 @@ export class AvPlayerController {
         }
       }
       this.armForegroundHealthWatchdog(this.loadGen, this.attemptGen, 2000, false);
+      this.armProgressStallWatchdog(this.loadGen, this.attemptGen);
       return;
     }
 
@@ -2300,9 +2433,11 @@ export class AvPlayerController {
       this.currentState = state;
       if (state === 'idle') {
         this.prepareStarted = false;
+        this.clearProgressStallWatchdog();
       } else if (state === 'error') {
         this.hadFatalError = true;
         this.prepareStarted = false;
+        this.clearProgressStallWatchdog();
       }
       const boundGen: number = this.sourceGen;
       const boundAttempt: number = this.activeAttemptGen;
@@ -2433,6 +2568,9 @@ export class AvPlayerController {
         // 首帧流畅起播后，延迟 0.65s 无缝升至目标高画质（目标轨 init+sidx 已在首帧后完成预热）
         if (this.pendingUpgradeTarget !== null && !AvPlayerController.appInBackground) {
           this.scheduleSmoothUpgrade(boundGen, 650);
+        }
+        if (!AvPlayerController.appInBackground) {
+          this.armProgressStallWatchdog(boundGen, boundAttempt);
         }
       } else if (state === 'paused') {
         this.clearStartupWatchdog();
@@ -2718,6 +2856,7 @@ export class AvPlayerController {
             } catch (_pe) {
             }
           }
+          this.clearProgressStallWatchdog();
           this.callbacks.onBuffering(false);
           this.callbacks.onStateChange(realSt === 'stopped' ? 'stopped' : 'paused');
           void this.syncAvSessionState(false, this.getBestResumePosMs());
@@ -2797,6 +2936,7 @@ export class AvPlayerController {
     this.clearStartupWatchdog();
     this.clearFgHealthTimer();
     this.clearMidRecoveryWatchdogs();
+    this.clearProgressStallWatchdog();
     // 播中出错触发多级兜底时保留当前播放进度，避免从 00:00 重头播放（直播模式严格禁止 seek）
     if (!this.liveStreamMode) {
       const preservePos: number = this.pendingSeekMs > 1500
@@ -3012,6 +3152,9 @@ export class AvPlayerController {
         continue;
       }
       if (this.codecFamilyOf(t.codecs) !== targetFamily) {
+        continue;
+      }
+      if (!isFpsCompatibleForSmoothSwitch(t, targetTrack)) {
         continue;
       }
       const existing: VideoStreamTrack | undefined = byQn.get(t.id);
