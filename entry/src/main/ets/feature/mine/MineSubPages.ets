@@ -41,6 +41,17 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: 
   if (!item.isLive && item.bvid !== '') {
     PlayPreloadCache.warmVideo(item.bvid, item.cid);
   }
+  let resumeStartMs: number | undefined = undefined;
+  if (!item.isLive && item.badgeText !== '已看完') {
+    const localSec: number = item.bvid !== '' ? PrefsStore.loadProgressSec(item.bvid) : 0;
+    const bestSec: number = item.progressSec > 0 ? item.progressSec : localSec;
+    if (bestSec > 0) {
+      const nearEnd: boolean = item.duration > 0 && bestSec >= (item.duration - 5);
+      if (!nearEnd) {
+        resumeStartMs = Math.round(bestSec * 1000);
+      }
+    }
+  }
   const p: PlayerRouteParam = {
     bvid: item.bvid,
     aid: item.aid,
@@ -51,10 +62,13 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: 
     ownerMid: item.ownerMid,
     ownerFace: item.ownerFace,
     duration: item.duration,
+    startMs: resumeStartMs,
     isLive: item.isLive,
     roomId: item.roomId,
     playlist: playlist,
-    playlistIndex: index
+    playlistIndex: index,
+    videoWidth: item.width,
+    videoHeight: item.height
   };
   stack.pushPathByName('player', p);
 }
@@ -424,6 +438,44 @@ export struct HistoryPage {
     this.loading = false;
   }
 
+  private refreshVisibleProgress(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    let changed: boolean = false;
+    const next: VideoCardItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const cur: VideoCardItem = this.items[i];
+      if (!cur.isLive && cur.bvid !== '') {
+        const savedSec: number = PrefsStore.loadProgressSec(cur.bvid);
+        if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
+          const clone: VideoCardItem = {
+            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
+            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
+            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
+            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
+            likeCount: cur.likeCount, duration: cur.duration,
+            pubdate: cur.pubdate, tname: cur.tname,
+            badgeText: cur.duration > 0 && savedSec >= (cur.duration - 3) ? '已看完' : '',
+            isLive: cur.isLive, roomId: cur.roomId,
+            progressSec: savedSec,
+            width: cur.width, height: cur.height,
+            isChargeOnly: cur.isChargeOnly,
+            historyBusiness: cur.historyBusiness,
+            liveStatus: cur.liveStatus
+          };
+          next.push(clone);
+          changed = true;
+          continue;
+        }
+      }
+      next.push(cur);
+    }
+    if (changed) {
+      this.items = next;
+    }
+  }
+
   private filteredItems(): VideoCardItem[] {
     const q: string = this.keyword.trim().toLowerCase();
     if (q === '') {
@@ -608,7 +660,7 @@ export struct HistoryPage {
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
                 }
-              }, (item: VideoCardItem) => item.id)
+              }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
             }
           }
           .lanes(resolveListColumns(this.winWidthVp, 720), 10)
@@ -629,6 +681,9 @@ export struct HistoryPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      this.refreshVisibleProgress();
+    })
   }
 }
 
@@ -972,7 +1027,7 @@ export struct FavoritesPage {
                       }
                     })
                   }
-                }, (item: VideoCardItem) => item.id)
+                }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .layoutWeight(1)

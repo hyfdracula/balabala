@@ -9,7 +9,7 @@ import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroPlayerGeom, HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
+import { HeroPlayerGeom, HeroPlayerHandler, HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
@@ -262,6 +262,44 @@ struct HighEnergyWaveView {
   }
 }
 
+/** 播放工具箱快捷功能磁贴（独立 @Component + @Prop 确保 @State 切换时高亮状态实时刷新） */
+@Component
+struct PlayerMoreToolTile {
+  sym: Resource = $r('sys.symbol.gearshape');
+  @Prop label: string = '';
+  @Prop active: boolean = false;
+  onTap: () => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Column({ space: 5 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(this.sym)
+          .fontSize(20)
+          .fontColor([this.active ? Tokens.accentInk : Tokens.fg])
+      }
+      .width(42)
+      .height(42)
+      .borderRadius(21)
+      .backgroundColor(this.active ? Tokens.accent : Tokens.surface2)
+      Text(this.label)
+        .fontSize(11)
+        .fontWeight(this.active ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.active ? Tokens.accent : Tokens.dim)
+        .maxLines(1)
+    }
+    .width('25%')
+    .margin({ bottom: 10 })
+    .alignItems(HorizontalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
 function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
   const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;
@@ -358,6 +396,8 @@ export struct PlayerPage {
 
   private navDestId: string = '';
   private heroSource: HeroSourceSnapshot | null = null;
+  private heroHandlerObj: HeroPlayerHandler | null = null;
+  private heroPushDoneFn: (() => void) | null = null;
   private heroPushStarted: boolean = false;
   private heroPushRunning: boolean = false;
   private heroGuardTimer: number = -1;
@@ -367,6 +407,7 @@ export struct PlayerPage {
   private heroPopTargetPip: boolean = false;
   private popCommitted: boolean = false;
   private switchedInPlace: boolean = false;
+  private sessionAppliedResumeMs: number = 0;
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
   @State private screenLocked: boolean = false;
@@ -962,6 +1003,11 @@ export struct PlayerPage {
     this.currentAid = this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(this.currentBvid);
     this.currentCid = this.param.cid;
     this.durationMs = this.param.duration * 1000;
+    if (this.param.videoWidth !== undefined && this.param.videoWidth > 0 &&
+      this.param.videoHeight !== undefined && this.param.videoHeight > 0) {
+      this.videoW = this.param.videoWidth;
+      this.videoH = this.param.videoHeight;
+    }
 
     // 若由应用内悬浮小窗无缝还原，直接接管活跃 AvPlayerController（热换绑 Surface，零卡顿、不从头重启）
     const expandKey: string = InAppPipManager.makeMediaKey(
@@ -1153,9 +1199,11 @@ export struct PlayerPage {
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
     }
-    if (this.navDestId !== '') {
-      HeroTransition.unregisterPlayer(this.navDestId);
+    if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+      HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
       this.navDestId = '';
+      this.heroHandlerObj = null;
+      this.heroPushDoneFn = null;
     }
     this.clearHideTimer();
     this.clearSleepTimer();
@@ -1181,11 +1229,7 @@ export struct PlayerPage {
       this.castUnsub = null;
     }
     AppStorage.setOrCreate('activeContinuePlay', undefined);
-    if (this.currentBvid !== '' && this.currentMs > 2000 && !PrefsStore.settings().incognitoMode) {
-      PrefsStore.saveProgressSec(this.currentBvid, this.currentMs / 1000);
-      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, this.currentMs / 1000);
-    }
+    this.persistCurrentProgressNow();
     if (this.isFullscreen) {
       void SafeArea.setFullscreenPlayer(false);
     }
@@ -1255,14 +1299,39 @@ export struct PlayerPage {
     return this.heroPopFrozen && (this.audioOnlyMode || this.heroPopSnap !== null || this.resolvedStageCover() !== '');
   }
 
+  private persistCurrentProgressNow(): void {
+    if (this.param.isLive === true || this.currentBvid === '' || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    const bestMs: number = Math.max(this.currentMs, livePos);
+    if (bestMs > 2000) {
+      PrefsStore.saveProgressSec(this.currentBvid, bestMs / 1000);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, bestMs / 1000);
+    }
+  }
+
+  private finishActiveHeroPushIfAny(): void {
+    const doneFn: (() => void) | null = this.heroPushDoneFn;
+    this.heroPushDoneFn = null;
+    this.heroPushRunning = false;
+    if (doneFn !== null) {
+      try {
+        doneFn();
+      } catch (_e) {
+      }
+    }
+  }
+
   private canHeroPopToMiniWindow(): boolean {
-    return HeroTransition.isEnabled() && !this.isFullscreen && !this.isWideSplitLayout() && !this.heroPushRunning;
+    return HeroTransition.isEnabled() && !this.isFullscreen && !this.isWideSplitLayout();
   }
 
   private canHeroPopToCard(): boolean {
     if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
       this.isWideSplitLayout() || this.switchedInPlace || this.enteringPip ||
-      this.exitingToMiniWindow || this.heroPushRunning) {
+      this.exitingToMiniWindow) {
       return false;
     }
     const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
@@ -1289,8 +1358,8 @@ export struct PlayerPage {
   private stageCoverFit(): ImageFit {
     const w: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
     const h: number = this.portraitStageHeight();
-    if (this.heroPopTargetPip && h > 0 && (w / h) <= 2.08) {
-      return ImageFit.Cover;
+    if (this.heroPopTargetPip) {
+      return ImageFit.Contain;
     }
     if (this.heroSource !== null && this.param.isBangumi !== true) {
       const sr: HeroRectVp = this.heroSource.rect;
@@ -1304,6 +1373,7 @@ export struct PlayerPage {
   private settleHeroImmediate(): void {
     this.clearHeroTimers();
     this.heroPushRunning = false;
+    this.heroPushDoneFn = null;
     this.heroActive = false;
     this.heroScale = 1;
     this.heroTx = 0;
@@ -1367,21 +1437,29 @@ export struct PlayerPage {
     this.heroPushRunning = false;
     this.heroActive = true;
 
+    // 立即在 aboutToAppear 预注册 HeroHandler，彻底消除连续快速开关视频时 customNavContentTransition 抢先于 onReady 导致的失效
+    const handler: HeroPlayerHandler = this.ensureHeroHandler();
+    HeroTransition.registerPendingPlayer(handler);
+
     this.clearHeroTimers();
     this.heroGuardTimer = setTimeout(() => {
       this.heroGuardTimer = -1;
       if (!this.heroPushStarted && this.heroActive) {
         this.settleHeroImmediate();
       }
-    }, 240);
+    }, 520);
   }
 
-  private registerHeroHandlers(destId: string): void {
-    HeroTransition.registerPlayer(destId, {
+  private ensureHeroHandler(): HeroPlayerHandler {
+    if (this.heroHandlerObj !== null) {
+      return this.heroHandlerObj;
+    }
+    const handler: HeroPlayerHandler = {
       canPush: (): boolean => {
         return this.heroSource !== null &&
           HeroTransition.isEnabled() &&
           !this.isFullscreen &&
+          !this.isWideSplitLayout() &&
           !this.adoptedFromInAppPip &&
           !this.heroPushStarted;
       },
@@ -1402,17 +1480,19 @@ export struct PlayerPage {
             return;
           }
           finished = true;
+          this.heroPushDoneFn = null;
           this.settleHeroImmediate();
           try {
             proxy.finishTransition();
           } catch (_e) {
           }
         };
+        this.heroPushDoneFn = done;
 
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 720);
+        }, 560);
 
         try {
           this.getUIContext().animateTo({
@@ -1444,7 +1524,12 @@ export struct PlayerPage {
         }
       },
       onPushEnded: (): void => {
-        this.settleHeroImmediate();
+        if (!this.popCommitted) {
+          this.settleHeroImmediate();
+        } else {
+          this.heroPushRunning = false;
+          this.heroPushDoneFn = null;
+        }
       },
       canPop: (): boolean => {
         if (this.heroPopTargetPip) {
@@ -1453,6 +1538,7 @@ export struct PlayerPage {
         return this.canHeroPopToCard();
       },
       runPop: (proxy: NavigationTransitionProxy): void => {
+        this.finishActiveHeroPushIfAny();
         this.clearHeroTimers();
         const toPip: boolean = this.heroPopTargetPip;
         if (!this.heroPopFrozen) {
@@ -1482,7 +1568,14 @@ export struct PlayerPage {
         if (toPip) {
           const pipWinW: number = this.winWidthVp > 100 ? this.winWidthVp : winW;
           const pipWinH: number = this.winHeightVp > 100 ? this.winHeightVp : winH;
-          targetRect = InAppPipManager.predictTargetRect(pipWinW, pipWinH, this.topInset, this.bottomInset);
+          targetRect = InAppPipManager.predictTargetRect(
+            pipWinW,
+            pipWinH,
+            this.topInset,
+            this.bottomInset,
+            this.videoW,
+            this.videoH
+          );
           targetRadius = InAppPipManager.CARD_RADIUS_VP;
         } else {
           const snap: HeroSourceSnapshot | null = this.heroSource;
@@ -1492,7 +1585,7 @@ export struct PlayerPage {
           }
           winW = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
           winH = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : snap.winH);
-          const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId);
+          const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId, true);
           targetRect = liveRect !== null ? liveRect : snap.rect;
           targetRadius = snap.radiusVp;
         }
@@ -1522,21 +1615,22 @@ export struct PlayerPage {
         this.heroOverlayOpacity = 1;
         this.heroActive = true;
 
+        const closeDurMs: number = toPip ? 330 : 360;
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 440);
+        }, 560);
 
         if (toPip) {
           this.heroPipRevealTimer = setTimeout(() => {
             this.heroPipRevealTimer = -1;
             InAppPipManager.revealFromHero();
-          }, 220);
+          }, 275);
         }
 
         try {
           this.getUIContext().animateTo({
-            duration: 265,
+            duration: closeDurMs,
             curve: HeroTransition.closeCurve,
             onFinish: () => {
               done();
@@ -1551,21 +1645,21 @@ export struct PlayerPage {
             this.heroInnerY = target.innerY;
             this.heroRadius = target.radius;
           });
-          this.getUIContext().animateTo({ duration: 95, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({ duration: 135, curve: Motion.std }, () => {
             this.heroPanelOpacity = 0;
             this.heroOverlayOpacity = 0;
           });
-          this.getUIContext().animateTo({ duration: 200, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({ duration: 280, curve: Motion.std }, () => {
             this.heroScrimAlpha = 0;
           });
           if (!toPip && this.heroPopSnap !== null && this.resolvedStageCover() !== '') {
-            this.getUIContext().animateTo({ duration: 155, delay: 35, curve: Motion.std }, () => {
+            this.getUIContext().animateTo({ duration: 200, delay: 45, curve: Motion.std }, () => {
               this.heroPopSnapOpacity = 0;
             });
           }
           this.getUIContext().animateTo({
-            duration: toPip ? 55 : 75,
-            delay: toPip ? 210 : 190,
+            duration: toPip ? 60 : 80,
+            delay: toPip ? 270 : 280,
             curve: Motion.std
           }, () => {
             this.heroShellOpacity = 0;
@@ -1582,7 +1676,13 @@ export struct PlayerPage {
         // 保持 heroActive 与 heroShellOpacity=0 直至 NavDestination 销毁，避免退场末帧闪回全屏
         this.heroShellOpacity = 0;
       }
-    });
+    };
+    this.heroHandlerObj = handler;
+    return handler;
+  }
+
+  private registerHeroHandlers(destId: string): void {
+    HeroTransition.registerPlayer(destId, this.ensureHeroHandler());
   }
 
   private syncHdrDisplayState(active: boolean): void {
@@ -1906,13 +2006,39 @@ export struct PlayerPage {
     return this.isFullscreen && this.winWidthVp > this.winHeightVp;
   }
 
+  private isWideSplitViewportForPortrait(): boolean {
+    // 折叠屏展开态（Mate X / Pura X 等 600vp+ 近方/宽内屏）与平板统一支持竖屏视频左右分栏
+    return this.winWidthVp >= BREAKPOINT_SM_END;
+  }
+
+  private isPortraitSplitLayout(): boolean {
+    return !this.isFullscreen &&
+      this.param.isLive !== true &&
+      this.isPortraitVideo() &&
+      this.isWideSplitViewportForPortrait();
+  }
+
   private isWideSplitLayout(): boolean {
-    return !this.isFullscreen && this.winWidthVp >= 820 && this.winWidthVp > this.winHeightVp;
+    return (!this.isFullscreen && this.winWidthVp >= 820 && this.winWidthVp > this.winHeightVp) ||
+      this.isPortraitSplitLayout();
   }
 
   private splitStageWidth(): number {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 840;
+    if (this.isPortraitSplitLayout()) {
+      const availH: number = this.winHeightVp > 240 ? this.winHeightVp : 760;
+      const vRatio: number = (this.videoW > 0 && this.videoH > 0) ? (this.videoW / this.videoH) : (9 / 16);
+      const idealW: number = Math.round(availH * vRatio);
+      const minRightW: number = w >= 720 ? 310 : 272;
+      const maxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.58), w - minRightW));
+      const minLeftW: number = Math.min(maxLeftW, Math.max(260, Math.round(w * 0.36)));
+      return Math.max(minLeftW, Math.min(maxLeftW, idealW));
+    }
     return Math.max(440, Math.min(Math.round(w * 0.58), w - 360));
+  }
+
+  private isCompactSplitPanel(): boolean {
+    return this.isWideSplitLayout() && (this.winWidthVp - this.splitStageWidth()) < 360;
   }
 
   private relatedGridCols(): number {
@@ -2035,7 +2161,7 @@ export struct PlayerPage {
   }
 
   private topOverlaySafePad(): number {
-    return this.isPortraitFullscreen() ? this.topInset : 0;
+    return (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? this.topInset : 0;
   }
 
   private audioOnlyCoverSize(): number {
@@ -3591,7 +3717,12 @@ export struct PlayerPage {
         if (stream !== null) {
           const bCfg: AppSettings = PrefsStore.settings();
           const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.isPlaybackPermitted();
-          const startPosMs: number = this.param.startMs !== undefined && this.param.startMs > 0 ? this.param.startMs : 0;
+          const bgmSavedSec: number = detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid) : 0;
+          const bgmDurSec: number = detail.duration > 0 ? detail.duration : this.param.duration;
+          const startPosMs: number = (this.param.startMs !== undefined && this.param.startMs > 0)
+            ? this.param.startMs
+            : (bgmSavedSec >= 3 && (bgmDurSec <= 0 || bgmSavedSec < (bgmDurSec - 5)) ? bgmSavedSec * 1000 : 0);
+          this.sessionAppliedResumeMs = startPosMs;
           const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
             return;
@@ -3647,6 +3778,23 @@ export struct PlayerPage {
       }
       this.viewPoints = meta.viewPoints;
       this.subtitleTracks = meta.subtitles;
+      // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效断点则自动同步续播
+      const cloudPosMs: number = meta.lastPlayTimeMs ?? 0;
+      const cloudCid: number = meta.lastPlayCid ?? 0;
+      if (this.sessionAppliedResumeMs === 0 &&
+        cloudPosMs > 3000 &&
+        (cloudCid <= 0 || cloudCid === cid) &&
+        this.currentMs < 4000 &&
+        (this.durationMs <= 0 || cloudPosMs < (this.durationMs - 5000)) &&
+        this.avCtrl !== null &&
+        !this.pageDisposed &&
+        this.param.isLive !== true) {
+        this.sessionAppliedResumeMs = cloudPosMs;
+        this.currentMs = cloudPosMs;
+        this.danmakuSeekRev += 1;
+        this.avCtrl.seekTo(cloudPosMs);
+        Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
+      }
       const subPref: string = PrefsStore.settings().subtitlePref;
       if (this.subtitleOn && subPref !== 'manual' && meta.subtitles.length > 0) {
         let pickIdx: number = 0;
@@ -4053,6 +4201,7 @@ export struct PlayerPage {
     const d: VideoDetailModel | null = this.detail;
     const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     const livePosNow: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    this.persistCurrentProgressNow();
     const payload: InAppPipPayload = {
       bvid: this.currentBvid,
       aid: d !== null ? d.aid : this.param.aid,
@@ -4069,7 +4218,9 @@ export struct PlayerPage {
       roomId: rid > 0 ? rid : this.param.roomId,
       isBangumi: d !== null ? d.isBangumi : this.param.isBangumi,
       seasonId: d !== null ? d.seasonId : this.param.seasonId,
-      epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId
+      epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId,
+      videoWidth: this.videoW,
+      videoHeight: this.videoH
     };
     this.pageActive = false;
     if (willHeroPip) {
@@ -4259,11 +4410,21 @@ export struct PlayerPage {
 
     const activeCid: number = this.currentCid;
     const savedSec: number = PrefsStore.loadProgressSec(bvid);
-    const paramStart: number = this.param.startMs !== undefined && this.param.startMs > 0 ? this.param.startMs : 0;
+    const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
+    const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
+      ? this.param.startMs
+      : 0;
     const durSecEst: number = this.durationMs > 0 ? (this.durationMs / 1000) : this.param.duration;
     const resumeMs: number = paramStart > 0
       ? paramStart
-      : (savedSec > 5 && (durSecEst <= 0 || savedSec < (durSecEst - 8)) ? savedSec * 1000 : 0);
+      : (savedSec >= 3 && (durSecEst <= 0 || savedSec < (durSecEst - 5)) ? savedSec * 1000 : 0);
+    this.sessionAppliedResumeMs = resumeMs;
+    if (resumeMs > 0 && !adoptingLive) {
+      this.currentMs = resumeMs;
+      if (paramStart > 0 && matchesInitialParam) {
+        Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+      }
+    }
 
     const cfg: AppSettings = PrefsStore.settings();
     if (adoptingLive) {
@@ -4376,8 +4537,9 @@ export struct PlayerPage {
       willAutoPlay = allowAutoPlay;
       this.avCtrl.setMetadata(tTitle, tAuthor, tCover, this.durationMs);
 
-      // 若开启「Story 视频自动竖屏连刷」且流元数据本身即原生竖屏，在启动 AVPlayer 前直接移交已拉取的流并切入竖屏页，省去 1 次无效起播与重复请求
-      if (cfg.storyAutoVertical && this.param.startMs === undefined && stream !== null && stream.dashVideos.length > 0) {
+      // 若开启「Story 视频自动竖屏连刷」且流元数据本身即原生竖屏，在启动 AVPlayer 前直接移交已拉取的流并切入竖屏页；
+      // 折叠屏展开态 / 平板宽窗自动保留在播放页内采用「左竖屏视频 + 右简介评论」分栏排版（顶栏仍保留一键进 Story 沉浸刷入口）
+      if (cfg.storyAutoVertical && !this.isWideSplitViewportForPortrait() && this.param.startMs === undefined && stream !== null && stream.dashVideos.length > 0) {
         const probeTr = stream.dashVideos[0];
         if (probeTr.width > 0 && probeTr.height > probeTr.width * 1.15) {
           const dNow: VideoDetailModel | null = this.detail;
@@ -4684,8 +4846,13 @@ export struct PlayerPage {
     if (targetBvid === '') {
       return;
     }
+    this.persistCurrentProgressNow();
     this.switchedInPlace = true;
     HeroTransition.clearPendingPlayerSource();
+    if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+      this.videoW = item.width;
+      this.videoH = item.height;
+    }
     this.liked = false;
     this.coined = false;
     this.faved = false;
@@ -4860,6 +5027,7 @@ export struct PlayerPage {
       void this.openInAppMiniWindow(true);
       return;
     }
+    this.persistCurrentProgressNow();
     this.popCommitted = true;
     this.pageActive = false;
     if (this.canHeroPopToCard()) {
@@ -5726,7 +5894,7 @@ export struct PlayerPage {
             .onClick(() => {
               this.applySpeed(sp);
             })
-        }, (sp: number) => String(sp))
+        }, (sp: number) => String(sp) + '_' + (this.playbackSpeed === sp ? '1' : '0'))
       }
       .width('100%')
     }
@@ -6002,7 +6170,7 @@ export struct PlayerPage {
             Haptics.tick();
             this.dmSendColorDec = clr.dec;
           })
-        }, (clr: DanmakuSendColor) => 'dmc_' + clr.dec)
+        }, (clr: DanmakuSendColor) => 'dmc_' + clr.dec + '_' + (this.dmSendColorDec === clr.dec ? '1' : '0'))
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
@@ -6258,7 +6426,7 @@ export struct PlayerPage {
                 this.switchSeasonEpisode(ep);
               })
             }
-          }, (ep: VideoSeasonEpisode, epIdx: number) => 'esheet_' + epIdx + '_' + ep.cid)
+          }, (ep: VideoSeasonEpisode, epIdx: number) => 'esheet_' + epIdx + '_' + ep.cid + '_' + (ep.cid === this.currentCid ? '1' : '0'))
         }
         .layoutWeight(1)
         .width('100%')
@@ -7181,54 +7349,94 @@ export struct PlayerPage {
               .onClick(() => {
                 this.applyAspectMode(m);
               })
-          }, (m: string) => m)
+          }, (m: string) => m + '_' + (this.aspectMode === m ? '1' : '0'))
         }.width('100%')
       }.width('100%')
 
-      // 2. 快捷功能格（投屏 / 听视频 / 镜像 / 弹幕设置 / 画中画 / 复制链接 / 查看封面）
+      // 2. 快捷功能格（独立 @Component 确保点击切换高亮态实时刷新）
       Column() {
         Flex({ wrap: FlexWrap.Wrap }) {
-          this.moreToolTile($r('sys.symbol.TV_tv'), this.castState.protocol !== 'none' ? '投屏中' : '投屏电视', this.castState.protocol !== 'none', () => {
-            this.moreSheetOpen = false;
-            this.openCastSheet();
-          })
-          this.moreToolTile($r('sys.symbol.headphones'), this.audioOnlyMode ? '返回画面' : '听视频', this.audioOnlyMode, () => {
-            this.moreSheetOpen = false;
-            void this.toggleAudioOnlyMode();
-          })
-          this.moreToolTile($r('sys.symbol.arrow_left_arrow_right'), '镜像翻转', this.videoMirrored, () => {
-            Haptics.tick();
-            this.videoMirrored = !this.videoMirrored;
-            Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
-          })
-          this.moreToolTile($r('sys.symbol.gearshape'), '弹幕设置', false, () => {
-            this.moreSheetOpen = false;
-            this.dmSettingsSheetOpen = true;
-          })
-          this.moreToolTile($r('sys.symbol.picture_on_square'), '应用内小窗', false, () => {
-            this.moreSheetOpen = false;
-            void this.openInAppMiniWindow();
-          })
-          this.moreToolTile($r('sys.symbol.picture_on_square'), '系统画中画', false, () => {
-            this.moreSheetOpen = false;
-            this.triggerPiP();
-          })
-          this.moreToolTile($r('sys.symbol.link'), '复制链接', false, () => {
-            const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-            const link: string = this.param.isLive === true
-              ? ('https://live.bilibili.com/' + String(rid))
-              : ('https://www.bilibili.com/video/' + this.currentBvid);
-            if (Format.copyText(link)) {
-              Haptics.success();
-              Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
-            }
-            this.moreSheetOpen = false;
-          })
-          this.moreToolTile($r('sys.symbol.picture_on_square'), '看高清封面', false, () => {
-            const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
-            if (cov !== '') {
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.TV_tv'),
+            label: this.castState.protocol !== 'none' ? '投屏中' : '投屏电视',
+            active: this.castState.protocol !== 'none',
+            onTap: () => {
               this.moreSheetOpen = false;
-              HeroTransition.openBigImage(this.getUIContext(), cov, '', 0);
+              this.openCastSheet();
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.headphones'),
+            label: this.audioOnlyMode ? '返回画面' : '听视频',
+            active: this.audioOnlyMode,
+            onTap: () => {
+              this.moreSheetOpen = false;
+              void this.toggleAudioOnlyMode();
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.arrow_left_arrow_right'),
+            label: '镜像翻转',
+            active: this.videoMirrored,
+            onTap: () => {
+              Haptics.tick();
+              this.videoMirrored = !this.videoMirrored;
+              Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.gearshape'),
+            label: '弹幕设置',
+            active: false,
+            onTap: () => {
+              this.moreSheetOpen = false;
+              this.dmSettingsSheetOpen = true;
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.picture_on_square'),
+            label: '应用内小窗',
+            active: false,
+            onTap: () => {
+              this.moreSheetOpen = false;
+              void this.openInAppMiniWindow();
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.picture_on_square'),
+            label: '系统画中画',
+            active: false,
+            onTap: () => {
+              this.moreSheetOpen = false;
+              this.triggerPiP();
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.link'),
+            label: '复制链接',
+            active: false,
+            onTap: () => {
+              const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+              const link: string = this.param.isLive === true
+                ? ('https://live.bilibili.com/' + String(rid))
+                : ('https://www.bilibili.com/video/' + this.currentBvid);
+              if (Format.copyText(link)) {
+                Haptics.success();
+                Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
+              }
+              this.moreSheetOpen = false;
+            }
+          })
+          PlayerMoreToolTile({
+            sym: $r('sys.symbol.picture_on_square'),
+            label: '看高清封面',
+            active: false,
+            onTap: () => {
+              const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+              if (cov !== '') {
+                this.moreSheetOpen = false;
+                HeroTransition.openBigImage(this.getUIContext(), cov, '', 0);
+              }
             }
           })
         }.width('100%')
@@ -7278,7 +7486,7 @@ export struct PlayerPage {
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
                 .onClick(() => { void this.selectSubtitleTrack(tIdx); })
-            }, (tr: SubtitleTrackMeta) => 'sub1_' + tr.id + '_' + tr.lan)
+            }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub1_' + tr.id + '_' + tr.lan + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
           }.width('100%')
 
           if (this.subtitleTracks.length > 1 && this.subtitleOn) {
@@ -7303,7 +7511,7 @@ export struct PlayerPage {
                     .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
                     .onClick(() => { void this.selectSecondarySubtitleTrack(tIdx); })
                 }
-              }, (tr: SubtitleTrackMeta) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx)
+              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0'))
             }.width('100%')
           }
         }.width('100%')
@@ -7322,7 +7530,7 @@ export struct PlayerPage {
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.playLoopMode === lm ? Tokens.accent : Tokens.surface2)
               .onClick(() => { this.setLoopMode(lm); })
-          }, (lm: string) => lm)
+          }, (lm: string) => lm + '_' + (this.playLoopMode === lm ? '1' : '0'))
         }.width('100%')
       }.width('100%')
 
@@ -7345,39 +7553,13 @@ export struct PlayerPage {
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.sleepModeMin === sm ? Tokens.accent : Tokens.surface2)
               .onClick(() => { this.setSleepTimer(sm); })
-          }, (sm: number) => String(sm))
+          }, (sm: number) => String(sm) + '_' + (this.sleepModeMin === sm ? '1' : '0'))
         }.width('100%')
       }.width('100%')
     }
     .width('100%')
     .height('auto')
     .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
-  }
-
-  @Builder
-  moreToolTile(sym: Resource, label: string, active: boolean, onTap: () => void) {
-    Column({ space: 5 }) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(sym)
-          .fontSize(20)
-          .fontColor([active ? Tokens.accentInk : Tokens.fg])
-      }
-      .width(42)
-      .height(42)
-      .borderRadius(21)
-      .backgroundColor(active ? Tokens.accent : Tokens.surface2)
-      Text(label)
-        .fontSize(11)
-        .fontColor(active ? Tokens.accent : Tokens.dim)
-        .maxLines(1)
-    }
-    .width('25%')
-    .margin({ bottom: 10 })
-    .alignItems(HorizontalAlign.Center)
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-    .onClick(() => {
-      onTap();
-    })
   }
 
   @Builder
@@ -7508,8 +7690,8 @@ export struct PlayerPage {
 
         Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-        // 状态栏黑色顶衬（竖屏及横屏分栏播放页顶部留出高对比安全区）
-        if (!this.isFullscreen) {
+        // 状态栏黑色顶衬（上下堆叠播放页保留顶衬；左右分栏时左侧视频直通顶部、右侧信息栏独立留出主题色状态栏安全区）
+        if (!this.isFullscreen && !this.isWideSplitLayout()) {
           Row()
             .width('100%')
             .height(this.topInset)
@@ -9211,6 +9393,14 @@ export struct PlayerPage {
         // 2. 下半区（直播间：实时 WS 弹幕流 + 醒目留言 SC + 粉丝牌 + 弹幕设置直达 + 智能防打断滚动；视频：自定义信息面板）
         if (!this.isFullscreen && this.param.isLive === true) {
           Column() {
+            if (this.isWideSplitLayout()) {
+              Row()
+                .width('100%')
+                .height(this.topInset)
+                .linearGradient(this.themeDark
+                  ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
+                  : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
+            }
             // 直播间顶部状态与快捷栏（人气 / 连接态 / 弹幕设置 / 粉丝牌 / 应用内小窗）
             Row({ space: 6 }) {
               Row({ space: 5 }) {
@@ -9570,7 +9760,7 @@ export struct PlayerPage {
                           Haptics.tick();
                           this.dmSendColorDec = clr.dec;
                         })
-                    }, (clr: DanmakuSendColor) => 'lclr_' + clr.dec)
+                    }, (clr: DanmakuSendColor) => 'lclr_' + clr.dec + '_' + (this.dmSendColorDec === clr.dec ? '1' : '0'))
                   }
                   .layoutWeight(1)
                   .justifyContent(FlexAlign.End)
@@ -9660,6 +9850,14 @@ export struct PlayerPage {
         } else if (!this.isFullscreen) {
           Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
           Column() {
+            if (this.isWideSplitLayout()) {
+              Row()
+                .width('100%')
+                .height(this.topInset)
+                .linearGradient(this.themeDark
+                  ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
+                  : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
+            }
             Row() {
               SlidingSegment({
                 options: this.panelTabs,
@@ -9693,12 +9891,19 @@ export struct PlayerPage {
                     SymbolGlyph($r('sys.symbol.square_and_pencil'))
                       .fontSize(14)
                       .fontColor([Tokens.accent])
-                    Text('记笔记')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
+                    if (!this.isCompactSplitPanel()) {
+                      Text('记笔记')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                    }
                   }
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .width(this.isCompactSplitPanel() ? 28 : undefined)
+                  .height(this.isCompactSplitPanel() ? 28 : undefined)
+                  .justifyContent(FlexAlign.Center)
+                  .padding(this.isCompactSplitPanel()
+                    ? { left: 0, right: 0, top: 0, bottom: 0 }
+                    : { left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
                   .onClick(() => {
@@ -10217,6 +10422,7 @@ export struct PlayerPage {
                           VideoCardView({
                             item: item,
                             columns: 1,
+                            compactList: this.isCompactSplitPanel(),
                             entered: true,
                             onOpen: (v: VideoCardItem) => {
                               this.switchToVideo(v);
@@ -10679,6 +10885,7 @@ export struct PlayerPage {
                     VideoCardView({
                       item: item,
                       columns: 1,
+                      compactList: this.isCompactSplitPanel(),
                       entered: true,
                       onOpen: (v: VideoCardItem) => {
                         this.switchToVideo(v);
@@ -11227,6 +11434,7 @@ export struct PlayerPage {
         void this.openInAppMiniWindow(true);
         return true;
       }
+      this.persistCurrentProgressNow();
       this.popCommitted = true;
       this.pageActive = false;
       if (this.canHeroPopToCard()) {

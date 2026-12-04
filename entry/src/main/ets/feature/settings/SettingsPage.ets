@@ -35,15 +35,15 @@ interface SearchableSettingItem {
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/AMOLED纯黑/一镜到底/启动页/防误触/列数/底栏/震动）', simpleTitle: '外观设置（主题 / 主题色 / 条目展示 / 震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 一镜到底 转场 共享元素 卡片 展开 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
+  { title: '外观设置（主题/AMOLED纯黑/顶部玻璃遮罩/一镜到底/启动页/防误触/列数/底栏/震动）', simpleTitle: '外观设置（主题 / 主题色 / 条目展示 / 震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 顶部栏 玻璃遮罩 遮罩 渐变模糊 沉浸 酷安 动效 一镜到底 转场 共享元素 卡片 展开 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
   { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon', basic: false, simpleId: 'app_icon' },
   { title: '播放设置（分辨率/HDR/音质/直播画质/解码/缓冲/倍速/全屏/线路）', simpleTitle: '播放设置（分辨率 / 倍速 / 自动播放 / 字幕 / 连播）', keywords: '播放 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player', basic: true, simpleId: 'play_settings' },
   { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度 / 字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku', basic: true, simpleId: 'danmaku' },
   { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture', basic: false, simpleId: 'gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor', basic: false, simpleId: 'sponsor' },
   { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter', basic: false, simpleId: 'home_filter' },
-  { title: '打击大肥鱼 Pro（智能评分 / 规则四档小杯·标准·杀戮 / 双引擎自由选择）', keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 评论 净化 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 拉黑', group: '搜索与过滤', route: 'settings_dafeiyu', basic: false, simpleId: 'dafeiyu' },
-  { title: '动态与评论（大肥鱼/AI评论净化/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment', basic: false, simpleId: 'dyn_comment' },
+  { title: '打击大肥鱼 Pro（智能评分 / 规则四档小杯·标准·杀戮 / 完全隐藏开关）', keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 评论 净化 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 完全隐藏 不显示 拉黑', group: '搜索与过滤', route: 'settings_dafeiyu', basic: false, simpleId: 'dafeiyu' },
+  { title: '动态与评论（大肥鱼/AI评论净化/完全隐藏/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 完全隐藏 不显示 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment', basic: false, simpleId: 'dyn_comment' },
   { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai', basic: false, simpleId: 'ai_summary' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr', basic: false, simpleId: 'asr_model' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist', basic: false, simpleId: 'blacklist' },
@@ -445,7 +445,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.4.3')
+      Text('BalaBala v1.4.4')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -1431,7 +1431,7 @@ export struct SettingsPage {
                     SettingsLinkRow({
                       icon: $r('sys.symbol.info_circle'),
                       title: '关于项目',
-                      valueText: 'v1.4.3',
+                      valueText: 'v1.4.4',
                       onTap: () => {
                         this.aboutSheetOpen = true;
                       }

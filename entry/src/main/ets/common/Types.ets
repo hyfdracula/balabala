@@ -20,6 +20,8 @@ export interface PlayerRouteParam {
   epId?: number;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
+  videoWidth?: number;
+  videoHeight?: number;
 }
 
 export interface StoryRouteParam {
@@ -506,6 +508,8 @@ export interface InAppPipPayload {
   isBangumi?: boolean;
   seasonId?: number;
   epId?: number;
+  videoWidth?: number;
+  videoHeight?: number;
 }
 
 export interface EmoteItem {

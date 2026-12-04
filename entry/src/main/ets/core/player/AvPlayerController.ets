@@ -2677,10 +2677,10 @@ export class AvPlayerController {
       if (this.currentState === 'stopped' || this.currentState === 'idle' || this.currentState === 'initialized') {
         return;
       }
-      if (!this.liveStreamMode && this.postPlayVerifySeekMs > 3000 && this.currentState === 'playing') {
+      if (!this.liveStreamMode && this.postPlayVerifySeekMs > 2000 && this.currentState === 'playing') {
         const verifyTarget: number = this.postPlayVerifySeekMs;
         this.postPlayVerifySeekMs = 0;
-        if (timeMs < 1500) {
+        if (timeMs < 1200) {
           DiagLog.record('PLAYER', 'timeUpdate seek verify cur=' + String(Math.floor(timeMs)) + ' -> ' + String(verifyTarget));
           this.seekPending = true;
           this.seekTargetMs = verifyTarget;

@@ -18,6 +18,17 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 
+/** 统一判断视频卡片是否为原生竖屏视频（供全站视频卡片竖屏/Story角标提示与直进Story共用） */
+export function isPortraitVideoCard(item: VideoCardItem): boolean {
+  if (item.isLive) {
+    return false;
+  }
+  if (item.width !== undefined && item.height !== undefined && item.width > 0 && item.height > item.width * 1.05) {
+    return true;
+  }
+  return item.badgeText === '竖屏';
+}
+
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
 export interface CardRect {
   x: number;
@@ -353,6 +364,8 @@ export struct MorphVideoCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('autoStoryForPortraitVideo') autoStoryPortrait: boolean = false;
+  @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
@@ -395,13 +408,25 @@ export struct MorphVideoCard {
   }
 
   private showBadgeChip(): boolean {
-    if (this.item.badgeText === '' || this.item.isLive) {
+    if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
       return false;
     }
     if (this.item.badgeText.startsWith('TOP ')) {
       return true;
     }
     return this.showRcmdReason;
+  }
+
+  private isPortraitCard(): boolean {
+    return isPortraitVideoCard(this.item);
+  }
+
+  private portraitTagText(): string {
+    const storyHint: boolean = this.autoStoryPortrait || this.storyAutoVertical;
+    if (storyHint && (this.layoutMode === 'large' || this.layoutMode === 'list')) {
+      return '竖屏·Story';
+    }
+    return '竖屏';
   }
 
   private geoKey(): string {
@@ -792,6 +817,21 @@ export struct MorphVideoCard {
             Blank()
 
             Row({ space: 4 }) {
+              if (this.isPortraitCard()) {
+                Text(this.portraitTagText())
+                  .fontSize(this.layoutMode === 'grid3' ? 9 : 10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({
+                    left: this.layoutMode === 'grid3' ? 4 : 5,
+                    right: this.layoutMode === 'grid3' ? 4 : 5,
+                    top: 1,
+                    bottom: 1
+                  })
+                  .borderRadius(4)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+              }
               Text(
                 this.layoutMode === 'large'
                   ? (this.ownerDisplayName()
@@ -926,6 +966,8 @@ export struct VideoCardView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('autoStoryForPortraitVideo') autoStoryPortrait: boolean = false;
+  @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
@@ -968,13 +1010,25 @@ export struct VideoCardView {
   }
 
   private showBadgeChip(): boolean {
-    if (this.item.badgeText === '' || this.item.isLive) {
+    if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
       return false;
     }
     if (this.item.badgeText.startsWith('TOP ')) {
       return true;
     }
     return this.showRcmdReason;
+  }
+
+  private isPortraitCard(): boolean {
+    return isPortraitVideoCard(this.item);
+  }
+
+  private portraitTagText(compact: boolean): string {
+    const storyHint: boolean = this.autoStoryPortrait || this.storyAutoVertical;
+    if (storyHint && !compact) {
+      return '竖屏·Story';
+    }
+    return '竖屏';
   }
 
   private geoKey(): string {
@@ -1317,6 +1371,16 @@ export struct VideoCardView {
               .width('100%')
 
             Row({ space: 6 }) {
+              if (this.isPortraitCard()) {
+                Text(this.portraitTagText(false))
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+              }
               Text(
                 this.ownerDisplayName()
                   + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
@@ -1329,6 +1393,7 @@ export struct VideoCardView {
                 .layoutWeight(1)
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
@@ -1399,6 +1464,16 @@ export struct VideoCardView {
             .width('100%')
 
           Row({ space: 6 }) {
+            if (this.isPortraitCard()) {
+              Text(this.portraitTagText(this.compactList))
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .borderRadius(4)
+                .backgroundColor(Tokens.accentSoft)
+                .flexShrink(0)
+            }
             if (this.item.pubdate > 0) {
               Text(Format.relativeTime(this.item.pubdate))
                 .fontSize(11)
@@ -1474,6 +1549,21 @@ export struct VideoCardView {
             .height(this.columns >= 3 ? 33 : 37)
 
           Row({ space: 4 }) {
+            if (this.isPortraitCard()) {
+              Text(this.portraitTagText(true))
+                .fontSize(this.columns >= 3 ? 9 : 10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({
+                  left: this.columns >= 3 ? 4 : 5,
+                  right: this.columns >= 3 ? 4 : 5,
+                  top: 1,
+                  bottom: 1
+                })
+                .borderRadius(4)
+                .backgroundColor(Tokens.accentSoft)
+                .flexShrink(0)
+            }
             Text(this.ownerDisplayName())
               .fontSize(this.columns >= 3 ? 10.5 : 11.5)
               .fontColor(Tokens.dim2)

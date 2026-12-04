@@ -1123,10 +1123,19 @@ export struct MineTabPage {
                         if (!item.isLive && item.bvid !== '') {
                           PlayPreloadCache.warmVideo(item.bvid, item.cid);
                         }
+                        let wlStartMs: number | undefined = undefined;
+                        if (!item.isLive && item.badgeText !== '已看完' && item.progressSec > 0) {
+                          const nearEnd: boolean = item.duration > 0 && item.progressSec >= (item.duration - 5);
+                          if (!nearEnd) {
+                            wlStartMs = Math.round(item.progressSec * 1000);
+                          }
+                        }
                         const p: PlayerRouteParam = {
                           bvid: item.bvid, aid: item.aid, cid: item.cid, title: item.title, cover: item.cover,
                           ownerName: item.ownerName, ownerMid: item.ownerMid, ownerFace: item.ownerFace,
-                          duration: item.duration, playlist: this.watchLaterItems, playlistIndex: idx
+                          duration: item.duration, startMs: wlStartMs,
+                          playlist: this.watchLaterItems, playlistIndex: idx,
+                          videoWidth: item.width, videoHeight: item.height
                         };
                         this.stack.pushPathByName('player', p);
                       })

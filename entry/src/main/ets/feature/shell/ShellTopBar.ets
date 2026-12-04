@@ -78,6 +78,8 @@ export struct ShellTopBar {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = true;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
@@ -553,24 +555,57 @@ export struct ShellTopBar {
     .alignItems(VerticalAlign.Center)
   }
 
+  private hasActiveSubRow(): boolean {
+    return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
+  }
+
+  private topMaskHeightVp(): number {
+    return this.topInset + (this.hasActiveSubRow() ? (FloatingBarSpec.DOUBLE_H + 6) : (FloatingBarSpec.SINGLE_H + 6));
+  }
+
   build() {
-    Column() {
-      if (this.shellTab === 0) {
-        this.homeTopBar()
-      } else if (this.shellTab === 1) {
-        this.dynamicTopBar()
-      } else {
-        this.mineTopBar()
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        Stack({ alignContent: Alignment.Top }) {
+          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
+            Row()
+              .width('100%')
+              .height(this.topInset + (this.hasActiveSubRow() ? 38 : 16))
+              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
+          }
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
+            })
+        }
+        .width('100%')
+        .height(this.topMaskHeightVp())
+        .hitTestBehavior(HitTestMode.None)
       }
+
+      Column() {
+        if (this.shellTab === 0) {
+          this.homeTopBar()
+        } else if (this.shellTab === 1) {
+          this.dynamicTopBar()
+        } else {
+          this.mineTopBar()
+        }
+      }
+      .width('100%')
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
-    .padding({
-      left: resolvePagePad(this.winWidthVp),
-      right: resolvePagePad(this.winWidthVp),
-      top: FloatingBarSpec.titleTopPad(this.topInset),
-      bottom: 8
-    })
-    .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
   }
 }

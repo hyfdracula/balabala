@@ -15,7 +15,7 @@ import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { CardRect, HomeLayoutCalc, MorphVideoCard } from './VideoCardView';
+import { CardRect, HomeLayoutCalc, isPortraitVideoCard, MorphVideoCard } from './VideoCardView';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -875,10 +875,7 @@ struct HomeChannelPane {
       PlayPreloadCache.warmVideo(item.bvid, item.cid);
     }
     if (PrefsStore.settings().autoStoryForPortraitVideo &&
-      !item.isLive &&
-      item.width !== undefined &&
-      item.height !== undefined &&
-      item.height > item.width * 1.05) {
+      isPortraitVideoCard(item)) {
       HeroTransition.clearPendingPlayerSource();
       const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
       this.stack.pushPathByName('story', sp);
@@ -896,7 +893,9 @@ struct HomeChannelPane {
       duration: item.duration,
       geoId: geoId,
       isLive: item.isLive,
-      roomId: item.roomId
+      roomId: item.roomId,
+      videoWidth: item.width,
+      videoHeight: item.height
     };
     this.stack.pushPathByName('player', param);
   }
@@ -1087,9 +1086,25 @@ struct HomeChannelPane {
                           .fontColor('#FFFFFF')
                           .maxLines(2)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Text(hero.ownerName + ' · ' + Format.count(hero.viewCount) + '播放')
-                          .fontSize(11.5)
-                          .fontColor('#D9FFFFFF')
+                        Row({ space: 6 }) {
+                          if (isPortraitVideoCard(hero)) {
+                            Text((PrefsStore.settings().autoStoryForPortraitVideo || PrefsStore.settings().storyAutoVertical) ? '竖屏·Story' : '竖屏')
+                              .fontSize(10)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                              .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                              .borderRadius(4)
+                              .backgroundColor('#CCFB7299')
+                          }
+                          Text(hero.ownerName + ' · ' + Format.count(hero.viewCount) + '播放')
+                            .fontSize(11.5)
+                            .fontColor('#D9FFFFFF')
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .layoutWeight(1)
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
                       }
                       .width('100%')
                       .padding({ left: 14, right: 14, top: 30, bottom: 26 })

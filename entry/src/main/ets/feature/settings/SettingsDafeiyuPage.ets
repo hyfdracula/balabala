@@ -378,6 +378,22 @@ export struct SettingsDafeiyuPage {
                 valueText: findPickLabel(DFY_MODE_OPTS, this.cfg.aiCommentFilterMode, '折叠疑似（推荐）'),
                 onTap: () => { this.openSheet('mode'); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '命中评论完全隐藏不显示',
+                subtitle: '开启后被命中的评论直接完全隐藏不渲染；关闭时保留折叠灰条',
+                isOn: this.cfg.aiCommentFilterMode === 'hide',
+                onChanged: (v: boolean) => {
+                  const cur: string = this.cfg.aiCommentFilterMode;
+                  if (v && cur !== 'hide') {
+                    this.save((c: AppSettings) => { c.aiCommentFilterMode = 'hide'; });
+                    Toast.ok('已开启：命中评论完全隐藏不显示');
+                  } else if (!v && cur === 'hide') {
+                    this.save((c: AppSettings) => { c.aiCommentFilterMode = 'fold'; });
+                    Toast.ok('已切换为折叠灰条显示');
+                  }
+                }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)

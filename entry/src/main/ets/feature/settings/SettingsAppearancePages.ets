@@ -574,6 +574,19 @@ export struct SettingsAppearancePage {
                     cardDelay: this.cardDelayOf('c_motion', 180),
                     onTap: () => { this.openSheet('material'); }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.rectangle_stack'),
+                    title: '顶部栏沉浸玻璃遮罩',
+                    subtitle: '在首页、动态、我的及子页顶部栏目叠加渐变玻璃遮罩，增强状态栏与导航一体感',
+                    isOn: this.cfg.topBarGlassMask,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.topBarGlassMask = v; });
+                      Toast.ok(v ? '已开启顶部栏沉浸玻璃遮罩' : '已关闭顶部栏遮罩');
+                    }
+                  })
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)

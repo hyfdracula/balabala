@@ -1595,10 +1595,10 @@ struct Index {
           return undefined;
         }
         if (operation === NavigationOperation.PUSH && to.name === 'player') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId);
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(to.navDestinationId, true);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 700,
+              timeout: 950,
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPush(proxy);
               },
@@ -1611,10 +1611,10 @@ struct Index {
           return undefined;
         }
         if (operation === NavigationOperation.POP && from.name === 'player') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId);
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getPlayerHandler(from.navDestinationId, false);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 700,
+              timeout: 950,
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },
@@ -1630,7 +1630,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 700,
+              timeout: 950,
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPush(proxy);
               },
@@ -1646,7 +1646,7 @@ struct Index {
           const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
-              timeout: 700,
+              timeout: 950,
               transition: (proxy: NavigationTransitionProxy) => {
                 handler.runPop(proxy);
               },

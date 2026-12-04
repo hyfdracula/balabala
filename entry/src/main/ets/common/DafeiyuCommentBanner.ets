@@ -225,6 +225,40 @@ export struct DafeiyuCommentBanner {
           }, (it: QuickChoiceItem) => 'qm_' + it.id + '_' + (this.aiCommentFilterMode === it.id ? '1' : '0'))
         }
         .width('100%')
+
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('命中评论完全隐藏不显示')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('关闭时保留折叠灰条，开启后直接隐藏不占位')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.aiCommentFilterMode === 'hide' })
+            .selectedColor(Tokens.accent)
+            .onChange((v: boolean) => {
+              const cur: string = this.aiCommentFilterMode;
+              if (v && cur !== 'hide') {
+                Haptics.tick();
+                this.confirmBatchBlock = false;
+                this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = 'hide'; });
+              } else if (!v && cur === 'hide') {
+                Haptics.tick();
+                this.confirmBatchBlock = false;
+                this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = 'fold'; });
+              }
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
 
@@ -491,6 +525,23 @@ export struct DafeiyuCommentBanner {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
+
+          if (this.aiCommentFilterMode !== 'off') {
+            Text(this.aiCommentFilterMode === 'hide' ? '已隐藏' : '去隐藏')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.aiCommentFilterMode === 'hide' ? Tokens.accentInk : Tokens.dim)
+              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.aiCommentFilterMode === 'hide' ? Tokens.accent : Tokens.surface)
+              .flexShrink(0)
+              .onClick(() => {
+                Haptics.tick();
+                const nextMode: string = this.aiCommentFilterMode === 'hide' ? 'fold' : 'hide';
+                this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = nextMode; });
+                Toast.ok(nextMode === 'hide' ? '已切换：命中评论完全隐藏不显示' : '已切换：命中评论折叠为灰条');
+              })
+          }
 
           Text(this.inSheet && this.inlineExpanded ? '收起' : '筛选')
             .fontSize(11)

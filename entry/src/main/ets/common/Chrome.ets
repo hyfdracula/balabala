@@ -39,6 +39,33 @@ export class FloatingBarSpec {
     };
     return opts;
   }
+
+  /** 顶部栏目沉浸玻璃渐变遮罩色标（兼容浅色 / 深色 / AMOLED 纯黑，底部自然衰减至全透明无硬边） */
+  static topMaskGradientColors(themeDark: boolean, pureBlackDark: boolean): Array<[ResourceColor, number]> {
+    if (themeDark) {
+      if (pureBlackDark) {
+        return [['#F5000000', 0.0], ['#D9000000', 0.44], ['#6E000000', 0.76], ['#00000000', 1.0]];
+      }
+      return [['#F20B0D12', 0.0], ['#D40B0D12', 0.44], ['#660B0D12', 0.76], ['#000B0D12', 1.0]];
+    }
+    return [['#F2F4F6F9', 0.0], ['#D6F4F6F9', 0.44], ['#6BF4F6F9', 0.76], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 顶部状态栏带柔焦玻璃层配置（仅在沉浸光感且非流畅档启用，底部由渐变层自然衔接消除分界线） */
+  static topMaskBlurEffect(hdsOn: boolean, themeDark: boolean, pureBlackDark: boolean, quality: string = ''): BackgroundEffectOptions | undefined {
+    if (!hdsOn || quality === 'smooth') {
+      return undefined;
+    }
+    const tint: string = themeDark
+      ? (pureBlackDark ? '#5C000000' : '#5C0B0D12')
+      : '#66F4F6F9';
+    return {
+      radius: quality === 'soft' ? 14 : 22,
+      saturation: 1.12,
+      brightness: themeDark ? 0.94 : 1.03,
+      color: tint
+    };
+  }
 }
 
 /**
@@ -308,6 +335,8 @@ export struct SubPageHeader {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = true;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private hdrEntered: boolean = true;
@@ -343,7 +372,29 @@ export struct SubPageHeader {
   }
 
   build() {
-    Row({ space: 10 }) {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        Stack({ alignContent: Alignment.Top }) {
+          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
+            Row()
+              .width('100%')
+              .height(this.topInset + 14)
+              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
+          }
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
+            })
+        }
+        .width('100%')
+        .height(this.topInset + FloatingBarSpec.SINGLE_H + 6)
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 10 }) {
       // 返回圆钮（横扫最晚落位：-64vp, 160ms）
       Row() {
         GlassSymbolButton({
@@ -417,14 +468,12 @@ export struct SubPageHeader {
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })
-    .linearGradient({
-      direction: GradientDirection.Bottom,
-      colors: this.themeDark
-        ? [['#EB0B0D12', 0.0], ['#BD0B0D12', 0.45], ['#000B0D12', 1.0]]
-        : [['#F0F4F6F9', 0.0], ['#C4F4F6F9', 0.45], ['#00F4F6F9', 1.0]]
-    })
+    .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 }
 

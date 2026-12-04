@@ -7,8 +7,13 @@ import { Tokens } from './Tokens';
 import { InAppPipPayload, LivePlayInfo, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../core/api/SponsorBlockApi';
-import { AvPlayerController, PlayerCallbacks } from '../core/player/AvPlayerController';
+import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+
+export interface InAppPipSize {
+  w: number;
+  h: number;
+}
 
 export interface InAppPipHandoff {
   key: string;
@@ -32,19 +37,77 @@ export class InAppPipManager {
   private static expandHandoffTimer: number = -1;
 
   /**
+   * 根据视频真实宽高比与当前窗口尺寸计算应用内悬浮小窗的自适应卡片宽高（单位：vp）：
+   * - 完整兼容 21:9 超宽电影、16:9 标准横屏、4:3、1:1 及 9:16 竖屏视频，严禁写死 196:112 导致人物拉伸变形；
+   * - 兼顾直板机与折叠屏展开态/平板的舒适视觉面积与边界安全约束。
+   */
+  static computeCardSize(
+    winW: number,
+    winH: number,
+    scale: number,
+    videoW: number = 16,
+    videoH: number = 9
+  ): InAppPipSize {
+    const safeW: number = Number.isFinite(winW) && winW > 100 ? winW : 390;
+    const safeH: number = Number.isFinite(winH) && winH > 100 ? winH : 844;
+    const safeScale: number = Number.isFinite(scale) ? Math.max(0.85, Math.min(1.55, scale)) : 1.0;
+    const rawRatio: number = (videoW > 0 && videoH > 0) ? (videoW / videoH) : (16 / 9);
+    const ratio: number = Math.max(0.54, Math.min(2.40, rawRatio));
+    const maxW: number = Math.max(140, Math.min(Math.round(safeW - 20), Math.round(safeW * 0.64)));
+    const maxH: number = Math.max(120, Math.min(340, Math.round(safeH * 0.38)));
+
+    if (ratio < 0.96) {
+      const baseH: number = safeW >= 600 ? 232 : 210;
+      let h: number = Math.min(maxH, Math.max(132, Math.round(baseH * safeScale)));
+      let w: number = Math.round(h * ratio);
+      if (w < 104) {
+        w = 104;
+        h = Math.min(maxH, Math.round(w / ratio));
+      }
+      if (w > maxW) {
+        w = maxW;
+        h = Math.max(110, Math.round(w / ratio));
+      }
+      return { w: w, h: h };
+    }
+
+    const baseW: number = safeW >= 600
+      ? (ratio > 2.0 ? 256 : 224)
+      : (ratio > 2.0 ? 222 : 196);
+    let w: number = Math.min(maxW, Math.max(140, Math.round(baseW * safeScale)));
+    let h: number = Math.round(w / ratio);
+    if (h > maxH) {
+      h = maxH;
+      w = Math.min(maxW, Math.max(128, Math.round(h * ratio)));
+    }
+    if (h < 88) {
+      h = 88;
+      w = Math.min(maxW, Math.round(h * ratio));
+    }
+    return { w: w, h: h };
+  }
+
+  /**
    * 精确预测应用内悬浮小窗在当前窗口尺寸与上次拖曳/缩放记忆下的落点矩形（单位：vp）。
    * 供 PlayerPage 一镜到底收敛至小窗与 InAppPipOverlay 挂载定位共用，确保像素级对齐。
    */
-  static predictTargetRect(winW: number, winH: number, topInset: number, bottomInset: number): HeroRectVp {
+  static predictTargetRect(
+    winW: number,
+    winH: number,
+    topInset: number,
+    bottomInset: number,
+    videoW: number = 16,
+    videoH: number = 9
+  ): HeroRectVp {
     const safeW: number = Number.isFinite(winW) && winW > 100 ? winW : 390;
     const safeH: number = Number.isFinite(winH) && winH > 100 ? winH : 844;
     const savedX: number | undefined = AppStorage.get<number>('inAppPipLastX');
     const savedY: number | undefined = AppStorage.get<number>('inAppPipLastY');
     const savedS: number | undefined = AppStorage.get<number>('inAppPipLastScale');
     const scale: number = savedS !== undefined && savedS >= 0.85 && savedS <= 1.55 ? savedS : 1.0;
-    const maxW: number = Math.max(140, Math.round(safeW - 16));
-    const w: number = Math.min(Math.round(196 * scale), maxW);
-    const h: number = Math.round(w * 112 / 196);
+    const sz: InAppPipSize = InAppPipManager.computeCardSize(safeW, safeH, scale, videoW, videoH);
+    const w: number = sz.w;
+    const h: number = sz.h;
     const clampX = (x: number): number => Math.max(8, Math.min(Math.max(8, safeW - w - 8), x));
     const clampY = (y: number): number => Math.max(topInset + 8, Math.min(Math.max(topInset + 8, safeH - h - bottomInset - 12), y));
     const left: number = savedX !== undefined ? clampX(savedX) : Math.max(12, safeW - w - 14);
@@ -221,6 +284,8 @@ export struct InAppPipOverlay {
   @State private posX: number = 180;
   @State private posY: number = 560;
   @State private pipScale: number = 1.0;
+  @State private videoW: number = 16;
+  @State private videoH: number = 9;
   @State private isPlaying: boolean = false;
   @State private isBuffering: boolean = true;
   @State private currentMs: number = 0;
@@ -315,17 +380,31 @@ export struct InAppPipOverlay {
       this.winWidthVp,
       this.winHeightVp,
       this.topInset,
-      this.bottomInset
+      this.bottomInset,
+      this.videoW,
+      this.videoH
     );
     this.posX = rect.left;
     this.posY = rect.top;
   }
 
   private onViewportChanged(): void {
-    const w: number = this.cardWidth();
-    const h: number = this.cardHeight();
-    this.posX = this.clampX(this.posX, w);
-    this.posY = this.clampY(this.posY, h);
+    const sz: InAppPipSize = this.cardSize();
+    this.posX = this.clampX(this.posX, sz.w);
+    this.posY = this.clampY(this.posY, sz.h);
+  }
+
+  private applyVideoDimensions(vw: number, vh: number): void {
+    if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw <= 0 || vh <= 0) {
+      return;
+    }
+    const prevRatio: number = this.videoH > 0 ? (this.videoW / this.videoH) : (16 / 9);
+    const nextRatio: number = vw / vh;
+    this.videoW = vw;
+    this.videoH = vh;
+    if (Math.abs(prevRatio - nextRatio) > 0.02) {
+      this.onViewportChanged();
+    }
   }
 
   private onAppForegroundResume(): void {
@@ -344,13 +423,21 @@ export struct InAppPipOverlay {
     void this.avCtrl.handleForegroundReturn(liveSid);
   }
 
+  private cardSize(): InAppPipSize {
+    return InAppPipManager.computeCardSize(this.winWidthVp, this.winHeightVp, this.pipScale, this.videoW, this.videoH);
+  }
+
   private cardWidth(): number {
-    const maxW: number = Math.max(140, Math.round(this.winWidthVp - 16));
-    return Math.min(Math.round(196 * this.pipScale), maxW);
+    return this.cardSize().w;
   }
 
   private cardHeight(): number {
-    return Math.round(this.cardWidth() * 112 / 196);
+    return this.cardSize().h;
+  }
+
+  private renderVideoBox(): VideoRenderBox {
+    const sz: InAppPipSize = this.cardSize();
+    return computeVideoRenderBox(sz.w, sz.h, this.videoW, this.videoH, 'fit');
   }
 
   private clampX(x: number, w: number): number {
@@ -389,6 +476,13 @@ export struct InAppPipOverlay {
       this.heroControlsOpacity = 1;
       void this.releasePlayer(true);
       return;
+    }
+    if (p.videoWidth !== undefined && p.videoWidth > 0 && p.videoHeight !== undefined && p.videoHeight > 0) {
+      this.videoW = p.videoWidth;
+      this.videoH = p.videoHeight;
+    } else {
+      this.videoW = 16;
+      this.videoH = 9;
     }
     const hideForHero: boolean = this.heroHidden || AppStorage.get<boolean>('inAppPipHeroHidden') === true;
     if (hideForHero) {
@@ -476,6 +570,12 @@ export struct InAppPipOverlay {
         }
         this.isBuffering = false;
       },
+      onVideoSize: (w: number, h: number) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
+        this.applyVideoDimensions(w, h);
+      },
       onHdrStateChange: (isHdr: boolean) => {
         if (seq !== this.playSeq) {
           return;
@@ -497,15 +597,22 @@ export struct InAppPipOverlay {
     const adopted: InAppPipHandoff | null = allowAdopt ? InAppPipManager.claimOpenHandoff(mediaKey) : null;
     this.sponsorSegs = [];
     if (adopted !== null && !adopted.ctrl.isDisposed()) {
-      await this.releasePlayer(false);
-      if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
-        adopted.ctrl.silenceAndPauseNow(true);
-        void adopted.ctrl.release();
-        return;
+      if (this.avCtrl !== null) {
+        await this.releasePlayer(false);
+        if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
+          adopted.ctrl.silenceAndPauseNow(true);
+          void adopted.ctrl.release();
+          return;
+        }
       }
       const ctrl: AvPlayerController = adopted.ctrl;
       this.avCtrl = ctrl;
       this.handoffBundle = adopted.bundle;
+      const vw: number = ctrl.getVideoWidth();
+      const vh: number = ctrl.getVideoHeight();
+      if (vw > 0 && vh > 0) {
+        this.applyVideoDimensions(vw, vh);
+      }
       ctrl.rebindCallbacks(this.buildPipCallbacks(seq));
       ctrl.updateSurface(this.surfaceId);
       const st: string = ctrl.getState();
@@ -661,7 +768,9 @@ export struct InAppPipOverlay {
         roomId: p.roomId,
         isBangumi: p.isBangumi,
         seasonId: p.seasonId,
-        epId: p.epId
+        epId: p.epId,
+        videoWidth: this.videoW,
+        videoHeight: this.videoH
       };
       this.onExpand(routeParam);
     } finally {
@@ -670,16 +779,17 @@ export struct InAppPipOverlay {
   }
 
   build() {
-    if (this.payload !== undefined) {
-      Stack({ alignContent: Alignment.Center }) {
-        XComponent({
-          id: 'balabala_inapp_pip_surface',
-          type: XComponentType.SURFACE,
-          controller: this.xController
-        })
-          .width('100%')
-          .height('100%')
-          .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.payload !== undefined) {
+        Stack({ alignContent: Alignment.Center }) {
+          XComponent({
+            id: 'balabala_inapp_pip_surface',
+            type: XComponentType.SURFACE,
+            controller: this.xController
+          })
+            .width(this.renderVideoBox().w)
+            .height(this.renderVideoBox().h)
+            .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
           .onLoad(() => {
             this.surfaceId = this.xController.getXComponentSurfaceId();
             if (this.payload !== undefined) {
@@ -758,11 +868,14 @@ export struct InAppPipOverlay {
               .backgroundColor('#73000000')
               .onClick(() => {
                 Haptics.soft();
+                const saveMs: number = this.avCtrl !== null
+                  ? Math.max(this.currentMs, this.avCtrl.getCurrentPosMs())
+                  : this.currentMs;
                 if (this.payload !== undefined && this.payload.isLive !== true && this.payload.bvid !== '' &&
-                  this.currentMs > 2000 && !PrefsStore.settings().incognitoMode) {
-                  PrefsStore.saveProgressSec(this.payload.bvid, this.currentMs / 1000);
+                  saveMs > 2000 && !PrefsStore.settings().incognitoMode) {
+                  PrefsStore.saveProgressSec(this.payload.bvid, saveMs / 1000);
                   AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                  void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, this.currentMs / 1000);
+                  void BiliVideoApi.reportHeartbeat(this.payload.bvid, this.payload.cid, saveMs / 1000);
                 }
                 this.clearHideTimer();
                 void this.releasePlayer(true);
@@ -820,7 +933,7 @@ export struct InAppPipOverlay {
       .clip(true)
       .border({ width: 1, color: '#4DFFFFFF' })
       .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
-      .position(this.heroHidden ? { x: -4000, y: -4000 } : { x: this.posX, y: this.posY })
+      .position({ x: this.posX, y: this.posY })
       .opacity(this.heroHidden ? 0 : 1)
       .hitTestBehavior(this.heroHidden ? HitTestMode.None : HitTestMode.Default)
       .transition(this.pipTransition())
@@ -868,6 +981,10 @@ export struct InAppPipOverlay {
             })
         )
       )
+      }
     }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 }

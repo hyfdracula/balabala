@@ -31,6 +31,8 @@ import { BiliEmoteApi } from './BiliEmoteApi';
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
   viewPoints: VideoViewPoint[];
+  lastPlayTimeMs?: number;
+  lastPlayCid?: number;
 }
 
 interface ReplyPicturePayload {
@@ -1603,7 +1605,14 @@ export class BiliVideoApi {
         }
       }
     }
-    return { subtitles: subs, viewPoints: vps };
+    const lastPlayTimeMs: number = asNum(d['last_play_time']);
+    const lastPlayCid: number = asNum(d['last_play_cid']);
+    return {
+      subtitles: subs,
+      viewPoints: vps,
+      lastPlayTimeMs: lastPlayTimeMs > 0 ? lastPlayTimeMs : 0,
+      lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0
+    };
   }
 
   /** 拉取指定 CC / AI 字幕轨道的时间轴文本 */

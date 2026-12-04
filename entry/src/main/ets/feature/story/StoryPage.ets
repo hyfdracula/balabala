@@ -3519,7 +3519,7 @@ export struct StoryPage {
           Haptics.tap();
           this.applyStoryQualityChoice(opt.qn);
         })
-      }, (opt: StoryQualityOption) => 'sq_' + opt.qn)
+      }, (opt: StoryQualityOption) => 'sq_' + opt.qn + '_' + (PrefsStore.settings().storyQuality === opt.qn ? '1' : '0') + '_' + this.activeQuality)
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 8, bottom: 26 })

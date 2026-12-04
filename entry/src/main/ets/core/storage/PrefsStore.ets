@@ -179,6 +179,7 @@ export interface AppSettings {
   keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
+  topBarGlassMask: boolean; // 顶部栏目沉浸玻璃/渐变遮罩
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -433,6 +434,7 @@ export function defaultAppSettings(): AppSettings {
     keepOldRcmdOnRefresh: false,
     tapCurrentTabRefresh: false,
     darkCoverDim: false,
+    topBarGlassMask: true,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1250,6 +1252,7 @@ export class PrefsStore {
         out.keepOldRcmdOnRefresh = mergeBool('keepOldRcmdOnRefresh', def.keepOldRcmdOnRefresh);
         out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
         out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
+        out.topBarGlassMask = mergeBool('topBarGlassMask', def.topBarGlassMask);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -1735,6 +1738,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
+    AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
+    AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.autoStoryForPortraitVideo);
+    AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
     AppStorage.setOrCreate('aiCommentEngine', cfg.aiCommentEngine);

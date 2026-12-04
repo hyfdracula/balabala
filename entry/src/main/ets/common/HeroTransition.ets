@@ -68,6 +68,11 @@ export interface BigImageOpenSnapshot {
   clipNodeId?: string;
 }
 
+interface PendingPlayerRegistration {
+  handler: HeroPlayerHandler;
+  registeredAt: number;
+}
+
 /**
  * 全站一镜到底共享元素转场协调中心：
  * 1. 视频卡片 -> PlayerPage：基于组件实时窗口坐标 + Navigation.customNavContentTransition，
@@ -84,14 +89,15 @@ export class HeroTransition {
   private static pendingSearch: HeroSearchSnapshot | null = null;
   private static pendingBigImg: BigImageOpenSnapshot | null = null;
   private static playerHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
+  private static pendingPlayerHandler: PendingPlayerRegistration | null = null;
   private static searchHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
 
-  /** 卡片展开至播放页的舒展弹簧（快启稳落，无明显过冲） */
-  static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 36);
+  /** 卡片展开至播放页的舒展弹簧（快启稳落，临界阻尼快速收敛，避免超长尾帧阻塞连续返回） */
+  static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 380, 39);
   /** 搜索圆钮弹出并平滑扩充至全屏的轻快弹簧（临界阻尼，无明显过冲） */
   static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 380, 38);
-  /** 播放页 / 搜索页 / 大图归位至源元素的利落无过冲曲线 */
-  static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.82, 0.30, 1.0);
+  /** 播放页 / 搜索页 / 大图归位至源元素的柔和沉稳曲线（退场更从容、落位自然） */
+  static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.24, 0.88, 0.30, 1.0);
   /** 大图展开的轻盈弹簧 */
   static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 360, 36);
   /** 开关判断（实时读取最新设置） */
@@ -212,7 +218,8 @@ export class HeroTransition {
     if (!HeroTransition.isEnabled() || nodeId === '' || matchKey === '') {
       return;
     }
-    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId);
+    // 忽略点击瞬时 clickEffect(0.96) 缩放，保证进退场坐标严格对齐静止态卡片
+    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId, true);
     if (rect === null) {
       return;
     }
@@ -238,7 +245,7 @@ export class HeroTransition {
     if (snap === null || !HeroTransition.isEnabled() || matchKey === '') {
       return null;
     }
-    if ((Date.now() - snap.capturedAt) > 900) {
+    if ((Date.now() - snap.capturedAt) > 1800) {
       return null;
     }
     if (snap.matchKey !== matchKey) {
@@ -283,25 +290,60 @@ export class HeroTransition {
     };
   }
 
+  static registerPendingPlayer(handler: HeroPlayerHandler): void {
+    HeroTransition.pendingPlayerHandler = {
+      handler: handler,
+      registeredAt: Date.now()
+    };
+  }
+
+  static clearPendingPlayerIfOwner(handler: HeroPlayerHandler | null): void {
+    if (handler !== null && HeroTransition.pendingPlayerHandler !== null &&
+      HeroTransition.pendingPlayerHandler.handler === handler) {
+      HeroTransition.pendingPlayerHandler = null;
+    }
+  }
+
   static registerPlayer(navDestId: string, handler: HeroPlayerHandler): void {
     if (navDestId === '') {
       return;
     }
     HeroTransition.playerHandlers.set(navDestId, handler);
+    if (HeroTransition.pendingPlayerHandler !== null &&
+      HeroTransition.pendingPlayerHandler.handler === handler) {
+      HeroTransition.pendingPlayerHandler = null;
+    }
   }
 
-  static unregisterPlayer(navDestId: string): void {
-    if (navDestId === '') {
-      return;
+  static unregisterPlayer(navDestId: string, handler?: HeroPlayerHandler | null): void {
+    if (navDestId !== '') {
+      HeroTransition.playerHandlers.delete(navDestId);
     }
-    HeroTransition.playerHandlers.delete(navDestId);
+    if (handler !== undefined && handler !== null) {
+      HeroTransition.clearPendingPlayerIfOwner(handler);
+    }
   }
 
-  static getPlayerHandler(navDestId: string | undefined): HeroPlayerHandler | undefined {
-    if (navDestId === undefined || navDestId === '') {
-      return undefined;
+  static getPlayerHandler(navDestId: string | undefined, forPush: boolean = false): HeroPlayerHandler | undefined {
+    if (navDestId !== undefined && navDestId !== '') {
+      const exact: HeroPlayerHandler | undefined = HeroTransition.playerHandlers.get(navDestId);
+      if (exact !== undefined) {
+        return exact;
+      }
     }
-    return HeroTransition.playerHandlers.get(navDestId);
+    // 兜底：若连续快速开关导致 customNavContentTransition 抢先于 NavDestination.onReady 触发，
+    // 立即认领 aboutToAppear 阶段预注册的 handler 并绑定至当前 navDestinationId，防止掉回系统默认转场
+    if (forPush && HeroTransition.pendingPlayerHandler !== null) {
+      const pend: PendingPlayerRegistration = HeroTransition.pendingPlayerHandler;
+      HeroTransition.pendingPlayerHandler = null;
+      if ((Date.now() - pend.registeredAt) <= 1800) {
+        if (navDestId !== undefined && navDestId !== '') {
+          HeroTransition.playerHandlers.set(navDestId, pend.handler);
+        }
+        return pend.handler;
+      }
+    }
+    return undefined;
   }
 
   /** 生成当前底栏搜索圆钮布局签名，用于判断进出搜索页期间圆钮横坐标是否可能变更 */
@@ -354,7 +396,7 @@ export class HeroTransition {
     if (snap === null || !HeroTransition.isEnabled()) {
       return null;
     }
-    if ((Date.now() - snap.capturedAt) > 900) {
+    if ((Date.now() - snap.capturedAt) > 1800) {
       return null;
     }
     return snap;

@@ -119,6 +119,10 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
       dimH = rot === 1 ? rw : rh;
     }
   }
+  if (dimW === undefined && asStr(raw['goto']) === 'vertical_av') {
+    dimW = 720;
+    dimH = 1280;
+  }
   const badge: string = rcmdReason !== null ? asStr(rcmdReason['content']) : '';
   const isCharge: boolean = raw['is_upower_exclusive'] === true ||
     badge.indexOf('充电专属') >= 0 ||
@@ -210,9 +214,37 @@ export class BiliFeedApi {
       const durTxt: string = asStr(obj['cover_right_text']);
       const rcmd: Record<string, Object> | null = asObj(obj['rcmd_reason_style']);
       const badgeStyle: Record<string, Object> | null = asObj(obj['badge_style']);
-      const badgeTxt: string = rcmd !== null ? asStr(rcmd['text']) : (cardGoto === 'vertical_av' ? '竖屏' : '');
+      const badgeTxt: string = rcmd !== null ? asStr(rcmd['text']) : '';
       const styleBadge: string = badgeStyle !== null ? asStr(badgeStyle['text']) : '';
       const isChargeApp: boolean = badgeTxt.indexOf('充电专属') >= 0 || styleBadge.indexOf('充电专属') >= 0;
+      const appDim: Record<string, Object> | null = asObj(obj['dimension']) ?? (playerArgs !== null ? asObj(playerArgs['dimension']) : null);
+      let appW: number | undefined = cardGoto === 'vertical_av' ? 720 : undefined;
+      let appH: number | undefined = cardGoto === 'vertical_av' ? 1280 : undefined;
+      if (appDim !== null) {
+        const aw: number = asNum(appDim['width']);
+        const ah: number = asNum(appDim['height']);
+        const rot: number = asNum(appDim['rotate']);
+        if (aw > 0 && ah > 0) {
+          appW = rot === 1 ? ah : aw;
+          appH = rot === 1 ? aw : ah;
+        }
+      } else {
+        const uriStr: string = asStr(obj['uri']);
+        if (uriStr !== '') {
+          const wm: RegExpMatchArray | null = uriStr.match(/[?&]player_width=(\d+)/);
+          const hm: RegExpMatchArray | null = uriStr.match(/[?&]player_height=(\d+)/);
+          if (wm !== null && hm !== null) {
+            const uw: number = Number(wm[1]);
+            const uh: number = Number(hm[1]);
+            const rm: RegExpMatchArray | null = uriStr.match(/[?&]player_rotate=(\d+)/);
+            const urot: number = rm !== null ? Number(rm[1]) : 0;
+            if (Number.isFinite(uw) && Number.isFinite(uh) && uw > 0 && uh > 0) {
+              appW = urot === 1 ? uh : uw;
+              appH = urot === 1 ? uw : uh;
+            }
+          }
+        }
+      }
       out.push({
         id: 'app_' + aid + '_' + freshIdx + '_' + i,
         bvid: bvid,
@@ -235,8 +267,8 @@ export class BiliFeedApi {
         isLive: false,
         roomId: 0,
         progressSec: 0,
-        width: cardGoto === 'vertical_av' ? 720 : undefined,
-        height: cardGoto === 'vertical_av' ? 1280 : undefined,
+        width: appW,
+        height: appH,
         isChargeOnly: isChargeApp
       });
     }
@@ -271,7 +303,7 @@ export class BiliFeedApi {
           continue;
         }
         const go: string = asStr(obj['goto']);
-        if (go !== '' && go !== 'av') {
+        if (go !== '' && go !== 'av' && go !== 'vertical_av') {
           continue;
         }
         const item: VideoCardItem | null = parseStandardVideo(obj, 'rcmd_' + freshIdx, i);
