@@ -47,6 +47,7 @@ export class BiliHttp {
   private static wbiMixin: string = '';
   private static wbiPending: Promise<string> | null = null;
   private static buvidBootstrapped: boolean = false;
+  private static buvidPending: Promise<void> | null = null;
 
   private static ensureSession(): rcp.Session {
     if (BiliHttp.session === null) {
@@ -223,33 +224,59 @@ export class BiliHttp {
     return true;
   }
 
+  private static decodeResponseText(res: rcp.Response): string {
+    const raw: string | null = res.toString();
+    if (raw !== null && raw !== '') {
+      return raw;
+    }
+    if (res.body !== undefined && res.body.byteLength > 0) {
+      try {
+        const dec: util.TextDecoder = util.TextDecoder.create('utf-8');
+        return dec.decodeToString(new Uint8Array(res.body));
+      } catch (_e) {
+      }
+    }
+    return '';
+  }
+
   static async ensureBuvid(): Promise<void> {
     BiliHttp.initCookies();
-    if (BiliHttp.buvidBootstrapped && BiliHttp.cookies.has('buvid3')) {
+    if (BiliHttp.buvidBootstrapped && BiliHttp.cookies.has('buvid3') && BiliHttp.cookies.has('buvid4')) {
       return;
     }
-    BiliHttp.buvidBootstrapped = true;
     if (BiliHttp.cookies.has('buvid3') && BiliHttp.cookies.has('buvid4')) {
+      BiliHttp.buvidBootstrapped = true;
       return;
     }
-    try {
-      const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/frontend/finger/spi', {});
-      if (res.ok && res.raw !== null) {
-        const data = res.raw['data'] as Record<string, Object> | undefined;
-        if (data !== undefined) {
-          const b3: string = String(data['b_3'] ?? '');
-          const b4: string = String(data['b_4'] ?? '');
-          if (b3 !== '') {
-            BiliHttp.cookies.set('buvid3', b3);
-          }
-          if (b4 !== '') {
-            BiliHttp.cookies.set('buvid4', b4);
-          }
-          PrefsStore.saveCookiesMap(BiliHttp.cookies);
-        }
-      }
-    } catch (_e) {
+    if (BiliHttp.buvidPending !== null) {
+      return BiliHttp.buvidPending;
     }
+    BiliHttp.buvidPending = (async (): Promise<void> => {
+      try {
+        const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/frontend/finger/spi', {});
+        if (res.ok && res.raw !== null) {
+          const data = res.raw['data'] as Record<string, Object> | undefined;
+          if (data !== undefined) {
+            const b3: string = String(data['b_3'] ?? '');
+            const b4: string = String(data['b_4'] ?? '');
+            if (b3 !== '') {
+              BiliHttp.cookies.set('buvid3', b3);
+            }
+            if (b4 !== '') {
+              BiliHttp.cookies.set('buvid4', b4);
+            }
+            if (BiliHttp.cookies.has('buvid3')) {
+              BiliHttp.buvidBootstrapped = true;
+              PrefsStore.saveCookiesMap(BiliHttp.cookies);
+            }
+          }
+        }
+      } catch (_e) {
+      } finally {
+        BiliHttp.buvidPending = null;
+      }
+    })();
+    return BiliHttp.buvidPending;
   }
 
   static buildQuery(params: Record<string, string>): string {
@@ -408,8 +435,8 @@ export class BiliHttp {
       if (!guestMode) {
         BiliHttp.captureResponseCookies(res);
       }
-      const txt: string | null = res.toString();
-      if (txt === null || txt === '') {
+      const txt: string = BiliHttp.decodeResponseText(res);
+      if (txt === '') {
         DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
@@ -471,8 +498,8 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       BiliHttp.captureResponseCookies(res);
-      const txt: string | null = res.toString();
-      if (txt === null || txt === '') {
+      const txt: string = BiliHttp.decodeResponseText(res);
+      if (txt === '') {
         DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
@@ -518,8 +545,8 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       BiliHttp.captureResponseCookies(res);
-      const txt: string | null = res.toString();
-      if (txt === null || txt === '') {
+      const txt: string = BiliHttp.decodeResponseText(res);
+      if (txt === '') {
         DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
@@ -684,8 +711,8 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(hdrs), mergedBuf);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       BiliHttp.captureResponseCookies(res);
-      const txt: string | null = res.toString();
-      if (txt === null || txt === '') {
+      const txt: string = BiliHttp.decodeResponseText(res);
+      if (txt === '') {
         DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }

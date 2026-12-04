@@ -103,6 +103,7 @@ export struct DynamicTabPage {
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
   private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
 
   // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
@@ -121,16 +122,45 @@ export struct DynamicTabPage {
   private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
+  private pageNum: number = 1;
+  private feedReqSeq: number = 0;
   private hdrTimer: number = -1;
   private layoutScrollTimer: number = -1;
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
+    this.lastDynFilterSig = this.computeDynFilterSig(PrefsStore.settings());
     this.recomputeLayout(false, false);
     this.syncTopBarState();
     void this.initLoad();
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
+    }
+  }
+
+  private computeDynFilterSig(cfg: AppSettings): string {
+    return (cfg.blockGoodsDyn ? '1' : '0') + '|' +
+      (cfg.blockChargeDyn ? '1' : '0') + '|' +
+      (cfg.blockDynVideo ? '1' : '0') + '|' +
+      cfg.dynBlockedKeywords.join('\u0001') + '|' +
+      String(cfg.homeFilter.blockedUps.length) + '|' +
+      String(cfg.homeFilter.whitelistUps.length);
+  }
+
+  private applyPortalResult(portal: DynamicPortalResult, keepPrevUpsIfEmpty: boolean): void {
+    this.liveUps = portal.liveUps;
+    if (portal.ups.length > 0 || !keepPrevUpsIfEmpty) {
+      this.upList = portal.ups;
+    }
+    if (this.selectedMid > 0) {
+      let matchedIdx: number = 0;
+      for (let i = 0; i < this.upList.length; i++) {
+        if (this.upList[i].mid === this.selectedMid) {
+          matchedIdx = i + 1;
+          break;
+        }
+      }
+      this.selectedUpIdx = matchedIdx;
     }
   }
 
@@ -357,19 +387,30 @@ export struct DynamicTabPage {
     this.loggedIn = BiliHttp.hasLoginCookie();
     this.syncTopBarState();
     if (!this.loggedIn) {
+      this.feedReqSeq += 1;
       this.liveUps = [];
       this.upList = [];
+      this.selectedUpIdx = 0;
+      this.selectedMid = 0;
+      this.errorMsg = '';
       this.setDynamicItems([]);
       this.loading = false;
       this.refreshing = false;
       this.loadingMore = false;
       return;
     }
-    this.loading = true;
-    const portal: DynamicPortalResult = await BiliUserApi.fetchDynamicPortal();
-    this.liveUps = portal.liveUps;
-    this.upList = portal.ups;
-    await this.loadFeed(true);
+    if (this.items.length === 0) {
+      this.loading = true;
+    }
+    const pair = await Promise.all([
+      BiliUserApi.fetchDynamicPortal(),
+      this.loadFeed(true)
+    ]);
+    if (this.pageDisposed) {
+      return;
+    }
+    this.applyPortalResult(pair[0], false);
+    this.syncTopBarState();
   }
 
   private async refreshPortalAndFeed(): Promise<void> {
@@ -377,14 +418,20 @@ export struct DynamicTabPage {
       this.refreshing = false;
       return;
     }
-    const pair = await Promise.all([
-      BiliUserApi.fetchDynamicPortal(),
-      this.loadFeed(true)
-    ]);
-    const portal: DynamicPortalResult = pair[0];
-    this.liveUps = portal.liveUps;
-    if (portal.ups.length > 0) {
-      this.upList = portal.ups;
+    try {
+      const pair = await Promise.all([
+        BiliUserApi.fetchDynamicPortal(),
+        this.loadFeed(true)
+      ]);
+      if (this.pageDisposed) {
+        return;
+      }
+      this.applyPortalResult(pair[0], true);
+      this.syncTopBarState();
+    } finally {
+      if (!this.pageDisposed) {
+        this.refreshing = false;
+      }
     }
   }
 
@@ -416,8 +463,14 @@ export struct DynamicTabPage {
       this.loadingMore = false;
       return;
     }
+    let reqSeq: number = this.feedReqSeq;
+    let reqPage: number = this.pageNum;
     if (reset) {
+      reqSeq = ++this.feedReqSeq;
       this.nextOffset = '';
+      this.pageNum = 1;
+      reqPage = 1;
+      this.errorMsg = '';
       this.loadingMore = false;
       if (this.items.length === 0) {
         this.loading = true;
@@ -428,6 +481,7 @@ export struct DynamicTabPage {
       if (this.loadingMore || this.loading || !this.hasMore) {
         return;
       }
+      reqPage = this.pageNum + 1;
       this.loadingMore = true;
     }
     const targetMid: number = this.selectedMid;
@@ -435,9 +489,10 @@ export struct DynamicTabPage {
     const page: DynamicFeedPage = await BiliUserApi.fetchDynamicFeed(
       targetMid,
       targetType,
-      reset ? '' : this.nextOffset
+      reset ? '' : this.nextOffset,
+      reqPage
     );
-    if (this.selectedMid !== targetMid || this.filterType !== targetType) {
+    if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid || this.filterType !== targetType) {
       return;
     }
     this.loading = false;
@@ -445,13 +500,16 @@ export struct DynamicTabPage {
     this.loadingMore = false;
     this.nextOffset = page.offset;
     this.hasMore = page.hasMore;
+    this.pageNum = reqPage;
     this.errorMsg = page.error;
     if (reset) {
       this.setDynamicItems(page.items);
     } else {
       const merged: DynamicFeedItem[] = this.items.slice();
       for (let i = 0; i < page.items.length; i++) {
-        merged.push(page.items[i]);
+        if (!this.itemById.has(page.items[i].id)) {
+          merged.push(page.items[i]);
+        }
       }
       this.setDynamicItems(merged);
     }
@@ -603,6 +661,13 @@ export struct DynamicTabPage {
 
   private onGlobalSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
+    const nextDynSig: string = this.computeDynFilterSig(cfg);
+    if (nextDynSig !== this.lastDynFilterSig) {
+      this.lastDynFilterSig = nextDynSig;
+      if (this.loggedIn) {
+        void this.loadFeed(true);
+      }
+    }
     const prevMode: string = this.lastAiFilterMode;
     const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
     const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
@@ -1405,7 +1470,7 @@ export struct DynamicTabPage {
                         .width(48)
                         .height(48)
 
-                        Text(up.uname)
+                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
                           .fontSize(11.5)
                           .fontWeight(this.selectedUpIdx === i + 1 ? FontWeight.Bold : FontWeight.Normal)
                           .fontColor(this.selectedUpIdx === i + 1 ? Tokens.accent : Tokens.dim)
