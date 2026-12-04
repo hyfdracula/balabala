@@ -145,10 +145,31 @@ export function qualityLabelOf(qn: number): string {
   if (qn === 16) {
     return '360P 流畅';
   }
+  if (qn === 30251) {
+    return 'Hi-Res 音频';
+  }
+  if (qn === 30250) {
+    return '杜比全景声';
+  }
+  if (qn === 30280) {
+    return '192K 音频';
+  }
+  if (qn === 30232) {
+    return '132K 音频';
+  }
+  if (qn === 30216) {
+    return '64K 音频';
+  }
+  if (qn >= 30000) {
+    return '纯音频';
+  }
   return qn + 'P';
 }
 
 export function qualityBadgeText(qn: number): string {
+  if (qn >= 30000) {
+    return '音频';
+  }
   if (qn === 127) {
     return '8K';
   }

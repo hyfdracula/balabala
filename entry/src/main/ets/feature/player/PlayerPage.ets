@@ -601,6 +601,7 @@ export struct PlayerPage {
   private selectPanelTab(id: string, animate: boolean = true): void {
     const idx: number = this.panelTabIndexOf(id);
     if (idx >= 0 && idx < this.panelTabs.length) {
+      this.panelSwiperInitIdx = idx;
       this.activeTab = this.panelTabs[idx].id;
       try {
         this.panelSwiperCtrl.changeIndex(idx, animate);
@@ -721,7 +722,7 @@ export struct PlayerPage {
         }
       },
       onQualityChanged: (qn: number, _label: string) => {
-        if (qn > 0) {
+        if (qn > 0 && qn < 30000) {
           this.currentQuality = qn;
         }
       },
@@ -830,7 +831,7 @@ export struct PlayerPage {
         this.videoH = vh;
       }
       const liveQn: number = adopted.ctrl.getActiveQualityId();
-      if (liveQn > 0) {
+      if (liveQn > 0 && liveQn < 30000) {
         this.currentQuality = liveQn;
       }
       if (this.param.isLive !== true) {
@@ -1948,19 +1949,26 @@ export struct PlayerPage {
   private async toggleAudioOnlyMode(): Promise<void> {
     const next: boolean = !this.audioOnlyMode;
     this.audioOnlyMode = next;
+    this.playError = '';
     if (next) {
       this.resetVideoZoom(false);
     }
     Haptics.toggle(next);
     if (this.streamBundle !== null && this.avCtrl !== null) {
+      this.isBuffering = true;
       const pos: number = this.currentMs;
+      const safeQn: number = (this.currentQuality > 0 && this.currentQuality < 30000) ? this.currentQuality : 80;
       await this.avCtrl.playBundle(
         this.streamBundle,
-        this.currentQuality,
+        safeQn,
         this.streamBundle.durlFallbackUrl,
         pos,
         true,
-        next
+        next,
+        false,
+        false,
+        undefined,
+        true
       );
       if (this.pageDisposed || this.audioOnlyMode !== next) {
         return;
@@ -3283,7 +3291,7 @@ export struct PlayerPage {
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
             return;
           }
-          if (picked !== null) {
+          if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
             this.currentQuality = picked.id;
           }
         } else {
@@ -4042,7 +4050,7 @@ export struct PlayerPage {
           true,
           mp4Resolver
         );
-        if (picked !== null && sessionSeq === this.videoSessionSeq) {
+        if (picked !== null && sessionSeq === this.videoSessionSeq && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
           this.currentQuality = picked.id;
         }
       } else if (directMp4 !== '') {
@@ -4386,7 +4394,7 @@ export struct PlayerPage {
     if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || switchSeq !== this.qualitySwitchSeq) {
       return;
     }
-    if (picked !== null) {
+    if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
       this.currentQuality = picked.id;
       if (picked.id === qn) {
         if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
@@ -4415,6 +4423,7 @@ export struct PlayerPage {
   }
 
   private toggleFullscreen(): void {
+    this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.isFullscreen = !this.isFullscreen;
     const cfg: AppSettings = PrefsStore.settings();
     if (this.isFullscreen) {
@@ -7694,7 +7703,7 @@ export struct PlayerPage {
             )
 
           // 听视频（纯音频省流模式）专辑视觉封面舞台（置于全屏手势层之上，背景与装饰元素透传手势，仅「切换回视频画面」按钮拦截点击）
-          if (this.audioOnlyMode) {
+          if (this.audioOnlyMode && this.playError === '') {
             Column({ space: this.isFullscreen ? 10 : (this.stageH < 235 ? 6 : 8) }) {
               Image(this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover)
                 .width(this.audioOnlyCoverSize())
@@ -7774,8 +7783,8 @@ export struct PlayerPage {
             .backgroundColor('#BF000000')
           }
 
-          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮」控制）
-          if (!this.isPlaying && !this.isBuffering && this.playError === '' &&
+          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮」控制；听视频模式隐藏以免遮挡专辑封面）
+          if (!this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
             !this.dataSaverHold && !this.cellularConfirmHold && PrefsStore.settings().centerPlayBtn) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.play_fill'))
@@ -7808,23 +7817,38 @@ export struct PlayerPage {
                 .fontColor('#FFFFFF')
                 .textAlign(TextAlign.Center)
                 .padding({ left: 16, right: 16 })
-              Text('重试播放')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 16, right: 16, top: 7, bottom: 7 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
-                .onClick(() => {
-                  Haptics.tap();
-                  if (this.param.isLive === true && this.param.roomId !== undefined) {
-                    void this.startLivePlayback(this.param.roomId, true, false);
-                  } else if (this.detail !== null && this.detail.isBangumi === true) {
-                    void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
-                  } else {
-                    void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
-                  }
-                })
+              Row({ space: 10 }) {
+                Text('重试播放')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => {
+                    Haptics.tap();
+                    if (this.param.isLive === true && this.param.roomId !== undefined) {
+                      void this.startLivePlayback(this.param.roomId, true, false);
+                    } else if (this.detail !== null && this.detail.isBangumi === true) {
+                      void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
+                    } else {
+                      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+                    }
+                  })
+                if (this.audioOnlyMode) {
+                  Text('切回视频画面')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#59FFFFFF')
+                    .border({ width: 0.5, color: '#40FFFFFF' })
+                    .onClick(() => {
+                      void this.toggleAudioOnlyMode();
+                    })
+                }
+              }
             }
             .padding(14)
             .borderRadius(Tokens.rCard)
@@ -8375,7 +8399,7 @@ export struct PlayerPage {
                       this.qualitySheetOpen = true;
                     })
                 } else {
-                  Text(qualityBadgeText(this.currentQuality))
+                  Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
                     .fontSize(11)
                     .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Normal)
                     .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
@@ -10340,6 +10364,7 @@ export struct PlayerPage {
             .curve(Curve.FastOutSlowIn)
             .onAnimationStart((_fromIdx: number, targetIdx: number) => {
               if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
+                this.panelSwiperInitIdx = targetIdx;
                 const nextId: string = this.panelTabs[targetIdx].id;
                 if (this.activeTab !== nextId) {
                   this.activeTab = nextId;
@@ -10354,6 +10379,7 @@ export struct PlayerPage {
             })
             .onChange((idx: number) => {
               if (idx >= 0 && idx < this.panelTabs.length) {
+                this.panelSwiperInitIdx = idx;
                 const nextId: string = this.panelTabs[idx].id;
                 if (this.activeTab !== nextId) {
                   Haptics.tick();

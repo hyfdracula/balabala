@@ -174,7 +174,12 @@ export struct SettingsHeader {
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })
-    .backgroundColor(Color.Transparent)
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: this.themeDark
+        ? [['#EB0B0D12', 0.0], ['#BD0B0D12', 0.45], ['#000B0D12', 1.0]]
+        : [['#F0F4F6F9', 0.0], ['#C4F4F6F9', 0.45], ['#00F4F6F9', 1.0]]
+    })
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
   }

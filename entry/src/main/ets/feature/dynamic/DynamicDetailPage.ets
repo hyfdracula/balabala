@@ -1538,25 +1538,25 @@ export struct DynamicDetailPage {
                       .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.dim2)
                   }
-                  .padding({ right: 16, top: 6, bottom: 2 })
+                  .padding({ right: 20, top: 6, bottom: 2 })
                   .onClick(() => {
                     Haptics.tap();
                     this.repostSheetOpen = true;
                   })
 
-                  Blank()
-
                   if (this.dyn.text !== '') {
                     Text('复制文案')
                       .fontSize(Tokens.fsCaption)
                       .fontColor(Tokens.dim2)
-                      .padding({ left: 8, top: 6, bottom: 2 })
+                      .padding({ left: 2, right: 8, top: 6, bottom: 2 })
                       .onClick(() => {
                         Format.copyText(this.dyn.text);
                         Haptics.soft();
                         Toast.ok('已复制动态内容');
                       })
                   }
+
+                  Blank()
                 }
                 .width('100%')
                 .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
@@ -1568,13 +1568,12 @@ export struct DynamicDetailPage {
               .backgroundColor(Mat.cardBg(this.hdsOn))
               .border(Mat.cardBorder(this.hdsOn))
 
-              // 评论区抬头与按热度/时间排序
-              Row({ space: 8 }) {
+              // 评论区抬头与按热度/时间排序（紧邻标题左侧排布，避免被右下角悬浮发评论圆钮遮挡）
+              Row({ space: 10 }) {
                 Text('评论 ' + Format.count(Math.max(this.dyn.commentCount, this.comments.length)))
                   .fontSize(Tokens.fsSection)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Tokens.fg)
-                Blank()
                 Row({ space: 6 }) {
                   Text('按热度')
                     .fontSize(Tokens.fsCaption)

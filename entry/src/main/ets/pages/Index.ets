@@ -1260,7 +1260,7 @@ struct Index {
         .height(36)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .position({ x: 0, top: this.topInset + 10 })
+        .position({ left: 0, right: 0, top: this.topInset + 10 })
         .opacity(this.effectiveBigImgChromeOpacity())
         .animation({ duration: 160, curve: Motion.std })
         .hitTestBehavior(HitTestMode.None)
@@ -1411,7 +1411,7 @@ struct Index {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .position({ x: 0, bottom: Math.max(24, this.bottomInset + 18) })
+      .position({ left: 0, right: 0, bottom: Math.max(24, this.bottomInset + 18) })
       .opacity(this.effectiveBigImgChromeOpacity())
       .animation({ duration: 160, curve: Motion.std })
       .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)

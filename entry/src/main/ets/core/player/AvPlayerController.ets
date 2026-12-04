@@ -3271,6 +3271,9 @@ export class AvPlayerController {
     if (this.disposed) {
       return null;
     }
+    const prevPureAudio: boolean = this.pureAudioStream;
+    const willPureAudio: boolean = audioOnly && bundle.dashAudios.length > 0;
+    const effectiveRebuild: boolean = forceRebuild || prevPureAudio !== willPureAudio;
     const gen: number = ++this.loadGen;
     const attempt: number = ++this.attemptGen;
     this.audioOnlyActive = audioOnly;
@@ -3348,8 +3351,24 @@ export class AvPlayerController {
       const audioUrl: string = cfg.audioIgnoreCdn
         ? pickedAudioOnly.baseUrl
         : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+      let backupAudioUrl: string = '';
+      if (pickedAudioOnly.baseUrl !== '' && pickedAudioOnly.baseUrl !== audioUrl) {
+        backupAudioUrl = pickedAudioOnly.baseUrl;
+      } else if (pickedAudioOnly.backupUrls !== undefined) {
+        for (let i = 0; i < pickedAudioOnly.backupUrls.length; i++) {
+          const cand: string = pickedAudioOnly.backupUrls[i];
+          if (cand !== '' && cand !== audioUrl) {
+            backupAudioUrl = cand;
+            break;
+          }
+        }
+      }
+      if (backupAudioUrl !== '') {
+        this.fallbackDirectUrl = backupAudioUrl;
+        this.activeSourceFallbackDirectUrl = backupAudioUrl;
+      }
       this.activeSourceDirectUrl = audioUrl;
-      await this.loadDirectUrlInternal(gen, attempt, audioUrl, startMs, forceRebuild);
+      await this.loadDirectUrlInternal(gen, attempt, audioUrl, startMs, effectiveRebuild);
       return pickedAudioOnly;
     }
 
@@ -3433,7 +3452,7 @@ export class AvPlayerController {
         this.fallbackStage = 3;
       }
       this.activeQualityId = Math.min(effectiveTarget, 64);
-      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, forceRebuild);
+      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, effectiveRebuild);
       return (targetTrack !== null && targetTrack.id <= 64) ? targetTrack : null;
     }
 
@@ -3447,7 +3466,7 @@ export class AvPlayerController {
       this.fallbackProxyLadder = compactLadder;
       this.fallbackProxyAudio = audioTrack;
       this.fallbackProxyQuickTrack = null;
-      await this.loadDashSession(gen, attempt, bundle, compactLadder, audioTrack, null, 'proxy', forceRebuild);
+      await this.loadDashSession(gen, attempt, bundle, compactLadder, audioTrack, null, 'proxy', effectiveRebuild);
       return targetTrack;
     }
 
@@ -3457,7 +3476,7 @@ export class AvPlayerController {
       const directUrl: string = this.fallbackDirectUrl;
       this.activeSourceDirectUrl = directUrl;
       this.fallbackDirectUrl = '';
-      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, forceRebuild);
+      await this.loadDirectUrlInternal(gen, attempt, directUrl, startMs, effectiveRebuild);
       return null;
     }
     this.notifyHdrState(false);
