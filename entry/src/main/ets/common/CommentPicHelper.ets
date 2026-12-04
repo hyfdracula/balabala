@@ -177,11 +177,19 @@ export struct CommentImageStrip {
                 for (let i = 0; i < this.images.length; i++) {
                   ids.push(this.heroPrefix + '_' + String(i));
                 }
-                HeroTransition.openBigImageGallery(this.getUIContext(), this.images, imgIdx, ids, 8);
+                HeroTransition.openBigImageGallery(
+                  this.getUIContext(),
+                  this.images,
+                  imgIdx,
+                  ids,
+                  8,
+                  this.heroPrefix + '_strip'
+                );
               })
           }, (imgUrl: string, imgIdx: number) => this.keyPrefix + '_' + imgIdx + '_' + imgUrl)
         }
       }
+      .id(this.heroPrefix + '_strip')
       .scrollable(ScrollDirection.Horizontal)
       .align(Alignment.Start)
       .scrollBar(BarState.Off)

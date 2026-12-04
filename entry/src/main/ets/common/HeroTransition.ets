@@ -65,6 +65,7 @@ export interface BigImageOpenSnapshot {
   urls: string[];
   initialIndex: number;
   nodeIds: string[];
+  clipNodeId?: string;
 }
 
 /**
@@ -413,7 +414,8 @@ export class HeroTransition {
     urls: string[],
     initialIndex: number = 0,
     nodeIds: string[] = [],
-    radiusVp: number = 8
+    radiusVp: number = 8,
+    clipNodeId: string = ''
   ): void {
     const cleanUrls: string[] = [];
     const cleanNodeIds: string[] = [];
@@ -455,7 +457,8 @@ export class HeroTransition {
       winH: winH,
       urls: cleanUrls,
       initialIndex: safeIdx,
-      nodeIds: cleanNodeIds
+      nodeIds: cleanNodeIds,
+      clipNodeId: clipNodeId
     };
     AppStorage.setOrCreate('bigImgGeoId', rect !== null ? nodeId : '');
     AppStorage.setOrCreate('bigImg', url);

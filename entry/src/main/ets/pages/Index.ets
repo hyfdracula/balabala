@@ -854,6 +854,20 @@ struct Index {
     if (targetNodeId !== '') {
       const live: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), targetNodeId);
       if (live !== null) {
+        if (snap.clipNodeId !== undefined && snap.clipNodeId !== '') {
+          const clipRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.clipNodeId);
+          if (clipRect !== null) {
+            const tol: number = 6;
+            const outOfClip: boolean =
+              live.left < clipRect.left - tol ||
+              live.left + live.width > clipRect.left + clipRect.width + tol ||
+              live.top < clipRect.top - tol ||
+              live.top + live.height > clipRect.top + clipRect.height + tol;
+            if (outOfClip) {
+              return null;
+            }
+          }
+        }
         return live;
       }
     }

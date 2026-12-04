@@ -9940,34 +9940,13 @@ export struct PlayerPage {
                                 })
                             }
 
-                            // 带图评论图片预览（点击一镜到底查看大图）
+                            // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）
                             if (c.images !== undefined && c.images.length > 0) {
-                              Scroll() {
-                                Row({ space: 6 }) {
-                                  ForEach(c.images, (imgUrl: string, imgIdx: number) => {
-                                    Image(imgUrl)
-                                      .id('hl_pcmt_' + c.rpid + '_' + imgIdx)
-                                      .width(84)
-                                      .height(84)
-                                      .borderRadius(8)
-                                      .objectFit(ImageFit.Cover)
-                                      .backgroundColor(Tokens.surface2)
-                                      .onClick(() => {
-                                        Haptics.tap();
-                                        HeroTransition.openBigImage(
-                                          this.getUIContext(),
-                                          imgUrl,
-                                          'hl_pcmt_' + c.rpid + '_' + imgIdx,
-                                          8
-                                        );
-                                      })
-                                  }, (imgUrl: string, imgIdx: number) => c.rpid + '_' + imgIdx)
-                                }
-                              }
-                              .scrollable(ScrollDirection.Horizontal)
-                              .align(Alignment.Start)
-                              .scrollBar(BarState.Off)
-                              .width('100%')
+                              CommentImageStrip({
+                                images: c.images,
+                                thumbSize: 84,
+                                keyPrefix: 'pcmt_' + c.rpid
+                              })
                             }
 
                             Row({ space: 12 }) {
