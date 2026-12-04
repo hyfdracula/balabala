@@ -91,6 +91,8 @@ export interface VideoCardItem {
   width?: number;
   height?: number;
   isChargeOnly?: boolean;
+  historyBusiness?: string;
+  liveStatus?: number;
 }
 
 export interface AccountProfile {

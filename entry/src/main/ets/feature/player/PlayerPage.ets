@@ -100,6 +100,168 @@ const AI_SUB_TABS: SegmentOption[] = [
   { id: 'chat', label: 'AI 字幕问答' }
 ];
 
+/** B 站同款平滑高能曲线 Canvas：紧贴进度条轨道上方绘制连续渐变波峰，并按精确播放比例无级分色 */
+@Component
+struct HighEnergyWaveView {
+  @Prop @Watch('redraw') samples: number[] = [];
+  @Prop @Watch('redraw') progressRatio: number = 0;
+  @Prop @Watch('redraw') accentColor: string = '#FB7299';
+
+  private settings: RenderingContextSettings = new RenderingContextSettings(true);
+  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
+  private ready: boolean = false;
+  private drawW: number = 0;
+  private drawH: number = 0;
+
+  private buildCurvePath(w: number, baseY: number, maxAmp: number, minAmp: number): void {
+    const pts: number[] = this.samples;
+    const n: number = pts.length;
+    if (n < 2) {
+      return;
+    }
+    const stepX: number = w / (n - 1);
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const v: number = Number.isFinite(pts[i]) ? Math.max(0, Math.min(1, pts[i])) : 0;
+      const amp: number = minAmp + v * (maxAmp - minAmp);
+      xs.push(i * stepX);
+      ys.push(Math.max(1.2, baseY - amp));
+    }
+    this.ctx.beginPath();
+    this.ctx.moveTo(0, baseY);
+    this.ctx.lineTo(xs[0], ys[0]);
+    for (let i = 1; i < n - 1; i++) {
+      const midX: number = (xs[i] + xs[i + 1]) * 0.5;
+      const midY: number = (ys[i] + ys[i + 1]) * 0.5;
+      this.ctx.quadraticCurveTo(xs[i], ys[i], midX, midY);
+    }
+    this.ctx.lineTo(xs[n - 1], ys[n - 1]);
+    this.ctx.lineTo(w, baseY);
+    this.ctx.closePath();
+  }
+
+  private buildTopStrokePath(w: number, baseY: number, maxAmp: number, minAmp: number): void {
+    const pts: number[] = this.samples;
+    const n: number = pts.length;
+    if (n < 2) {
+      return;
+    }
+    const stepX: number = w / (n - 1);
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const v: number = Number.isFinite(pts[i]) ? Math.max(0, Math.min(1, pts[i])) : 0;
+      const amp: number = minAmp + v * (maxAmp - minAmp);
+      xs.push(i * stepX);
+      ys.push(Math.max(1.2, baseY - amp));
+    }
+    this.ctx.beginPath();
+    this.ctx.moveTo(xs[0], ys[0]);
+    for (let i = 1; i < n - 1; i++) {
+      const midX: number = (xs[i] + xs[i + 1]) * 0.5;
+      const midY: number = (ys[i] + ys[i + 1]) * 0.5;
+      this.ctx.quadraticCurveTo(xs[i], ys[i], midX, midY);
+    }
+    this.ctx.lineTo(xs[n - 1], ys[n - 1]);
+  }
+
+  private redraw(): void {
+    if (!this.ready) {
+      return;
+    }
+    const w: number = this.ctx.width > 0 ? this.ctx.width : this.drawW;
+    const h: number = this.ctx.height > 0 ? this.ctx.height : this.drawH;
+    if (w <= 4 || h <= 4) {
+      return;
+    }
+    this.ctx.clearRect(0, 0, w, h);
+    if (this.samples.length < 2) {
+      return;
+    }
+    const baseY: number = h - 0.5;
+    const maxAmp: number = Math.max(6, h - 2.5);
+    const minAmp: number = 1.6;
+    const ratio: number = Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
+    const splitX: number = w * ratio;
+
+    // 1. 未播区域（右侧半透明柔白渐变填充 + 轮廓线）
+    if (splitX < w) {
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(splitX, 0, w - splitX, h);
+      this.ctx.clip();
+      const unplayedGrad: CanvasGradient = this.ctx.createLinearGradient(0, 0, 0, baseY);
+      unplayedGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.46)');
+      unplayedGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.10)');
+      this.buildCurvePath(w, baseY, maxAmp, minAmp);
+      this.ctx.fillStyle = unplayedGrad;
+      this.ctx.fill();
+      this.buildTopStrokePath(w, baseY, maxAmp, minAmp);
+      this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      this.ctx.lineWidth = 1.1;
+      this.ctx.stroke();
+      this.ctx.restore();
+    }
+
+    // 2. 已播区域（左侧品牌主题色渐变填充 + 高亮脊线，精确对齐白点位置）
+    if (splitX > 0.5) {
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(0, 0, splitX, h);
+      this.ctx.clip();
+      const playedGrad: CanvasGradient = this.ctx.createLinearGradient(0, 0, 0, baseY);
+      playedGrad.addColorStop(0.0, this.hexToRgba(this.accentColor, 0.68));
+      playedGrad.addColorStop(1.0, this.hexToRgba(this.accentColor, 0.16));
+      this.buildCurvePath(w, baseY, maxAmp, minAmp);
+      this.ctx.fillStyle = playedGrad;
+      this.ctx.fill();
+      this.buildTopStrokePath(w, baseY, maxAmp, minAmp);
+      this.ctx.strokeStyle = this.accentColor;
+      this.ctx.lineWidth = 1.4;
+      this.ctx.stroke();
+      this.ctx.restore();
+    }
+  }
+
+  private hexToRgba(hex: string, alpha: number): string {
+    const clean: string = hex.replace('#', '').trim();
+    const rgbHex: string = clean.length === 8 ? clean.substring(2) : clean;
+    if (rgbHex.length === 6) {
+      const r: number = parseInt(rgbHex.substring(0, 2), 16);
+      const g: number = parseInt(rgbHex.substring(2, 4), 16);
+      const b: number = parseInt(rgbHex.substring(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + alpha.toFixed(2) + ')';
+      }
+    }
+    return 'rgba(251, 114, 153, ' + alpha.toFixed(2) + ')';
+  }
+
+  build() {
+    Canvas(this.ctx)
+      .width('100%')
+      .height('100%')
+      .onReady(() => {
+        this.ready = true;
+        this.redraw();
+      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const nw: number = Number(newArea.width);
+        const nh: number = Number(newArea.height);
+        if (Number.isFinite(nw) && nw > 0) {
+          this.drawW = nw;
+        }
+        if (Number.isFinite(nh) && nh > 0) {
+          this.drawH = nh;
+        }
+        if (this.ready) {
+          this.redraw();
+        }
+      })
+  }
+}
+
 function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
   const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;
@@ -532,14 +694,14 @@ export struct PlayerPage {
           }
         }
       }
-      // 2. 播放列表连播：静默预缓存下一条
+      // 2. 播放列表连播：静默预缓存下一条（延后至稳定播放 10 秒后启动，避免开播前几秒与当前高码率视频抢占主线程与带宽）
       if (this.playlistItems.length > 1 && this.playlistIdx >= 0 && (this.playlistIdx + 1) < this.playlistItems.length) {
         const nxtItem: VideoCardItem = this.playlistItems[this.playlistIdx + 1];
         if (!nxtItem.isLive && nxtItem.bvid !== '') {
           PlayPreloadCache.warmNextInBackground(nxtItem.bvid, nxtItem.cid);
         }
       }
-    }, 1800);
+    }, 10000);
   }
 
   private deferredServicesBooted: boolean = false;
@@ -2892,118 +3054,127 @@ export struct PlayerPage {
     return this.param.duration > 0 ? this.param.duration : 0;
   }
 
-  private sampleHighEnergyBars(he: VideoHighEnergy | null, durationSec: number, barCount: number = 48): number[] {
-    if (he === null || he.events.length === 0 || barCount <= 0) {
+  private sampleHighEnergyBars(he: VideoHighEnergy | null, durationSec: number, barCount: number = 72): number[] {
+    if (he === null || he.events.length === 0 || barCount <= 1) {
       return [];
     }
     const events: number[] = he.events;
     const len: number = events.length;
     const stepSec: number = Number.isFinite(he.stepSec) && he.stepSec > 0 ? he.stepSec : 0;
     const rawBars: number[] = [];
-    let maxPeak: number = 0;
 
-    if (durationSec > 0 && stepSec > 0) {
+    // 判断时间轴跨度是否与视频真实时长一致；若官方 PBP 返回的 step_sec * len 明显短于真实时长（异常截断），自动退化为全区间等比映射，避免后半段整片压平
+    const pbpSpanSec: number = stepSec * len;
+    const useTimeAxis: boolean = durationSec > 0 && stepSec > 0 && pbpSpanSec >= durationSec * 0.72;
+
+    if (useTimeAxis) {
       const isGaussian: boolean = he.source === 'gaussian';
       for (let b = 0; b < barCount; b++) {
-        const tStart: number = (b * durationSec) / barCount;
-        const tEnd: number = ((b + 1) * durationSec) / barCount;
-        const tMid: number = ((b + 0.5) * durationSec) / barCount;
-        let peak: number = 0;
+        const tMid: number = (b / (barCount - 1)) * durationSec;
+        const tStart: number = Math.max(0, ((b - 0.5) / (barCount - 1)) * durationSec);
+        const tEnd: number = Math.min(durationSec, ((b + 0.5) / (barCount - 1)) * durationSec);
+        let sampleVal: number = 0;
 
         if (isGaussian) {
-          // 本地高斯核：第 i 个桶覆盖 [i * stepSec, (i + 1) * stepSec)，中心在 (i + 0.5) * stepSec
-          if (tMid >= 0 && tMid < len * stepSec) {
-            const u: number = Math.max(0, Math.min(len - 1, (tMid / stepSec) - 0.5));
-            const i0: number = Math.floor(u);
-            const i1: number = Math.min(len - 1, i0 + 1);
-            const frac: number = u - i0;
-            const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
-            const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
-            peak = v0 * (1 - frac) + v1 * frac;
-          }
-          const iMin: number = Math.max(0, Math.ceil((tStart / stepSec) - 0.5));
-          const iMax: number = Math.min(len - 1, Math.floor((tEnd / stepSec) - 0.5));
-          for (let i = iMin; i <= iMax; i++) {
-            const rv: number = Number.isFinite(events[i]) ? Math.max(0, events[i]) : 0;
-            if (rv > peak) {
-              peak = rv;
-            }
-          }
+          const u: number = Math.max(0, Math.min(len - 1, (tMid / stepSec) - 0.5));
+          const i0: number = Math.floor(u);
+          const i1: number = Math.min(len - 1, i0 + 1);
+          const frac: number = u - i0;
+          const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+          const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+          sampleVal = v0 * (1 - frac) + v1 * frac;
         } else {
-          // B 站官方 PBP：第 i 个采样点锚定在时间戳 t = i * stepSec，严格映射到 [0, durationSec]（自动裁切超长尾噪、缺尾补 0）
-          const uMid: number = tMid / stepSec;
-          if (uMid >= 0 && uMid <= len - 1) {
-            const i0: number = Math.floor(uMid);
-            const i1: number = Math.min(len - 1, i0 + 1);
-            const frac: number = uMid - i0;
-            const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
-            const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
-            peak = v0 * (1 - frac) + v1 * frac;
-          } else if (uMid > len - 1 && uMid <= len) {
-            const lastV: number = Number.isFinite(events[len - 1]) ? Math.max(0, events[len - 1]) : 0;
-            peak = lastV;
-          }
-          const iMin: number = Math.max(0, Math.ceil(tStart / stepSec));
-          const iMax: number = Math.min(len - 1, Math.floor(tEnd / stepSec));
+          // 区间均值 + 中点线性插值：保留真实高能波峰的同时避免单点离群毛刺压扁整条曲线
+          const uMid: number = Math.max(0, Math.min(len - 1, tMid / stepSec));
+          const i0: number = Math.floor(uMid);
+          const i1: number = Math.min(len - 1, i0 + 1);
+          const frac: number = uMid - i0;
+          const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+          const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+          const interpVal: number = v0 * (1 - frac) + v1 * frac;
+
+          const iMin: number = Math.max(0, Math.floor(tStart / stepSec));
+          const iMax: number = Math.min(len - 1, Math.ceil(tEnd / stepSec));
+          let sum: number = 0;
+          let cnt: number = 0;
           for (let i = iMin; i <= iMax; i++) {
             const rv: number = Number.isFinite(events[i]) ? Math.max(0, events[i]) : 0;
-            if (rv > peak) {
-              peak = rv;
-            }
+            sum += rv;
+            cnt += 1;
           }
+          const avgVal: number = cnt > 0 ? (sum / cnt) : interpVal;
+          sampleVal = interpVal * 0.5 + avgVal * 0.5;
         }
-        rawBars.push(peak);
-        if (peak > maxPeak) {
-          maxPeak = peak;
-        }
+        rawBars.push(sampleVal);
       }
     } else {
-      const count: number = Math.min(barCount, len);
-      for (let b = 0; b < count; b++) {
-        const startIdx: number = Math.floor((b * len) / count);
-        const endIdx: number = Math.max(startIdx + 1, Math.floor(((b + 1) * len) / count));
-        let peak: number = 0;
-        for (let j = startIdx; j < endIdx && j < len; j++) {
-          const rv: number = Number.isFinite(events[j]) ? Math.max(0, events[j]) : 0;
-          if (rv > peak) {
-            peak = rv;
-          }
-        }
-        rawBars.push(peak);
-        if (peak > maxPeak) {
-          maxPeak = peak;
-        }
+      for (let b = 0; b < barCount; b++) {
+        const u: number = len > 1 ? (b / (barCount - 1)) * (len - 1) : 0;
+        const i0: number = Math.floor(u);
+        const i1: number = Math.min(len - 1, i0 + 1);
+        const frac: number = u - i0;
+        const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+        const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+        rawBars.push(v0 * (1 - frac) + v1 * frac);
       }
     }
 
-    if (maxPeak <= 0) {
+    // 稳健分位归一化（去底噪 + P96 防极值压扁 + 0.72 感知幂次 + 三点平滑），避免片头单点高能把中后段全部压死成平直线
+    let minV: number = rawBars[0];
+    let maxV: number = rawBars[0];
+    for (let i = 1; i < rawBars.length; i++) {
+      if (rawBars[i] < minV) {
+        minV = rawBars[i];
+      }
+      if (rawBars[i] > maxV) {
+        maxV = rawBars[i];
+      }
+    }
+    if (maxV <= 0) {
       return [];
     }
-    const out: number[] = [];
+    const sorted: number[] = rawBars.slice().sort((a: number, b: number) => a - b);
+    const p96Idx: number = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.96));
+    const p96: number = sorted[p96Idx];
+    const floorV: number = minV * 0.85;
+    const ceilV: number = (p96 - floorV) > 1e-6 ? p96 : maxV;
+    const spanV: number = ceilV - floorV;
+
+    const shaped: number[] = [];
     for (let i = 0; i < rawBars.length; i++) {
-      out.push(Math.max(0, Math.min(1, rawBars[i] / maxPeak)));
+      const linear: number = spanV > 1e-6
+        ? Math.max(0, Math.min(1, (rawBars[i] - floorV) / spanV))
+        : (rawBars[i] > 0 ? 0.35 : 0);
+      shaped.push(Math.pow(linear, 0.72));
     }
-    return out;
+
+    const smoothed: number[] = [];
+    for (let i = 0; i < shaped.length; i++) {
+      const prev: number = i > 0 ? shaped[i - 1] : shaped[i];
+      const curr: number = shaped[i];
+      const next: number = i + 1 < shaped.length ? shaped[i + 1] : shaped[i];
+      smoothed.push(Math.max(0, Math.min(1, prev * 0.22 + curr * 0.56 + next * 0.22)));
+    }
+    return smoothed;
   }
 
   private refreshHighEnergyBars(): void {
-    this.highEnergyBars = this.sampleHighEnergyBars(this.highEnergy, this.currentEffectiveDurationSec(), 48);
+    this.highEnergyBars = this.sampleHighEnergyBars(this.highEnergy, this.currentEffectiveDurationSec(), 72);
   }
 
   private shouldShowHighEnergyBar(): boolean {
     return this.isDraggingSlider &&
       PrefsStore.settings().danmakuHighEnergyMode !== 'off' &&
-      this.highEnergyBars.length > 0 &&
+      this.highEnergyBars.length >= 2 &&
       this.param.isLive !== true;
   }
 
-  private isHighEnergyBarPassed(barIdx: number, totalBars: number): boolean {
-    if (totalBars <= 0 || this.durationMs <= 0) {
-      return false;
+  private currentProgressRatio(): number {
+    if (this.durationMs <= 0) {
+      return 0;
     }
     const activeMs: number = this.isDraggingSlider ? this.dragPreviewMs : this.currentMs;
-    const ratio: number = Math.max(0, Math.min(1, activeMs / this.durationMs));
-    return ratio > 0 && ((barIdx + 0.5) / totalBars) <= ratio;
+    return Math.max(0, Math.min(1, activeMs / this.durationMs));
   }
 
   private sponsorBarStartPct(seg: SponsorSegment): string {
@@ -3173,7 +3344,14 @@ export struct PlayerPage {
         if (this.isDraggingSlider) {
           this.syncDragPreviewFrame(this.dragPreviewMs);
         } else if (!NetUtil.isCellular()) {
-          void this.videoShotCache.ensureSheet(vs.images[0], vs);
+          // 延后 4.5s 再静默预解码缩略图雪碧图，避免开播前几秒在主线程抢占网络与解码资源
+          const firstSheet: string = vs.images[0];
+          setTimeout(() => {
+            if (!this.pageDisposed && sessionSeq === this.videoSessionSeq &&
+              this.videoShot === vs && !NetUtil.isCellular()) {
+              void this.videoShotCache.ensureSheet(firstSheet, vs);
+            }
+          }, 4500);
         }
       }
     });
@@ -3374,6 +3552,7 @@ export struct PlayerPage {
     this.likeCount = detail.likeCount;
     if (!this.hasPlayerDuration || this.durationMs <= 0) {
       this.durationMs = detail.duration * 1000;
+      this.onDurationUpdated();
     }
     let activeEpId: number = epId;
     if (activeEpId <= 0 && detail.seasonEpisodes !== undefined && detail.seasonEpisodes.length > 0) {
@@ -3513,6 +3692,69 @@ export struct PlayerPage {
     return liveQualityLabelOf(this.currentLiveQn);
   }
 
+  private async recordLiveWatchHistory(roomId: number, liveStatus: number): Promise<void> {
+    if (roomId <= 0 || PrefsStore.settings().incognitoMode) {
+      return;
+    }
+    void BiliUserApi.reportLiveRoomEntry(roomId);
+    let title: string = this.param.title;
+    let cover: string = this.param.cover;
+    let ownerName: string = this.param.ownerName;
+    let ownerMid: number = this.param.ownerMid;
+    let ownerFace: string = this.param.ownerFace;
+    let areaName: string = '直播';
+    let resolvedStatus: number = liveStatus;
+    if (title === '' || title === ('直播间 ' + roomId) || cover === '' || ownerName === '') {
+      const brief = await BiliUserApi.fetchLiveRoomBrief(roomId);
+      if (brief !== null) {
+        if (brief.title !== '') {
+          title = brief.title;
+        }
+        if (brief.cover !== '') {
+          cover = brief.cover;
+        }
+        if (brief.ownerName !== '') {
+          ownerName = brief.ownerName;
+        }
+        if (brief.ownerMid > 0) {
+          ownerMid = brief.ownerMid;
+        }
+        if (brief.ownerFace !== '') {
+          ownerFace = brief.ownerFace;
+        }
+        if (brief.areaName !== '') {
+          areaName = brief.areaName;
+        }
+        resolvedStatus = brief.liveStatus;
+      }
+    }
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    PrefsStore.pushLocalHistory({
+      id: 'local_live_' + roomId,
+      bvid: '',
+      aid: roomId,
+      cid: 0,
+      title: title !== '' ? title : ('直播间 ' + roomId),
+      cover: cover,
+      ownerName: ownerName,
+      ownerMid: ownerMid,
+      ownerFace: ownerFace,
+      viewCount: 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: 0,
+      pubdate: nowSec,
+      tname: areaName,
+      badgeText: resolvedStatus === 1 ? '直播中' : (resolvedStatus === 2 ? '轮播中' : '未开播'),
+      isLive: true,
+      roomId: roomId,
+      progressSec: 0,
+      historyBusiness: 'live',
+      liveStatus: resolvedStatus
+    });
+    AppStorage.setOrCreate('mineAssetsTick', Date.now());
+  }
+
   private async switchLiveQuality(qn: number): Promise<void> {
     this.qualitySheetOpen = false;
     const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
@@ -3561,6 +3803,10 @@ export struct PlayerPage {
     }
     if (liveInfo.roomId > 0) {
       this.liveRealRoomId = liveInfo.roomId;
+    }
+    const effectiveRoomId: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : roomId;
+    if (!keepWs && effectiveRoomId > 0) {
+      void this.recordLiveWatchHistory(effectiveRoomId, liveInfo.liveStatus);
     }
     if (liveInfo.qualities.length > 0) {
       this.liveQualities = liveInfo.qualities;
@@ -4313,7 +4559,10 @@ export struct PlayerPage {
     if (this.activeTab === 'ai' && cfg.aiSummaryOn && this.aiSummary === null) {
       void this.loadAiSummary();
     }
-    void this.loadDanmakuSegment(activeCid, 1);
+    if (this.danmakuOn || cfg.danmakuHighEnergyMode === 'gaussian' ||
+      (cfg.danmakuHighEnergyMode === 'auto' && cfg.danmakuGaussianCurve)) {
+      void this.loadDanmakuSegment(activeCid, 1);
+    }
     if (cfg.sponsorBlockOn) {
       void SponsorBlockApi.fetchSegments(bvid, activeCid, cfg.sponsorActions).then((segs: SponsorSegment[]) => {
         if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
@@ -4340,10 +4589,12 @@ export struct PlayerPage {
   private onProgressTick(ms: number): void {
     const sec: number = ms / 1000;
     this.syncSubtitleAtMs(ms);
-    // 动态预加载下一段 6 分钟弹幕分片
-    const segIdx: number = Math.floor(sec / 360) + 1;
-    if (!this.loadedDmSegments.has(segIdx) && this.currentCid > 0) {
-      void this.loadDanmakuSegment(this.currentCid, segIdx);
+    // 动态预加载下一段 6 分钟弹幕分片（仅开启弹幕时拉取，避免关闭弹幕时白白消耗主线程解析 protobuf）
+    if (this.danmakuOn && this.currentCid > 0) {
+      const segIdx: number = Math.floor(sec / 360) + 1;
+      if (!this.loadedDmSegments.has(segIdx)) {
+        void this.loadDanmakuSegment(this.currentCid, segIdx);
+      }
     }
 
     // 每 12 秒保存一次断点进度并上报云端心跳（无痕模式下静默跳过）
@@ -5155,6 +5406,12 @@ export struct PlayerPage {
         if (!this.danmakuOn) {
           this.danmakuOn = true;
           this.saveDanmakuPrefs();
+          if (this.currentCid > 0) {
+            const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
+            if (!this.loadedDmSegments.has(curSeg)) {
+              void this.loadDanmakuSegment(this.currentCid, curSeg);
+            }
+          }
         }
         const next: DanmakuItem[] = this.danmakus.concat([localDm]);
         next.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
@@ -5665,6 +5922,12 @@ export struct PlayerPage {
             Haptics.toggle(on);
             this.danmakuOn = on;
             this.saveDanmakuPrefs();
+            if (on && this.currentCid > 0) {
+              const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
+              if (!this.loadedDmSegments.has(curSeg)) {
+                void this.loadDanmakuSegment(this.currentCid, curSeg);
+              }
+            }
           })
       }
       .width('100%')
@@ -6468,21 +6731,17 @@ export struct PlayerPage {
   ): SheetOptions {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
-    const landscapeSide: boolean = w >= 600 && w > h;
+    const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
     const portraitHeightVp: number = w < 600 && w > h
       ? Math.max(220, Math.round(h * 0.86))
       : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio)));
-    const sheetH: SheetSize | Length = landscapeSide
-      ? SheetSize.LARGE
-      : (w >= 600 ? SheetSize.FIT_CONTENT : portraitHeightVp);
+    const sheetH: SheetSize | Length = landscapeSide ? SheetSize.LARGE : portraitHeightVp;
     const hasTitle: boolean = titleText !== undefined && titleText !== '';
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, false);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = Math.max(320, Math.min(400, Math.round(w * 0.52)));
-    } else if (w >= 600) {
-      opts.preferType = SheetType.CENTER;
     } else {
       opts.preferType = SheetType.BOTTOM;
     }
@@ -6492,18 +6751,16 @@ export struct PlayerPage {
     return opts;
   }
 
-  /** 轻量选择类面板（画质 / 倍速）：横屏右侧抽屉，竖屏自适应高度，避免 >= 840vp 误退化为锚定 0x0 节点的 POPUP */
+  /** 轻量选择类面板（画质 / 倍速）：全屏横屏右侧抽屉，其余统一底部展开与手机端保持一致 */
   private compactSheetOpts(onDisappear: () => void, titleText: string): SheetOptions {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
-    const landscapeSide: boolean = w >= 600 && w > h;
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, false);
+    const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, !landscapeSide);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = Math.max(300, Math.min(360, Math.round(w * 0.46)));
-    } else if (w >= 600) {
-      opts.preferType = SheetType.CENTER;
     } else {
       opts.preferType = SheetType.BOTTOM;
     }
@@ -6511,31 +6768,26 @@ export struct PlayerPage {
     return opts;
   }
 
-  /** 短输入表单类弹窗（发射弹幕 / 笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：宽屏居中，竖屏贴底，杜绝 0x0 POPUP */
+  /** 短输入表单类弹窗（发射弹幕 / 笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
   private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
-    const w: number = this.sheetViewportWidthVp();
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, false);
-    opts.preferType = w >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true);
+    opts.preferType = SheetType.BOTTOM;
     return opts;
   }
 
-  /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：横屏右侧全高抽屉，宽屏竖态居中，竖屏贴底数值高度 */
+  /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：全屏横屏右侧全高抽屉，其余统一底部展开 */
   private listSheetOpts(onDisappear: () => void, portraitRatio: number): SheetOptions {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
-    const landscapeSide: boolean = w >= 600 && w > h;
+    const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
     const targetH: SheetSize | Length = landscapeSide
       ? SheetSize.LARGE
-      : (w >= 600
-        ? Math.max(360, Math.min(640, Math.round(h * portraitRatio)))
-        : Math.max(300, Math.round(h * portraitRatio)));
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, false);
+      : Math.max(300, Math.min(640, Math.round(h * portraitRatio)));
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
       opts.width = Math.max(360, Math.min(440, Math.round(w * 0.52)));
-    } else if (w >= 600) {
-      opts.preferType = SheetType.CENTER;
     } else {
       opts.preferType = SheetType.BOTTOM;
     }
@@ -8528,6 +8780,12 @@ export struct PlayerPage {
                         this.danmakuOn = !this.danmakuOn;
                         Haptics.toggle(this.danmakuOn);
                         this.saveDanmakuPrefs();
+                        if (this.danmakuOn && this.currentCid > 0) {
+                          const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
+                          if (!this.loadedDmSegments.has(curSeg)) {
+                            void this.loadDanmakuSegment(this.currentCid, curSeg);
+                          }
+                        }
                         Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
                         this.scheduleAutoHideControls();
                       })
@@ -8760,25 +9018,19 @@ export struct PlayerPage {
                       .flexShrink(0)
 
                     Stack({ alignContent: Alignment.Center }) {
-                      // 高能进度条折线：与 Slider 共享宽度与滑轨左右 6vp 缩进，确保每一柱严格对应 [0, durationMs] 真实时间点
+                      // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿（y=18.5vp），左右 6vp 缩进与滑轨严格同宽
                       if (this.shouldShowHighEnergyBar()) {
-                        Row({ space: 1 }) {
-                          ForEach(this.highEnergyBars, (val: number, hiIdx: number) => {
-                            Row()
-                              .layoutWeight(1)
-                              .height(Math.max(2, Math.min(14, Math.round(Math.max(0, Math.min(1, val)) * 14))))
-                              .borderRadius(1)
-                              .backgroundColor(this.isHighEnergyBarPassed(hiIdx, this.highEnergyBars.length)
-                                ? Tokens.accent
-                                : '#80FFFFFF')
-                          }, (val: number, hiIdx: number) => 'he_' + hiIdx + '_' + Math.round(val * 1000))
+                        Row() {
+                          HighEnergyWaveView({
+                            samples: this.highEnergyBars,
+                            progressRatio: this.currentProgressRatio(),
+                            accentColor: Tokens.accent
+                          })
                         }
                         .width('100%')
-                        .height(16)
-                        .clip(true)
+                        .height(19)
                         .padding({ left: 6, right: 6 })
-                        .alignItems(VerticalAlign.Bottom)
-                        .position({ x: 0, y: -3 })
+                        .position({ x: 0, y: 0 })
                         .hitTestBehavior(HitTestMode.None)
                       }
 

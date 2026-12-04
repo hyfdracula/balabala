@@ -1172,20 +1172,30 @@ export struct VideoCardView {
 
       Row() {
         if (this.item.isLive) {
-          Row({ space: 3 }) {
-            Row()
-              .width(5)
-              .height(5)
-              .borderRadius(3)
-              .backgroundColor('#FFFFFF')
-            Text('直播')
+          if (this.item.liveStatus === 0 || this.item.badgeText === '未开播') {
+            Text(this.item.badgeText !== '' ? this.item.badgeText : '未开播')
               .fontSize(9.5)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor('#E6FFFFFF')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#99000000')
+          } else {
+            Row({ space: 3 }) {
+              Row()
+                .width(5)
+                .height(5)
+                .borderRadius(3)
+                .backgroundColor('#FFFFFF')
+              Text(this.item.badgeText !== '' ? this.item.badgeText : '直播')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+            }
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
           }
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accent)
         } else if (this.columns < 3 && this.item.viewCount > 0) {
           Row({ space: 3 }) {
             SymbolGlyph($r('sys.symbol.play_circle'))
@@ -1389,13 +1399,19 @@ export struct VideoCardView {
             .width('100%')
 
           Row({ space: 6 }) {
-            if (!this.item.isLive && this.item.pubdate > 0) {
+            if (this.item.pubdate > 0) {
               Text(Format.relativeTime(this.item.pubdate))
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
             }
 
-            if (!this.item.isLive && this.item.viewCount > 0) {
+            if (this.item.isLive && this.item.tname !== '') {
+              Text((this.item.pubdate > 0 ? '· ' : '') + this.item.tname)
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            } else if (!this.item.isLive && this.item.viewCount > 0) {
               Text((this.item.pubdate > 0 ? '· ' : '') + Format.count(this.item.viewCount) + '播放')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)

@@ -155,13 +155,13 @@ export function computeVideoPrewarmEnd(track: VideoStreamTrack): number {
   return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + gopBudget - 1));
 }
 
-/** 计算音轨首段预热字节终点（完整覆盖 init + sidx + 首 1~2 个完整音频分片，杜绝音频分片二次回源） */
+/** 计算音轨首段预热字节终点（完整覆盖 init + sidx + 首段完整音频分片，Wi-Fi 提升至 512KB 避免播后 0.1s 立刻触发尾段回源） */
 export function computeAudioPrewarmEnd(track: VideoStreamTrack): number {
   const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
   const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
   const isCell: boolean = NetUtil.isCellular();
-  const budget: number = isCell ? 131072 : 262144;
-  const cap: number = isCell ? 196607 : 327679;
+  const budget: number = isCell ? 196608 : 524288;
+  const cap: number = isCell ? 262143 : 589823;
   return Math.min(cap, Math.max(budget - 1, baseOffset + budget - 1));
 }
 
@@ -484,7 +484,11 @@ class CoalescedTcpWriter {
       this.wakeDrainWaiters();
       if (!this.isDead()) {
         const err: BusinessError = se as BusinessError;
-        DiagLog.record('PROXY', 'tcp-send err code=' + String(err.code ?? '') + ' msg=' + String(err.message ?? se));
+        const errCode: number = typeof err.code === 'number' ? err.code : 0;
+        // 2303207 (Socket not connected) / 2301032 (EPIPE) / 2301104 (ECONNRESET) 属于对端先关闭回环连接的正常竞态
+        if (errCode !== 2303207 && errCode !== 2301032 && errCode !== 2301104) {
+          DiagLog.record('PROXY', 'tcp-send err code=' + String(err.code ?? '') + ' msg=' + String(err.message ?? se));
+        }
       }
       this.onWriteError();
     } finally {
@@ -510,10 +514,16 @@ class CoalescedTcpWriter {
  *    前 256~512KB 喂给硬解出首帧，同时无缝衔接后续字节流，彻底根除预热缓存未命中与带宽浪费；
  * 4. 多节点极速故障转移 + 热节点亲和：4xx/5xx/超时在 <1.8s 内自动切备链并记录健康节点，后续分片与视频复用同一 HTTP/2 TLS 连接。
  */
+interface RefCountedRcpSession {
+  session: rcp.Session;
+  inFlight: number;
+  retired: boolean;
+}
+
 export class LocalMpdServer {
   private static instance: LocalMpdServer | null = null;
   private server: socket.TCPSocketServer | null = null;
-  private mediaSession: rcp.Session | null = null;
+  private mediaSessionHolder: RefCountedRcpSession | null = null;
   private port: number = 0;
   private sessions: Map<number, DashProxySession> = new Map<number, DashProxySession>();
   private sessionOrder: number[] = [];
@@ -557,14 +567,53 @@ export class LocalMpdServer {
     return sess !== undefined && sess.upstreamErrors > 0;
   }
 
-  /** 主动回收并重置底层 rcp HTTP/2 连接池，打破弱网切换/半开连接导致的卡加载僵局 */
+  /** 安全轮换底层 rcp HTTP/2 连接池：仅将旧池标记为 retired 供在途并发流自然完结后延迟释放，绝不中途误杀正在传输的音视频轨 */
   recycleMediaSession(): void {
     this.consecutiveUpstreamFailures = 0;
-    const old: rcp.Session | null = this.mediaSession;
-    this.mediaSession = null;
+    const old: RefCountedRcpSession | null = this.mediaSessionHolder;
+    this.mediaSessionHolder = null;
     if (old !== null) {
+      old.retired = true;
+      if (old.inFlight <= 0) {
+        try {
+          old.session.close();
+        } catch (_ce) {
+        }
+      }
+    }
+  }
+
+  private acquireMediaSession(): RefCountedRcpSession {
+    if (this.mediaSessionHolder === null || this.mediaSessionHolder.retired) {
+      this.mediaSessionHolder = {
+        session: rcp.createSession({
+          connectionConfiguration: {
+            maxConnectionsPerHost: 16,
+            maxTotalConnections: 32
+          },
+          requestConfiguration: {
+            transfer: {
+              autoRedirect: true,
+              timeout: {
+                connectMs: 4000,
+                transferMs: 30000
+              }
+            }
+          }
+        }),
+        inFlight: 0,
+        retired: false
+      };
+    }
+    this.mediaSessionHolder.inFlight += 1;
+    return this.mediaSessionHolder;
+  }
+
+  private releaseMediaSession(holder: RefCountedRcpSession): void {
+    holder.inFlight = Math.max(0, holder.inFlight - 1);
+    if (holder.retired && holder.inFlight <= 0) {
       try {
-        old.close();
+        holder.session.close();
       } catch (_ce) {
       }
     }
@@ -646,9 +695,9 @@ export class LocalMpdServer {
     }
     addHost('upos-sz-mirrorcos.bilivideo.com');
     addHost('upos-sz-mirrorhw.bilivideo.com');
-    const sess: rcp.Session = this.getMediaSession();
     const limit: number = Math.min(2, hosts.length);
     for (let i = 0; i < limit; i++) {
+      const holder: RefCountedRcpSession = this.acquireMediaSession();
       const req: rcp.Request = new rcp.Request('https://' + hosts[i] + '/', 'HEAD', this.buildUpstreamHeaders(''));
       req.configuration = {
         transfer: {
@@ -659,7 +708,9 @@ export class LocalMpdServer {
           }
         }
       };
-      void sess.fetch(req).catch(() => {});
+      void holder.session.fetch(req).catch(() => {}).finally(() => {
+        this.releaseMediaSession(holder);
+      });
     }
   }
 
@@ -745,7 +796,7 @@ export class LocalMpdServer {
       }
     }
     const merged: string[] = healthy.concat(slow).concat(degraded);
-    return merged.length > 4 ? merged.slice(0, 4) : merged;
+    return merged.length > 6 ? merged.slice(0, 6) : merged;
   }
 
   /** 根据实测视频大块吞吐判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死 1080P 十分钟 */
@@ -1003,7 +1054,6 @@ export class LocalMpdServer {
   }
 
   private async runPrewarmSlot(slot: TrackHeadSlot, defaultMime: string): Promise<void> {
-    const sess: rcp.Session = this.getMediaSession();
     const targetBytes: number = slot.maxEnd + 1;
     const rangeHdr: string = 'bytes=0-' + String(slot.maxEnd);
 
@@ -1014,6 +1064,8 @@ export class LocalMpdServer {
         this.wakeSlotWaiters(slot);
         return;
       }
+      const holder: RefCountedRcpSession = this.acquireMediaSession();
+      const sess: rcp.Session = holder.session;
       const candidateUrl: string = slot.urls[ui];
       let aborted: boolean = false;
       let upstreamStatus: number = 0;
@@ -1021,6 +1073,7 @@ export class LocalMpdServer {
       let headerAccepted: boolean = false;
       let receivedContentRange: boolean = false;
       let mergedHeaders: Record<string, string> = {};
+      let sawRemoteError: boolean = false;
       const fetchStartMs: number = Date.now();
       if (slot.receivedBytes > 0) {
         this.totalCachedBytes = Math.max(0, this.totalCachedBytes - slot.receivedBytes);
@@ -1044,8 +1097,9 @@ export class LocalMpdServer {
       };
       slot.cancelFn = cancelReq;
 
-      const tryApplyPrewarmHeaders = (): boolean => {
+      const tryApplyPrewarmHeaders = (allowPlain200Fallback: boolean): boolean => {
         if (this.isRejectedErrorHeader(mergedHeaders, rangeHdr)) {
+          sawRemoteError = true;
           return false;
         }
         const cr: string = mergedHeaders['content-range'] ?? '';
@@ -1053,13 +1107,15 @@ export class LocalMpdServer {
           const crBounds: ParsedByteRange | null = parseContentRangeBounds(cr);
           const totalFromCr: number = parseContentRangeTotal(cr);
           if (crBounds !== null && crBounds.start !== 0) {
+            sawRemoteError = true;
             return false;
           }
           if (crBounds !== null && totalFromCr > 0) {
             receivedContentRange = true;
             slot.totalSize = totalFromCr;
           }
-        } else if ((upstreamStatus === 0 || upstreamStatus === 200) && mergedHeaders['content-length'] !== undefined) {
+        } else if (allowPlain200Fallback && upstreamStatus === 200 && mergedHeaders['content-length'] !== undefined) {
+          // 严禁在 upstreamStatus===0 或 206 尚未收到 Content-Range 时误把单块 Content-Length 当成整文件 totalSize（否则音轨被截断静音）
           const parsedLen: number = Number(mergedHeaders['content-length'].trim());
           if (Number.isFinite(parsedLen) && parsedLen > 0) {
             slot.totalSize = Math.floor(parsedLen);
@@ -1081,9 +1137,18 @@ export class LocalMpdServer {
       const events: rcp.HttpEventsHandler = {
         onStatusCodeReceive: (code: number) => {
           upstreamStatus = code;
-          mergedHeaders = {};
-          inRedirectResponse = code >= 300 && code < 400;
+          if (code >= 300 && code < 400) {
+            inRedirectResponse = true;
+            mergedHeaders = {};
+            return;
+          }
+          if (code >= 200 && code < 300) {
+            // 绝不在 200/206 时清空 mergedHeaders，避免 API 20+ onStatusCodeReceive 晚于 onHeaderReceive 触发把 Content-Range 擦空
+            inRedirectResponse = false;
+            return;
+          }
           if (code >= 400) {
+            sawRemoteError = true;
             cancelReq();
           }
         },
@@ -1093,18 +1158,22 @@ export class LocalMpdServer {
             return;
           }
           if (upstreamStatus >= 400) {
+            sawRemoteError = true;
             cancelReq();
             return;
           }
           const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
           const hasLocation: boolean = (hm['location'] ?? '') !== '';
           const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-          if (inRedirectResponse || (hasLocation && !hasCr)) {
+          if (hasCr) {
+            inRedirectResponse = false;
+          }
+          if ((inRedirectResponse && !hasCr) || (hasLocation && !hasCr)) {
             mergedHeaders = {};
             return;
           }
           this.mergeNormalizedHeaders(mergedHeaders, hm);
-          if (!tryApplyPrewarmHeaders()) {
+          if (!tryApplyPrewarmHeaders(false)) {
             cancelReq();
           }
         },
@@ -1118,7 +1187,8 @@ export class LocalMpdServer {
             return len;
           }
           if (!headerAccepted) {
-            if (!tryApplyPrewarmHeaders() || slot.totalSize <= 0) {
+            if (!tryApplyPrewarmHeaders(true) || slot.totalSize <= 0) {
+              sawRemoteError = true;
               cancelReq();
               return len;
             }
@@ -1160,10 +1230,14 @@ export class LocalMpdServer {
       try {
         await sess.fetch(req);
       } catch (_fe) {
+        if (!slot.aborted && !aborted) {
+          sawRemoteError = true;
+        }
       } finally {
         if (slot.cancelFn === cancelReq) {
           slot.cancelFn = null;
         }
+        this.releaseMediaSession(holder);
       }
       if (slot.aborted) {
         slot.done = true;
@@ -1186,7 +1260,9 @@ export class LocalMpdServer {
         this.wakeSlotWaiters(slot);
         return;
       }
-      NetUtil.reportHostFailure(candidateUrl);
+      if (sawRemoteError || upstreamStatus >= 400) {
+        NetUtil.reportHostFailure(candidateUrl);
+      }
     }
 
     slot.done = true;
@@ -1195,24 +1271,28 @@ export class LocalMpdServer {
   }
 
   private getMediaSession(): rcp.Session {
-    if (this.mediaSession === null) {
-      this.mediaSession = rcp.createSession({
-        connectionConfiguration: {
-          maxConnectionsPerHost: 16,
-          maxTotalConnections: 32
-        },
-        requestConfiguration: {
-          transfer: {
-            autoRedirect: true,
-            timeout: {
-              connectMs: 4000,
-              transferMs: 30000
+    if (this.mediaSessionHolder === null || this.mediaSessionHolder.retired) {
+      this.mediaSessionHolder = {
+        session: rcp.createSession({
+          connectionConfiguration: {
+            maxConnectionsPerHost: 16,
+            maxTotalConnections: 32
+          },
+          requestConfiguration: {
+            transfer: {
+              autoRedirect: true,
+              timeout: {
+                connectMs: 4000,
+                transferMs: 30000
+              }
             }
           }
-        }
-      });
+        }),
+        inFlight: 0,
+        retired: false
+      };
     }
-    return this.mediaSession;
+    return this.mediaSessionHolder.session;
   }
 
   private mergeNormalizedHeaders(target: Record<string, string>, incoming: Record<string, string>): void {
@@ -1821,12 +1901,13 @@ export class LocalMpdServer {
       }
 
       let progressed: boolean = false;
-      const rcpSess: rcp.Session = this.getMediaSession();
 
       for (let ui = 0; ui < candidateUrls.length; ui++) {
         if (isConnDead() || writer.hasError()) {
           return false;
         }
+        const holder: RefCountedRcpSession = this.acquireMediaSession();
+        const rcpSess: rcp.Session = holder.session;
         const targetUrl: string = candidateUrls[ui];
         const chunkEnd: number = Math.min(tailEnd, curStart + chunkBytes - 1);
         const chunkLen: number = chunkEnd - curStart + 1;
@@ -1839,6 +1920,8 @@ export class LocalMpdServer {
         let rangeVerified: boolean = false;
         let attemptSent: number = 0;
         let mergedHeaders: Record<string, string> = {};
+        let cachedContentRange: string = '';
+        let sawRemoteError: boolean = false;
 
         const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(chunkRange));
         const cancelReqOnly = (): void => {
@@ -1861,9 +1944,19 @@ export class LocalMpdServer {
         const events: rcp.HttpEventsHandler = {
           onStatusCodeReceive: (code: number) => {
             upstreamStatus = code;
-            mergedHeaders = {};
-            inRedirectResponse = code >= 300 && code < 400;
+            if (code >= 300 && code < 400) {
+              inRedirectResponse = true;
+              mergedHeaders = {};
+              cachedContentRange = '';
+              return;
+            }
+            if (code === 206) {
+              // 绝不清空已收到的响应头，彻底修复 API 20+ 回调乱序擦除 Content-Range 导致 502 与 tail-chunk zero
+              inRedirectResponse = false;
+              return;
+            }
             if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
+              sawRemoteError = true;
               cancelReqOnly();
             }
           },
@@ -1872,13 +1965,18 @@ export class LocalMpdServer {
               return;
             }
             if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
+              sawRemoteError = true;
               cancelReqOnly();
               return;
             }
             const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
             const hasLocation: boolean = (hm['location'] ?? '') !== '';
             const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-            if (inRedirectResponse || (hasLocation && !hasCr)) {
+            if (hasCr) {
+              inRedirectResponse = false;
+              cachedContentRange = hm['content-range'];
+            }
+            if ((inRedirectResponse && !hasCr) || (hasLocation && !hasCr)) {
               mergedHeaders = {};
               return;
             }
@@ -1891,12 +1989,16 @@ export class LocalMpdServer {
             }
             if (!rangeVerified) {
               if (this.isRejectedErrorHeader(mergedHeaders, chunkRange)) {
+                sawRemoteError = true;
                 cancelReqOnly();
                 return len;
               }
-              const crStr: string = mergedHeaders['content-range'] ?? '';
+              const crStr: string = (mergedHeaders['content-range'] ?? '') !== ''
+                ? mergedHeaders['content-range']
+                : cachedContentRange;
               const crBounds: ParsedByteRange | null = crStr !== '' ? parseContentRangeBounds(crStr) : null;
               if (crBounds === null || crBounds.start !== expectedStart) {
+                sawRemoteError = true;
                 cancelReqOnly();
                 return len;
               }
@@ -1936,11 +2038,15 @@ export class LocalMpdServer {
         try {
           await rcpSess.fetch(req);
         } catch (_re) {
+          if (!isConnDead() && !writer.hasError() && !aborted) {
+            sawRemoteError = true;
+          }
         } finally {
           writer.setOnWriteError(() => {});
           setActiveCancel(() => {
             writer.abort();
           });
+          this.releaseMediaSession(holder);
         }
 
         const chunkElapsedMs: number = Date.now() - chunkStartMs;
@@ -2006,7 +2112,9 @@ export class LocalMpdServer {
           }
           break;
         }
-        NetUtil.reportHostFailure(targetUrl);
+        if (sawRemoteError || upstreamStatus >= 400) {
+          NetUtil.reportHostFailure(targetUrl);
+        }
         this.clearStaleResolvedUrl(target, targetUrl);
       }
 
@@ -2204,7 +2312,8 @@ export class LocalMpdServer {
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
   ): Promise<BoundedChunkResult> {
-    const sess: rcp.Session = this.getMediaSession();
+    const holder: RefCountedRcpSession = this.acquireMediaSession();
+    const sess: rcp.Session = holder.session;
     const firstChunkEnd: number = reqEnd >= 0
       ? Math.min(reqEnd, reqStart + chunkWindowBytes - 1)
       : (reqStart + chunkWindowBytes - 1);
@@ -2221,6 +2330,9 @@ export class LocalMpdServer {
     let fetchFailed: boolean = false;
     let isWhole200Passthrough: boolean = false;
     let mergedHeaders: Record<string, string> = {};
+    let cachedContentRange: string = '';
+    let cachedContentLength: string = '';
+    let cachedContentType: string = '';
     const fetchStartMs: number = Date.now();
     const enc: util.TextEncoder = util.TextEncoder.create('utf-8');
 
@@ -2245,8 +2357,19 @@ export class LocalMpdServer {
     const events: rcp.HttpEventsHandler = {
       onStatusCodeReceive: (code: number) => {
         upstreamStatus = code;
-        mergedHeaders = {};
-        inRedirectResponse = code >= 300 && code < 400;
+        if (code >= 300 && code < 400) {
+          inRedirectResponse = true;
+          mergedHeaders = {};
+          cachedContentRange = '';
+          cachedContentLength = '';
+          cachedContentType = '';
+          return;
+        }
+        if (code >= 200 && code < 300) {
+          // 绝不清空已收集的 200/206 响应头，避免 API 20+ 状态码晚于 Header 回调把 Content-Range 抹空触发 502
+          inRedirectResponse = false;
+          return;
+        }
         if (code >= 400) {
           cancelReqOnly();
         }
@@ -2262,7 +2385,17 @@ export class LocalMpdServer {
         const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
         const hasLocation: boolean = (hm['location'] ?? '') !== '';
         const hasCr: boolean = (hm['content-range'] ?? '') !== '';
-        if (inRedirectResponse || (hasLocation && !hasCr)) {
+        if (hasCr) {
+          inRedirectResponse = false;
+          cachedContentRange = hm['content-range'];
+        }
+        if ((hm['content-length'] ?? '') !== '') {
+          cachedContentLength = hm['content-length'];
+        }
+        if ((hm['content-type'] ?? '') !== '') {
+          cachedContentType = hm['content-type'];
+        }
+        if ((inRedirectResponse && !hasCr) || (hasLocation && !hasCr)) {
           mergedHeaders = {};
           return;
         }
@@ -2278,9 +2411,15 @@ export class LocalMpdServer {
             cancelReqOnly();
             return len;
           }
-          const contentRange: string = mergedHeaders['content-range'] ?? '';
-          const contentLength: string = mergedHeaders['content-length'] ?? '';
-          const contentType: string = mergedHeaders['content-type'] ?? defaultMime;
+          const contentRange: string = (mergedHeaders['content-range'] ?? '') !== ''
+            ? mergedHeaders['content-range']
+            : cachedContentRange;
+          const contentLength: string = (mergedHeaders['content-length'] ?? '') !== ''
+            ? mergedHeaders['content-length']
+            : cachedContentLength;
+          const contentType: string = (mergedHeaders['content-type'] ?? '') !== ''
+            ? mergedHeaders['content-type']
+            : (cachedContentType !== '' ? cachedContentType : defaultMime);
           const crBounds: ParsedByteRange | null = contentRange !== '' ? parseContentRangeBounds(contentRange) : null;
           const crTotal: number = contentRange !== '' ? parseContentRangeTotal(contentRange) : -1;
 
@@ -2404,6 +2543,7 @@ export class LocalMpdServer {
       setActiveCancel(() => {
         writer.abort();
       });
+      this.releaseMediaSession(holder);
     }
 
     const completedRequested: boolean = headersSent && !writer.hasError() && !isConnDead() &&
@@ -2448,8 +2588,9 @@ export class LocalMpdServer {
     }
     const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
     const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
-    const sess: rcp.Session = this.getMediaSession();
     for (let ui = 0; ui < urls.length; ui++) {
+      const holder: RefCountedRcpSession = this.acquireMediaSession();
+      const sess: rcp.Session = holder.session;
       try {
         let req: rcp.Request = new rcp.Request(urls[ui], 'HEAD', this.buildUpstreamHeaders(rangeHdr));
         req.configuration = {
@@ -2493,10 +2634,14 @@ export class LocalMpdServer {
             hdr += 'Content-Length: ' + uLen + '\r\n';
           }
           hdr += 'Connection: close\r\n\r\n';
-          await this.sendBytesChunked(conn, enc.encodeInto(hdr));
+          if (!isConnDead()) {
+            await this.sendBytesChunked(conn, enc.encodeInto(hdr));
+          }
           return;
         }
       } catch (_he) {
+      } finally {
+        this.releaseMediaSession(holder);
       }
     }
     await this.sendSimpleText(conn, '502 Upstream Error', 'text/plain', '');

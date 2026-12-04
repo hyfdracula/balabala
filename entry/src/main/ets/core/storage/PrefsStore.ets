@@ -21,6 +21,57 @@ const AUTH_STORE_NAME: string = 'balabala_auth';
 const AUTH_BACKUP_FILE: string = 'bili_auth_v1.json';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
 
+export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
+  'appearance',
+  'play_settings',
+  'danmaku',
+  'bg_play',
+  'auto_play',
+  'auto_pip',
+  'incognito',
+  'open_bili_links',
+  'wifi_download',
+  'clear_cache',
+  'about',
+  'feedback',
+  'qq_group'
+];
+
+export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
+  'appearance', 'motion', 'long_take', 'app_icon',
+  'data_saver', 'play_settings', 'danmaku', 'gesture', 'sponsor', 'bg_play', 'auto_play', 'auto_pip',
+  'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
+  'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
+  'story_entry', 'swap_search_story', 'auto_story_portrait',
+  'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
+  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest',
+  'incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
+  'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge',
+  'about', 'feedback', 'qq_group'
+];
+
+export const DEFAULT_SIMPLE_MINE_ITEMS: string[] = [
+  'mine_profile',
+  'mine_message',
+  'mine_history',
+  'mine_offline',
+  'mine_ai',
+  'mine_notes',
+  'mine_watch_later',
+  'mine_favorites'
+];
+
+export const ALL_SIMPLE_MINE_ITEMS: string[] = [
+  'mine_profile',
+  'mine_message',
+  'mine_history',
+  'mine_offline',
+  'mine_ai',
+  'mine_notes',
+  'mine_watch_later',
+  'mine_favorites'
+];
+
 interface AuthBackupPayload {
   cookies: Record<string, string>;
   explicitLogout: boolean;
@@ -167,7 +218,8 @@ export interface AppSettings {
   fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
   hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
   cellularQuality: number; // 116 | 80 | 64 | 32 | 16
-  storyQuality: number; // 80 | 64 | 32 | 16
+  storyQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32 | 16
+  storyQualityMigratedV2: boolean; // 一次性将历史默认 480P(32) 迁移至跟随全局清晰度(0)
   wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
   cellularAudioQuality: number; // 30280 | 30232 | 30216
   liveQuality: number; // 10000 原画 | 400 蓝光 | 250 超清 | 150 高清 | 80 流畅
@@ -303,7 +355,9 @@ export interface AppSettings {
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
-  simpleSettingsMode: boolean; // 简洁模式：隐藏进阶折腾项，仅保留基础常用设置
+  simpleSettingsMode: boolean; // 简洁模式：隐藏未勾选的界面入口，不影响已配置好的功能参数
+  simpleSettingsVisibleIds: string[]; // 简洁模式下设置页显示的条目 ID 列表
+  simpleMineVisibleIds: string[]; // 简洁模式下「我的」页显示的模块 ID 列表
 
   // 弹幕（全面对齐并超越 PiliNara：高清样式、自适应字号、Pakku 合并缩放、智能分级与直播专属定制）
   danmakuOn: boolean;
@@ -416,7 +470,8 @@ export function defaultAppSettings(): AppSettings {
     fullscreenQuality: 0,
     hdrPlayEnabled: true,
     cellularQuality: 80,
-    storyQuality: 32,
+    storyQuality: 0,
+    storyQualityMigratedV2: true,
     wifiAudioQuality: 30280,
     cellularAudioQuality: 30232,
     liveQuality: 150,
@@ -543,6 +598,8 @@ export function defaultAppSettings(): AppSettings {
     defaultCacheQuality: 0,
     showVipBadge: true,
     simpleSettingsMode: false,
+    simpleSettingsVisibleIds: DEFAULT_SIMPLE_SETTINGS_ITEMS.slice(),
+    simpleMineVisibleIds: DEFAULT_SIMPLE_MINE_ITEMS.slice(),
 
     danmakuOn: true,
     danmakuOpacity: 0.85,
@@ -1240,6 +1297,13 @@ export class PrefsStore {
         out.defaultQuality = mergeNum('defaultQuality', out.wifiQuality);
         out.cellularQuality = mergeNum('cellularQuality', def.cellularQuality);
         out.storyQuality = mergeNum('storyQuality', def.storyQuality);
+        out.storyQualityMigratedV2 = mergeBool('storyQualityMigratedV2', false);
+        if (!out.storyQualityMigratedV2) {
+          if (out.storyQuality === 32) {
+            out.storyQuality = 0;
+          }
+          out.storyQualityMigratedV2 = true;
+        }
         out.wifiAudioQuality = mergeNum('wifiAudioQuality', def.wifiAudioQuality);
         out.cellularAudioQuality = mergeNum('cellularAudioQuality', def.cellularAudioQuality);
         out.liveQuality = mergeNum('liveQuality', def.liveQuality);
@@ -1502,6 +1566,28 @@ export class PrefsStore {
         out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
         out.simpleSettingsMode = mergeBool('simpleSettingsMode', def.simpleSettingsMode);
+        const rawSimpleSettings = parsed['simpleSettingsVisibleIds'];
+        if (Array.isArray(rawSimpleSettings)) {
+          const cleanIds: string[] = [];
+          for (let i = 0; i < rawSimpleSettings.length; i++) {
+            const idStr: string = String(rawSimpleSettings[i] ?? '').trim();
+            if (idStr !== '' && ALL_SIMPLE_SETTINGS_ITEMS.indexOf(idStr) >= 0 && cleanIds.indexOf(idStr) < 0) {
+              cleanIds.push(idStr);
+            }
+          }
+          out.simpleSettingsVisibleIds = cleanIds;
+        }
+        const rawSimpleMine = parsed['simpleMineVisibleIds'];
+        if (Array.isArray(rawSimpleMine)) {
+          const cleanMine: string[] = [];
+          for (let i = 0; i < rawSimpleMine.length; i++) {
+            const idStr: string = String(rawSimpleMine[i] ?? '').trim();
+            if (idStr !== '' && ALL_SIMPLE_MINE_ITEMS.indexOf(idStr) >= 0 && cleanMine.indexOf(idStr) < 0) {
+              cleanMine.push(idStr);
+            }
+          }
+          out.simpleMineVisibleIds = cleanMine;
+        }
 
         out.danmakuOn = mergeBool('danmakuOn', def.danmakuOn);
         out.danmakuOpacity = Math.max(0.15, Math.min(1.0, mergeNum('danmakuOpacity', def.danmakuOpacity)));
@@ -1645,6 +1731,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
+    AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
@@ -2036,22 +2123,45 @@ export class PrefsStore {
     }
   }
 
+  private static sameHistoryIdentity(a: VideoCardItem, b: VideoCardItem): boolean {
+    if (a.isLive || b.isLive) {
+      return a.isLive === b.isLive && a.roomId > 0 && a.roomId === b.roomId;
+    }
+    return a.bvid !== '' && a.bvid === b.bvid;
+  }
+
   static pushLocalHistory(item: VideoCardItem): void {
     if (PrefsStore.settings().incognitoMode) {
       return;
     }
+    if (item.isLive && item.roomId <= 0) {
+      return;
+    }
+    if (!item.isLive && item.bvid === '') {
+      return;
+    }
     const list: VideoCardItem[] = PrefsStore.loadLocalHistory();
     const next: VideoCardItem[] = [item];
-    for (let i = 0; i < list.length && next.length < 40; i++) {
-      if (list[i].bvid !== item.bvid) {
+    for (let i = 0; i < list.length && next.length < 60; i++) {
+      if (!PrefsStore.sameHistoryIdentity(list[i], item)) {
         next.push(list[i]);
       }
     }
     PrefsStore.putStr('local_history', JSON.stringify(next));
   }
 
+  static deleteLocalHistoryEntry(item: VideoCardItem): void {
+    const next: VideoCardItem[] = PrefsStore.loadLocalHistory()
+      .filter((v: VideoCardItem) => !PrefsStore.sameHistoryIdentity(v, item));
+    PrefsStore.putStr('local_history', JSON.stringify(next));
+  }
+
   static deleteLocalHistoryItem(bvid: string): void {
-    const next: VideoCardItem[] = PrefsStore.loadLocalHistory().filter((v: VideoCardItem) => v.bvid !== bvid);
+    if (bvid === '') {
+      return;
+    }
+    const next: VideoCardItem[] = PrefsStore.loadLocalHistory()
+      .filter((v: VideoCardItem) => v.isLive || v.bvid !== bvid);
     PrefsStore.putStr('local_history', JSON.stringify(next));
   }
 

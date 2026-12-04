@@ -57,6 +57,7 @@ import {
 } from '../feature/settings/SettingsFilterAiPages';
 import { SettingsWebDavPage } from '../feature/settings/SettingsWebDavPage';
 import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
+import { SettingsSimpleModePage } from '../feature/settings/SettingsSimpleModePage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
   SettingsGesturePage,
@@ -1527,6 +1528,8 @@ struct Index {
       SettingsWebDavPage()
     } else if (name === 'settings_feedback') {
       SettingsFeedbackPage()
+    } else if (name === 'settings_simple_mode') {
+      SettingsSimpleModePage()
     } else if (name === 'story') {
       StoryPage({ param: param !== null && param !== undefined ? (param as StoryRouteParam) : {} })
     } else if (name === 'watch_later') {

@@ -210,7 +210,7 @@ export struct SettingsDafeiyuPage {
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
       this.sheetOpen = false;
     });
-    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    opts.preferType = SheetType.BOTTOM;
     return opts;
   }
 

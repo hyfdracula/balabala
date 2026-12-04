@@ -35,7 +35,7 @@ export const CDN_PRESET_NODES: CdnNodeSpec[] = [
  */
 export class NetUtil {
   private static badHostUntil: Map<string, number> = new Map<string, number>();
-  private static readonly BAD_HOST_TTL_MS: number = 5 * 60 * 1000;
+  private static readonly BAD_HOST_TTL_MS: number = 60 * 1000;
   private static slowHostUntil: Map<string, number> = new Map<string, number>();
   private static readonly SLOW_HOST_TTL_MS: number = 90 * 1000;
   private static lastFastHost: string = '';
@@ -308,15 +308,26 @@ export class NetUtil {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 4: 若全部原链均为慢速 PCDN/MCDN/限速/已降权，对 /upgcxcode/ 安全生成官方 upos 镜像兜底（同时保留原链在末尾防 403）
-      let upgcxSource: string = '';
+      // Tier 4: 先保留未黑名单的原始签名候选（避免把跨厂商 mcdn/bcache 链接强行改写成 mirrorhw 触发 403）
       for (let i = 0; i < candidates.length; i++) {
-        if (candidates[i].indexOf('/upgcxcode/') >= 0) {
-          upgcxSource = candidates[i];
+        if (!NetUtil.isHostBlacklisted(candidates[i])) {
+          NetUtil.pushUniqueUrl(ordered, candidates[i]);
+        }
+      }
+      // Tier 5: 若原始候选全被短期降权，先放回原始签名候选作为兜底，仅对标准 os=upos 路径追加官方 upos 镜像备选（绝不排在有效原链之前）
+      for (let i = 0; i < candidates.length; i++) {
+        NetUtil.pushUniqueUrl(ordered, candidates[i]);
+      }
+      let uposSource: string = '';
+      for (let i = 0; i < candidates.length; i++) {
+        const lowC: string = candidates[i].toLowerCase();
+        if (lowC.indexOf('/upgcxcode/') >= 0 &&
+          (lowC.indexOf('os=upos') >= 0 || NetUtil.isOfficialUposHost(candidates[i]))) {
+          uposSource = candidates[i];
           break;
         }
       }
-      if (ordered.length === 0 && upgcxSource !== '') {
+      if (uposSource !== '') {
         const rescueHosts: string[] = [
           'upos-sz-mirrorcos.bilivideo.com',
           'upos-sz-mirrorhw.bilivideo.com',
@@ -330,20 +341,11 @@ export class NetUtil {
           rescueHosts.unshift(fastHost);
         }
         for (let r = 0; r < rescueHosts.length; r++) {
-          const rewritten: string = upgcxSource.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
+          const rewritten: string = uposSource.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
           if (!NetUtil.isHostBlacklisted(rewritten) && !NetUtil.isHostSlow(rewritten)) {
             NetUtil.pushUniqueUrl(ordered, rewritten);
           }
         }
-      }
-      // Tier 5: 补齐未黑名单候选（含软降权限速节点），最后补齐已降权候选确保永不断链
-      for (let i = 0; i < candidates.length; i++) {
-        if (!NetUtil.isHostBlacklisted(candidates[i])) {
-          NetUtil.pushUniqueUrl(ordered, candidates[i]);
-        }
-      }
-      for (let i = 0; i < candidates.length; i++) {
-        NetUtil.pushUniqueUrl(ordered, candidates[i]);
       }
       return ordered;
     }

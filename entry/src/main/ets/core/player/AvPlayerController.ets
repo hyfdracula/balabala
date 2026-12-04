@@ -96,6 +96,7 @@ export class AvPlayerController {
   private static sharedSessionActivated: boolean = false;
   private static sharedSessionListenersBound: boolean = false;
   private static sharedSessionOwner: AvPlayerController | null = null;
+  private static sharedSessionBgMode: number = -1; // -1 未设置 | 0 DISABLE | 1 ENABLE（去重免首帧阶段高频 Binder IPC）
   private static bgPlayModeUnsupported: boolean = false;
   private static avSessionAssetSeq: number = 0;
   // 全局预热 AVPlayer 实例池：复用已创建并 reset 的原生播放器，省去每次进页 ~120ms createAVPlayer 冷启动开销
@@ -2360,6 +2361,11 @@ export class AvPlayerController {
       return;
     }
     this.claimAudioFocus();
+    try {
+      // 防止复用的热池实例或中断恢复前残留 setVolume(0) 导致偶发无声
+      av.setVolume(this.currentVolume);
+    } catch (_ve) {
+    }
     this.armPostPrepareWatchdog(boundGen, boundAttempt);
     av.play().catch((err: BusinessError) => {
       if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
@@ -2500,7 +2506,8 @@ export class AvPlayerController {
           this.seekTargetMs = targetSeekMs;
           this.seekStartTs = Date.now();
           try {
-            av.seek(targetSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+            // 播中自愈 / 切画质 / 断点续播使用 SEEK_CLOSEST 精确对齐目标时间点，杜绝长 GOP 视频向前回跳 3~10 秒
+            av.seek(targetSeekMs, media.SeekMode.SEEK_CLOSEST);
             if (this.autoPlayNextPrepare) {
               deferredPlayForSeek = true;
               this.awaitingInitialSeekPlay = true;
@@ -2552,19 +2559,23 @@ export class AvPlayerController {
         this.bufferingStartTs = 0;
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
-        // 兜底校验：若个别流忽略了 prepared 态 seek 导致开播回落到 00:00，起播瞬间补发一次定位确保连续
-        if (!this.liveStreamMode && this.postPlayVerifySeekMs > 1500) {
+        try {
+          av.setVolume(this.currentVolume);
+        } catch (_pve) {
+        }
+        // 兜底校验：仅当流彻底忽略 prepared 态 seek 跌回片头 (<1.5s) 时补发一次精确跳转，避免长 GOP 误差触发二次向前回退
+        if (!this.liveStreamMode && this.postPlayVerifySeekMs > 3000) {
           const verifyTarget: number = this.postPlayVerifySeekMs;
           try {
             const curAtPlay: number = av.currentTime;
             if (Number.isFinite(curAtPlay) && curAtPlay >= 0) {
               this.postPlayVerifySeekMs = 0;
-              if (curAtPlay < verifyTarget - 3000) {
+              if (curAtPlay < 1500) {
                 DiagLog.record('PLAYER', 'post-play seek verify cur=' + String(Math.floor(curAtPlay)) + ' -> ' + String(verifyTarget));
                 this.seekPending = true;
                 this.seekTargetMs = verifyTarget;
                 this.seekStartTs = Date.now();
-                av.seek(verifyTarget, media.SeekMode.SEEK_PREV_SYNC);
+                av.seek(verifyTarget, media.SeekMode.SEEK_CLOSEST);
               }
             }
           } catch (_vse) {
@@ -2666,16 +2677,16 @@ export class AvPlayerController {
       if (this.currentState === 'stopped' || this.currentState === 'idle' || this.currentState === 'initialized') {
         return;
       }
-      if (!this.liveStreamMode && this.postPlayVerifySeekMs > 1500 && this.currentState === 'playing') {
+      if (!this.liveStreamMode && this.postPlayVerifySeekMs > 3000 && this.currentState === 'playing') {
         const verifyTarget: number = this.postPlayVerifySeekMs;
         this.postPlayVerifySeekMs = 0;
-        if (timeMs < verifyTarget - 3000) {
+        if (timeMs < 1500) {
           DiagLog.record('PLAYER', 'timeUpdate seek verify cur=' + String(Math.floor(timeMs)) + ' -> ' + String(verifyTarget));
           this.seekPending = true;
           this.seekTargetMs = verifyTarget;
           this.seekStartTs = Date.now();
           try {
-            av.seek(verifyTarget, media.SeekMode.SEEK_PREV_SYNC);
+            av.seek(verifyTarget, media.SeekMode.SEEK_CLOSEST);
           } catch (_tvse) {
           }
           return;
@@ -2869,7 +2880,8 @@ export class AvPlayerController {
           ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
           this.lastAudioInterruptTs = Date.now();
           const realSt: string = this.getNativeState(av);
-          const wasPlaying: boolean = this.currentState === 'playing' || realSt === 'playing';
+          const wasPlaying: boolean = this.currentState === 'playing' || realSt === 'playing' ||
+            (this.autoPlayNextPrepare && (realSt === 'initialized' || realSt === 'prepared'));
           this.pausedByAudioInterrupt = ev.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE && wasPlaying;
           if (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP && AvPlayerController.appInBackground) {
             this.bgInterruptedByAudioFocus = true;
@@ -3014,18 +3026,37 @@ export class AvPlayerController {
     // Stage 1 兜底：若当前走代理失败则切换直连单轨（尽量保持目标清晰度，仅在 HEVC/AV1 失败时降编码为同清晰度 AVC）；若当前走直连/MP4 失败则切预热代理 DASH
     if (this.fallbackStage < 1 && this.fallbackProxyBundle !== null && this.fallbackProxyLadder.length > 0) {
       this.fallbackStage = 1;
+      this.isBufferingNow = true;
+      this.callbacks.onBuffering(true);
       const nextAttempt: number = ++this.attemptGen;
       const nextMode: string = this.currentDashMode === 'proxy' ? 'direct' : 'proxy';
       DiagLog.record('PLAYER', 'fallback -> stage1 ' + nextMode + '-dash');
       const b: PlayStreamBundle = this.fallbackProxyBundle;
       const ladder: VideoStreamTrack[] = this.fallbackProxyLadder;
-      const a: VideoStreamTrack | null = this.fallbackProxyAudio;
+      let a: VideoStreamTrack | null = this.fallbackProxyAudio;
       const qt: VideoStreamTrack | null = this.fallbackProxyQuickTrack;
       this.fallbackProxyBundle = null;
       this.fallbackProxyLadder = [];
       this.fallbackProxyAudio = null;
       this.fallbackProxyQuickTrack = null;
-      const safeTrack: VideoStreamTrack = this.pickStage1SafeTrack(b, ladder, qt, PrefsStore.settings());
+      let safeTrack: VideoStreamTrack = this.pickStage1SafeTrack(b, ladder, qt, PrefsStore.settings());
+      // 直连模式优先使用接口原始签名 URL（不经 Tier4 跨节点主机名改写，防止 403 Forbidden）
+      if (nextMode === 'direct') {
+        for (let i = 0; i < b.dashVideos.length; i++) {
+          if (b.dashVideos[i].id === safeTrack.id && b.dashVideos[i].codecs === safeTrack.codecs) {
+            safeTrack = b.dashVideos[i];
+            break;
+          }
+        }
+        if (a !== null) {
+          for (let i = 0; i < b.dashAudios.length; i++) {
+            if (b.dashAudios[i].id === a.id) {
+              a = b.dashAudios[i];
+              break;
+            }
+          }
+        }
+      }
       const stage1Ladder: VideoStreamTrack[] = [safeTrack];
       this.activeVideoLadder = stage1Ladder;
       this.activeQualityId = safeTrack.id;
@@ -3041,6 +3072,8 @@ export class AvPlayerController {
     // Stage 2 兜底：若 HDR / 杜比视界 / 10-bit 轨解码失败，重建干净 AVPlayer 并通过预热代理降级至兼容 HDR10/SDR DASH 轨
     if (this.fallbackStage < 2 && this.fallbackAltBundle !== null && this.fallbackAltTrack !== null) {
       this.fallbackStage = 2;
+      this.isBufferingNow = true;
+      this.callbacks.onBuffering(true);
       const nextAttempt: number = ++this.attemptGen;
       const altBundle: PlayStreamBundle = this.fallbackAltBundle;
       const altTrack: VideoStreamTrack = this.fallbackAltTrack;
@@ -3064,6 +3097,8 @@ export class AvPlayerController {
     // Stage 3 兜底：重建干净 AVPlayer 并回退同源 MP4 直链（支持按需懒拉取 html5 MP4，彻底绕开 MPD/DASH）
     if (this.fallbackStage < 3 && (this.fallbackDirectUrl !== '' || this.fallbackDirectResolver !== null)) {
       this.fallbackStage = 3;
+      this.isBufferingNow = true;
+      this.callbacks.onBuffering(true);
       const nextAttempt: number = ++this.attemptGen;
       const url: string = this.fallbackDirectUrl;
       const resolver: (() => Promise<string>) | null = this.fallbackDirectResolver;
@@ -3717,7 +3752,7 @@ export class AvPlayerController {
         // 1080P 及以上码率提升至 18~20MB 显著降低卡顿率；不强行压低 preferredBufferDurationForPlaying 至 0.15s，
         // 保留系统自适应起播/复播水位线（满速 0.3s 秒开、波动弱网自动退避 5s 缓冲防 200ms 高频微卡顿）
         const bufDur: number = this.compactBufferMode
-          ? 4
+          ? (startTrack.id >= 80 ? 8 : 5)
           : (cfgNow.smoothPriority === 'on'
             ? Math.min(12, Math.max(6, cfgNow.bufferDurationSec * 2))
             : (startTrack.id >= 80
@@ -4406,6 +4441,7 @@ export class AvPlayerController {
     AvPlayerController.sharedSessionType = desiredType;
     AvPlayerController.sharedSessionActivated = false;
     AvPlayerController.sharedSessionListenersBound = false;
+    AvPlayerController.sharedSessionBgMode = -1;
     const launchAgent: WantAgent | null = await AvPlayerController.getOrCreateWantAgent();
     if (launchAgent !== null) {
       try {
@@ -4423,14 +4459,20 @@ export class AvPlayerController {
 
   private async applyAvSessionBackgroundMode(s: avSession.AVSession): Promise<boolean> {
     const wantBg: boolean = this.canPlayInBackground() || this.remoteCastActive;
+    const targetCode: number = wantBg ? 1 : 0;
+    if (AvPlayerController.sharedSessionActivated && AvPlayerController.sharedSessionBgMode === targetCode) {
+      return true;
+    }
     try {
       const mode: avSession.BackgroundPlayMode = wantBg
         ? avSession.BackgroundPlayMode.ENABLE_BACKGROUND_PLAY
         : avSession.BackgroundPlayMode.DISABLE_BACKGROUND_PLAY;
       await s.setBackgroundPlayMode(mode);
+      AvPlayerController.sharedSessionBgMode = targetCode;
       DiagLog.record('AVS', 'bgMode=' + (wantBg ? 'ENABLE' : 'DISABLE') + ' type=' + AvPlayerController.sharedSessionType);
       return true;
     } catch (bmErr) {
+      AvPlayerController.sharedSessionBgMode = -1;
       DiagLog.record('AVS', 'setBackgroundPlayMode err=' + String(bmErr));
       return false;
     }
@@ -4486,6 +4528,7 @@ export class AvPlayerController {
     AvPlayerController.sharedSession = null;
     AvPlayerController.sharedSessionActivated = false;
     AvPlayerController.sharedSessionListenersBound = false;
+    AvPlayerController.sharedSessionBgMode = -1;
     if (oldSess !== null) {
       try {
         await oldSess.deactivate();
@@ -4608,7 +4651,9 @@ export class AvPlayerController {
       await this.writeAvSessionPlaybackState(s, false, this.getBestResumePosMs(), this.currentSpeed);
       try {
         await s.setBackgroundPlayMode(avSession.BackgroundPlayMode.DISABLE_BACKGROUND_PLAY);
+        AvPlayerController.sharedSessionBgMode = 0;
       } catch (_bm) {
+        AvPlayerController.sharedSessionBgMode = -1;
       }
       if (AvPlayerController.sharedSessionActivated) {
         try {

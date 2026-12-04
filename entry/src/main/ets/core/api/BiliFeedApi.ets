@@ -368,14 +368,109 @@ export class BiliFeedApi {
     return { items: filtered, error: '' };
   }
 
-  /** 拉取 B 站原生竖屏 Story 短视频流（app.bilibili.com/x/v2/feed/index/story），失败自动回退推荐流 */
-  static async fetchStoryFeed(anchorAid: number = 0): Promise<FeedResult> {
+  private static storyFreshIdx: number = 0;
+
+  private static applyRecommendPostFilters(rawItems: VideoCardItem[], cfg: AppSettings): VideoCardItem[] {
+    let filtered: VideoCardItem[] = HomeFilterEngine.filterVideosForScope(rawItems, 'rcmd');
+    if (cfg.rcmdUseSearchHistory && filtered.length > 2) {
+      const hist: string[] = PrefsStore.loadSearchHistory().slice(0, 6);
+      if (hist.length > 0) {
+        const boosted: VideoCardItem[] = [];
+        const rest: VideoCardItem[] = [];
+        for (let i = 0; i < filtered.length; i++) {
+          const low: string = (filtered[i].title + ' ' + filtered[i].tname + ' ' + filtered[i].ownerName).toLowerCase();
+          let hit: boolean = false;
+          for (let j = 0; j < hist.length; j++) {
+            const k: string = hist[j].trim().toLowerCase();
+            if (k.length >= 2 && low.indexOf(k) >= 0) {
+              hit = true;
+              break;
+            }
+          }
+          if (hit) {
+            boosted.push(filtered[i]);
+          } else {
+            rest.push(filtered[i]);
+          }
+        }
+        filtered = boosted.concat(rest);
+      }
+    }
+    return filtered;
+  }
+
+  /** 拉取竖屏 Story 推荐流：登录态优先走带 WBI+Cookie 的个性化 Web 推荐源（并按需融合锚点相关视频），游客/兜底走原生 Story 流 */
+  static async fetchStoryFeed(anchorAid: number = 0, anchorBvid: string = '', blendRelated: boolean = false): Promise<FeedResult> {
+    const cfg: AppSettings = PrefsStore.settings();
+    BiliFeedApi.storyFreshIdx = (BiliFeedApi.storyFreshIdx % 99) + 1;
+    const freshIdx: number = BiliFeedApi.storyFreshIdx;
+
+    // 1. 已登录且非游客推荐模式：app.bilibili.com Story 接口不认 Web SESSDATA，会退化为全站热门；
+    //    改为拉取带完整登录态 + WBI 签名的个性化推荐流（首页同源），确保竖屏连刷与个人兴趣一致。
+    if (BiliHttp.hasLoginCookie() && !cfg.guestRcmdMode) {
+      const webRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(freshIdx, 16, false);
+      let combined: VideoCardItem[] = webRes.items;
+      // 若从指定视频进入竖屏连刷，首屏适量混排同视频相关推荐，兼顾上下文连续性与个性化兴趣
+      if (blendRelated && (anchorBvid !== '' || anchorAid > 0)) {
+        const relParams: Record<string, string> = anchorBvid !== ''
+          ? { 'bvid': anchorBvid }
+          : { 'aid': String(anchorAid) };
+        const relRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/archive/related', relParams);
+        if (relRes.ok && relRes.raw !== null) {
+          const rawRel = relRes.raw['data'];
+          const relItems: VideoCardItem[] = [];
+          if (Array.isArray(rawRel)) {
+            for (let i = 0; i < rawRel.length && relItems.length < 4; i++) {
+              const obj: Record<string, Object> | null = asObj(rawRel[i] as Object);
+              if (obj === null) {
+                continue;
+              }
+              const parsed: VideoCardItem | null = parseStandardVideo(obj, 'story_rel_' + freshIdx, i);
+              if (parsed !== null) {
+                relItems.push(parsed);
+              }
+            }
+          }
+          if (relItems.length > 0) {
+            const merged: VideoCardItem[] = [];
+            const seen: Set<string> = new Set<string>();
+            const maxLen: number = Math.max(combined.length, relItems.length);
+            for (let i = 0; i < maxLen; i++) {
+              if (i < combined.length) {
+                const wk: string = combined[i].bvid !== '' ? combined[i].bvid : String(combined[i].aid);
+                if (!seen.has(wk)) {
+                  seen.add(wk);
+                  merged.push(combined[i]);
+                }
+              }
+              if (i < relItems.length) {
+                const rk: string = relItems[i].bvid !== '' ? relItems[i].bvid : String(relItems[i].aid);
+                if (!seen.has(rk)) {
+                  seen.add(rk);
+                  merged.push(relItems[i]);
+                }
+              }
+            }
+            combined = merged;
+          }
+        }
+      }
+      const filteredPersonal: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(combined, cfg);
+      if (filteredPersonal.length > 0) {
+        return { items: filteredPersonal, error: '' };
+      }
+    }
+
+    // 2. 游客模式或个性化推荐暂时为空时，拉取原生 Story 流并同样接入屏蔽与过滤引擎
+    await BiliHttp.ensureBuvid();
     const params: Record<string, string> = {
       'build': '8430300',
       'mobi_app': 'android',
       'platform': 'android',
       'ps': '10',
-      'vm': '1'
+      'vm': '1',
+      'display_id': String(freshIdx),
+      'pull': freshIdx <= 1 ? 'true' : 'false'
     };
     if (anchorAid > 0) {
       params['aid'] = String(anchorAid);
@@ -446,11 +541,12 @@ export class BiliFeedApi {
         }
       }
     }
-    if (out.length > 0) {
-      return { items: out, error: '' };
+    const filteredStory: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(out, cfg);
+    if (filteredStory.length > 0) {
+      return { items: filteredStory, error: '' };
     }
     // 兜底：若 Story 接口暂时限流或空列表，自动平滑降级到推荐流确保永不白屏
-    return await BiliFeedApi.fetchRecommend(Math.max(1, anchorAid % 10 + 1), 12);
+    return await BiliFeedApi.fetchRecommend(freshIdx, 12);
   }
 
   /** 拉取搜索「发现」推荐词 */

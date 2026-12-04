@@ -103,6 +103,8 @@ export struct ShellTopBar {
   @StorageLink('mineStatusSub') mineStatusSub: string = '点击登录账号';
   @StorageLink('mineUnreadMsg') mineUnreadMsg: number = 0;
   @StorageLink('hideMessageEntry') hideMessageEntry: boolean = false;
+  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink('simpleMineShowMessage') simpleMineShowMessage: boolean = true;
 
   @State private hdrEntered: boolean = true;
   @State private layoutSpinAngle: number = 0;
@@ -511,7 +513,7 @@ export struct ShellTopBar {
       Blank()
         .hitTestBehavior(HitTestMode.None)
 
-      if (!this.hideMessageEntry) {
+      if (!this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage)) {
         Row() {
           GlassSymbolButton({
             symbol: $r('sys.symbol.bell'),

@@ -72,7 +72,19 @@ export interface HistoryPageResult {
   items: VideoCardItem[];
   nextMax: number;
   nextViewAt: number;
+  nextBusiness: string;
   hasMore: boolean;
+}
+
+export interface LiveRoomBrief {
+  roomId: number;
+  title: string;
+  cover: string;
+  ownerName: string;
+  ownerMid: number;
+  ownerFace: string;
+  areaName: string;
+  liveStatus: number;
 }
 
 export interface FavFolderPageResult {
@@ -1438,20 +1450,36 @@ export class BiliUserApi {
     };
   }
 
-  static async fetchHistory(max: number = 0, viewAt: number = 0, ps: number = 20): Promise<HistoryPageResult> {
+  static async fetchHistory(
+    max: number = 0,
+    viewAt: number = 0,
+    ps: number = 20,
+    historyType: string = 'all',
+    business: string = ''
+  ): Promise<HistoryPageResult> {
+    const reqParams: Record<string, string> = {
+      'type': historyType !== '' ? historyType : 'all',
+      'ps': String(ps),
+      'max': String(max),
+      'view_at': String(viewAt)
+    };
+    if (business !== '') {
+      reqParams['business'] = business;
+    }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/web-interface/history/cursor',
-      { 'type': 'archive', 'ps': String(ps), 'max': String(max), 'view_at': String(viewAt) }
+      reqParams
     );
     if (!res.ok || res.raw === null) {
-      return { items: [], nextMax: 0, nextViewAt: 0, hasMore: false };
+      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     if (data === null) {
-      return { items: [], nextMax: 0, nextViewAt: 0, hasMore: false };
+      return { items: [], nextMax: 0, nextViewAt: 0, nextBusiness: '', hasMore: false };
     }
     const cursor: Record<string, Object> | null = asObj(data['cursor']);
     const list = data['list'];
+    const rawCount: number = Array.isArray(list) ? list.length : 0;
     const out: VideoCardItem[] = [];
     if (Array.isArray(list)) {
       for (let i = 0; i < list.length; i++) {
@@ -1460,6 +1488,51 @@ export class BiliUserApi {
           continue;
         }
         const hist: Record<string, Object> | null = asObj(obj['history']);
+        const itemBiz: string = hist !== null && asStr(hist['business']) !== ''
+          ? asStr(hist['business'])
+          : asStr(obj['business']);
+        const oid: number = hist !== null ? asNum(hist['oid']) : 0;
+        const viewAtSec: number = asNum(obj['view_at']);
+        const coverRaw: string = asStr(obj['cover']) !== '' ? asStr(obj['cover']) : asStr(obj['covers']);
+
+        if (itemBiz === 'live') {
+          if (historyType === 'archive' || oid <= 0) {
+            continue;
+          }
+          const liveSt: number = asNum(obj['live_status'], 0);
+          const badgeRaw: string = asStr(obj['badge']);
+          const liveBadge: string = liveSt === 1
+            ? '直播中'
+            : (liveSt === 2 ? '轮播中' : (badgeRaw !== '' && badgeRaw !== '直播' ? badgeRaw : '未开播'));
+          out.push({
+            id: 'his_live_' + oid + '_' + viewAtSec + '_' + i,
+            bvid: '',
+            aid: oid,
+            cid: 0,
+            title: asStr(obj['title']) !== '' ? asStr(obj['title']) : ('直播间 ' + oid),
+            cover: Format.imgUrl(coverRaw, 480),
+            ownerName: asStr(obj['author_name']),
+            ownerMid: asNum(obj['author_mid']),
+            ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
+            viewCount: 0,
+            danmakuCount: 0,
+            likeCount: 0,
+            duration: 0,
+            pubdate: viewAtSec,
+            tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : '直播',
+            badgeText: liveBadge,
+            isLive: true,
+            roomId: oid,
+            progressSec: 0,
+            historyBusiness: 'live',
+            liveStatus: liveSt
+          });
+          continue;
+        }
+
+        if (historyType === 'live') {
+          continue;
+        }
         const bvid: string = hist !== null ? asStr(hist['bvid']) : '';
         if (bvid === '') {
           continue;
@@ -1467,12 +1540,12 @@ export class BiliUserApi {
         const prog: number = asNum(obj['progress']);
         const dur: number = asNum(obj['duration']);
         out.push({
-          id: 'his_' + bvid + '_' + i,
+          id: 'his_' + bvid + '_' + viewAtSec + '_' + i,
           bvid: bvid,
-          aid: hist !== null ? asNum(hist['oid']) : 0,
+          aid: oid,
           cid: hist !== null ? asNum(hist['cid']) : 0,
           title: asStr(obj['title']),
-          cover: Format.imgUrl(asStr(obj['cover']), 480),
+          cover: Format.imgUrl(coverRaw, 480),
           ownerName: asStr(obj['author_name']),
           ownerMid: asNum(obj['author_mid']),
           ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
@@ -1480,20 +1553,86 @@ export class BiliUserApi {
           danmakuCount: 0,
           likeCount: 0,
           duration: dur,
-          pubdate: asNum(obj['view_at']),
+          pubdate: viewAtSec,
           tname: asStr(obj['tag_name']),
           badgeText: prog < 0 ? '已看完' : '',
           isLive: false,
           roomId: 0,
-          progressSec: prog < 0 ? dur : prog
+          progressSec: prog < 0 ? dur : prog,
+          historyBusiness: itemBiz !== '' ? itemBiz : 'archive'
         });
       }
     }
+    const nextMaxVal: number = cursor !== null ? asNum(cursor['max']) : 0;
+    const nextViewAtVal: number = cursor !== null ? asNum(cursor['view_at']) : 0;
+    const nextBizVal: string = cursor !== null ? asStr(cursor['business']) : '';
     return {
       items: out,
-      nextMax: cursor !== null ? asNum(cursor['max']) : 0,
-      nextViewAt: cursor !== null ? asNum(cursor['view_at']) : 0,
-      hasMore: out.length >= ps
+      nextMax: nextMaxVal,
+      nextViewAt: nextViewAtVal,
+      nextBusiness: nextBizVal,
+      hasMore: rawCount >= ps && nextMaxVal > 0
+    };
+  }
+
+  /** 上报进入直播间以写入 B 站云端直播观看历史（无痕模式下自动跳过） */
+  static async reportLiveRoomEntry(roomId: number): Promise<boolean> {
+    if (roomId <= 0 || PrefsStore.settings().incognitoMode || !BiliHttp.hasLoginCookie()) {
+      return false;
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_LIVE_BASE + '/room/v1/Room/room_entry_action',
+      {
+        'room_id': String(roomId),
+        'platform': 'pc',
+        'csrf': csrf,
+        'csrf_token': csrf
+      },
+      { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+    );
+    return res.ok;
+  }
+
+  /** 拉取直播间基础信息（标题、封面、主播、分区与开播状态），用于补全本地直播历史记录 */
+  static async fetchLiveRoomBrief(roomId: number): Promise<LiveRoomBrief | null> {
+    if (roomId <= 0) {
+      return null;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_LIVE_BASE + '/xlive/web-room/v1/index/getInfoByRoom',
+      { 'room_id': String(roomId) },
+      { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+    );
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return null;
+    }
+    const roomInfo: Record<string, Object> | null = asObj(data['room_info']);
+    const anchorInfo: Record<string, Object> | null = asObj(data['anchor_info']);
+    const baseInfo: Record<string, Object> | null = anchorInfo !== null ? asObj(anchorInfo['base_info']) : null;
+    if (roomInfo === null) {
+      return null;
+    }
+    const realId: number = asNum(roomInfo['room_id'], roomId);
+    const rawCover: string = asStr(roomInfo['cover']) !== ''
+      ? asStr(roomInfo['cover'])
+      : asStr(roomInfo['keyframe']);
+    return {
+      roomId: realId > 0 ? realId : roomId,
+      title: asStr(roomInfo['title']),
+      cover: Format.imgUrl(rawCover, 480),
+      ownerName: baseInfo !== null ? asStr(baseInfo['uname']) : '',
+      ownerMid: asNum(roomInfo['uid']),
+      ownerFace: baseInfo !== null ? Format.imgUrl(asStr(baseInfo['face']), 100) : '',
+      areaName: asStr(roomInfo['area_name']) !== '' ? asStr(roomInfo['area_name']) : asStr(roomInfo['parent_area_name']),
+      liveStatus: asNum(roomInfo['live_status'], 0)
     };
   }
 
@@ -2209,15 +2348,16 @@ export class BiliUserApi {
     return res.ok;
   }
 
-  /** 删除单条云端观看历史 */
-  static async deleteHistoryItem(aid: number): Promise<boolean> {
+  /** 删除单条云端观看历史（支持 archive / live / pgc 等业务类型） */
+  static async deleteHistoryItem(oid: number, business: string = 'archive'): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || aid <= 0) {
+    if (csrf === '' || oid <= 0) {
       return false;
     }
+    const biz: string = business !== '' ? business : 'archive';
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/v2/history/delete',
-      { 'kid': 'archive_' + String(aid), 'csrf': csrf }
+      { 'kid': biz + '_' + String(oid), 'csrf': csrf }
     );
     return res.ok;
   }

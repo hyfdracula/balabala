@@ -205,6 +205,11 @@ export class PlayPreloadCache {
     return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
   }
 
+  /** 解析实际生效的目标清晰度（override <= 0 时按当前网络自动跟随 Wi-Fi / 移动网络默认清晰度与 HDR 偏好） */
+  static resolveDefaultQuality(qualityOverride?: number): number {
+    return resolveDefaultQuality(PrefsStore.settings(), qualityOverride);
+  }
+
   /** 对已拿到的 PlayStreamBundle 立即启动「首播轨 + 音轨 + 升清轨 sidx」并行流式 RAM 预缓存，返回预热主 URL 列表 */
   static prewarmBundle(
     bundle: PlayStreamBundle | null,
@@ -433,7 +438,7 @@ export class PlayPreloadCache {
     }
     const cfg: AppSettings = PrefsStore.settings();
     const qn: number = resolveDefaultQuality(cfg, qualityOverride);
-    const allowFast: boolean = qualityOverride === undefined || qualityOverride > 32;
+    const allowFast: boolean = qn > 32;
     const key: string = PlayPreloadCache.makeKey(cleanBv, cid);
     const now: number = Date.now();
     const existing: WarmVideoEntry | undefined = PlayPreloadCache.entries.get(key) ??

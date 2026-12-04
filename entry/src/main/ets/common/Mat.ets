@@ -514,9 +514,10 @@ export class Mat {
     const winW: number = AppStorage.get<number>('winWidthVp') ?? 390;
     const opts: SheetOptions = {
       height: height,
-      preferType: winW >= BREAKPOINT_SM_END ? SheetType.CENTER : SheetType.BOTTOM,
+      preferType: SheetType.BOTTOM,
       dragBar: dragBar,
       showClose: showClose,
+      enableOutsideInteractive: false,
       backgroundColor: glass
         ? (native ? Color.Transparent : (Tokens.isDark ? '#66141A26' : '#73FFFFFF'))
         : Tokens.surface,
@@ -529,6 +530,9 @@ export class Mat {
       systemMaterial: native ? Mat.overlay(true) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
+    if (winW >= BREAKPOINT_SM_END) {
+      opts.width = Math.min(600, Math.max(420, Math.round(winW - 48)));
+    }
     return opts;
   }
 }

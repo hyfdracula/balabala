@@ -169,7 +169,7 @@ export struct DafeiyuCommentBanner {
       this.quickSheetOpen = false;
       this.confirmBatchBlock = false;
     }, false, true);
-    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    opts.preferType = SheetType.BOTTOM;
     return opts;
   }
 

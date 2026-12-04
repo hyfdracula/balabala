@@ -51,6 +51,8 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: 
     ownerMid: item.ownerMid,
     ownerFace: item.ownerFace,
     duration: item.duration,
+    isLive: item.isLive,
+    roomId: item.roomId,
     playlist: playlist,
     playlistIndex: index
   };
@@ -297,7 +299,13 @@ export struct WatchLaterPage {
 }
 
 
-/** 观看历史页（支持历史搜索、单条删除与一键清空，对齐 PiliPlus） */
+const HISTORY_FILTER_TABS: SegmentOption[] = [
+  { id: 'all', label: '全部' },
+  { id: 'archive', label: '视频' },
+  { id: 'live', label: '直播' }
+];
+
+/** 观看历史页（支持视频/直播分类筛选、历史搜索、单条删除与一键清空，对齐 PiliPlus） */
 @Component
 export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
@@ -310,36 +318,107 @@ export struct HistoryPage {
   @State private items: VideoCardItem[] = [];
   @State private keyword: string = '';
   @State private loading: boolean = true;
+  @State private historyTab: string = 'all';
   private nextMax: number = 0;
   private nextViewAt: number = 0;
+  private nextBusiness: string = '';
   private hasMore: boolean = false;
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
     void this.load(true);
   }
 
+  private historyKeyOf(it: VideoCardItem): string {
+    if (it.isLive) {
+      return 'live_' + String(it.roomId > 0 ? it.roomId : it.aid);
+    }
+    return 'v_' + (it.bvid !== '' ? it.bvid : String(it.aid));
+  }
+
+  private localHistoryForTab(tab: string): VideoCardItem[] {
+    const allLocal: VideoCardItem[] = PrefsStore.loadLocalHistory();
+    if (tab === 'live') {
+      return allLocal.filter((v: VideoCardItem) => v.isLive);
+    }
+    if (tab === 'archive') {
+      return allLocal.filter((v: VideoCardItem) => !v.isLive);
+    }
+    return allLocal;
+  }
+
+  private mergeFirstPageWithLocal(cloudItems: VideoCardItem[], tab: string): VideoCardItem[] {
+    const localList: VideoCardItem[] = this.localHistoryForTab(tab);
+    if (cloudItems.length === 0) {
+      return localList;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < cloudItems.length; i++) {
+      seen.add(this.historyKeyOf(cloudItems[i]));
+    }
+    const recentLocalLive: VideoCardItem[] = [];
+    for (let i = 0; i < localList.length; i++) {
+      const loc: VideoCardItem = localList[i];
+      if (!loc.isLive) {
+        continue;
+      }
+      const key: string = this.historyKeyOf(loc);
+      if (!seen.has(key)) {
+        seen.add(key);
+        recentLocalLive.push(loc);
+      }
+    }
+    if (recentLocalLive.length === 0) {
+      return cloudItems;
+    }
+    const combined: VideoCardItem[] = recentLocalLive.concat(cloudItems);
+    combined.sort((a: VideoCardItem, b: VideoCardItem) => (b.pubdate ?? 0) - (a.pubdate ?? 0));
+    return combined;
+  }
+
   private async load(reset: boolean): Promise<void> {
+    const seq: number = ++this.loadSeq;
+    const activeTab: string = this.historyTab;
     if (reset) {
       this.loading = true;
       this.nextMax = 0;
       this.nextViewAt = 0;
+      this.nextBusiness = '';
     }
     if (BiliHttp.hasLoginCookie()) {
-      const res: HistoryPageResult = await BiliUserApi.fetchHistory(this.nextMax, this.nextViewAt, 20);
+      const res: HistoryPageResult = await BiliUserApi.fetchHistory(
+        this.nextMax,
+        this.nextViewAt,
+        20,
+        activeTab,
+        this.nextBusiness
+      );
+      if (seq !== this.loadSeq) {
+        return;
+      }
       this.nextMax = res.nextMax;
       this.nextViewAt = res.nextViewAt;
+      this.nextBusiness = res.nextBusiness;
       this.hasMore = res.hasMore;
       if (reset) {
-        this.items = res.items.length > 0 ? res.items : PrefsStore.loadLocalHistory();
+        this.items = this.mergeFirstPageWithLocal(res.items, activeTab);
       } else {
         const merged: VideoCardItem[] = this.items.slice();
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < merged.length; i++) {
+          seen.add(this.historyKeyOf(merged[i]));
+        }
         for (let i = 0; i < res.items.length; i++) {
-          merged.push(res.items[i]);
+          const k: string = this.historyKeyOf(res.items[i]);
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(res.items[i]);
+          }
         }
         this.items = merged;
       }
     } else {
-      this.items = PrefsStore.loadLocalHistory();
+      this.items = this.localHistoryForTab(activeTab);
       this.hasMore = false;
     }
     this.loading = false;
@@ -362,10 +441,15 @@ export struct HistoryPage {
 
   private deleteOne(item: VideoCardItem): void {
     Haptics.soft();
-    PrefsStore.deleteLocalHistoryItem(item.bvid);
-    this.items = this.items.filter((v: VideoCardItem) => v.bvid !== item.bvid);
-    if (BiliHttp.hasLoginCookie() && item.aid > 0) {
-      void BiliUserApi.deleteHistoryItem(item.aid);
+    const targetKey: string = this.historyKeyOf(item);
+    PrefsStore.deleteLocalHistoryEntry(item);
+    this.items = this.items.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    const oid: number = item.isLive ? (item.roomId > 0 ? item.roomId : item.aid) : item.aid;
+    const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
+      ? item.historyBusiness
+      : (item.isLive ? 'live' : 'archive');
+    if (BiliHttp.hasLoginCookie() && oid > 0) {
+      void BiliUserApi.deleteHistoryItem(oid, biz);
     }
     Toast.ok('已删除该条历史');
   }
@@ -420,6 +504,22 @@ export struct HistoryPage {
       Column() {
         Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
+        Row() {
+          SlidingSegment({
+            options: HISTORY_FILTER_TABS,
+            selected: this.historyTab,
+            compact: true,
+            onSelect: (id: string) => {
+              if (id !== this.historyTab) {
+                this.historyTab = id;
+                void this.load(true);
+              }
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
+
         if (this.items.length > 0 || this.keyword !== '') {
           Row({ space: 8 }) {
             Row({ space: 8 }) {
@@ -468,7 +568,9 @@ export struct HistoryPage {
         } else if (this.filteredItems().length === 0) {
           EmptyStateView({
             symbol: $r('sys.symbol.play_circle'),
-            title: this.items.length === 0 ? '暂无观看历史' : '没有匹配的历史记录',
+            title: this.items.length === 0
+              ? (this.historyTab === 'live' ? '暂无直播观看历史' : (this.historyTab === 'archive' ? '暂无视频观看历史' : '暂无观看历史'))
+              : '没有匹配的历史记录',
             desc: ''
           })
         } else {

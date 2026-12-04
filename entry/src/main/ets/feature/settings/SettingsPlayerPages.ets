@@ -49,9 +49,13 @@ const CELL_QN_OPTS: PickOption[] = [
 ];
 
 const STORY_QN_OPTS: PickOption[] = [
-  { id: '80', label: '1080P' },
-  { id: '64', label: '720P' },
-  { id: '32', label: '480P', desc: '连刷起播最快（推荐）' },
+  { id: '0', label: '跟随默认画质', desc: '按 Wi-Fi / 移动网络默认清晰度自动适配（推荐）' },
+  { id: '120', label: '4K', desc: '超清画质（需大会员）' },
+  { id: '116', label: '1080P60', desc: '高帧率清晰画质' },
+  { id: '112', label: '1080P+', desc: '1080P 高码率' },
+  { id: '80', label: '1080P', desc: '高清画质' },
+  { id: '64', label: '720P', desc: '标清平衡' },
+  { id: '32', label: '480P', desc: '省流快速起播' },
   { id: '16', label: '360P' }
 ];
 
@@ -457,7 +461,10 @@ export struct SettingsPlayerPage {
         options: STORY_QN_OPTS,
         selectedId: String(this.cfg.storyQuality),
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.storyQuality = Number(id); });
+          this.save((c: AppSettings) => {
+            c.storyQuality = Number(id);
+            c.storyQualityMigratedV2 = true;
+          });
           this.sheetOpen = false;
         }
       })
@@ -977,7 +984,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   title: 'Story 模式分辨率',
                   subtitle: '竖屏连刷页起播与预取优先请求的清晰度档位',
-                  valueText: qualityShortName(this.cfg.storyQuality),
+                  valueText: this.cfg.storyQuality > 0 ? qualityShortName(this.cfg.storyQuality) : '跟随默认',
                   showArrow: false,
                   onTap: () => { this.openSheet('storyQn'); }
                 })
