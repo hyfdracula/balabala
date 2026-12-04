@@ -268,12 +268,20 @@ function parseDashTrack(raw: Record<string, Object>): VideoStreamTrack | null {
   };
 }
 
-function parseCommentObj(raw: Record<string, Object>, oid: string, type: number, isTop: boolean): CommentItem | null {
+function parseCommentObj(
+  raw: Record<string, Object>,
+  oid: string,
+  type: number,
+  isTop: boolean,
+  upMid: number = 0
+): CommentItem | null {
   const rpid: string = asStr(raw['rpid_str'] ?? raw['rpid']);
   if (rpid === '') {
     return null;
   }
   const member: Record<string, Object> | null = asObj(raw['member']);
+  const memberMid: number = member !== null ? asNum(member['mid']) : 0;
+  const commentMid: number = memberMid > 0 ? memberMid : asNum(raw['mid']);
   const contentObj: Record<string, Object> | null = asObj(raw['content']);
   BiliEmoteApi.registerFromReplyContent(contentObj);
   const levelInfo: Record<string, Object> | null = member !== null ? asObj(member['level_info']) : null;
@@ -316,7 +324,7 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     for (let i = 0; i < rawSubs.length && i < 3; i++) {
       const subObj: Record<string, Object> | null = asObj(rawSubs[i] as Object);
       if (subObj !== null) {
-        const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false);
+        const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMid);
         if (subParsed !== null && (!blockGoods || subParsed.isGoods !== true)) {
           subs.push(subParsed);
         }
@@ -340,11 +348,15 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     }
   }
 
+  const upLiked: boolean = upAction !== null && (upAction['like'] === true || asNum(upAction['like']) === 1);
+  const upReplied: boolean = upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1);
+  const isUpOwner: boolean = upMid > 0 && commentMid > 0 && commentMid === upMid;
+
   return {
     rpid: rpid,
     oid: oid,
     type: type,
-    mid: member !== null ? asNum(member['mid']) : 0,
+    mid: commentMid,
     uname: member !== null ? asStr(member['uname']) : '用户',
     avatar: member !== null ? Format.imgUrl(asStr(member['avatar']), 100) : '',
     level: levelInfo !== null ? asNum(levelInfo['current_level']) : 0,
@@ -356,12 +368,12 @@ function parseCommentObj(raw: Record<string, Object>, oid: string, type: number,
     ctime: asNum(raw['ctime']),
     location: replyCtrl !== null ? asStr(replyCtrl['location']) : '',
     isTop: isTop,
-    isUpOwner: upAction !== null && upAction['like'] === true,
+    isUpOwner: isUpOwner,
     subReplies: subs,
     isGoods: isGoods,
     images: imgs,
-    upLiked: upAction !== null && upAction['like'] === true,
-    upReplied: upAction !== null && upAction['reply'] === true
+    upLiked: upLiked,
+    upReplied: upReplied
   };
 }
 
@@ -1147,7 +1159,8 @@ export class BiliVideoApi {
     oid: string,
     type: number = 1,
     page: number = 1,
-    sort: number = 2
+    sort: number = 2,
+    fallbackUpMid: number = 0
   ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
@@ -1173,11 +1186,12 @@ export class BiliVideoApi {
     const out: CommentItem[] = [];
     const seen: Set<string> = new Set<string>();
     const upperObj: Record<string, Object> | null = asObj(data['upper']);
-    const detectedUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
     if (page === 1) {
       const topObj: Record<string, Object> | null = upperObj !== null ? asObj(upperObj['top']) : null;
       if (topObj !== null) {
-        const parsedTop: CommentItem | null = parseCommentObj(topObj, effectiveOid, type, true);
+        const parsedTop: CommentItem | null = parseCommentObj(topObj, effectiveOid, type, true, detectedUpMid);
         if (parsedTop !== null && !seen.has(parsedTop.rpid)) {
           seen.add(parsedTop.rpid);
           out.push(parsedTop);
@@ -1189,7 +1203,7 @@ export class BiliVideoApi {
       for (let i = 0; i < replies.length; i++) {
         const obj: Record<string, Object> | null = asObj(replies[i] as Object);
         if (obj !== null) {
-          const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false);
+          const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, detectedUpMid);
           if (parsed !== null && !seen.has(parsed.rpid)) {
             seen.add(parsed.rpid);
             out.push(parsed);
@@ -1200,7 +1214,13 @@ export class BiliVideoApi {
     return HomeFilterEngine.filterComments(out, detectedUpMid);
   }
 
-  static async fetchSubComments(oid: string, type: number, rootRpid: string, page: number = 1): Promise<CommentItem[]> {
+  static async fetchSubComments(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    page: number = 1,
+    fallbackUpMid: number = 0
+  ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
       return [];
@@ -1225,7 +1245,8 @@ export class BiliVideoApi {
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const upperObj: Record<string, Object> | null = data !== null ? asObj(data['upper']) : null;
-    const detectedUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
     const replies = data !== null ? data['replies'] : undefined;
     if (!Array.isArray(replies)) {
       return [];
@@ -1234,7 +1255,7 @@ export class BiliVideoApi {
     for (let i = 0; i < replies.length; i++) {
       const obj: Record<string, Object> | null = asObj(replies[i] as Object);
       if (obj !== null) {
-        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false);
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, detectedUpMid);
         if (parsed !== null) {
           out.push(parsed);
         }

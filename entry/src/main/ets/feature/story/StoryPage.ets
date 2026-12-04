@@ -1780,6 +1780,25 @@ export struct StoryPage {
     void this.loadStoryComments(true);
   }
 
+  private resolveStoryOwnerMid(): number {
+    const it: VideoCardItem | null = this.currentItem();
+    if (it !== null && it.ownerMid > 0) {
+      const oid: string = this.resolveItemCommentOid(it);
+      if (oid === '' || this.commentOid === '' || oid === this.commentOid) {
+        return it.ownerMid;
+      }
+    }
+    return 0;
+  }
+
+  private isStoryUpComment(c: CommentItem): boolean {
+    if (c.isUpOwner) {
+      return true;
+    }
+    const ownerMid: number = this.resolveStoryOwnerMid();
+    return ownerMid > 0 && c.mid > 0 && c.mid === ownerMid;
+  }
+
   private async loadStoryComments(reset: boolean): Promise<void> {
     const oid: string = this.commentOid;
     if (oid === '') {
@@ -1803,7 +1822,7 @@ export struct StoryPage {
     const reqPage: number = reset ? 1 : (this.commentPage + 1);
     const reqSort: number = this.commentSortMode;
     try {
-      const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, 1, reqPage, reqSort);
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, 1, reqPage, reqSort, this.resolveStoryOwnerMid());
       if (this.pageDisposed || this.commentOid !== oid || this.commentSortMode !== reqSort || reqSeq !== this.commentReqSeq) {
         return;
       }
@@ -1874,7 +1893,8 @@ export struct StoryPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.comments = arr;
         }
@@ -1898,7 +1918,7 @@ export struct StoryPage {
     this.subLoadingMore = false;
     this.subLoading = true;
     const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.resolveStoryOwnerMid()).then((list: CommentItem[]) => {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
@@ -1916,7 +1936,7 @@ export struct StoryPage {
     const root: CommentItem = this.subRoot;
     this.subLoadingMore = true;
     const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.resolveStoryOwnerMid());
     if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
       if (more.length > 0) {
         const seen: Set<string> = new Set<string>();
@@ -1960,7 +1980,8 @@ export struct StoryPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.subReplies = arr;
         }
@@ -1999,7 +2020,7 @@ export struct StoryPage {
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.resolveStoryOwnerMid()).then((list: CommentItem[]) => {
           if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
             this.subReplies = list;
             this.subPage = 1;
@@ -2447,8 +2468,27 @@ export struct StoryPage {
                   Image(this.subRoot.avatar)
                     .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
                   Column({ space: 4 }) {
-                    Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
-                      .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                    Row({ space: 5 }) {
+                      Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.isStoryUpComment(this.subRoot)) {
+                        Text('UP')
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                          .flexShrink(0)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
                     RichEmoteText({
                       content: this.subRoot.content,
                       fontSizeVal: Tokens.fsBody,
@@ -2497,6 +2537,17 @@ export struct StoryPage {
                         .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.isStoryUpComment(sc)) {
+                        Text('UP')
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                          .flexShrink(0)
+                      }
                       if (sc.level > 0) {
                         Text('LV' + sc.level)
                           .fontSize(9.5)
@@ -2504,13 +2555,26 @@ export struct StoryPage {
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(4)
                           .backgroundColor(Tokens.levelBg)
+                          .flexShrink(0)
+                      }
+                      if (sc.upLiked === true) {
+                        Text('UP赞过')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
                       }
                       Blank()
                       Text(Format.relativeTime(sc.ctime))
                         .fontSize(10.5)
                         .fontColor(Tokens.dim2)
+                        .maxLines(1)
+                        .flexShrink(0)
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     RichEmoteText({
                       content: sc.content,
@@ -2574,7 +2638,7 @@ export struct StoryPage {
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c'))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : ''))
 
             ListItem() {
               Row() {
@@ -2779,7 +2843,8 @@ export struct StoryPage {
                         .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      if (c.isUpOwner) {
+                        .flexShrink(1)
+                      if (this.isStoryUpComment(c)) {
                         Text('UP')
                           .fontSize(9)
                           .fontWeight(FontWeight.Bold)
@@ -2787,6 +2852,7 @@ export struct StoryPage {
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(4)
                           .backgroundColor(Tokens.accent)
+                          .flexShrink(0)
                       }
                       if (c.level > 0) {
                         Text('LV' + c.level)
@@ -2795,11 +2861,35 @@ export struct StoryPage {
                           .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                           .borderRadius(4)
                           .backgroundColor(Tokens.levelBg)
+                          .flexShrink(0)
+                      }
+                      if (c.isTop) {
+                        Text('置顶')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
+                      }
+                      if (c.upLiked === true) {
+                        Text('UP赞过')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
                       }
                       Blank()
-                      Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
+                      Text(Format.relativeTime(c.ctime))
+                        .fontSize(10.5)
+                        .fontColor(Tokens.dim2)
+                        .maxLines(1)
+                        .flexShrink(0)
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     RichEmoteText({
                       content: c.content,
@@ -2898,7 +2988,7 @@ export struct StoryPage {
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
               }
-            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c'))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
 
             ListItem() {
               Row() {

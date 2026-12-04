@@ -1858,6 +1858,34 @@ export struct PlayerPage {
     this.commentEmoteOpen = false;
   }
 
+  private resolveCurrentOwnerMid(): number {
+    if (this.detail !== null && this.detail.ownerMid > 0) {
+      const sameVideo: boolean =
+        (this.currentAid > 0 && this.detail.aid > 0 && this.detail.aid === this.currentAid) ||
+        (this.currentBvid !== '' && this.detail.bvid !== '' && this.detail.bvid === this.currentBvid);
+      if (sameVideo) {
+        return this.detail.ownerMid;
+      }
+    }
+    if (this.param.ownerMid > 0) {
+      const sameParam: boolean =
+        (this.currentAid > 0 && this.param.aid > 0 && this.param.aid === this.currentAid) ||
+        (this.currentBvid !== '' && this.param.bvid !== '' && this.param.bvid === this.currentBvid);
+      if (sameParam) {
+        return this.param.ownerMid;
+      }
+    }
+    return 0;
+  }
+
+  private isUpComment(c: CommentItem): boolean {
+    if (c.isUpOwner) {
+      return true;
+    }
+    const ownerMid: number = this.resolveCurrentOwnerMid();
+    return ownerMid > 0 && c.mid > 0 && c.mid === ownerMid;
+  }
+
   private async loadVideoComments(cmtOid: string, mode: number, sessionSeq: number): Promise<void> {
     const cleanOid: string = cmtOid.trim();
     const reqSeq: number = ++this.commentReqSeq;
@@ -1875,7 +1903,7 @@ export struct PlayerPage {
     this.loadingCommentOid = cleanOid;
     this.commentsLoading = true;
     try {
-      const list: CommentItem[] = await BiliVideoApi.fetchComments(cleanOid, 1, 1, mode);
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid());
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq) {
         return;
       }
@@ -1912,7 +1940,7 @@ export struct PlayerPage {
     this.commentLoadingMore = true;
     const nextPage: number = this.commentPage + 1;
     try {
-      const more: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, nextPage, reqSort);
+      const more: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, nextPage, reqSort, this.resolveCurrentOwnerMid());
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
         return;
       }
@@ -4105,7 +4133,7 @@ export struct PlayerPage {
     this.subLoading = true;
     this.subSheetOpen = true;
     const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.resolveCurrentOwnerMid()).then((list: CommentItem[]) => {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
@@ -4134,7 +4162,8 @@ export struct PlayerPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.subReplies = arr;
         }
@@ -4163,7 +4192,8 @@ export struct PlayerPage {
             replyCount: cur.replyCount, isLiked: nextDis ? false : cur.isLiked,
             isDisliked: nextDis, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.subReplies = arr;
         }
@@ -4180,7 +4210,7 @@ export struct PlayerPage {
     const root: CommentItem = this.subRoot;
     this.subLoadingMore = true;
     const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.resolveCurrentOwnerMid());
     if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
       if (more.length > 0) {
         const seen: Set<string> = new Set<string>();
@@ -4744,7 +4774,7 @@ export struct PlayerPage {
         this.subEmoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.resolveCurrentOwnerMid()).then((list: CommentItem[]) => {
           if (!this.pageDisposed && this.subRoot !== null && this.subRoot.rpid === root.rpid && list.length > 0) {
             this.subReplies = list;
           }
@@ -4930,8 +4960,27 @@ export struct PlayerPage {
                 Image(this.subRoot.avatar)
                   .width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
                 Column({ space: 4 }) {
-                  Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
-                    .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                  Row({ space: 5 }) {
+                    Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    if (this.isUpComment(this.subRoot)) {
+                      Text('UP')
+                        .fontSize(9)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accent)
+                        .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                   RichEmoteText({
                     content: this.subRoot.content,
                     fontSizeVal: Tokens.fsBody,
@@ -4979,6 +5028,17 @@ export struct PlayerPage {
                       .fontColor(Tokens.dim)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    if (this.isUpComment(c)) {
+                      Text('UP')
+                        .fontSize(9)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accent)
+                        .flexShrink(0)
+                    }
                     if (c.level > 0) {
                       Text('LV' + c.level)
                         .fontSize(9.5)
@@ -4986,13 +5046,26 @@ export struct PlayerPage {
                         .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                         .borderRadius(4)
                         .backgroundColor(Tokens.levelBg)
+                        .flexShrink(0)
+                    }
+                    if (c.upLiked === true) {
+                      Text('UP赞过')
+                        .fontSize(9.5)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accentSoft)
+                        .flexShrink(0)
                     }
                     Blank()
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
                       .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .flexShrink(0)
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
 
                   RichEmoteText({
                     content: c.content,
@@ -5094,7 +5167,7 @@ export struct PlayerPage {
                   })
               )
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
 
           ListItem() {
             Row() {
@@ -8727,6 +8800,17 @@ export struct PlayerPage {
                                 .fontColor(Tokens.dim)
                                 .maxLines(1)
                                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .flexShrink(1)
+                              if (this.isUpComment(c)) {
+                                Text('UP')
+                                  .fontSize(9)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accent)
+                                  .flexShrink(0)
+                              }
                               if (c.level > 0) {
                                 Text('LV' + c.level)
                                   .fontSize(9)
@@ -8735,6 +8819,7 @@ export struct PlayerPage {
                                   .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                                   .borderRadius(4)
                                   .backgroundColor(Tokens.levelBg)
+                                  .flexShrink(0)
                               }
                               if (c.isTop) {
                                 Text('置顶')
@@ -8743,21 +8828,26 @@ export struct PlayerPage {
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
                                   .backgroundColor(Tokens.accentSoft)
+                                  .flexShrink(0)
                               }
-                              if (c.isUpOwner) {
+                              if (c.upLiked === true) {
                                 Text('UP赞过')
                                   .fontSize(9.5)
                                   .fontColor(Tokens.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
                                   .backgroundColor(Tokens.accentSoft)
+                                  .flexShrink(0)
                               }
                               Blank()
                               Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
                                 .fontSize(10.5)
                                 .fontColor(Tokens.dim2)
+                                .maxLines(1)
+                                .flexShrink(0)
                             }
                             .width('100%')
+                            .alignItems(VerticalAlign.Center)
 
                             RichEmoteText({
                               content: c.content,
@@ -8850,7 +8940,8 @@ export struct PlayerPage {
                                           replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
                                           isDisliked: nextDis, ctime: c.ctime,
                                           location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          upLiked: c.upLiked, upReplied: c.upReplied
                                         };
                                         this.comments = arr;
                                       }
@@ -8888,7 +8979,8 @@ export struct PlayerPage {
                                         likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
                                         replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
                                         location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
+                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                        upLiked: c.upLiked, upReplied: c.upReplied
                                       };
                                       this.comments = arr;
                                     }
@@ -8923,7 +9015,8 @@ export struct PlayerPage {
                                           replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
                                           isDisliked: nextDis, ctime: c.ctime,
                                           location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          upLiked: c.upLiked, upReplied: c.upReplied
                                         };
                                         this.comments = arr;
                                       }
@@ -8974,7 +9067,7 @@ export struct PlayerPage {
                             })
                         )
                       }
-                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
+                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
                     ListItem() {
                       Column({ space: 6 }) {
                         if (this.commentLoadingMore) {
