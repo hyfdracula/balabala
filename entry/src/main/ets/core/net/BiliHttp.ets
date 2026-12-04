@@ -41,6 +41,7 @@ export interface HttpBytesResult {
  */
 export class BiliHttp {
   private static session: rcp.Session | null = null;
+  private static shortSession: rcp.Session | null = null;
   private static cookies: Map<string, string> = new Map<string, string>();
   private static cookiesLoaded: boolean = false;
   private static wbiMixin: string = '';
@@ -65,6 +66,30 @@ export class BiliHttp {
       });
     }
     return BiliHttp.session;
+  }
+
+  private static ensureShortSession(): rcp.Session | null {
+    if (BiliHttp.shortSession === null) {
+      try {
+        BiliHttp.shortSession = rcp.createSession({
+          connectionConfiguration: {
+            maxConnectionsPerHost: 2,
+            maxTotalConnections: 4
+          },
+          requestConfiguration: {
+            transfer: {
+              timeout: {
+                connectMs: 3000,
+                transferMs: 3000
+              }
+            }
+          }
+        });
+      } catch (_e) {
+        return null;
+      }
+    }
+    return BiliHttp.shortSession;
   }
 
   static initCookies(): void {
@@ -563,6 +588,32 @@ export class BiliHttp {
       };
     } catch (_e) {
       return { ok: false, statusCode: 0, data: null, headers: {} };
+    }
+  }
+
+  /** 轻量短超时二进制拉取（3000ms，用于灰区评论头像后台采样，失败静默返回 null） */
+  static async getBytesShort(url: string): Promise<ArrayBuffer | null> {
+    const clean: string = url.trim();
+    if (clean === '') {
+      return null;
+    }
+    try {
+      const sess: rcp.Session | null = BiliHttp.ensureShortSession();
+      if (sess === null) {
+        return null;
+      }
+      const req: rcp.Request = new rcp.Request(clean, 'GET', {
+        'user-agent': BILI_WEB_UA,
+        'referer': BILI_REFERER,
+        'accept': 'image/webp,image/png,image/jpeg,image/*;q=0.8'
+      });
+      const res: rcp.Response = await sess.fetch(req);
+      if (res.statusCode >= 200 && res.statusCode < 300 && res.body !== undefined && res.body.byteLength > 0) {
+        return res.body;
+      }
+      return null;
+    } catch (_e) {
+      return null;
     }
   }
 

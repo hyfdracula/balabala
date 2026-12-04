@@ -5,6 +5,7 @@ import {
   resolveDynamicColumns,
   resolveEffectiveDynLayout
 } from '../../common/Adaptive';
+import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -29,6 +30,8 @@ import {
 import { BiliUserApi, DynamicFeedPage, DynamicPortalResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
@@ -59,6 +62,10 @@ export struct DynamicTabPage {
   @StorageLink('dynComposeTick') @Watch('onExternalCompose') dynComposeTick: number = 0;
   @StorageLink('dynResetUpTick') @Watch('onExternalResetUp') dynResetUpTick: number = 0;
   @StorageLink('dynCycleLayoutTick') @Watch('onCycleLayoutTick') dynCycleLayoutTick: number = 0;
+  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
 
   @Provide('dynLayoutMode') layoutMode: string = 'large';
   @Provide('dynCardWidthVp') cardWidthVp: number = 362;
@@ -91,6 +98,12 @@ export struct DynamicTabPage {
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
+  @State private unfoldedAiCommentIds: string[] = [];
+  private pageDisposed: boolean = false;
+  private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
 
   // 发动态 / 转发动态半模态（支持多图 BFS 上传 + B 站表情选择，对齐 PiliNara）
   @State private composeSheetOpen: boolean = false;
@@ -292,6 +305,8 @@ export struct DynamicTabPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
+    AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
       this.hdrTimer = -1;
@@ -586,11 +601,83 @@ export struct DynamicTabPage {
     return this.commentTarget !== null && this.commentTarget.authorMid > 0 && c.mid > 0 && c.mid === this.commentTarget.authorMid;
   }
 
+  private onGlobalSettingsRev(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const prevMode: string = this.lastAiFilterMode;
+    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
+    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
+    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiThreshold = cfg.aiCommentThreshold;
+    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
+    if (!modeChanged && !thChanged && !scanChanged) {
+      return;
+    }
+    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentTarget !== null) {
+      this.reloadDynComments(this.commentTarget);
+      return;
+    }
+    if (this.comments.length > 0) {
+      const upMid: number = this.commentTarget !== null ? this.commentTarget.authorMid : 0;
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid);
+      this.scheduleDynTabAvatarScan(this.comments, upMid, true);
+    }
+  }
+
+  private isAiUnfolded(rpid: string): boolean {
+    return this.unfoldedAiCommentIds.indexOf(rpid) >= 0;
+  }
+
+  private unfoldAiComment(rpid: string): void {
+    if (this.unfoldedAiCommentIds.indexOf(rpid) < 0) {
+      this.unfoldedAiCommentIds = this.unfoldedAiCommentIds.concat([rpid]);
+    }
+  }
+
+  private isAiFolded(c: CommentItem): boolean {
+    return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(c.rpid));
+  }
+
+  private blockDynTabAiCommentUser(c: CommentItem): void {
+    if (c.mid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
+    Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private scheduleDynTabAvatarScan(list: CommentItem[], upMid: number, resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiCmtScopeKey,
+      list,
+      upMid,
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.comments, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.comments = next;
+        }
+      },
+      resetScope
+    );
+  }
+
   private reloadDynComments(item: DynamicFeedItem): void {
     this.commentsLoading = true;
+    this.unfoldedAiCommentIds = [];
+    AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, this.commentSortMode, item.authorMid).then((list: CommentItem[]) => {
+      if (this.pageDisposed) {
+        return;
+      }
       this.comments = list;
       this.commentsLoading = false;
+      this.scheduleDynTabAvatarScan(list, item.authorMid, true);
     });
   }
 
@@ -925,6 +1012,19 @@ export struct DynamicTabPage {
         List({ space: 10 }) {
           ForEach(this.comments, (c: CommentItem) => {
             ListItem() {
+              if (this.isAiFolded(c)) {
+                Row() {
+                  AiCommentFoldBar({
+                    reason: c.aiBotReason ?? '',
+                    score: c.aiBotScore ?? 0,
+                    canBlock: c.mid > 0,
+                    onExpand: () => { this.unfoldAiComment(c.rpid); },
+                    onBlock: () => { this.blockDynTabAiCommentUser(c); }
+                  })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+              } else {
               Row({ space: 10 }) {
                 Image(c.avatar)
                   .width(34)
@@ -1014,8 +1114,9 @@ export struct DynamicTabPage {
               .width('100%')
               .alignItems(VerticalAlign.Top)
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+              }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
         }
         .layoutWeight(1)
         .width('100%')

@@ -196,6 +196,11 @@ export interface CommentItem {
   isDisliked?: boolean;
   upLiked?: boolean;
   upReplied?: boolean;
+  sign?: string;
+  vipStatus?: number;
+  officialVerify?: number;
+  aiBotScore?: number;
+  aiBotReason?: string;
 }
 
 export interface VideoPagePart {

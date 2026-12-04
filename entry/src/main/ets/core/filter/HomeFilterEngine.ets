@@ -7,6 +7,7 @@ import {
   PrefsStore,
   defaultHomeFilterConfig
 } from '../storage/PrefsStore';
+import { AiCommentGuard, AiScoreResult, AvatarBonusResult } from './AiCommentGuard';
 
 export const COMMON_BILI_ZONES: string[] = [
   '科技', '数码', '游戏', '知识', '动画', '番剧', '音乐', '鬼畜',
@@ -476,15 +477,55 @@ export class HomeFilterEngine {
   }
 
   /**
-   * 评论区与楼中楼统一过滤（对齐 PiliNara reply_setting）：
+   * 评论区与楼中楼统一过滤（对齐 PiliNara reply_setting + 大肥鱼 / AI 评论离线净化）：
    * - 本地黑名单用户、带货评论、低于 replyMinLevel 等级过滤、评论关键词/正则屏蔽；
-   * - 支持豁免 UP 主本人评论、UP 主点赞评论、UP 主回复评论与共享白名单用户。
+   * - 非豁免项执行 AiCommentGuard 离线评分（含楼中楼递归）：hide 模式达阈值直接过滤，fold 模式达阈值写入评分与原因；
+   * - 支持豁免 UP 主本人评论、UP 主点赞评论、UP 主回复评论、置顶评论与共享白名单用户。
    */
   static filterComments(items: CommentItem[], upMid: number = 0): CommentItem[] {
+    return HomeFilterEngine.runCommentFilter(items, upMid, true, false);
+  }
+
+  /** 设置切换（关闭 / 折叠 / 隐藏 / 灵敏度调整）时对已加载评论列表实时重算（不重复计入前科） */
+  static reapplyCommentFilter(items: CommentItem[], upMid: number = 0): CommentItem[] {
+    return HomeFilterEngine.runCommentFilter(items, upMid, false, true);
+  }
+
+  private static runCommentFilter(
+    items: CommentItem[],
+    upMid: number,
+    recordOffense: boolean,
+    cloneOnAiChange: boolean
+  ): CommentItem[] {
+    if (items.length === 0) {
+      return [];
+    }
     const appCfg: AppSettings = PrefsStore.settings();
     const hf: HomeFilterConfig = appCfg.homeFilter;
     const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
     const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
+    const aiMode: string = appCfg.aiCommentFilterMode;
+    const midCounts: Map<number, number> = aiMode !== 'off'
+      ? AiCommentGuard.buildPageMidCounts(items)
+      : new Map<number, number>();
+    return HomeFilterEngine.filterCommentsInternal(
+      items, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange
+    );
+  }
+
+  private static filterCommentsInternal(
+    items: CommentItem[],
+    upMid: number,
+    appCfg: AppSettings,
+    blockedMidSet: Set<number>,
+    wlMidSet: Set<number>,
+    midCounts: Map<number, number>,
+    recordOffense: boolean,
+    cloneOnAiChange: boolean
+  ): CommentItem[] {
+    const aiMode: string = appCfg.aiCommentFilterMode;
+    const aiThreshold: number = appCfg.aiCommentThreshold;
+    const aiGreyLow: number = Math.max(0, aiThreshold - 22);
     const out: CommentItem[] = [];
 
     for (let i = 0; i < items.length; i++) {
@@ -503,6 +544,9 @@ export class HomeFilterEngine {
         (appCfg.exemptUpLikedComment && c.upLiked === true) ||
         (appCfg.exemptUpRepliedComment && c.upReplied === true);
 
+      let nextAiScore: number | undefined = undefined;
+      let nextAiReason: string | undefined = undefined;
+
       if (!isExempt) {
         if (appCfg.replyMinLevel > 0 && c.level > 0 && c.level < appCfg.replyMinLevel) {
           continue;
@@ -516,13 +560,61 @@ export class HomeFilterEngine {
         if (appCfg.replyBlockedKeywords.length > 0 && matchAnyPattern(c.content, appCfg.replyBlockedKeywords)) {
           continue;
         }
+
+        if (aiMode !== 'off') {
+          const res: AiScoreResult = AiCommentGuard.score(c, {
+            upMid: upMid,
+            midPageCount: c.mid > 0 ? (midCounts.get(c.mid) ?? 1) : 1,
+            recordOffense: recordOffense
+          });
+          if (!res.exempt) {
+            let finalScore: number = res.score;
+            let finalRaw: number = res.rawScore;
+            let finalReason: string = res.reason;
+
+            // 灰区命中已缓存的同款头像鲸鱼蓝结果时 O(1) 同步加分，免去二次闪烁
+            if (appCfg.aiCommentAvatarScan && finalScore >= aiGreyLow && finalScore < aiThreshold) {
+              const cachedAvatar: AvatarBonusResult | null = AiCommentGuard.getCachedAvatarBonus(c.avatar);
+              if (cachedAvatar !== null && cachedAvatar.bonus > 0) {
+                finalScore = Math.min(100, finalScore + cachedAvatar.bonus);
+                finalRaw = finalRaw + cachedAvatar.bonus;
+                if (cachedAvatar.bonus >= res.topWeight) {
+                  finalReason = cachedAvatar.reason;
+                }
+                if (recordOffense && finalRaw >= 60 && c.mid > 0) {
+                  AiCommentGuard.recordOffense(c.mid, c.rpid);
+                }
+              }
+            }
+
+            if (finalScore >= aiThreshold) {
+              if (aiMode === 'hide') {
+                continue;
+              }
+              if (aiMode === 'fold') {
+                nextAiScore = finalScore;
+                nextAiReason = finalReason;
+              }
+            }
+          }
+        }
       }
 
       // 递归过滤楼中楼子评论
-      if (c.subReplies.length > 0) {
-        c.subReplies = HomeFilterEngine.filterComments(c.subReplies, upMid);
+      const nextSubs: CommentItem[] = c.subReplies.length > 0
+        ? HomeFilterEngine.filterCommentsInternal(
+          c.subReplies, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange
+        )
+        : c.subReplies;
+
+      if (cloneOnAiChange) {
+        out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, nextSubs));
+      } else {
+        c.aiBotScore = nextAiScore;
+        c.aiBotReason = nextAiReason;
+        c.subReplies = nextSubs;
+        out.push(c);
       }
-      out.push(c);
     }
     return out;
   }

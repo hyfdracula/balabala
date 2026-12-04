@@ -1,3 +1,4 @@
+import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -34,6 +35,8 @@ import {
   danmakuColorHexOf
 } from '../../core/danmaku/DanmakuSettingsPanel';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
@@ -183,6 +186,9 @@ export struct StoryPage {
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -256,6 +262,12 @@ export struct StoryPage {
   @State private commentUploading: boolean = false;
   @State private commentEmoteOpen: boolean = false;
   @State private expandedCommentIds: string[] = [];
+  @State private unfoldedAiCommentIds: string[] = [];
+  private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private readonly aiMainScopeKey: string = 'story_main_' + String(Date.now());
+  private readonly aiSubScopeKey: string = 'story_sub_' + String(Date.now());
   @State private subRoot: CommentItem | null = null;
   @State private subReplies: CommentItem[] = [];
   @State private subLoading: boolean = false;
@@ -1350,6 +1362,101 @@ export struct StoryPage {
 
   private onGlobalSettingsRev(): void {
     this.syncDanmakuFromPrefs();
+    this.syncAiCommentGuardFromPrefs();
+  }
+
+  private syncAiCommentGuardFromPrefs(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const prevMode: string = this.lastAiFilterMode;
+    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
+    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
+    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiThreshold = cfg.aiCommentThreshold;
+    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
+    if (!modeChanged && !thChanged && !scanChanged) {
+      return;
+    }
+    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentOid !== '') {
+      void this.loadStoryComments(true);
+      if (this.subRoot !== null) {
+        this.openStorySubReplies(this.subRoot);
+      }
+      return;
+    }
+    const upMid: number = this.resolveStoryOwnerMid();
+    if (this.comments.length > 0) {
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid);
+      this.scheduleStoryMainAvatarScan(this.comments, true);
+    }
+    if (this.subReplies.length > 0) {
+      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, upMid);
+      this.scheduleStorySubAvatarScan(this.subReplies, true);
+    }
+  }
+
+  private isAiUnfolded(key: string): boolean {
+    return this.unfoldedAiCommentIds.indexOf(key) >= 0;
+  }
+
+  private unfoldAiComment(key: string): void {
+    if (this.unfoldedAiCommentIds.indexOf(key) < 0) {
+      this.unfoldedAiCommentIds = this.unfoldedAiCommentIds.concat([key]);
+    }
+  }
+
+  private isAiFolded(c: CommentItem, key: string): boolean {
+    return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(key));
+  }
+
+  private blockStoryAiCommentUser(c: CommentItem): void {
+    if (c.mid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
+    this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
+    Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private scheduleStoryMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiMainScopeKey,
+      list,
+      this.resolveStoryOwnerMid(),
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.comments, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.comments = next;
+        }
+      },
+      resetScope
+    );
+  }
+
+  private scheduleStorySubAvatarScan(list: CommentItem[], resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiSubScopeKey,
+      list,
+      this.resolveStoryOwnerMid(),
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.subReplies, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.subReplies = next;
+        }
+      },
+      resetScope
+    );
   }
 
   private syncDanmakuFromPrefs(): void {
@@ -1483,6 +1590,8 @@ export struct StoryPage {
   aboutToDisappear(): void {
     this.pageActive = false;
     this.pageDisposed = true;
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
@@ -1736,6 +1845,8 @@ export struct StoryPage {
     }
     this.commentOid = nextOid;
     this.commentReqSeq += 1;
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.comments = [];
     this.commentPage = 1;
     this.commentsHasMore = true;
@@ -1745,6 +1856,7 @@ export struct StoryPage {
     this.commentUploading = false;
     this.commentEmoteOpen = false;
     this.expandedCommentIds = [];
+    this.unfoldedAiCommentIds = [];
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -1772,6 +1884,8 @@ export struct StoryPage {
     const oid: string = this.resolveItemCommentOid(it);
     this.commentOid = oid;
     this.commentReqSeq += 1;
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.comments = [];
     this.commentPage = 1;
     this.commentsHasMore = true;
@@ -1781,6 +1895,7 @@ export struct StoryPage {
     this.commentUploading = false;
     this.commentEmoteOpen = false;
     this.expandedCommentIds = [];
+    this.unfoldedAiCommentIds = [];
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -1843,6 +1958,7 @@ export struct StoryPage {
         this.commentPage = 1;
         this.commentsHasMore = list.length >= 10;
         this.commentsLoading = false;
+        this.scheduleStoryMainAvatarScan(list, true);
       } else {
         if (list.length > 0) {
           const seen: Set<string> = new Set<string>();
@@ -1861,6 +1977,7 @@ export struct StoryPage {
           this.comments = merged;
           this.commentPage = reqPage;
           this.commentsHasMore = added > 0 && list.length >= 10;
+          this.scheduleStoryMainAvatarScan(list, false);
         } else {
           this.commentsHasMore = false;
         }
@@ -1906,7 +2023,9 @@ export struct StoryPage {
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
-            upLiked: cur.upLiked, upReplied: cur.upReplied
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
           };
           this.comments = arr;
         }
@@ -1929,11 +2048,13 @@ export struct StoryPage {
     this.subHasMore = true;
     this.subLoadingMore = false;
     this.subLoading = true;
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     const targetRpid: string = c.rpid;
     void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.resolveStoryOwnerMid()).then((list: CommentItem[]) => {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
+          this.scheduleStorySubAvatarScan(list, true);
         }
         this.subHasMore = list.length >= 10;
         this.subLoading = false;
@@ -1967,6 +2088,7 @@ export struct StoryPage {
         this.subReplies = merged;
         this.subPage = nextPage;
         this.subHasMore = added > 0 && more.length >= 10;
+        this.scheduleStorySubAvatarScan(more, false);
       } else {
         this.subHasMore = false;
       }
@@ -1993,7 +2115,9 @@ export struct StoryPage {
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
-            upLiked: cur.upLiked, upReplied: cur.upReplied
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
           };
           this.subReplies = arr;
         }
@@ -2037,6 +2161,7 @@ export struct StoryPage {
             this.subReplies = list;
             this.subPage = 1;
             this.subHasMore = list.length >= 10;
+            this.scheduleStorySubAvatarScan(list, true);
           }
         });
       } else {
@@ -2526,6 +2651,20 @@ export struct StoryPage {
 
             ForEach(this.subReplies, (sc: CommentItem, sIdx: number) => {
               ListItem() {
+                if (this.isAiFolded(sc, 'ssub_' + sc.rpid)) {
+                  Row() {
+                    AiCommentFoldBar({
+                      reason: sc.aiBotReason ?? '',
+                      score: sc.aiBotScore ?? 0,
+                      canBlock: sc.mid > 0,
+                      compact: true,
+                      onExpand: () => { this.unfoldAiComment('ssub_' + sc.rpid); },
+                      onBlock: () => { this.blockStoryAiCommentUser(sc); }
+                    })
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+                } else {
                 Row({ space: 10 }) {
                   Image(sc.avatar)
                     .width(30)
@@ -2654,8 +2793,9 @@ export struct StoryPage {
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
+                }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : ''))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotScore ?? 0)) : 'an'))
 
             ListItem() {
               Row() {
@@ -2837,6 +2977,19 @@ export struct StoryPage {
           List({ space: 14 }) {
             ForEach(this.comments, (c: CommentItem, cIdx: number) => {
               ListItem() {
+                if (this.isAiFolded(c, 'sm_' + c.rpid)) {
+                  Row() {
+                    AiCommentFoldBar({
+                      reason: c.aiBotReason ?? '',
+                      score: c.aiBotScore ?? 0,
+                      canBlock: c.mid > 0,
+                      onExpand: () => { this.unfoldAiComment('sm_' + c.rpid); },
+                      onBlock: () => { this.blockStoryAiCommentUser(c); }
+                    })
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+                } else {
                 Row({ space: 10 }) {
                   Image(c.avatar)
                     .width(32)
@@ -2975,6 +3128,14 @@ export struct StoryPage {
                     if (c.subReplies.length > 0 || c.replyCount > 0) {
                       Column({ space: 4 }) {
                         ForEach(c.subReplies.slice(0, 2), (sr: CommentItem) => {
+                          if (this.isAiFolded(sr, 'sprv_' + sr.rpid)) {
+                            Text('已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + Math.round(sr.aiBotScore ?? 0) + '%）')
+                              .fontSize(11.5)
+                              .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .width('100%')
+                          } else {
                           Row({ space: 4 }) {
                             if (this.isStoryUpComment(sr)) {
                               Text('UP')
@@ -3001,7 +3162,8 @@ export struct StoryPage {
                           }
                           .width('100%')
                           .alignItems(VerticalAlign.Top)
-                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : ''))
+                          }
+                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : '') + '_' + (this.isAiFolded(sr, 'sprv_' + sr.rpid) ? ('af' + (sr.aiBotScore ?? 0)) : 'an'))
 
                         Row({ space: 2 }) {
                           Text('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
@@ -3029,8 +3191,9 @@ export struct StoryPage {
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
+                }
               }
-            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
 
             ListItem() {
               Row() {

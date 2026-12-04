@@ -240,6 +240,9 @@ export interface AppSettings {
   hideBangumiComments: boolean; // 隐藏番剧评论区
   swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
   subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
+  aiCommentFilterMode: string; // 'off' | 'fold' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
+  aiCommentThreshold: number; // 离线评分阈值：宽松 68 | 均衡 55 | 严格 42
+  aiCommentAvatarScan: boolean; // 灰区评论后台异步头像鲸鱼蓝检测（默认开启）
 
   // UP 本地备注（对齐 PiliNara UpRemarks）
   upRemarks: Record<string, string>;
@@ -475,6 +478,9 @@ export function defaultAppSettings(): AppSettings {
     hideBangumiComments: false,
     swapCommentLikeDislike: false,
     subReplySortMode: 0,
+    aiCommentFilterMode: 'fold',
+    aiCommentThreshold: 55,
+    aiCommentAvatarScan: true,
 
     upRemarks: {},
     remarkReplaceName: false,
@@ -1206,6 +1212,12 @@ export class PrefsStore {
         out.hideBangumiComments = mergeBool('hideBangumiComments', def.hideBangumiComments);
         out.swapCommentLikeDislike = mergeBool('swapCommentLikeDislike', def.swapCommentLikeDislike);
         out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
+        const rawAiCmtMode: string = mergeStr('aiCommentFilterMode', def.aiCommentFilterMode);
+        out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'hide')
+          ? rawAiCmtMode
+          : def.aiCommentFilterMode;
+        out.aiCommentThreshold = Math.max(20, Math.min(95, Math.round(mergeNum('aiCommentThreshold', def.aiCommentThreshold))));
+        out.aiCommentAvatarScan = mergeBool('aiCommentAvatarScan', def.aiCommentAvatarScan);
 
         const rawRemarks = parsed['upRemarks'];
         if (rawRemarks !== undefined && rawRemarks !== null && typeof rawRemarks === 'object' && !Array.isArray(rawRemarks)) {
@@ -1415,6 +1427,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
+    AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
+    AppStorage.setOrCreate('aiCommentThreshold', cfg.aiCommentThreshold);
+    AppStorage.setOrCreate('aiCommentAvatarScan', cfg.aiCommentAvatarScan);
     AppStorage.setOrCreate('upRemarkRev', Date.now());
     AppStorage.setOrCreate('settingsRev', Date.now());
   }
@@ -1862,6 +1877,9 @@ export class PrefsStore {
     bundle['blockChargeDyn'] = cfg.blockChargeDyn as Object;
     bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
     bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
+    bundle['aiCommentFilterMode'] = cfg.aiCommentFilterMode as Object;
+    bundle['aiCommentThreshold'] = cfg.aiCommentThreshold as Object;
+    bundle['aiCommentAvatarScan'] = cfg.aiCommentAvatarScan as Object;
     bundle['danmakuBlockedWords'] = cfg.danmakuBlockedWords as Object;
     bundle['blockedMids'] = PrefsStore.loadBlockedMids() as Object;
     bundle['upRemarks'] = cfg.upRemarks as Object;
@@ -1923,6 +1941,18 @@ export class PrefsStore {
       }
       if (typeof obj['blockGoodsComment'] === 'boolean') {
         cfg.blockGoodsComment = obj['blockGoodsComment'] as boolean;
+      }
+      if (typeof obj['aiCommentFilterMode'] === 'string') {
+        const aiMode: string = obj['aiCommentFilterMode'] as string;
+        if (aiMode === 'off' || aiMode === 'fold' || aiMode === 'hide') {
+          cfg.aiCommentFilterMode = aiMode;
+        }
+      }
+      if (typeof obj['aiCommentThreshold'] === 'number' && Number.isFinite(obj['aiCommentThreshold'] as number)) {
+        cfg.aiCommentThreshold = Math.max(20, Math.min(95, Math.round(obj['aiCommentThreshold'] as number)));
+      }
+      if (typeof obj['aiCommentAvatarScan'] === 'boolean') {
+        cfg.aiCommentAvatarScan = obj['aiCommentAvatarScan'] as boolean;
       }
       if (Array.isArray(obj['danmakuBlockedWords'])) {
         cfg.danmakuBlockedWords = obj['danmakuBlockedWords'] as string[];
@@ -2210,5 +2240,13 @@ export class PrefsStore {
       return;
     }
     PrefsStore.putStr('ai_chat_' + bvid, '[]');
+  }
+
+  static loadAiGuardOffensesRaw(): string {
+    return PrefsStore.getStr('ai_guard_offense_lru_v1', '');
+  }
+
+  static saveAiGuardOffensesRaw(raw: string): void {
+    PrefsStore.putStr('ai_guard_offense_lru_v1', raw);
   }
 }

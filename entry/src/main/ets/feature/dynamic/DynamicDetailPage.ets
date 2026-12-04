@@ -1,3 +1,4 @@
+import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -22,8 +23,10 @@ import {
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
 
 /**
@@ -51,6 +54,10 @@ export struct DynamicDetailPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
+  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
 
   @State private dyn: DynamicFeedItem = this.param.item;
   @State private comments: CommentItem[] = [];
@@ -76,7 +83,14 @@ export struct DynamicDetailPage {
   @State private subReplyUploading: boolean = false;
   @State private subEmoteOpen: boolean = false;
   @State private expandedCommentIds: string[] = [];
+  @State private unfoldedAiCommentIds: string[] = [];
   private subPage: number = 1;
+  private pageDisposed: boolean = false;
+  private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private readonly aiMainScopeKey: string = 'dynd_main_' + String(Date.now());
+  private readonly aiSubScopeKey: string = 'dynd_sub_' + String(Date.now());
 
   // 转发动态半模态
   @State private repostSheetOpen: boolean = false;
@@ -111,6 +125,105 @@ export struct DynamicDetailPage {
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.dyn = this.param.item;
     void this.loadFullDetailAndComments();
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisposed = true;
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
+  }
+
+  private onGlobalSettingsRev(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const prevMode: string = this.lastAiFilterMode;
+    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
+    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
+    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiThreshold = cfg.aiCommentThreshold;
+    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
+    if (!modeChanged && !thChanged && !scanChanged) {
+      return;
+    }
+    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide') {
+      void this.loadComments();
+      if (this.subSheetOpen && this.subTarget !== null) {
+        this.openSubReplies(this.subTarget);
+      }
+      return;
+    }
+    if (this.comments.length > 0) {
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.dyn.authorMid);
+      this.scheduleMainAvatarScan(this.comments, true);
+    }
+    if (this.subReplies.length > 0) {
+      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, this.dyn.authorMid);
+      this.scheduleSubAvatarScan(this.subReplies, true);
+    }
+  }
+
+  private isAiUnfolded(key: string): boolean {
+    return this.unfoldedAiCommentIds.indexOf(key) >= 0;
+  }
+
+  private unfoldAiComment(key: string): void {
+    if (this.unfoldedAiCommentIds.indexOf(key) < 0) {
+      this.unfoldedAiCommentIds = this.unfoldedAiCommentIds.concat([key]);
+    }
+  }
+
+  private isAiFolded(c: CommentItem, key: string): boolean {
+    return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(key));
+  }
+
+  private blockDynAiCommentUser(c: CommentItem): void {
+    if (c.mid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
+    this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
+    Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private scheduleMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiMainScopeKey,
+      list,
+      this.dyn.authorMid,
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.comments, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.comments = next;
+        }
+      },
+      resetScope
+    );
+  }
+
+  private scheduleSubAvatarScan(list: CommentItem[], resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiSubScopeKey,
+      list,
+      this.dyn.authorMid,
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.subReplies, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.subReplies = next;
+        }
+      },
+      resetScope
+    );
   }
 
   private async loadFullDetailAndComments(): Promise<void> {
@@ -166,9 +279,15 @@ export struct DynamicDetailPage {
       return;
     }
     this.commentsLoading = true;
+    this.unfoldedAiCommentIds = [];
+    AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, this.commentSortMode, this.dyn.authorMid);
+    if (this.pageDisposed) {
+      return;
+    }
     this.comments = list;
     this.commentsLoading = false;
+    this.scheduleMainAvatarScan(list, true);
   }
 
   private chunkImages(imgs: string[]): string[][] {
@@ -358,7 +477,9 @@ export struct DynamicDetailPage {
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
-            upLiked: cur.upLiked, upReplied: cur.upReplied
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
           };
           this.comments = cloned;
         }
@@ -417,7 +538,9 @@ export struct DynamicDetailPage {
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
-            upLiked: cur.upLiked, upReplied: cur.upReplied
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
           };
           this.subReplies = cloned;
         }
@@ -456,8 +579,9 @@ export struct DynamicDetailPage {
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
-          if (list.length > 0) {
+          if (!this.pageDisposed && list.length > 0) {
             this.subReplies = list;
+            this.scheduleSubAvatarScan(list, true);
           }
         });
       } else {
@@ -480,11 +604,13 @@ export struct DynamicDetailPage {
     this.subLoadingMore = false;
     this.subLoading = true;
     this.subSheetOpen = true;
+    AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     const targetRpid: string = c.rpid;
     void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
-      if (this.subTarget !== null && this.subTarget.rpid === targetRpid) {
+      if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
+          this.scheduleSubAvatarScan(list, true);
         }
         this.subHasMore = list.length >= 10;
         this.subLoading = false;
@@ -518,6 +644,7 @@ export struct DynamicDetailPage {
         this.subReplies = merged;
         this.subPage = nextPage;
         this.subHasMore = added > 0 && more.length >= 10;
+        this.scheduleSubAvatarScan(more, false);
       } else {
         this.subHasMore = false;
       }
@@ -630,6 +757,20 @@ export struct DynamicDetailPage {
           }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
+              if (this.isAiFolded(c, 'dsub_' + c.rpid)) {
+                Row() {
+                  AiCommentFoldBar({
+                    reason: c.aiBotReason ?? '',
+                    score: c.aiBotScore ?? 0,
+                    canBlock: c.mid > 0,
+                    compact: true,
+                    onExpand: () => { this.unfoldAiComment('dsub_' + c.rpid); },
+                    onBlock: () => { this.blockDynAiCommentUser(c); }
+                  })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 2, bottom: 2 })
+              } else {
               Row({ space: 10 }) {
                 Image(c.avatar)
                   .width(30)
@@ -743,8 +884,9 @@ export struct DynamicDetailPage {
               .width('100%')
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
               .alignItems(VerticalAlign.Top)
+              }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
 
           ListItem() {
             Row() {
@@ -1378,6 +1520,15 @@ export struct DynamicDetailPage {
               } else {
                 Column({ space: 10 }) {
                   ForEach(this.comments, (c: CommentItem, idx: number) => {
+                    if (this.isAiFolded(c, c.rpid)) {
+                      AiCommentFoldBar({
+                        reason: c.aiBotReason ?? '',
+                        score: c.aiBotScore ?? 0,
+                        canBlock: c.mid > 0,
+                        onExpand: () => { this.unfoldAiComment(c.rpid); },
+                        onBlock: () => { this.blockDynAiCommentUser(c); }
+                      })
+                    } else {
                     Column({ space: 8 }) {
                       Row({ space: 10 }) {
                         Image(c.avatar)
@@ -1528,7 +1679,8 @@ export struct DynamicDetailPage {
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
+                    }
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
                 }
                 .width('100%')
               }

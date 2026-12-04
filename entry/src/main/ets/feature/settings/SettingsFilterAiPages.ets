@@ -810,6 +810,18 @@ const COMMENT_FOLD_OPTS: PickOption[] = [
   { id: '10', label: '10 行折叠', desc: '超过 10 行显示「展开全文」' }
 ];
 
+const AI_COMMENT_MODE_OPTS: PickOption[] = [
+  { id: 'fold', label: '折叠疑似（推荐）', desc: '将疑似大肥鱼 / AI 评论折叠为单行灰条，可点击展开或一键拉黑' },
+  { id: 'hide', label: '直接隐藏', desc: '命中阈值后直接过滤不显示（UP主/置顶/白名单自动豁免）' },
+  { id: 'off', label: '关闭', desc: '关闭大肥鱼 / AI 评论识别与过滤' }
+];
+
+const AI_COMMENT_THRESHOLD_OPTS: PickOption[] = [
+  { id: '68', label: '宽松（68 分）', desc: '仅拦截明显大肥鱼/自曝 AI 评论，极低误伤' },
+  { id: '55', label: '均衡（55 分·默认）', desc: '兼顾识别率与真人防误伤，推荐默认档位' },
+  { id: '42', label: '严格（42 分）', desc: '更积极拦截疑似 AI 总结腔与低等级刷评' }
+];
+
 const AI_EFFORT_OPTS: PickOption[] = [
   { id: 'auto', label: '自动（默认）', desc: '不强制指定推理档位，由模型服务端自动决定' },
   { id: 'low', label: '快速（Low）', desc: '低思考开销，响应最快、节省 Token' },
@@ -890,7 +902,31 @@ export struct SettingsDynCommentPage {
 
   @Builder
   dynCommentSheet() {
-    if (this.sheetKind === 'minLevel') {
+    if (this.sheetKind === 'aiMode') {
+      OptionSheetContent({
+        title: '大肥鱼 / AI 评论净化',
+        options: AI_COMMENT_MODE_OPTS,
+        selectedId: this.cfg.aiCommentFilterMode,
+        onPick: (id: string) => {
+          const mode: string = (id === 'off' || id === 'hide') ? id : 'fold';
+          this.save((c: AppSettings) => { c.aiCommentFilterMode = mode; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'aiThreshold') {
+      OptionSheetContent({
+        title: 'AI 识别灵敏度',
+        options: AI_COMMENT_THRESHOLD_OPTS,
+        selectedId: String(this.cfg.aiCommentThreshold),
+        onPick: (id: string) => {
+          const th: number = Number(id);
+          this.save((c: AppSettings) => {
+            c.aiCommentThreshold = Number.isFinite(th) && th >= 20 && th <= 95 ? Math.round(th) : 55;
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'minLevel') {
       OptionSheetContent({
         title: '评论用户最低等级',
         options: REPLY_LEVEL_OPTS,
@@ -1107,6 +1143,29 @@ export struct SettingsDynCommentPage {
 
               SettingsGroupTitle({ label: '评论区过滤与豁免' })
               Column() {
+                SettingsLinkRow({
+                  title: '大肥鱼 / AI 评论净化',
+                  subtitle: '离线多维识别 AI 拟态/水军评论，默认折叠为灰条防误伤',
+                  valueText: findOpt(AI_COMMENT_MODE_OPTS, this.cfg.aiCommentFilterMode),
+                  onTap: () => { this.openSheet('aiMode'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'AI 识别灵敏度',
+                  subtitle: '宽松 68 / 均衡 55 / 严格 42，调节离线评分阈值',
+                  valueText: findOpt(AI_COMMENT_THRESHOLD_OPTS, String(this.cfg.aiCommentThreshold)),
+                  disabled: this.cfg.aiCommentFilterMode === 'off',
+                  onTap: () => { this.openSheet('aiThreshold'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '灰区头像鲸鱼蓝检测',
+                  subtitle: '仅对灰区疑似评论后台轻量采样头像蓝色占比，首屏零阻塞',
+                  isOn: this.cfg.aiCommentAvatarScan,
+                  disabled: this.cfg.aiCommentFilterMode === 'off',
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiCommentAvatarScan = v; }); }
+                })
+                SettingsDivider()
                 SettingsToggleRow({
                   title: '屏蔽带货评论',
                   subtitle: '隐藏评论区商品推广评论（含楼中楼）',

@@ -411,6 +411,17 @@ function parseCommentObj(
   const upReplied: boolean = upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1);
   const isUpOwner: boolean = commentMidStr !== '' && upMidSet.has(commentMidStr);
   const isTopEffective: boolean = isTop || (replyCtrl !== null && replyCtrl['is_up_top'] === true);
+  const sign: string = member !== null ? asStr(member['sign']) : '';
+  const vipObj: Record<string, Object> | null = member !== null ? asObj(member['vip']) : null;
+  const vipStatus: number = vipObj !== null ? asNum(vipObj['vipStatus'] ?? vipObj['vip_status'], 0) : 0;
+  const officialObj: Record<string, Object> | null = member !== null ? asObj(member['official_verify']) : null;
+  let officialVerify: number = -1;
+  if (officialObj !== null &&
+    officialObj['type'] !== undefined &&
+    officialObj['type'] !== null &&
+    officialObj['type'] !== '') {
+    officialVerify = asNum(officialObj['type'], -1);
+  }
 
   return {
     rpid: rpid,
@@ -433,7 +444,10 @@ function parseCommentObj(
     isGoods: isGoods,
     images: imgs,
     upLiked: upLiked,
-    upReplied: upReplied
+    upReplied: upReplied,
+    sign: sign,
+    vipStatus: vipStatus,
+    officialVerify: officialVerify
   };
 }
 

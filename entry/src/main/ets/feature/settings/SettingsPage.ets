@@ -37,7 +37,7 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
   { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
   { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter' },
-  { title: '动态与评论（默认排序/折叠行数/楼中楼楼主/隐藏评论/过滤规则）', keywords: '动态 评论 折叠 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
+  { title: '动态与评论（大肥鱼/AI评论净化/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
   { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist' },
@@ -344,7 +344,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.3.26')
+      Text('BalaBala v1.3.27')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -875,6 +875,10 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.message_fill'),
                     title: '动态评论',
+                    subtitle: '排序、长评折叠与大肥鱼 / AI 评论净化',
+                    valueText: this.cfg.aiCommentFilterMode === 'off'
+                      ? ''
+                      : (this.cfg.aiCommentFilterMode === 'hide' ? 'AI隐藏' : 'AI折叠'),
                     onTap: () => {
                       this.stack.pushPathByName('settings_dyn_comment', null);
                     }
@@ -1075,7 +1079,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.3.26',
+                    valueText: 'v1.3.27',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }

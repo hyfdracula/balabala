@@ -1,3 +1,4 @@
+import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -17,7 +18,9 @@ import {
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 
 interface ArticleBlock {
   kind: string; // 'text' | 'heading' | 'image'
@@ -77,6 +80,10 @@ export struct ArticleDetailPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
 
   @State private title: string = '';
   @State private cover: string = '';
@@ -96,6 +103,12 @@ export struct ArticleDetailPage {
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
   @State private emoteOpen: boolean = false;
+  @State private unfoldedAiCommentIds: string[] = [];
+  private pageDisposed: boolean = false;
+  private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private readonly aiScopeKey: string = 'article_cmt_' + String(Date.now());
 
   aboutToAppear(): void {
     this.title = this.param.title ?? '';
@@ -103,6 +116,81 @@ export struct ArticleDetailPage {
     this.authorName = this.param.authorName ?? '';
     this.authorMid = this.param.authorMid ?? 0;
     void this.loadArticle();
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisposed = true;
+    AiCommentGuard.invalidateScope(this.aiScopeKey);
+  }
+
+  private onGlobalSettingsRev(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const prevMode: string = this.lastAiFilterMode;
+    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
+    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
+    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiThreshold = cfg.aiCommentThreshold;
+    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
+    if (!modeChanged && !thChanged && !scanChanged) {
+      return;
+    }
+    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentOid !== '') {
+      void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid).then((list: CommentItem[]) => {
+        if (!this.pageDisposed) {
+          this.comments = list;
+          this.scheduleArticleAvatarScan(list, true);
+        }
+      });
+      return;
+    }
+    if (this.comments.length > 0) {
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.authorMid);
+      this.scheduleArticleAvatarScan(this.comments, true);
+    }
+  }
+
+  private isAiUnfolded(rpid: string): boolean {
+    return this.unfoldedAiCommentIds.indexOf(rpid) >= 0;
+  }
+
+  private unfoldAiComment(rpid: string): void {
+    if (this.unfoldedAiCommentIds.indexOf(rpid) < 0) {
+      this.unfoldedAiCommentIds = this.unfoldedAiCommentIds.concat([rpid]);
+    }
+  }
+
+  private isAiFolded(c: CommentItem): boolean {
+    return AiCommentGuard.shouldFold(c, this.aiCommentFilterMode, this.aiCommentThreshold, this.isAiUnfolded(c.rpid));
+  }
+
+  private blockArticleAiCommentUser(c: CommentItem): void {
+    if (c.mid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
+    Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private scheduleArticleAvatarScan(list: CommentItem[], resetScope: boolean): void {
+    AiCommentGuard.scheduleGreyZoneScan(
+      this.aiScopeKey,
+      list,
+      this.authorMid,
+      (rpid: string, newScore: number, newReason: string, mode: string) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const next: CommentItem[] | null = AiCommentGuard.applyAvatarHitToList(
+          this.comments, rpid, newScore, newReason, mode
+        );
+        if (next !== null) {
+          this.comments = next;
+        }
+      },
+      resetScope
+    );
   }
 
   private async loadArticle(): Promise<void> {
@@ -128,7 +216,12 @@ export struct ArticleDetailPage {
     this.loading = false;
 
     if (this.commentOid !== '') {
-      this.comments = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid);
+      this.unfoldedAiCommentIds = [];
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid);
+      if (!this.pageDisposed) {
+        this.comments = list;
+        this.scheduleArticleAvatarScan(list, true);
+      }
     }
   }
 
@@ -355,7 +448,10 @@ export struct ArticleDetailPage {
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
         void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2, this.authorMid).then((list: CommentItem[]) => {
-          this.comments = list;
+          if (!this.pageDisposed) {
+            this.comments = list;
+            this.scheduleArticleAvatarScan(list, true);
+          }
         });
       } else {
         Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发表评论失败');
@@ -519,6 +615,15 @@ export struct ArticleDetailPage {
                     .padding({ top: 8 })
 
                   ForEach(this.comments, (c: CommentItem) => {
+                    if (this.isAiFolded(c)) {
+                      AiCommentFoldBar({
+                        reason: c.aiBotReason ?? '',
+                        score: c.aiBotScore ?? 0,
+                        canBlock: c.mid > 0,
+                        onExpand: () => { this.unfoldAiComment(c.rpid); },
+                        onBlock: () => { this.blockArticleAiCommentUser(c); }
+                      })
+                    } else {
                     Row({ space: 10 }) {
                       Image(c.avatar)
                         .width(32)
@@ -611,7 +716,8 @@ export struct ArticleDetailPage {
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
-                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
+                    }
+                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
                 }
                 .width('100%')
               }
