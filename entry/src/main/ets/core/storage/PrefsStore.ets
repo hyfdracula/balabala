@@ -1633,6 +1633,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('itemEnterAnim', cfg.itemEnterAnim);
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
+    AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);

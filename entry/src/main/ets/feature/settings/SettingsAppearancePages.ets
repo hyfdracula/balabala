@@ -94,10 +94,10 @@ const UP_TAB_OPTIONS: PickOption[] = [
 ];
 
 const HOME_SWIPE_OPTIONS: PickOption[] = [
-  { id: 'off', label: '关闭横滑切频道', desc: '彻底杜绝首页滑动误切，仅通过顶部标签点击切换' },
-  { id: 'normal', label: '标准灵敏度（72vp）', desc: '水平滑过阈值即触发振动并立即切换频道' },
-  { id: 'anti', label: '防误触（96vp · 默认）', desc: '需横向滑动约 1/4 屏宽且水平主导，触发振动即切频道' },
-  { id: 'strong', label: '强防误触（132vp）', desc: '需横向滑动超过 1/3 屏宽才触发振动并切换，刷流零误触' }
+  { id: 'off', label: '关闭横滑切频道', desc: '彻底杜绝首页滑动误切，仅通过顶部标签点击平滑切换' },
+  { id: 'normal', label: '标准灵敏度', desc: '横向滑动即可跟手滑移并平滑切换频道' },
+  { id: 'anti', label: '防误触（默认）', desc: '需明显横向手势主导才触发跟手滑移，竖滑刷流防误触' },
+  { id: 'strong', label: '强防误触', desc: '需严格水平方向手势才触发跟手滑移，单手刷流零误触' }
 ];
 
 /**

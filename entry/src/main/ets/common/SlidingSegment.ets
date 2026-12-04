@@ -23,6 +23,7 @@ interface SegBox {
 export struct SlidingSegment {
   @Prop options: SegmentOption[] = [];
   @Prop @Watch('onSelectedChange') selected: string = '';
+  @Prop @Watch('onDragProgressChange') dragProgress: number = -1;
   @Prop disabled: boolean = false;
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
@@ -63,7 +64,46 @@ export struct SlidingSegment {
   }
 
   private onSelectedChange(): void {
+    if (this.dragProgress >= 0 && Motion.isFlagship(this.motionMode)) {
+      return;
+    }
     this.syncThumb(Motion.isFlagship(this.motionMode));
+  }
+
+  private onDragProgressChange(): void {
+    if (!Motion.isFlagship(this.motionMode)) {
+      return;
+    }
+    if (this.dragProgress < 0) {
+      this.syncThumb(true);
+      return;
+    }
+    const count: number = this.options.length;
+    if (count <= 0) {
+      return;
+    }
+    const clamped: number = Math.max(0, Math.min(count - 1, this.dragProgress));
+    const leftIdx: number = Math.floor(clamped);
+    const rightIdx: number = Math.min(count - 1, leftIdx + 1);
+    const frac: number = clamped - leftIdx;
+    const leftBox: SegBox | undefined = this.boxes.get(this.options[leftIdx].id);
+    if (leftBox === undefined || leftBox.w <= 0) {
+      return;
+    }
+    const rightBox: SegBox | undefined = this.boxes.get(this.options[rightIdx].id);
+    const targetRight: SegBox = (rightBox !== undefined && rightBox.w > 0) ? rightBox : leftBox;
+    this.thumbX = leftBox.x + (targetRight.x - leftBox.x) * frac;
+    this.thumbW = leftBox.w + (targetRight.w - leftBox.w) * frac;
+    this.thumbH = leftBox.h + (targetRight.h - leftBox.h) * frac;
+    this.thumbReady = true;
+  }
+
+  private visualSelectedId(): string {
+    if (this.dragProgress >= 0 && Motion.isFlagship(this.motionMode) && this.options.length > 0) {
+      const nearest: number = Math.max(0, Math.min(this.options.length - 1, Math.round(this.dragProgress)));
+      return this.options[nearest].id;
+    }
+    return this.selected;
   }
 
   private hPad(): number {
@@ -119,8 +159,8 @@ export struct SlidingSegment {
           ForEach(this.options, (opt: SegmentOption) => {
             Text(opt.label)
               .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
-              .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.selected === opt.id
+              .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.visualSelectedId() === opt.id
                 ? Tokens.accentInk
                 : (this.floatingGlass
                   ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
@@ -132,12 +172,12 @@ export struct SlidingSegment {
                 bottom: this.vPad()
               })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(!this.thumbReady && this.selected === opt.id
+              .backgroundColor(!this.thumbReady && this.visualSelectedId() === opt.id
                 ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
                 : Color.Transparent)
               .scale({
-                x: this.pressingId === opt.id && this.selected !== opt.id ? 0.93 : 1,
-                y: this.pressingId === opt.id && this.selected !== opt.id ? 0.93 : 1
+                x: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1,
+                y: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1
               })
               .animation(Motion.flagshipSnappy())
               .onAreaChange((_oldVal: Area, newVal: Area) => {
@@ -153,7 +193,7 @@ export struct SlidingSegment {
                   if (changed) {
                     const nextBox: SegBox = { x: x, w: w, h: h };
                     this.boxes.set(opt.id, nextBox);
-                    if (opt.id === this.selected) {
+                    if (opt.id === this.selected && this.dragProgress < 0) {
                       this.syncThumb(this.thumbReady);
                     }
                   }
