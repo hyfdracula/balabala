@@ -304,6 +304,7 @@ export interface VideoDetailModel {
   seasonEpisodes?: VideoSeasonEpisode[];
   tags?: string[];
   isBangumi?: boolean;
+  staffMids?: number[];
 }
 
 export interface VideoStreamTrack {

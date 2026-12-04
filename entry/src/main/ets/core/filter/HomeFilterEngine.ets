@@ -495,7 +495,7 @@ export class HomeFilterEngine {
       if (appCfg.blockGoodsComment && c.isGoods === true) {
         continue;
       }
-      const isAuthor: boolean = (upMid > 0 && c.mid === upMid);
+      const isAuthor: boolean = c.isUpOwner === true || (upMid > 0 && c.mid === upMid);
       const isExempt: boolean =
         (c.mid > 0 && wlMidSet.has(c.mid)) ||
         (appCfg.exemptTopComment && c.isTop === true) ||

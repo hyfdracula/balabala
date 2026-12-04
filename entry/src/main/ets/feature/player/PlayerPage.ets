@@ -1926,32 +1926,120 @@ export struct PlayerPage {
     this.commentEmoteOpen = false;
   }
 
-  private resolveCurrentOwnerMid(): number {
-    if (this.detail !== null && this.detail.ownerMid > 0) {
-      const sameVideo: boolean =
-        (this.currentAid > 0 && this.detail.aid > 0 && this.detail.aid === this.currentAid) ||
-        (this.currentBvid !== '' && this.detail.bvid !== '' && this.detail.bvid === this.currentBvid);
-      if (sameVideo) {
-        return this.detail.ownerMid;
-      }
+  private isSameCurrentVideo(aid: number, bvid: string): boolean {
+    if (this.currentAid > 0 && aid > 0 && aid === this.currentAid) {
+      return true;
     }
-    if (this.param.ownerMid > 0) {
-      const sameParam: boolean =
-        (this.currentAid > 0 && this.param.aid > 0 && this.param.aid === this.currentAid) ||
-        (this.currentBvid !== '' && this.param.bvid !== '' && this.param.bvid === this.currentBvid);
-      if (sameParam) {
-        return this.param.ownerMid;
-      }
+    if (this.currentBvid !== '' && bvid !== '' && bvid.toLowerCase() === this.currentBvid.toLowerCase()) {
+      return true;
+    }
+    return false;
+  }
+
+  private resolveCurrentOwnerMid(): number {
+    if (this.detail !== null && this.detail.ownerMid > 0 && this.isSameCurrentVideo(this.detail.aid, this.detail.bvid)) {
+      return this.detail.ownerMid;
+    }
+    if (this.param.ownerMid > 0 && this.isSameCurrentVideo(this.param.aid, this.param.bvid)) {
+      return this.param.ownerMid;
     }
     return 0;
+  }
+
+  private resolveCurrentStaffMids(): number[] {
+    if (this.detail !== null &&
+      this.detail.staffMids !== undefined &&
+      this.detail.staffMids.length > 0 &&
+      this.isSameCurrentVideo(this.detail.aid, this.detail.bvid)) {
+      return this.detail.staffMids;
+    }
+    return [];
   }
 
   private isUpComment(c: CommentItem): boolean {
     if (c.isUpOwner) {
       return true;
     }
+    if (c.mid <= 0) {
+      return false;
+    }
     const ownerMid: number = this.resolveCurrentOwnerMid();
-    return ownerMid > 0 && c.mid > 0 && c.mid === ownerMid;
+    if (ownerMid > 0 && c.mid === ownerMid) {
+      return true;
+    }
+    const staffs: number[] = this.resolveCurrentStaffMids();
+    return staffs.length > 0 && staffs.indexOf(c.mid) >= 0;
+  }
+
+  private patchCommentUpFlag(c: CommentItem): CommentItem {
+    const nextIsUp: boolean = this.isUpComment(c);
+    let subsChanged: boolean = false;
+    let nextSubs: CommentItem[] = c.subReplies;
+    if (c.subReplies.length > 0) {
+      const mapped: CommentItem[] = [];
+      for (let i = 0; i < c.subReplies.length; i++) {
+        const sr: CommentItem = c.subReplies[i];
+        const patchedSr: CommentItem = this.patchCommentUpFlag(sr);
+        if (patchedSr !== sr) {
+          subsChanged = true;
+        }
+        mapped.push(patchedSr);
+      }
+      if (subsChanged) {
+        nextSubs = mapped;
+      }
+    }
+    if (nextIsUp === c.isUpOwner && !subsChanged) {
+      return c;
+    }
+    return {
+      rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+      avatar: c.avatar, level: c.level, content: c.content,
+      likeCount: c.likeCount, replyCount: c.replyCount,
+      isLiked: c.isLiked, isDisliked: c.isDisliked, ctime: c.ctime,
+      location: c.location, isTop: c.isTop, isUpOwner: nextIsUp,
+      subReplies: nextSubs, isGoods: c.isGoods, images: c.images,
+      upLiked: c.upLiked, upReplied: c.upReplied
+    };
+  }
+
+  private reconcileCommentsUpOwner(): void {
+    if (this.comments.length > 0) {
+      let changed: boolean = false;
+      const next: CommentItem[] = [];
+      for (let i = 0; i < this.comments.length; i++) {
+        const cur: CommentItem = this.comments[i];
+        const patched: CommentItem = this.patchCommentUpFlag(cur);
+        if (patched !== cur) {
+          changed = true;
+        }
+        next.push(patched);
+      }
+      if (changed) {
+        this.comments = next;
+      }
+    }
+    if (this.subRoot !== null) {
+      const patchedRoot: CommentItem = this.patchCommentUpFlag(this.subRoot);
+      if (patchedRoot !== this.subRoot) {
+        this.subRoot = patchedRoot;
+      }
+    }
+    if (this.subReplies.length > 0) {
+      let subChanged: boolean = false;
+      const nextSub: CommentItem[] = [];
+      for (let i = 0; i < this.subReplies.length; i++) {
+        const cur: CommentItem = this.subReplies[i];
+        const patched: CommentItem = this.patchCommentUpFlag(cur);
+        if (patched !== cur) {
+          subChanged = true;
+        }
+        nextSub.push(patched);
+      }
+      if (subChanged) {
+        this.subReplies = nextSub;
+      }
+    }
   }
 
   private async loadVideoComments(cmtOid: string, mode: number, sessionSeq: number): Promise<void> {
@@ -1971,7 +2059,9 @@ export struct PlayerPage {
     this.loadingCommentOid = cleanOid;
     this.commentsLoading = true;
     try {
-      const list: CommentItem[] = await BiliVideoApi.fetchComments(cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid());
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(
+        cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+      );
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq) {
         return;
       }
@@ -2008,7 +2098,9 @@ export struct PlayerPage {
     this.commentLoadingMore = true;
     const nextPage: number = this.commentPage + 1;
     try {
-      const more: CommentItem[] = await BiliVideoApi.fetchComments(cmtOid, 1, nextPage, reqSort, this.resolveCurrentOwnerMid());
+      const more: CommentItem[] = await BiliVideoApi.fetchComments(
+        cmtOid, 1, nextPage, reqSort, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+      );
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
         return;
       }
@@ -3346,6 +3438,7 @@ export struct PlayerPage {
     if (detail.aid > 0) {
       this.currentAid = detail.aid;
     }
+    this.reconcileCommentsUpOwner();
     this.likeCount = detail.likeCount;
     if (resolvedCid > 0) {
       this.currentCid = resolvedCid;
@@ -4328,7 +4421,9 @@ export struct PlayerPage {
     this.subLoading = true;
     this.subSheetOpen = true;
     const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.resolveCurrentOwnerMid()).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchSubComments(
+      c.oid, c.type, c.rpid, 1, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+    ).then((list: CommentItem[]) => {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
@@ -4405,7 +4500,9 @@ export struct PlayerPage {
     const root: CommentItem = this.subRoot;
     this.subLoadingMore = true;
     const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.resolveCurrentOwnerMid());
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(
+      root.oid, root.type, root.rpid, nextPage, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+    );
     if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
       if (more.length > 0) {
         const seen: Set<string> = new Set<string>();
@@ -4949,7 +5046,9 @@ export struct PlayerPage {
         this.subEmoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.resolveCurrentOwnerMid()).then((list: CommentItem[]) => {
+        void BiliVideoApi.fetchSubComments(
+          root.oid, root.type, root.rpid, 1, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+        ).then((list: CommentItem[]) => {
           if (!this.pageDisposed && this.subRoot !== null && this.subRoot.rpid === root.rpid && list.length > 0) {
             this.subReplies = list;
           }
@@ -5140,7 +5239,7 @@ export struct PlayerPage {
                 Image(this.subRoot.avatar)
                   .width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
                 Column({ space: 4 }) {
-                  Row({ space: 5 }) {
+                  Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                     Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Bold)
@@ -5150,17 +5249,17 @@ export struct PlayerPage {
                       .flexShrink(1)
                     if (this.isUpComment(this.subRoot)) {
                       Text('UP')
-                        .fontSize(9)
+                        .fontSize(9.5)
                         .fontWeight(FontWeight.Bold)
                         .fontColor('#FFFFFF')
-                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                         .borderRadius(4)
                         .backgroundColor(Tokens.accent)
+                        .margin({ left: 5 })
                         .flexShrink(0)
                     }
                   }
                   .width('100%')
-                  .alignItems(VerticalAlign.Center)
                   RichEmoteText({
                     content: this.subRoot.content,
                     fontSizeVal: Tokens.fsBody,
@@ -5202,42 +5301,47 @@ export struct PlayerPage {
                   })
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    Text(PrefsStore.formatUpName(c.mid, c.uname))
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.dim)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1)
-                    if (this.isUpComment(c)) {
-                      Text('UP')
-                        .fontSize(9)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accent)
-                        .flexShrink(0)
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.isUpComment(c)) {
+                        Text('UP')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.level > 0) {
+                        Text('LV' + c.level)
+                          .fontSize(9.5)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.levelBg)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.upLiked === true) {
+                        Text('UP赞过')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
                     }
-                    if (c.level > 0) {
-                      Text('LV' + c.level)
-                        .fontSize(9.5)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.levelBg)
-                        .flexShrink(0)
-                    }
-                    if (c.upLiked === true) {
-                      Text('UP赞过')
-                        .fontSize(9.5)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accentSoft)
-                        .flexShrink(0)
-                    }
-                    Blank()
+                    .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
                       .fontColor(Tokens.dim2)
@@ -8975,53 +9079,59 @@ export struct PlayerPage {
                               }
                             })
                           Column({ space: 5 }) {
-                            Row({ space: 5 }) {
-                              Text(PrefsStore.formatUpName(c.mid, c.uname))
-                                .fontSize(Tokens.fsCaption)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.dim)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .flexShrink(1)
-                              if (this.isUpComment(c)) {
-                                Text('UP')
-                                  .fontSize(9)
-                                  .fontWeight(FontWeight.Bold)
-                                  .fontColor('#FFFFFF')
-                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                  .borderRadius(4)
-                                  .backgroundColor(Tokens.accent)
-                                  .flexShrink(0)
+                            Row({ space: 6 }) {
+                              Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                                Text(PrefsStore.formatUpName(c.mid, c.uname))
+                                  .fontSize(Tokens.fsCaption)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(Tokens.dim)
+                                  .maxLines(1)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                  .flexShrink(1)
+                                if (this.isUpComment(c)) {
+                                  Text('UP')
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accent)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.level > 0) {
+                                  Text('LV' + c.level)
+                                    .fontSize(9)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.levelBg)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.isTop) {
+                                  Text('置顶')
+                                    .fontSize(9.5)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.upLiked === true) {
+                                  Text('UP赞过')
+                                    .fontSize(9.5)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
                               }
-                              if (c.level > 0) {
-                                Text('LV' + c.level)
-                                  .fontSize(9)
-                                  .fontWeight(FontWeight.Bold)
-                                  .fontColor('#FFFFFF')
-                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                  .borderRadius(4)
-                                  .backgroundColor(Tokens.levelBg)
-                                  .flexShrink(0)
-                              }
-                              if (c.isTop) {
-                                Text('置顶')
-                                  .fontSize(9.5)
-                                  .fontColor(Tokens.accent)
-                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                  .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
-                                  .flexShrink(0)
-                              }
-                              if (c.upLiked === true) {
-                                Text('UP赞过')
-                                  .fontSize(9.5)
-                                  .fontColor(Tokens.accent)
-                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                  .borderRadius(4)
-                                  .backgroundColor(Tokens.accentSoft)
-                                  .flexShrink(0)
-                              }
-                              Blank()
+                              .layoutWeight(1)
                               Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
                                 .fontSize(10.5)
                                 .fontColor(Tokens.dim2)

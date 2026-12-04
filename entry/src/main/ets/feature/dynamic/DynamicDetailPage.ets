@@ -150,6 +150,13 @@ export struct DynamicDetailPage {
     await this.loadComments();
   }
 
+  private isDynUpComment(c: CommentItem): boolean {
+    if (c.isUpOwner) {
+      return true;
+    }
+    return this.dyn.authorMid > 0 && c.mid > 0 && c.mid === this.dyn.authorMid;
+  }
+
   private async loadComments(): Promise<void> {
     const oid: string = this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id;
     const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
@@ -158,7 +165,7 @@ export struct DynamicDetailPage {
       return;
     }
     this.commentsLoading = true;
-    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, this.commentSortMode);
+    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, this.commentSortMode, this.dyn.authorMid);
     this.comments = list;
     this.commentsLoading = false;
   }
@@ -352,7 +359,8 @@ export struct DynamicDetailPage {
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.comments = cloned;
         }
@@ -410,7 +418,8 @@ export struct DynamicDetailPage {
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied
           };
           this.subReplies = cloned;
         }
@@ -448,7 +457,7 @@ export struct DynamicDetailPage {
         this.subEmoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
-        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
           if (list.length > 0) {
             this.subReplies = list;
           }
@@ -474,7 +483,7 @@ export struct DynamicDetailPage {
     this.subLoading = true;
     this.subSheetOpen = true;
     const targetRpid: string = c.rpid;
-    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.dyn.authorMid).then((list: CommentItem[]) => {
       if (this.subTarget !== null && this.subTarget.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
@@ -492,7 +501,7 @@ export struct DynamicDetailPage {
     const root: CommentItem = this.subTarget;
     this.subLoadingMore = true;
     const nextPage: number = this.subPage + 1;
-    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.dyn.authorMid);
     if (this.subTarget !== null && this.subTarget.rpid === root.rpid) {
       if (more.length > 0) {
         const seen: Set<string> = new Set<string>();
@@ -578,8 +587,27 @@ export struct DynamicDetailPage {
                 Image(this.subTarget.avatar)
                   .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
                 Column({ space: 4 }) {
-                  Text(this.subTarget.uname + '（楼主）')
-                    .fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.fg)
+                  Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                    Text(this.subTarget.uname + '（楼主）')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    if (this.isDynUpComment(this.subTarget)) {
+                      Text('UP')
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accent)
+                        .margin({ left: 5 })
+                        .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
                   RichEmoteText({
                     content: this.subTarget.content,
                     fontSizeVal: Tokens.fsBody,
@@ -613,14 +641,55 @@ export struct DynamicDetailPage {
                   .backgroundColor(Tokens.surface2)
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    Text(c.uname)
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.dim)
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                      Text(c.uname)
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.isDynUpComment(c)) {
+                        Text('UP')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.level > 0) {
+                        Text('LV' + c.level)
+                          .fontSize(9.5)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.levelBg)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.upLiked === true) {
+                        Text('UP赞过')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                    }
+                    .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(10.5)
                       .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .flexShrink(0)
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
@@ -677,7 +746,7 @@ export struct DynamicDetailPage {
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
               .alignItems(VerticalAlign.Top)
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
 
           ListItem() {
             Row() {
@@ -1310,32 +1379,65 @@ export struct DynamicDetailPage {
                           })
                         Column({ space: 4 }) {
                           Row({ space: 6 }) {
-                            Text(c.uname)
-                              .fontSize(Tokens.fsCaption)
-                              .fontWeight(FontWeight.Medium)
-                              .fontColor(Tokens.dim)
-                            if (c.level > 0) {
-                              Text('LV' + c.level)
-                                .fontSize(9.5)
-                                .fontColor('#FFFFFF')
-                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(Tokens.levelBg)
+                            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                              Text(c.uname)
+                                .fontSize(Tokens.fsCaption)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.dim)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .flexShrink(1)
+                              if (this.isDynUpComment(c)) {
+                                Text('UP')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accent)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (c.level > 0) {
+                                Text('LV' + c.level)
+                                  .fontSize(9.5)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.levelBg)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (c.isTop) {
+                                Text('置顶')
+                                  .fontSize(9.5)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (c.upLiked === true) {
+                                Text('UP赞过')
+                                  .fontSize(9.5)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
                             }
-                            if (c.isTop) {
-                              Text('置顶')
-                                .fontSize(9.5)
-                                .fontColor(Tokens.accent)
-                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                .borderRadius(4)
-                                .backgroundColor(Tokens.accentSoft)
-                            }
-                            Blank()
+                            .layoutWeight(1)
                             Text(Format.relativeTime(c.ctime))
                               .fontSize(10.5)
                               .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                              .flexShrink(0)
                           }
                           .width('100%')
+                          .alignItems(VerticalAlign.Center)
 
                           RichEmoteText({
                             content: c.content,
@@ -1414,7 +1516,7 @@ export struct DynamicDetailPage {
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c'))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
                 }
                 .width('100%')
               }

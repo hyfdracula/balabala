@@ -581,9 +581,16 @@ export struct DynamicTabPage {
     this.openDynamicDetail(item, true);
   }
 
+  private isDynTabUpComment(c: CommentItem): boolean {
+    if (c.isUpOwner) {
+      return true;
+    }
+    return this.commentTarget !== null && this.commentTarget.authorMid > 0 && c.mid > 0 && c.mid === this.commentTarget.authorMid;
+  }
+
   private reloadDynComments(item: DynamicFeedItem): void {
     this.commentsLoading = true;
-    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, this.commentSortMode).then((list: CommentItem[]) => {
+    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, this.commentSortMode, item.authorMid).then((list: CommentItem[]) => {
       this.comments = list;
       this.commentsLoading = false;
     });
@@ -929,14 +936,66 @@ export struct DynamicTabPage {
                   .backgroundColor(Tokens.surface2)
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    Text(c.uname)
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.dim)
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                      Text(c.uname)
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.isDynTabUpComment(c)) {
+                        Text('UP')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accent)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.level > 0) {
+                        Text('LV' + c.level)
+                          .fontSize(9)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#FFFFFF')
+                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.levelBg)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.isTop) {
+                        Text('置顶')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (c.upLiked === true) {
+                        Text('UP赞过')
+                          .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                    }
+                    .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
                       .fontSize(11)
                       .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .flexShrink(0)
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                   RichEmoteText({
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
@@ -958,7 +1017,7 @@ export struct DynamicTabPage {
               .alignItems(VerticalAlign.Top)
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
             }
-          }, (c: CommentItem) => c.rpid)
+          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
         }
         .layoutWeight(1)
         .width('100%')

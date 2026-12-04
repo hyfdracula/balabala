@@ -66,6 +66,50 @@ function asStr(v: Object | undefined | null): string {
   return String(v);
 }
 
+function normalizeMidStr(v: Object | undefined | null): string {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+    return String(Math.floor(v));
+  }
+  if (typeof v === 'string') {
+    const clean: string = v.trim();
+    if (/^\d+$/.test(clean) && clean !== '0') {
+      return clean;
+    }
+  }
+  return '';
+}
+
+function buildUpMidSet(
+  upperObj: Record<string, Object> | null,
+  fallbackUpMid: number = 0,
+  extraUpMids?: number[]
+): Set<string> {
+  const out: Set<string> = new Set<string>();
+  if (upperObj !== null) {
+    const m1: string = normalizeMidStr(upperObj['mid_str']);
+    if (m1 !== '') {
+      out.add(m1);
+    }
+    const m2: string = normalizeMidStr(upperObj['mid']);
+    if (m2 !== '') {
+      out.add(m2);
+    }
+  }
+  const fb: string = normalizeMidStr(fallbackUpMid);
+  if (fb !== '') {
+    out.add(fb);
+  }
+  if (extraUpMids !== undefined) {
+    for (let i = 0; i < extraUpMids.length; i++) {
+      const em: string = normalizeMidStr(extraUpMids[i]);
+      if (em !== '') {
+        out.add(em);
+      }
+    }
+  }
+  return out;
+}
+
 export function qualityLabelOf(qn: number): string {
   if (qn === 127) {
     return '8K 超高清';
@@ -273,15 +317,18 @@ function parseCommentObj(
   oid: string,
   type: number,
   isTop: boolean,
-  upMid: number = 0
+  upMidSet: Set<string>
 ): CommentItem | null {
   const rpid: string = asStr(raw['rpid_str'] ?? raw['rpid']);
   if (rpid === '') {
     return null;
   }
   const member: Record<string, Object> | null = asObj(raw['member']);
+  const memberMidStr: string = member !== null ? normalizeMidStr(member['mid']) : '';
+  const rawMidStr: string = normalizeMidStr(raw['mid_str'] ?? raw['mid']);
+  const commentMidStr: string = memberMidStr !== '' ? memberMidStr : rawMidStr;
   const memberMid: number = member !== null ? asNum(member['mid']) : 0;
-  const commentMid: number = memberMid > 0 ? memberMid : asNum(raw['mid']);
+  const commentMid: number = memberMid > 0 ? memberMid : asNum(raw['mid_str'] ?? raw['mid']);
   const contentObj: Record<string, Object> | null = asObj(raw['content']);
   BiliEmoteApi.registerFromReplyContent(contentObj);
   const levelInfo: Record<string, Object> | null = member !== null ? asObj(member['level_info']) : null;
@@ -324,7 +371,7 @@ function parseCommentObj(
     for (let i = 0; i < rawSubs.length && i < 3; i++) {
       const subObj: Record<string, Object> | null = asObj(rawSubs[i] as Object);
       if (subObj !== null) {
-        const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMid);
+        const subParsed: CommentItem | null = parseCommentObj(subObj, oid, type, false, upMidSet);
         if (subParsed !== null && (!blockGoods || subParsed.isGoods !== true)) {
           subs.push(subParsed);
         }
@@ -348,9 +395,22 @@ function parseCommentObj(
     }
   }
 
-  const upLiked: boolean = upAction !== null && (upAction['like'] === true || asNum(upAction['like']) === 1);
+  let cardUpLiked: boolean = false;
+  const cardLabels = raw['card_label'];
+  if (Array.isArray(cardLabels)) {
+    for (let i = 0; i < cardLabels.length; i++) {
+      const lblObj: Record<string, Object> | null = asObj(cardLabels[i] as Object);
+      if (lblObj !== null && asStr(lblObj['text_content']).indexOf('UP主觉得很赞') >= 0) {
+        cardUpLiked = true;
+        break;
+      }
+    }
+  }
+
+  const upLiked: boolean = (upAction !== null && (upAction['like'] === true || asNum(upAction['like']) === 1)) || cardUpLiked;
   const upReplied: boolean = upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1);
-  const isUpOwner: boolean = upMid > 0 && commentMid > 0 && commentMid === upMid;
+  const isUpOwner: boolean = commentMidStr !== '' && upMidSet.has(commentMidStr);
+  const isTopEffective: boolean = isTop || (replyCtrl !== null && replyCtrl['is_up_top'] === true);
 
   return {
     rpid: rpid,
@@ -367,7 +427,7 @@ function parseCommentObj(
     isDisliked: asNum(raw['action']) === 2,
     ctime: asNum(raw['ctime']),
     location: replyCtrl !== null ? asStr(replyCtrl['location']) : '',
-    isTop: isTop,
+    isTop: isTopEffective,
     isUpOwner: isUpOwner,
     subReplies: subs,
     isGoods: isGoods,
@@ -480,6 +540,20 @@ export class BiliVideoApi {
       }
     }
 
+    const staffMids: number[] = [];
+    const rawStaff = d['staff'];
+    if (Array.isArray(rawStaff)) {
+      for (let i = 0; i < rawStaff.length; i++) {
+        const stObj: Record<string, Object> | null = asObj(rawStaff[i] as Object);
+        if (stObj !== null) {
+          const smid: number = asNum(stObj['mid']);
+          if (smid > 0 && staffMids.indexOf(smid) < 0) {
+            staffMids.push(smid);
+          }
+        }
+      }
+    }
+
     return {
       bvid: asStr(d['bvid']),
       aid: asNum(d['aid']),
@@ -506,7 +580,8 @@ export class BiliVideoApi {
       rotate: dimRotate,
       seasonId: seasonId,
       seasonTitle: seasonTitle,
-      seasonEpisodes: seasonEps
+      seasonEpisodes: seasonEps,
+      staffMids: staffMids
     };
   }
 
@@ -1160,7 +1235,8 @@ export class BiliVideoApi {
     type: number = 1,
     page: number = 1,
     sort: number = 2,
-    fallbackUpMid: number = 0
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
   ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
@@ -1186,15 +1262,32 @@ export class BiliVideoApi {
     const out: CommentItem[] = [];
     const seen: Set<string> = new Set<string>();
     const upperObj: Record<string, Object> | null = asObj(data['upper']);
-    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
     const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+    const pushTop = (rawTop: Record<string, Object> | null): void => {
+      if (rawTop === null) {
+        return;
+      }
+      const parsedTop: CommentItem | null = parseCommentObj(rawTop, effectiveOid, type, true, upMidSet);
+      if (parsedTop !== null && !seen.has(parsedTop.rpid)) {
+        seen.add(parsedTop.rpid);
+        out.push(parsedTop);
+      }
+    };
     if (page === 1) {
-      const topObj: Record<string, Object> | null = upperObj !== null ? asObj(upperObj['top']) : null;
-      if (topObj !== null) {
-        const parsedTop: CommentItem | null = parseCommentObj(topObj, effectiveOid, type, true, detectedUpMid);
-        if (parsedTop !== null && !seen.has(parsedTop.rpid)) {
-          seen.add(parsedTop.rpid);
-          out.push(parsedTop);
+      if (upperObj !== null) {
+        pushTop(asObj(upperObj['top']));
+      }
+      const topWrap: Record<string, Object> | null = asObj(data['top']);
+      if (topWrap !== null) {
+        pushTop(asObj(topWrap['upper']));
+        pushTop(asObj(topWrap['admin']));
+      }
+      const topReplies = data['top_replies'];
+      if (Array.isArray(topReplies)) {
+        for (let i = 0; i < topReplies.length; i++) {
+          pushTop(asObj(topReplies[i] as Object));
         }
       }
     }
@@ -1203,7 +1296,7 @@ export class BiliVideoApi {
       for (let i = 0; i < replies.length; i++) {
         const obj: Record<string, Object> | null = asObj(replies[i] as Object);
         if (obj !== null) {
-          const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, detectedUpMid);
+          const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
           if (parsed !== null && !seen.has(parsed.rpid)) {
             seen.add(parsed.rpid);
             out.push(parsed);
@@ -1219,7 +1312,8 @@ export class BiliVideoApi {
     type: number,
     rootRpid: string,
     page: number = 1,
-    fallbackUpMid: number = 0
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
   ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
@@ -1245,8 +1339,9 @@ export class BiliVideoApi {
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const upperObj: Record<string, Object> | null = data !== null ? asObj(data['upper']) : null;
-    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid']) : 0;
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
     const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
     const replies = data !== null ? data['replies'] : undefined;
     if (!Array.isArray(replies)) {
       return [];
@@ -1255,7 +1350,7 @@ export class BiliVideoApi {
     for (let i = 0; i < replies.length; i++) {
       const obj: Record<string, Object> | null = asObj(replies[i] as Object);
       if (obj !== null) {
-        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, detectedUpMid);
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
         if (parsed !== null) {
           out.push(parsed);
         }

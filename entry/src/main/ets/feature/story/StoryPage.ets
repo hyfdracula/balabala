@@ -2478,7 +2478,7 @@ export struct StoryPage {
                   Image(this.subRoot.avatar)
                     .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
                   Column({ space: 4 }) {
-                    Row({ space: 5 }) {
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                       Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
                         .fontSize(Tokens.fsCaption)
                         .fontWeight(FontWeight.Bold)
@@ -2488,17 +2488,17 @@ export struct StoryPage {
                         .flexShrink(1)
                       if (this.isStoryUpComment(this.subRoot)) {
                         Text('UP')
-                          .fontSize(9)
+                          .fontSize(9.5)
                           .fontWeight(FontWeight.Bold)
                           .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                           .borderRadius(4)
                           .backgroundColor(Tokens.accent)
+                          .margin({ left: 5 })
                           .flexShrink(0)
                       }
                     }
                     .width('100%')
-                    .alignItems(VerticalAlign.Center)
                     RichEmoteText({
                       content: this.subRoot.content,
                       fontSizeVal: Tokens.fsBody,
@@ -2541,42 +2541,47 @@ export struct StoryPage {
                     })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
-                      Text(PrefsStore.formatUpName(sc.mid, sc.uname))
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.dim)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .flexShrink(1)
-                      if (this.isStoryUpComment(sc)) {
-                        Text('UP')
-                          .fontSize(9)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accent)
-                          .flexShrink(0)
+                      Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                        Text(PrefsStore.formatUpName(sc.mid, sc.uname))
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.dim)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .flexShrink(1)
+                        if (this.isStoryUpComment(sc)) {
+                          Text('UP')
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accent)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
+                        if (sc.level > 0) {
+                          Text('LV' + sc.level)
+                            .fontSize(9.5)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.levelBg)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
+                        if (sc.upLiked === true) {
+                          Text('UP赞过')
+                            .fontSize(9.5)
+                            .fontColor(Tokens.accent)
+                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accentSoft)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
                       }
-                      if (sc.level > 0) {
-                        Text('LV' + sc.level)
-                          .fontSize(9.5)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.levelBg)
-                          .flexShrink(0)
-                      }
-                      if (sc.upLiked === true) {
-                        Text('UP赞过')
-                          .fontSize(9.5)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
-                          .flexShrink(0)
-                      }
-                      Blank()
+                      .layoutWeight(1)
                       Text(Format.relativeTime(sc.ctime))
                         .fontSize(10.5)
                         .fontColor(Tokens.dim2)
@@ -2847,51 +2852,57 @@ export struct StoryPage {
                     })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
-                      Text(PrefsStore.formatUpName(c.mid, c.uname))
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.dim)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .flexShrink(1)
-                      if (this.isStoryUpComment(c)) {
-                        Text('UP')
-                          .fontSize(9)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accent)
-                          .flexShrink(0)
+                      Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                        Text(PrefsStore.formatUpName(c.mid, c.uname))
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.dim)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .flexShrink(1)
+                        if (this.isStoryUpComment(c)) {
+                          Text('UP')
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accent)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
+                        if (c.level > 0) {
+                          Text('LV' + c.level)
+                            .fontSize(9.5)
+                            .fontColor('#FFFFFF')
+                            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.levelBg)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
+                        if (c.isTop) {
+                          Text('置顶')
+                            .fontSize(9.5)
+                            .fontColor(Tokens.accent)
+                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accentSoft)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
+                        if (c.upLiked === true) {
+                          Text('UP赞过')
+                            .fontSize(9.5)
+                            .fontColor(Tokens.accent)
+                            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                            .borderRadius(4)
+                            .backgroundColor(Tokens.accentSoft)
+                            .margin({ left: 5 })
+                            .flexShrink(0)
+                        }
                       }
-                      if (c.level > 0) {
-                        Text('LV' + c.level)
-                          .fontSize(9.5)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.levelBg)
-                          .flexShrink(0)
-                      }
-                      if (c.isTop) {
-                        Text('置顶')
-                          .fontSize(9.5)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
-                          .flexShrink(0)
-                      }
-                      if (c.upLiked === true) {
-                        Text('UP赞过')
-                          .fontSize(9.5)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accentSoft)
-                          .flexShrink(0)
-                      }
-                      Blank()
+                      .layoutWeight(1)
                       Text(Format.relativeTime(c.ctime))
                         .fontSize(10.5)
                         .fontColor(Tokens.dim2)
@@ -2962,14 +2973,33 @@ export struct StoryPage {
                     if (c.subReplies.length > 0 || c.replyCount > 0) {
                       Column({ space: 4 }) {
                         ForEach(c.subReplies.slice(0, 2), (sr: CommentItem) => {
-                          RichEmoteText({
-                            content: PrefsStore.formatUpName(sr.mid, sr.uname) + '：' + sr.content,
-                            fontSizeVal: 12,
-                            fontColorVal: Tokens.dim,
-                            lineHeightVal: 17,
-                            maxLinesVal: 2
-                          })
-                        }, (sr: CommentItem) => 'sprv_' + sr.rpid)
+                          Row({ space: 4 }) {
+                            if (this.isStoryUpComment(sr)) {
+                              Text('UP')
+                                .fontSize(8.5)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                .borderRadius(3)
+                                .backgroundColor(Tokens.accent)
+                                .margin({ top: 1.5 })
+                                .flexShrink(0)
+                            }
+                            Column() {
+                              RichEmoteText({
+                                content: PrefsStore.formatUpName(sr.mid, sr.uname) + '：' + sr.content,
+                                fontSizeVal: 12,
+                                fontColorVal: Tokens.dim,
+                                lineHeightVal: 17,
+                                maxLinesVal: 2
+                              })
+                            }
+                            .layoutWeight(1)
+                            .alignItems(HorizontalAlign.Start)
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Top)
+                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : ''))
 
                         Row({ space: 2 }) {
                           Text('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')

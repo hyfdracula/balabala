@@ -127,7 +127,7 @@ export struct ArticleDetailPage {
     this.loading = false;
 
     if (this.commentOid !== '') {
-      this.comments = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3);
+      this.comments = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid);
     }
   }
 
@@ -353,7 +353,7 @@ export struct ArticleDetailPage {
         this.emoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
-        void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2).then((list: CommentItem[]) => {
+        void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2, this.authorMid).then((list: CommentItem[]) => {
           this.comments = list;
         });
       } else {
@@ -512,14 +512,67 @@ export struct ArticleDetailPage {
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
                       Column({ space: 4 }) {
-                        Row() {
-                          Text(PrefsStore.formatUpName(c.mid, c.uname))
-                            .fontSize(Tokens.fsCaption)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.dim)
-                          Blank()
-                          Text(Format.relativeTime(c.ctime)).fontSize(10.5).fontColor(Tokens.dim2)
-                        }.width('100%')
+                        Row({ space: 6 }) {
+                          Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                            Text(PrefsStore.formatUpName(c.mid, c.uname))
+                              .fontSize(Tokens.fsCaption)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.dim)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .flexShrink(1)
+                            if (c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) {
+                              Text('UP')
+                                .fontSize(9.5)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                .borderRadius(4)
+                                .backgroundColor(Tokens.accent)
+                                .margin({ left: 5 })
+                                .flexShrink(0)
+                            }
+                            if (c.level > 0) {
+                              Text('LV' + c.level)
+                                .fontSize(9)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                .borderRadius(4)
+                                .backgroundColor(Tokens.levelBg)
+                                .margin({ left: 5 })
+                                .flexShrink(0)
+                            }
+                            if (c.isTop) {
+                              Text('置顶')
+                                .fontSize(9.5)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .borderRadius(4)
+                                .backgroundColor(Tokens.accentSoft)
+                                .margin({ left: 5 })
+                                .flexShrink(0)
+                            }
+                            if (c.upLiked === true) {
+                              Text('UP赞过')
+                                .fontSize(9.5)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .borderRadius(4)
+                                .backgroundColor(Tokens.accentSoft)
+                                .margin({ left: 5 })
+                                .flexShrink(0)
+                            }
+                          }
+                          .layoutWeight(1)
+                          Text(Format.relativeTime(c.ctime))
+                            .fontSize(10.5)
+                            .fontColor(Tokens.dim2)
+                            .maxLines(1)
+                            .flexShrink(0)
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
                         RichEmoteText({
                           content: c.content,
                           fontSizeVal: Tokens.fsBody,
@@ -543,7 +596,7 @@ export struct ArticleDetailPage {
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
-                  }, (c: CommentItem) => c.rpid)
+                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : ''))
                 }
                 .width('100%')
               }
