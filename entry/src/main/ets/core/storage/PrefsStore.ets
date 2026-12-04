@@ -101,7 +101,7 @@ export interface AppSettings {
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   motionMode: string; // 'vivid' | 'classic'
-  longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 图片全屏查看，关闭则保留原默认转场）
+  longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3

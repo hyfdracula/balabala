@@ -1,8 +1,9 @@
 import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroTransition } from '../../common/HeroTransition';
+import { HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -60,7 +61,10 @@ export struct SearchPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
 
   @State private query: string = '';
   @State private activeTab: string = 'video';
@@ -83,7 +87,37 @@ export struct SearchPage {
   @State private filterBarOpen: boolean = false;
   @State private includeKw: string = '';
   @State private excludeKw: string = '';
+  // 底部搜索圆钮一镜到底弹出扩充转场态（仅在 PUSH/POP 约 300ms 转场期间激活，驻留期零额外开销）
+  @State private heroActive: boolean = false;
+  @State private heroScrimAlpha: number = 0;
+  @State private heroBoxW: number = 390;
+  @State private heroBoxH: number = 844;
+  @State private heroTx: number = 0;
+  @State private heroTy: number = 0;
+  @State private heroRadius: number = 0;
+  @State private heroRimOpacity: number = 0;
+  @State private heroShellOpacity: number = 1;
+  @State private heroWinW: number = 390;
+  @State private heroWinH: number = 844;
+  @State private heroContentOpacity: number = 1;
+  @State private heroContentScale: number = 1;
+  @State private heroOrbIconOpacity: number = 0;
+  @State private heroTopBarOpacity: number = 1;
+  @State private heroTopBarTy: number = 0;
+  @State private heroTopBarScale: number = 1;
+
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  private navDestId: string = '';
+  private ownStackIndex: number = -1;
+  private heroSource: HeroSearchSnapshot | null = null;
+  private heroPushStarted: boolean = false;
+  private heroPushRunning: boolean = false;
+  private heroGuardTimer: number = -1;
+  private heroFallbackTimer: number = -1;
+  private pageShown: boolean = false;
+  private focusAfterHero: boolean = false;
+  private rootBoxW: number = 0;
+  private rootBoxH: number = 0;
   private pageNum: number = 1;
   private suggestTimer: number = -1;
   private focusTimer: number = -1;
@@ -93,8 +127,9 @@ export struct SearchPage {
     const cfg = PrefsStore.settings();
     this.hideDiscover = cfg.hideSearchDiscover;
     this.hideHot = cfg.hideSearchHot;
-    // 点击搜索默认自动聚焦输入框并拉起系统输入法（带初始关键词直搜时除外）
-    this.autoFocusInput = this.initialKeyword === '';
+    this.armHeroPushIfAvailable();
+    // 点击搜索默认自动聚焦输入框并拉起系统输入法（带初始关键词直搜，或一镜到底展开期延后至展开落地，避免键盘抢跑顶起布局）
+    this.autoFocusInput = this.initialKeyword === '' && !this.heroActive;
     this.history = PrefsStore.loadSearchHistory();
     if (!this.hideDiscover) {
       void this.loadDiscoverWords();
@@ -109,11 +144,288 @@ export struct SearchPage {
   }
 
   aboutToDisappear(): void {
+    this.clearHeroTimers();
+    if (this.navDestId !== '') {
+      HeroTransition.unregisterSearch(this.navDestId);
+      this.navDestId = '';
+    }
     if (this.suggestTimer >= 0) {
       clearTimeout(this.suggestTimer);
       this.suggestTimer = -1;
     }
     this.clearFocusTimers();
+  }
+
+  private clearHeroTimers(): void {
+    if (this.heroGuardTimer >= 0) {
+      clearTimeout(this.heroGuardTimer);
+      this.heroGuardTimer = -1;
+    }
+    if (this.heroFallbackTimer >= 0) {
+      clearTimeout(this.heroFallbackTimer);
+      this.heroFallbackTimer = -1;
+    }
+  }
+
+  private blurSearchInput(): void {
+    this.focusAfterHero = false;
+    this.clearFocusTimers();
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_e) {
+    }
+  }
+
+  private settleHeroImmediate(): void {
+    this.clearHeroTimers();
+    this.heroPushRunning = false;
+    this.heroActive = false;
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    this.heroWinW = winW;
+    this.heroWinH = winH;
+    this.heroBoxW = winW;
+    this.heroBoxH = winH;
+    this.heroTx = 0;
+    this.heroTy = 0;
+    this.heroRadius = 0;
+    this.heroRimOpacity = 0;
+    this.heroShellOpacity = 1;
+    this.heroScrimAlpha = 0;
+    this.heroContentOpacity = 1;
+    this.heroContentScale = 1;
+    this.heroOrbIconOpacity = 0;
+    this.heroTopBarOpacity = 1;
+    this.heroTopBarTy = 0;
+    this.heroTopBarScale = 1;
+    if (this.focusAfterHero || (this.pageShown && this.initialKeyword === '' && !this.searched && this.query === '')) {
+      this.focusAfterHero = false;
+      this.scheduleInputFocus(true);
+    }
+  }
+
+  private armHeroPushIfAvailable(): void {
+    if (this.initialKeyword !== '' || !HeroTransition.isEnabled()) {
+      HeroTransition.clearPendingSearchSource();
+      return;
+    }
+    const snap: HeroSearchSnapshot | null = HeroTransition.consumePendingSearchSource();
+    if (snap === null) {
+      return;
+    }
+    this.heroSource = snap;
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : snap.winW;
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
+    this.heroWinW = winW;
+    this.heroWinH = winH;
+    this.heroBoxW = snap.rect.width;
+    this.heroBoxH = snap.rect.height;
+    this.heroTx = snap.rect.left;
+    this.heroTy = snap.rect.top;
+    this.heroRadius = snap.radiusVp;
+    this.heroRimOpacity = 1;
+    this.heroShellOpacity = 1;
+    this.heroScrimAlpha = 0;
+    this.heroContentOpacity = 0;
+    this.heroContentScale = 0.92;
+    this.heroOrbIconOpacity = 1;
+    this.heroTopBarOpacity = 0;
+    this.heroTopBarTy = 24;
+    this.heroTopBarScale = 0.94;
+    this.heroPushStarted = false;
+    this.heroPushRunning = false;
+    this.heroActive = true;
+
+    this.clearHeroTimers();
+    this.heroGuardTimer = setTimeout(() => {
+      this.heroGuardTimer = -1;
+      if (!this.heroPushStarted && this.heroActive) {
+        this.settleHeroImmediate();
+      }
+    }, 240);
+  }
+
+  private registerHeroHandlers(destId: string): void {
+    HeroTransition.registerSearch(destId, {
+      canPush: (): boolean => {
+        return this.heroSource !== null &&
+          HeroTransition.isEnabled() &&
+          this.initialKeyword === '' &&
+          !this.heroPushStarted;
+      },
+      runPush: (proxy: NavigationTransitionProxy): void => {
+        this.heroPushStarted = true;
+        this.heroPushRunning = true;
+        this.clearHeroTimers();
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : this.heroWinW);
+        const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : this.heroWinH);
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroActive = true;
+
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          this.settleHeroImmediate();
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+
+        this.heroFallbackTimer = setTimeout(() => {
+          this.heroFallbackTimer = -1;
+          done();
+        }, 720);
+
+        try {
+          this.getUIContext().animateTo({
+            curve: HeroTransition.searchOpenSpring,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroTx = 0;
+            this.heroTy = 0;
+            this.heroBoxW = winW;
+            this.heroBoxH = winH;
+            this.heroRadius = 0;
+          });
+          this.getUIContext().animateTo({ duration: 180, curve: Motion.std }, () => {
+            this.heroScrimAlpha = this.themeDark ? 0.42 : 0.22;
+          });
+          this.getUIContext().animateTo({ duration: 100, curve: Motion.std }, () => {
+            this.heroOrbIconOpacity = 0;
+          });
+          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
+            this.heroRimOpacity = 0;
+          });
+          this.getUIContext().animateTo({ duration: 205, delay: 65, curve: Motion.std }, () => {
+            this.heroContentOpacity = 1;
+            this.heroContentScale = 1;
+          });
+          this.getUIContext().animateTo({ duration: 195, delay: 110, curve: Motion.std }, () => {
+            this.heroTopBarOpacity = 1;
+            this.heroTopBarTy = 0;
+            this.heroTopBarScale = 1;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPushEnded: (): void => {
+        this.settleHeroImmediate();
+      },
+      canPop: (): boolean => {
+        if (this.heroSource === null || !HeroTransition.isEnabled() ||
+          this.heroPushRunning || this.ownStackIndex !== 0) {
+          return false;
+        }
+        const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+        const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+        if (Math.abs(curW - this.heroSource.winW) > 6 || Math.abs(curH - this.heroSource.winH) > 6) {
+          return false;
+        }
+        return true;
+      },
+      runPop: (proxy: NavigationTransitionProxy): void => {
+        this.blurSearchInput();
+        this.clearHeroTimers();
+        const snap: HeroSearchSnapshot | null = this.heroSource;
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          this.clearHeroTimers();
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+        if (snap === null) {
+          done();
+          return;
+        }
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
+        const fullWinH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
+        const winH: number = (this.rootBoxH > 100 && Math.abs(this.rootBoxH - fullWinH) < 40)
+          ? this.rootBoxH
+          : fullWinH;
+        const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId);
+        const targetRect: HeroRectVp = liveRect !== null ? liveRect : snap.rect;
+        const targetMaxR: number = Math.min(targetRect.width, targetRect.height) * 0.5;
+        const targetRadius: number = snap.radiusVp > 0 ? Math.min(snap.radiusVp, targetMaxR) : targetMaxR;
+
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroBoxW = winW;
+        this.heroBoxH = winH;
+        this.heroTx = 0;
+        this.heroTy = 0;
+        this.heroRadius = 0;
+        this.heroRimOpacity = 0;
+        this.heroShellOpacity = 1;
+        this.heroScrimAlpha = this.themeDark ? 0.42 : 0.22;
+        this.heroContentOpacity = 1;
+        this.heroContentScale = 1;
+        this.heroOrbIconOpacity = 0;
+        this.heroTopBarOpacity = 1;
+        this.heroTopBarTy = 0;
+        this.heroTopBarScale = 1;
+        this.heroActive = true;
+
+        this.heroFallbackTimer = setTimeout(() => {
+          this.heroFallbackTimer = -1;
+          done();
+        }, 420);
+
+        try {
+          this.getUIContext().animateTo({
+            duration: 275,
+            curve: HeroTransition.closeCurve,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroTx = targetRect.left;
+            this.heroTy = targetRect.top;
+            this.heroBoxW = targetRect.width;
+            this.heroBoxH = targetRect.height;
+            this.heroRadius = targetRadius;
+          });
+          this.getUIContext().animateTo({ duration: 90, curve: Motion.std }, () => {
+            this.heroContentOpacity = 0;
+            this.heroContentScale = 0.92;
+            this.heroTopBarOpacity = 0;
+            this.heroTopBarTy = 16;
+            this.heroTopBarScale = 0.95;
+          });
+          this.getUIContext().animateTo({ duration: 115, delay: 75, curve: Motion.std }, () => {
+            this.heroOrbIconOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 150, delay: 50, curve: Motion.std }, () => {
+            this.heroRimOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
+            this.heroScrimAlpha = 0;
+          });
+          this.getUIContext().animateTo({ duration: 80, delay: 195, curve: Motion.std }, () => {
+            this.heroShellOpacity = 0;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPopEnded: (): void => {
+        this.clearHeroTimers();
+        this.heroActive = false;
+      }
+    });
   }
 
   private clearFocusTimers(): void {
@@ -127,10 +439,10 @@ export struct SearchPage {
     }
   }
 
-  private scheduleInputFocus(): void {
+  private scheduleInputFocus(fastAfterHero: boolean = false): void {
     this.clearFocusTimers();
     const requestOnce = (): void => {
-      if (this.searched || this.initialKeyword !== '') {
+      if (this.searched || this.initialKeyword !== '' || this.heroActive) {
         return;
       }
       try {
@@ -141,11 +453,11 @@ export struct SearchPage {
     this.focusTimer = setTimeout(() => {
       this.focusTimer = -1;
       requestOnce();
-    }, 60);
+    }, fastAfterHero ? 24 : 60);
     this.focusFallbackTimer = setTimeout(() => {
       this.focusFallbackTimer = -1;
       requestOnce();
-    }, 240);
+    }, fastAfterHero ? 180 : 240);
   }
 
   private async loadDiscoverWords(): Promise<void> {
@@ -427,6 +739,7 @@ export struct SearchPage {
         btnSize: 40,
         iconSize: 20,
         onTap: () => {
+          this.blurSearchInput();
           this.stack.pop();
         }
       })
@@ -501,11 +814,25 @@ export struct SearchPage {
     .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
+    .opacity(this.heroTopBarOpacity)
+    .scale({ x: this.heroTopBarScale, y: this.heroTopBarScale })
+    .translate({ y: this.heroTopBarTy })
   }
 
   build() {
     NavDestination() {
-      Column() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.heroActive) {
+          Row()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(this.heroScrimAlpha)
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
         if (!this.searched) {
           if (this.suggestions.length > 0) {
             List({ space: 2 }) {
@@ -1004,10 +1331,61 @@ export struct SearchPage {
             }
           }
         }
+          }
+          .width(this.heroActive ? this.heroWinW : '100%')
+          .height(this.heroActive ? this.heroWinH : '100%')
+          .scale(this.heroActive
+            ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '18%' }
+            : { x: 1, y: 1 })
+          .opacity(this.heroActive ? this.heroContentOpacity : 1)
+          .backgroundColor(this.themeBg)
+
+          if (this.heroActive) {
+            // 搜索圆钮图标无缝接力层（弹出初期随气泡淡出，归位末期浮现后融回原生液态玻璃圆钮）
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(21)
+                .fontColor([Mat.floatingIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
+            }
+            .width('100%')
+            .height('100%')
+            .opacity(this.heroOrbIconOpacity)
+            .hitTestBehavior(HitTestMode.None)
+
+            // 展开/收起期的微光轮廓环，增强从底栏圆钮弹出扩充的层次质感
+            Row()
+              .width('100%')
+              .height('100%')
+              .borderRadius(this.heroRadius)
+              .border({
+                width: 1,
+                color: this.themeDark ? '#47FFFFFF' : '#D9FFFFFF'
+              })
+              .opacity(this.heroRimOpacity)
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .width(this.heroActive ? this.heroBoxW : '100%')
+        .height(this.heroActive ? this.heroBoxH : '100%')
+        .borderRadius(this.heroActive ? this.heroRadius : 0)
+        .backgroundColor(this.themeBg)
+        .clip(this.heroActive)
+        .opacity(this.heroActive ? this.heroShellOpacity : 1)
+        .translate(this.heroActive ? { x: this.heroTx, y: this.heroTy } : { x: 0, y: 0 })
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Tokens.bg)
+      .backgroundColor(this.heroActive ? Color.Transparent : this.themeBg)
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        const h: number = Number(n.height);
+        if (Number.isFinite(w) && w > 100) {
+          this.rootBoxW = w;
+        }
+        if (Number.isFinite(h) && h > 100) {
+          this.rootBoxH = h;
+        }
+      })
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
@@ -1015,10 +1393,24 @@ export struct SearchPage {
     )
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.heroActive ? Color.Transparent : this.themeBg)
+    .onReady((ctx: NavDestinationContext) => {
+      const sz: number = this.stack.size();
+      this.ownStackIndex = sz > 0 ? sz - 1 : -1;
+      const destId: string = ctx.navDestinationId !== undefined ? ctx.navDestinationId : '';
+      if (destId !== '') {
+        this.navDestId = destId;
+        this.registerHeroHandlers(destId);
+      }
+    })
     .onShown(() => {
+      this.pageShown = true;
       if (this.initialKeyword === '' && !this.searched && this.query === '') {
-        this.scheduleInputFocus();
+        if (this.heroActive || this.heroPushRunning) {
+          this.focusAfterHero = true;
+        } else {
+          this.scheduleInputFocus(this.heroPushStarted);
+        }
       }
     })
   }

@@ -1009,6 +1009,38 @@ struct Index {
           }
           return undefined;
         }
+        if (operation === NavigationOperation.PUSH && to.name === 'search') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId);
+          if (handler !== undefined && handler.canPush()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 700,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPush(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPushEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
+        if (operation === NavigationOperation.POP && from.name === 'search') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId);
+          if (handler !== undefined && handler.canPop()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 700,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPop(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPopEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
         return undefined;
       })
       .title(

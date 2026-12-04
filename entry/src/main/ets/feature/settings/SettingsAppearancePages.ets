@@ -527,7 +527,7 @@ export struct SettingsAppearancePage {
                 SettingsToggleRow({
                   icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
                   title: '一镜到底转场',
-                  subtitle: '视频卡片进入播放页与查看大图平滑展开及归位（关闭则保留默认转场）',
+                  subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位（关闭则保留默认转场）',
                   isOn: this.cfg.longTakeTransitionOn,
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_motion', 180),

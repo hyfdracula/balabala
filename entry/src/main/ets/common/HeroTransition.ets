@@ -43,6 +43,16 @@ export interface HeroPlayerHandler {
   onPopEnded: () => void;
 }
 
+/** 底部搜索圆钮跳转搜索页时捕获的源按钮快照 */
+export interface HeroSearchSnapshot {
+  nodeId: string;
+  rect: HeroRectVp;
+  radiusVp: number;
+  winW: number;
+  winH: number;
+  capturedAt: number;
+}
+
 /** 大图查看器打开时捕获的源缩略图快照 */
 export interface BigImageOpenSnapshot {
   url: string;
@@ -57,19 +67,25 @@ export interface BigImageOpenSnapshot {
  * 全站一镜到底共享元素转场协调中心：
  * 1. 视频卡片 -> PlayerPage：基于组件实时窗口坐标 + Navigation.customNavContentTransition，
  *    完整覆盖 NavBar（首页/动态/我的）与所有 NavDestination 子页到播放页的平滑展开与归位；
- * 2. 图片缩略图 -> 全屏大图查看器：覆盖动态九宫格、动态详情、专栏正文与全部评论/楼中楼半模态抽屉，
+ * 2. 底部搜索圆钮 -> SearchPage：实时捕获悬浮搜索圆钮位置与圆角，点击后从圆钮位置弹出并平滑扩充至全屏，
+ *    返回时自动收起键盘并平滑归位回圆钮（自动适配居中/分开底栏、迷你尺寸、智感握姿左右手与折叠屏/平板）；
+ * 3. 图片缩略图 -> 全屏大图查看器：覆盖动态九宫格、动态详情、专栏正文与全部评论/楼中楼半模态抽屉，
  *    支持真实原图比例平滑裁切展开、下拉跟手缩放与归位回弹；
- * 3. 受「设置 -> 外观 -> 一镜到底转场」总开关统一控制，关闭时零介入，100% 保留默认系统转场。
+ * 4. 受「设置 -> 外观 -> 一镜到底转场」总开关统一控制，关闭时零介入，100% 保留默认系统转场。
  */
 export class HeroTransition {
   private static idSeq: number = 0;
   private static pendingPlayer: HeroSourceSnapshot | null = null;
+  private static pendingSearch: HeroSearchSnapshot | null = null;
   private static pendingBigImg: BigImageOpenSnapshot | null = null;
   private static playerHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
+  private static searchHandlers: Map<string, HeroPlayerHandler> = new Map<string, HeroPlayerHandler>();
 
   /** 卡片展开至播放页的舒展弹簧（快启稳落，无明显过冲） */
   static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 340, 36);
-  /** 播放页 / 大图归位至源卡片的利落无过冲曲线 */
+  /** 搜索圆钮弹出并平滑扩充至全屏的轻快弹簧（临界阻尼，无明显过冲） */
+  static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 380, 38);
+  /** 播放页 / 搜索页 / 大图归位至源元素的利落无过冲曲线 */
   static readonly closeCurve: ICurve = curves.cubicBezierCurve(0.22, 0.82, 0.30, 1.0);
   /** 大图展开的轻盈弹簧 */
   static readonly imageOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 360, 36);
@@ -281,6 +297,70 @@ export class HeroTransition {
       return undefined;
     }
     return HeroTransition.playerHandlers.get(navDestId);
+  }
+
+  /** 在点击底部悬浮搜索圆钮打开 SearchPage 前捕获圆钮实时窗口坐标 */
+  static captureForSearch(
+    uiCtx: UIContext | null,
+    nodeId: string,
+    radiusVp: number
+  ): void {
+    HeroTransition.pendingSearch = null;
+    if (!HeroTransition.isEnabled() || nodeId === '') {
+      return;
+    }
+    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId);
+    if (rect === null) {
+      return;
+    }
+    const maxRadius: number = Math.min(rect.width, rect.height) * 0.5;
+    const safeRadius: number = radiusVp > 0 ? Math.min(radiusVp, maxRadius) : maxRadius;
+    HeroTransition.pendingSearch = {
+      nodeId: nodeId,
+      rect: rect,
+      radiusVp: Math.max(0, safeRadius),
+      winW: HeroTransition.currentWinW(),
+      winH: HeroTransition.currentWinH(),
+      capturedAt: Date.now()
+    };
+  }
+
+  static clearPendingSearchSource(): void {
+    HeroTransition.pendingSearch = null;
+  }
+
+  /** SearchPage.aboutToAppear 认领本次点击搜索圆钮预捕获的源位置快照 */
+  static consumePendingSearchSource(): HeroSearchSnapshot | null {
+    const snap: HeroSearchSnapshot | null = HeroTransition.pendingSearch;
+    HeroTransition.pendingSearch = null;
+    if (snap === null || !HeroTransition.isEnabled()) {
+      return null;
+    }
+    if ((Date.now() - snap.capturedAt) > 900) {
+      return null;
+    }
+    return snap;
+  }
+
+  static registerSearch(navDestId: string, handler: HeroPlayerHandler): void {
+    if (navDestId === '') {
+      return;
+    }
+    HeroTransition.searchHandlers.set(navDestId, handler);
+  }
+
+  static unregisterSearch(navDestId: string): void {
+    if (navDestId === '') {
+      return;
+    }
+    HeroTransition.searchHandlers.delete(navDestId);
+  }
+
+  static getSearchHandler(navDestId: string | undefined): HeroPlayerHandler | undefined {
+    if (navDestId === undefined || navDestId === '') {
+      return undefined;
+    }
+    return HeroTransition.searchHandlers.get(navDestId);
   }
 
   /**

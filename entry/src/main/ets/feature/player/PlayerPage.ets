@@ -9444,6 +9444,7 @@ export struct PlayerPage {
                             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                             .onClick(() => {
                               Haptics.tap();
+                              HeroTransition.clearPendingSearchSource();
                               const sp: SearchRouteParam = { initialKeyword: tag };
                               this.stack.pushPathByName('search', sp);
                             })

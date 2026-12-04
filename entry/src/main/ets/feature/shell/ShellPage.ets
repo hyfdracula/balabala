@@ -1,4 +1,5 @@
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -39,6 +40,7 @@ export struct ShellPage {
 
   @State private tabIdx: number = 0;
   @State private tabSwitchTick: number = -1;
+  private readonly searchOrbNodeId: string = HeroTransition.allocId('search_orb');
 
   aboutToAppear(): void {
     const saved: number | undefined = AppStorage.get<number>('shellTab');
@@ -103,7 +105,16 @@ export struct ShellPage {
   }
 
   private openSearch(): void {
+    const names: string[] = this.stack.getAllPathName();
+    if (names.length > 0 && names[names.length - 1] === 'search') {
+      return;
+    }
     Haptics.tap();
+    if (!this.isDockCollapsed()) {
+      HeroTransition.captureForSearch(this.getUIContext(), this.searchOrbNodeId, this.orbSize() / 2);
+    } else {
+      HeroTransition.clearPendingSearchSource();
+    }
     this.stack.pushPathByName('search', null);
   }
 
@@ -180,6 +191,7 @@ export struct ShellPage {
         .fontSize(21)
         .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
     }
+    .id(this.searchOrbNodeId)
     .width(this.orbSize())
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)
