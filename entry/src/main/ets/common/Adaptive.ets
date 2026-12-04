@@ -223,11 +223,12 @@ export function foldStateOf(status: number): FoldState {
   if (status <= 0) {
     return 'folded';
   }
-  const axis: number = status >= 10 ? Math.floor(status / 10) : status;
-  if (axis === 1) {
+  // 单折轴：1=EXPANDED, 2=FOLDED, 3=HALF_FOLDED
+  // 双折轴（三折叠）：11=双展开, 12=折+展(M态), 13=半折+展, 21=展+半折, 22=折+半折, 23=双半折
+  if (status === 1 || status === 11 || status === 12) {
     return 'expanded';
   }
-  if (axis === 3) {
+  if (status === 3 || status === 13 || status === 21 || status === 22 || status === 23) {
     return 'half';
   }
   return 'folded';
@@ -238,43 +239,94 @@ export class Adaptive {
   private static sizeListening: boolean = false;
   private static foldListening: boolean = false;
   private static modeListening: boolean = false;
+  private static displayChangeListening: boolean = false;
   private static foldSettleTimer: number = -1;
+  private static foldSettleTimer2: number = -1;
   private static widthVp: number = 390;
   private static heightVp: number = 844;
   private static fold: FoldState = 'folded';
+  private static displayMode: number = 0;
+  private static lastLargeScreen: boolean = false;
   private static metricsRev: number = 0;
+  private static foldRev: number = 0;
+
+  private static readCurrentDisplayMode(): number {
+    try {
+      if (display.isFoldable()) {
+        return display.getFoldDisplayMode() as number;
+      }
+    } catch (_e) {
+    }
+    return 0;
+  }
 
   private static readonly handleResize: (size: window.Size) => void = (size: window.Size): void => {
     const prevW: number = Adaptive.widthVp;
     const prevH: number = Adaptive.heightVp;
-    Adaptive.updateFromPx(size.width, size.height);
+    Adaptive.updateFromPx(size.width, size.height, false);
     if (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20) {
       SafeArea.refreshCurrentInsets();
     }
   };
 
   private static readonly handleFold: (status: display.FoldStatus) => void = (status: display.FoldStatus): void => {
-    Adaptive.fold = foldStateOf(status as number);
-    Adaptive.refreshFromWindow(true);
+    const nextFold: FoldState = foldStateOf(status as number);
+    const nextMode: number = Adaptive.readCurrentDisplayMode();
+    const changed: boolean = nextFold !== Adaptive.fold || (nextMode > 0 && nextMode !== Adaptive.displayMode);
+    Adaptive.fold = nextFold;
+    if (nextMode > 0) {
+      Adaptive.displayMode = nextMode;
+    }
+    Adaptive.refreshFromWindow(true, changed);
     Adaptive.scheduleFoldSettleRefresh();
   };
 
-  private static readonly handleDisplayMode: (_mode: display.FoldDisplayMode) => void =
-    (_mode: display.FoldDisplayMode): void => {
+  private static readonly handleDisplayMode: (mode: display.FoldDisplayMode) => void =
+    (mode: display.FoldDisplayMode): void => {
+      const nextMode: number = mode as number;
+      let nextFold: FoldState = Adaptive.fold;
       try {
         if (display.isFoldable()) {
-          Adaptive.fold = foldStateOf(display.getFoldStatus() as number);
+          nextFold = foldStateOf(display.getFoldStatus() as number);
         }
       } catch (_e) {
       }
-      Adaptive.refreshFromWindow(true);
+      Adaptive.displayMode = nextMode;
+      Adaptive.fold = nextFold;
+      Adaptive.refreshFromWindow(true, true);
       Adaptive.scheduleFoldSettleRefresh();
     };
+
+  private static readonly handleDisplayChange: (_displayId: number) => void = (_displayId: number): void => {
+    let nextFold: FoldState = Adaptive.fold;
+    let nextMode: number = Adaptive.displayMode;
+    try {
+      if (display.isFoldable()) {
+        nextFold = foldStateOf(display.getFoldStatus() as number);
+        const m: number = display.getFoldDisplayMode() as number;
+        if (m > 0) {
+          nextMode = m;
+        }
+      }
+    } catch (_e) {
+    }
+    const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
+    const foldOrFormChanged: boolean = nextFold !== Adaptive.fold ||
+      nextMode !== Adaptive.displayMode ||
+      nowLarge !== Adaptive.lastLargeScreen;
+    Adaptive.fold = nextFold;
+    Adaptive.displayMode = nextMode;
+    Adaptive.refreshFromWindow(foldOrFormChanged, foldOrFormChanged);
+  };
 
   private static clearFoldSettleTimer(): void {
     if (Adaptive.foldSettleTimer >= 0) {
       clearTimeout(Adaptive.foldSettleTimer);
       Adaptive.foldSettleTimer = -1;
+    }
+    if (Adaptive.foldSettleTimer2 >= 0) {
+      clearTimeout(Adaptive.foldSettleTimer2);
+      Adaptive.foldSettleTimer2 = -1;
     }
   }
 
@@ -282,17 +334,40 @@ export class Adaptive {
     Adaptive.clearFoldSettleTimer();
     Adaptive.foldSettleTimer = setTimeout(() => {
       Adaptive.foldSettleTimer = -1;
-      Adaptive.refreshFromWindow(true);
+      Adaptive.syncFoldSnapshotAndRefresh();
     }, 120);
+    Adaptive.foldSettleTimer2 = setTimeout(() => {
+      Adaptive.foldSettleTimer2 = -1;
+      Adaptive.syncFoldSnapshotAndRefresh();
+    }, 360);
   }
 
-  static refreshFromWindow(syncInsets: boolean = false): void {
+  private static syncFoldSnapshotAndRefresh(): void {
+    let nextFold: FoldState = Adaptive.fold;
+    let nextMode: number = Adaptive.displayMode;
+    try {
+      if (display.isFoldable()) {
+        nextFold = foldStateOf(display.getFoldStatus() as number);
+        const m: number = display.getFoldDisplayMode() as number;
+        if (m > 0) {
+          nextMode = m;
+        }
+      }
+    } catch (_e) {
+    }
+    const foldChanged: boolean = nextFold !== Adaptive.fold || nextMode !== Adaptive.displayMode;
+    Adaptive.fold = nextFold;
+    Adaptive.displayMode = nextMode;
+    Adaptive.refreshFromWindow(true, foldChanged);
+  }
+
+  static refreshFromWindow(syncInsets: boolean = false, bumpFoldRev: boolean = false): void {
     const win: window.Window | null = Adaptive.boundWin;
     if (win !== null) {
       try {
         const rect = win.getWindowProperties().windowRect;
         if (rect !== undefined && rect.width > 0 && rect.height > 0) {
-          Adaptive.updateFromPx(rect.width, rect.height);
+          Adaptive.updateFromPx(rect.width, rect.height, bumpFoldRev);
           if (syncInsets) {
             SafeArea.refreshInsets(win);
           }
@@ -301,13 +376,13 @@ export class Adaptive {
       } catch (_e) {
       }
     }
-    Adaptive.publish();
+    Adaptive.publish(false, bumpFoldRev);
     if (syncInsets) {
       SafeArea.refreshCurrentInsets();
     }
   }
 
-  private static updateFromPx(widthPx: number, heightPx: number): void {
+  private static updateFromPx(widthPx: number, heightPx: number, bumpFoldRev: boolean = false): void {
     const prevW: number = Adaptive.widthVp;
     const prevH: number = Adaptive.heightVp;
     if (widthPx > 0) {
@@ -323,21 +398,32 @@ export class Adaptive {
       }
     }
     const sizeChanged: boolean = Adaptive.widthVp !== prevW || Adaptive.heightVp !== prevH;
-    Adaptive.publish(sizeChanged);
+    Adaptive.publish(sizeChanged, bumpFoldRev);
   }
 
-  private static publish(bumpMetricsRev: boolean = false): void {
+  private static publish(bumpMetricsRev: boolean = false, bumpFoldRev: boolean = false): void {
     // 仅以真实视口宽度判断大屏分栏，防止华为 Pura X 等 16:10 阔折叠展开时因 fold==='expanded' 误触平板双栏导致裁切
     const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
     const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
+    const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
+    const largeChanged: boolean = nowLarge !== Adaptive.lastLargeScreen;
+    Adaptive.lastLargeScreen = nowLarge;
     AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
     AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
     AppStorage.setOrCreate('foldState', Adaptive.fold);
+    AppStorage.setOrCreate('foldDisplayMode', Adaptive.displayMode);
     AppStorage.setOrCreate('wideScreen', wide);
     AppStorage.setOrCreate('wideAspect', wideAspect);
     if (bumpMetricsRev || AppStorage.get<number>('winMetricsRev') === undefined) {
       Adaptive.metricsRev += 1;
       AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
+    }
+    if (bumpFoldRev || largeChanged || AppStorage.get<number>('foldChangeRev') === undefined) {
+      Adaptive.foldRev += 1;
+      AppStorage.setOrCreate('foldChangeRev', Adaptive.foldRev);
+    }
+    if (largeChanged && nowLarge) {
+      SafeArea.clearStaleOrientationOnFoldExpand();
     }
   }
 
@@ -356,15 +442,17 @@ export class Adaptive {
     } catch (_e) {
       Adaptive.fold = 'folded';
     }
+    Adaptive.displayMode = Adaptive.readCurrentDisplayMode();
+    Adaptive.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
     try {
       const rect = win.getWindowProperties().windowRect;
       if (rect !== undefined) {
-        Adaptive.updateFromPx(rect.width, rect.height);
+        Adaptive.updateFromPx(rect.width, rect.height, false);
       } else {
-        Adaptive.publish();
+        Adaptive.publish(false, false);
       }
     } catch (_e) {
-      Adaptive.publish();
+      Adaptive.publish(false, false);
     }
     if (!Adaptive.sizeListening) {
       try {
@@ -388,6 +476,13 @@ export class Adaptive {
           display.on('foldDisplayModeChange', Adaptive.handleDisplayMode);
           Adaptive.modeListening = true;
         }
+      } catch (_e) {
+      }
+    }
+    if (!Adaptive.displayChangeListening) {
+      try {
+        display.on('change', Adaptive.handleDisplayChange);
+        Adaptive.displayChangeListening = true;
       } catch (_e) {
       }
     }
@@ -415,6 +510,13 @@ export class Adaptive {
       } catch (_e) {
       }
       Adaptive.modeListening = false;
+    }
+    if (Adaptive.displayChangeListening) {
+      try {
+        display.off('change', Adaptive.handleDisplayChange);
+      } catch (_e) {
+      }
+      Adaptive.displayChangeListening = false;
     }
     Adaptive.boundWin = null;
   }

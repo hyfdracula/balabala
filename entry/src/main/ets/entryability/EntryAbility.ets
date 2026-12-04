@@ -109,6 +109,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    Adaptive.refreshFromWindow(false);
     const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (isApplyingColorMode()) {
       return;

@@ -2,7 +2,7 @@ import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
-import { BREAKPOINT_SM_END, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { Adaptive, BREAKPOINT_SM_END, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { AppCtx } from '../../common/AppCtx';
@@ -337,6 +337,7 @@ export struct PlayerPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('winMetricsRev') @Watch('onWindowMetricsChange') winMetricsRev: number = 0;
+  @StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -414,6 +415,11 @@ export struct PlayerPage {
   private lastWinLandscape: boolean = false;
   private autoRotateSuppressUntil: number = 0;
   private pendingManualOrient: string = ''; // '' | 'landscape' | 'portrait'
+  private lastLargeScreen: boolean = false;
+  private lastFoldDisplayMode: number = 0;
+  private lastFoldState: string = 'folded';
+  private pendingFoldModeReconcile: boolean = false;
+  private foldTransitionSuppressUntil: number = 0;
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
@@ -606,6 +612,7 @@ export struct PlayerPage {
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('player');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('player_hdr');
+  private readonly playerOrientToken: string = SafeArea.newDarkToken('player_orient');
 
   private introScroller: Scroller = new Scroller();
   private xController: XComponentController = new XComponentController();
@@ -991,15 +998,35 @@ export struct PlayerPage {
       }
     }
     this.activeTab = foundInitial ? initialTab : 'intro';
+    if (this.param.videoWidth !== undefined && this.param.videoWidth > 0 &&
+      this.param.videoHeight !== undefined && this.param.videoHeight > 0) {
+      this.videoW = this.param.videoWidth;
+      this.videoH = this.param.videoHeight;
+    }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
+    this.lastFoldDisplayMode = AppStorage.get<number>('foldDisplayMode') ?? 0;
+    this.lastFoldState = AppStorage.get<string>('foldState') ?? 'folded';
+    this.pendingFoldModeReconcile = false;
+    this.foldTransitionSuppressUntil = 0;
     this.lastWinLandscape = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
+    SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     if (cfg.autoFullscreenOnEnter && !this.isFullscreen) {
       this.isFullscreen = true;
       const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
         ? true
         : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
-      this.pendingManualOrient = isPort ? 'portrait' : 'landscape';
-      this.autoRotateSuppressUntil = Date.now() + 900;
+      const willForceOrient: boolean = !SafeArea.isCurrentMultiWindow() && (
+        !this.lastLargeScreen ||
+        (!isPort && !this.lastWinLandscape && !SafeArea.isCurrentNearSquare())
+      );
+      if (willForceOrient) {
+        this.pendingManualOrient = isPort ? 'portrait' : 'landscape';
+        this.autoRotateSuppressUntil = Date.now() + 900;
+      } else {
+        this.pendingManualOrient = '';
+        this.autoRotateSuppressUntil = 0;
+      }
       void SafeArea.setFullscreenPlayer(true, isPort, false, cfg.autoRotatePlayer);
     } else if (this.canAutoRotateFullscreen() && this.lastWinLandscape && !this.isFullscreen) {
       this.isFullscreen = true;
@@ -1015,11 +1042,6 @@ export struct PlayerPage {
     this.currentAid = this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(this.currentBvid);
     this.currentCid = this.param.cid;
     this.durationMs = this.param.duration * 1000;
-    if (this.param.videoWidth !== undefined && this.param.videoWidth > 0 &&
-      this.param.videoHeight !== undefined && this.param.videoHeight > 0) {
-      this.videoW = this.param.videoWidth;
-      this.videoH = this.param.videoHeight;
-    }
 
     // 若由应用内悬浮小窗无缝还原，直接接管活跃 AvPlayerController（热换绑 Surface，零卡顿、不从头重启）
     const expandKey: string = InAppPipManager.makeMediaKey(
@@ -1242,6 +1264,7 @@ export struct PlayerPage {
     }
     AppStorage.setOrCreate('activeContinuePlay', undefined);
     this.persistCurrentProgressNow();
+    SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
     if (this.isFullscreen) {
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     } else {
@@ -5006,7 +5029,79 @@ export struct PlayerPage {
       !SafeArea.isCurrentMultiWindow();
   }
 
+  private onFoldChange(): void {
+    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+      return;
+    }
+    this.reconcileFoldOrientation(false);
+  }
+
+  private reconcileFoldOrientation(fromLifecycle: boolean): void {
+    const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
+    const nowMode: number = AppStorage.get<number>('foldDisplayMode') ?? 0;
+    const nowFold: string = AppStorage.get<string>('foldState') ?? 'folded';
+    const largeChanged: boolean = nowLarge !== this.lastLargeScreen;
+    const modeChanged: boolean = nowMode > 0 && this.lastFoldDisplayMode > 0 && nowMode !== this.lastFoldDisplayMode;
+    const foldChanged: boolean = nowFold !== this.lastFoldState;
+
+    this.lastLargeScreen = nowLarge;
+    if (nowMode > 0) {
+      this.lastFoldDisplayMode = nowMode;
+    }
+    this.lastFoldState = nowFold;
+
+    const shouldFlushDeferred: boolean = this.pendingFoldModeReconcile && (nowLarge || nowFold === 'expanded' || nowFold === 'folded');
+    if (!largeChanged && !modeChanged && !foldChanged && !shouldFlushDeferred) {
+      return;
+    }
+
+    // 折叠屏开合过渡期间屏蔽自动旋转进退全屏误判，并同步最新窗口横竖态基线
+    if (!fromLifecycle) {
+      this.foldTransitionSuppressUntil = Date.now() + 1000;
+    }
+    if (this.winWidthVp > 0 && this.winHeightVp > 0) {
+      this.lastWinLandscape = this.winWidthVp > this.winHeightVp;
+    }
+
+    if (!largeChanged && !modeChanged && !shouldFlushDeferred) {
+      return;
+    }
+
+    // 切入内屏全屏显示模式（FOLD_DISPLAY_MODE_FULL=1）瞬间若窗口尺寸尚未完成切换（如 PXM 外屏->内屏首帧），
+    // 暂缓至紧随其后的 windowSizeChange 或展开完成态统一校正，避免在旧外屏尺寸上误走小屏分支
+    if (modeChanged && !largeChanged && nowMode === 1 && !nowLarge && nowFold !== 'expanded') {
+      this.pendingFoldModeReconcile = true;
+      return;
+    }
+    this.pendingFoldModeReconcile = false;
+
+    const cfg: AppSettings = PrefsStore.settings();
+    const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
+      ? true
+      : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
+    if (nowLarge) {
+      this.pendingManualOrient = '';
+      this.autoRotateSuppressUntil = 0;
+    } else if (this.isFullscreen) {
+      this.pendingManualOrient = isPortFs ? 'portrait' : 'landscape';
+      this.autoRotateSuppressUntil = Date.now() + 1000;
+    } else {
+      this.pendingManualOrient = '';
+    }
+    void SafeArea.reconcilePlayerOrientationOnFoldChange(
+      this.isFullscreen,
+      isPortFs,
+      cfg.autoRotatePlayer,
+      this.screenLocked
+    );
+  }
+
   private onWindowMetricsChange(): void {
+    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+      return;
+    }
+    // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），优先对齐折叠态旋转策略
+    this.reconcileFoldOrientation(false);
     this.syncAutoFullscreenFromWindow(false);
   }
 
@@ -5025,6 +5120,10 @@ export struct PlayerPage {
     }
     const isNowLandscape: boolean = w > h;
     const now: number = Date.now();
+    if (now < this.foldTransitionSuppressUntil) {
+      this.lastWinLandscape = isNowLandscape;
+      return;
+    }
     if (this.pendingManualOrient !== '') {
       if ((this.pendingManualOrient === 'landscape' && isNowLandscape) ||
         (this.pendingManualOrient === 'portrait' && !isNowLandscape)) {
@@ -5108,8 +5207,17 @@ export struct PlayerPage {
       : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
     if (!fromRotation) {
       Haptics.soft();
-      this.pendingManualOrient = targetFullscreen ? (isPortFs ? 'portrait' : 'landscape') : 'portrait';
-      this.autoRotateSuppressUntil = Date.now() + 900;
+      const willForceOrient: boolean = !SafeArea.isCurrentMultiWindow() && (
+        !SafeArea.isLargeScreenFormFactor() ||
+        (targetFullscreen && !isPortFs && !(this.winWidthVp > this.winHeightVp) && !SafeArea.isCurrentNearSquare())
+      );
+      if (willForceOrient) {
+        this.pendingManualOrient = targetFullscreen ? (isPortFs ? 'portrait' : 'landscape') : 'portrait';
+        this.autoRotateSuppressUntil = Date.now() + 900;
+      } else {
+        this.pendingManualOrient = '';
+        this.autoRotateSuppressUntil = 0;
+      }
     }
     void SafeArea.setFullscreenPlayer(this.isFullscreen, isPortFs, fromRotation, cfg.autoRotatePlayer);
     this.scheduleAutoHideControls();
@@ -11484,6 +11592,9 @@ export struct PlayerPage {
         this.syncHighEnergyForCurrentMode();
       }
       this.syncDanmakuStateFromPrefs();
+      SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
+      Adaptive.refreshFromWindow(true);
+      this.reconcileFoldOrientation(true);
       void SafeArea.syncPlayerAutoRotatePolicy(PrefsStore.settings().autoRotatePlayer, this.isFullscreen);
       this.syncAutoFullscreenFromWindow(true);
     })
@@ -11513,6 +11624,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
       void SafeArea.releasePlayerPortraitLock();
       SafeArea.leaveWideGamut(this.wideGamutToken);
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);

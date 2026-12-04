@@ -26,6 +26,8 @@ export class SafeArea {
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
   private static playerPortraitLocked: boolean = false;
+  private static playerScreenLocked: boolean = false;
+  private static playerOrientationTokens: Set<string> = new Set<string>();
 
   /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
@@ -270,6 +272,8 @@ export class SafeArea {
     SafeArea.wideGamutActive = false;
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
+    SafeArea.playerScreenLocked = false;
+    SafeArea.playerOrientationTokens.clear();
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.mainWin = null;
   }
@@ -311,6 +315,40 @@ export class SafeArea {
     }
   }
 
+  static enterPlayerOrientationScope(token: string): void {
+    if (token !== '') {
+      SafeArea.playerOrientationTokens.add(token);
+    }
+  }
+
+  static leavePlayerOrientationScope(token: string): void {
+    if (token !== '') {
+      SafeArea.playerOrientationTokens.delete(token);
+    }
+  }
+
+  static isPlayerOrientationManaged(): boolean {
+    return SafeArea.playerOrientationTokens.size > 0;
+  }
+
+  private static defaultAutoRotation(): window.Orientation {
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        return window.Orientation.AUTO_ROTATION_UNSPECIFIED;
+      }
+    } catch (_e) {
+    }
+    return window.Orientation.AUTO_ROTATION_RESTRICTED;
+  }
+
+  private static isStaleOrientationPolicy(orient: window.Orientation): boolean {
+    return orient !== window.Orientation.AUTO_ROTATION_UNSPECIFIED &&
+      orient !== window.Orientation.AUTO_ROTATION_RESTRICTED &&
+      orient !== window.Orientation.AUTO_ROTATION &&
+      orient !== window.Orientation.UNSPECIFIED &&
+      orient !== window.Orientation.FOLLOW_DESKTOP;
+  }
+
   /** 判定当前是否为平板 / 2in1 / 展开态大屏折叠机等自由横竖屏形态 */
   static isLargeScreenFormFactor(): boolean {
     let devType: string = '';
@@ -325,6 +363,20 @@ export class SafeArea {
       if (devType === 'phone' && !display.isFoldable()) {
         return false;
       }
+      // 折叠屏开合切换瞬间 display.getDefaultDisplaySync() 可能滞后于已切换的主窗口尺寸；
+      // 非分屏/悬浮窗态下主窗口即完整屏幕，优先按实时窗口短边判定，避免外屏<->内屏瞬间形态误判。
+      if (SafeArea.mainWin !== null && !SafeArea.isMultiWindowMode(SafeArea.mainWin)) {
+        try {
+          const rect: window.Rect = SafeArea.mainWin.getWindowProperties().windowRect;
+          if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+            const shortVp: number = SafeArea.toVp(SafeArea.mainWin, Math.min(rect.width, rect.height));
+            if (shortVp > 0) {
+              return shortVp >= 600;
+            }
+          }
+        } catch (_we) {
+        }
+      }
       const disp: display.Display = display.getDefaultDisplaySync();
       const density: number = disp.densityPixels;
       if (density > 0 && disp.width > 0 && disp.height > 0) {
@@ -336,6 +388,32 @@ export class SafeArea {
     } catch (_e) {
     }
     return false;
+  }
+
+  /** 判定当前主窗口是否为近似正方形屏（如双折叠方形内屏，长短边比 < 1.2，点击全屏不应强转 90°） */
+  private static isNearSquareWindow(win: window.Window): boolean {
+    try {
+      const rect: window.Rect = win.getWindowProperties().windowRect;
+      if (rect !== undefined && rect.width > 0 && rect.height > 0) {
+        const longEdge: number = Math.max(rect.width, rect.height);
+        const shortEdge: number = Math.min(rect.width, rect.height);
+        return shortEdge > 0 && (longEdge / shortEdge) < 1.2;
+      }
+    } catch (_e) {
+    }
+    const w: number = AppStorage.get<number>('winWidthVp') ?? 0;
+    const h: number = AppStorage.get<number>('winHeightVp') ?? 0;
+    if (w > 0 && h > 0) {
+      return (Math.max(w, h) / Math.min(w, h)) < 1.2;
+    }
+    return false;
+  }
+
+  static isCurrentNearSquare(): boolean {
+    if (SafeArea.mainWin === null) {
+      return false;
+    }
+    return SafeArea.isNearSquareWindow(SafeArea.mainWin);
   }
 
   /** 判定当前主窗口是否处于自由多窗 / 分屏 / 桌面最大化模式（系统接管窗口方向） */
@@ -386,10 +464,15 @@ export class SafeArea {
     }
   }
 
-  private static async applyOrientationIfNeeded(win: window.Window, target: window.Orientation): Promise<void> {
-    if (target === window.Orientation.AUTO_ROTATION_RESTRICTED) {
+  private static async applyOrientationIfNeeded(
+    win: window.Window,
+    target: window.Orientation,
+    force: boolean = false
+  ): Promise<void> {
+    if (!force && (target === window.Orientation.AUTO_ROTATION_UNSPECIFIED ||
+      target === window.Orientation.AUTO_ROTATION_RESTRICTED)) {
       try {
-        if (win.getPreferredOrientation() === window.Orientation.AUTO_ROTATION_RESTRICTED) {
+        if (win.getPreferredOrientation() === target) {
           return;
         }
       } catch (_e) {
@@ -401,6 +484,27 @@ export class SafeArea {
     }
   }
 
+  /** 非播放页在折叠屏展开至内屏时清理可能残留的外屏临时方向策略 */
+  static clearStaleOrientationOnFoldExpand(): void {
+    if (SafeArea.mainWin === null || SafeArea.isPlayerOrientationManaged()) {
+      return;
+    }
+    const win: window.Window = SafeArea.mainWin;
+    let curOrient: window.Orientation = window.Orientation.UNSPECIFIED;
+    try {
+      curOrient = win.getPreferredOrientation();
+    } catch (_e) {
+      return;
+    }
+    if (!SafeArea.playerPortraitLocked && !SafeArea.playerScreenLocked && !SafeArea.isStaleOrientationPolicy(curOrient)) {
+      return;
+    }
+    SafeArea.playerPortraitLocked = false;
+    SafeArea.playerScreenLocked = false;
+    SafeArea.forcedLandscapeFromLargePortrait = false;
+    void SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), true);
+  }
+
   /** 手机端播放页根据「播放页自动旋转」开关同步窗口旋转策略（仅影响直板机/折叠外屏非多窗态） */
   static async syncPlayerAutoRotatePolicy(enabled: boolean, isFullscreen: boolean): Promise<void> {
     if (SafeArea.mainWin === null) {
@@ -408,7 +512,16 @@ export class SafeArea {
     }
     const win: window.Window = SafeArea.mainWin;
     if (SafeArea.isLargeScreenFormFactor() || SafeArea.isMultiWindowMode(win)) {
+      let curOrient: window.Orientation = window.Orientation.UNSPECIFIED;
+      try {
+        curOrient = win.getPreferredOrientation();
+      } catch (_e) {
+      }
+      const needRelease: boolean = SafeArea.playerPortraitLocked || curOrient === window.Orientation.PORTRAIT;
       SafeArea.playerPortraitLocked = false;
+      if (needRelease) {
+        await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), true);
+      }
       return;
     }
     if (isFullscreen) {
@@ -419,20 +532,31 @@ export class SafeArea {
       await SafeArea.applyOrientationIfNeeded(win, window.Orientation.PORTRAIT);
     } else if (SafeArea.playerPortraitLocked) {
       SafeArea.playerPortraitLocked = false;
-      await SafeArea.applyOrientationIfNeeded(win, window.Orientation.AUTO_ROTATION_RESTRICTED);
+      await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
     }
   }
 
-  /** 离开播放页时释放手机端竖屏锁，恢复与 module.json5 一致的受控自动旋转 */
+  /** 离开播放页时释放手机端竖屏锁与外屏临时方向策略，恢复系统默认受控自动旋转 */
   static async releasePlayerPortraitLock(): Promise<void> {
-    if (!SafeArea.playerPortraitLocked) {
-      return;
-    }
+    const hadFlag: boolean = SafeArea.playerPortraitLocked || SafeArea.playerScreenLocked;
     SafeArea.playerPortraitLocked = false;
+    SafeArea.playerScreenLocked = false;
+    SafeArea.forcedLandscapeFromLargePortrait = false;
     if (SafeArea.mainWin === null) {
       return;
     }
-    await SafeArea.applyOrientationIfNeeded(SafeArea.mainWin, window.Orientation.AUTO_ROTATION_RESTRICTED);
+    const win: window.Window = SafeArea.mainWin;
+    let hasStaleOrient: boolean = hadFlag;
+    if (!hasStaleOrient) {
+      try {
+        hasStaleOrient = SafeArea.isStaleOrientationPolicy(win.getPreferredOrientation());
+      } catch (_e) {
+      }
+    }
+    if (!hasStaleOrient) {
+      return;
+    }
+    await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
   }
 
   /** 全屏播放防误触锁屏：手机端锁屏时锁定当前屏幕方向，解锁后恢复受控自动旋转 */
@@ -442,19 +566,115 @@ export class SafeArea {
     }
     const win: window.Window = SafeArea.mainWin;
     if (SafeArea.isLargeScreenFormFactor() || SafeArea.isMultiWindowMode(win)) {
+      if (!locked) {
+        let curOrient: window.Orientation = window.Orientation.UNSPECIFIED;
+        try {
+          curOrient = win.getPreferredOrientation();
+        } catch (_e) {
+        }
+        const needUnlock: boolean = SafeArea.playerScreenLocked || curOrient === window.Orientation.LOCKED;
+        SafeArea.playerScreenLocked = false;
+        if (needUnlock) {
+          await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), true);
+        }
+      }
       return;
     }
     if (locked) {
+      SafeArea.playerScreenLocked = true;
       await SafeArea.applyOrientationIfNeeded(win, window.Orientation.LOCKED);
       return;
     }
+    SafeArea.playerScreenLocked = false;
     if (autoRotateEnabled) {
-      await SafeArea.applyOrientationIfNeeded(win, window.Orientation.AUTO_ROTATION_RESTRICTED);
+      await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
     } else {
       await SafeArea.applyOrientationIfNeeded(
         win,
         portraitFullscreen ? window.Orientation.PORTRAIT : window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED
       );
+    }
+  }
+
+  /**
+   * 折叠屏开合切换（外屏 <-> 内屏，如 Pura X Max / Mate X / Mate XT / Pura X）时重算播放页窗口旋转策略：
+   * - 外屏全屏切至大屏展开态：立刻清除外屏残留的 USER_ROTATION_* / 仅横屏 / 仅竖屏 / 锁屏方向，切为全方向受控自由旋转；
+   * - 大屏展开态折回外屏：按当前全屏态、视频横竖比与自动旋转开关重新对齐外屏方向策略，避免状态错位。
+   */
+  static async reconcilePlayerOrientationOnFoldChange(
+    isFullscreen: boolean,
+    portraitVideo: boolean = false,
+    autoRotateEnabled: boolean = true,
+    screenLocked: boolean = false
+  ): Promise<void> {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    const win: window.Window = SafeArea.mainWin;
+    const reqSeq: number = ++SafeArea.fullscreenReqSeq;
+    const isLargeScreen: boolean = SafeArea.isLargeScreenFormFactor();
+    const isMultiWin: boolean = SafeArea.isMultiWindowMode(win);
+
+    let targetOrient: window.Orientation;
+    let forceApply: boolean = false;
+    if (isMultiWin || isLargeScreen) {
+      SafeArea.playerPortraitLocked = false;
+      SafeArea.playerScreenLocked = false;
+      SafeArea.forcedLandscapeFromLargePortrait = false;
+      targetOrient = SafeArea.defaultAutoRotation();
+      forceApply = true;
+    } else if (isFullscreen) {
+      SafeArea.forcedLandscapeFromLargePortrait = false;
+      SafeArea.playerPortraitLocked = false;
+      if (screenLocked) {
+        SafeArea.playerScreenLocked = true;
+        targetOrient = window.Orientation.LOCKED;
+      } else if (autoRotateEnabled) {
+        SafeArea.playerScreenLocked = false;
+        targetOrient = portraitVideo
+          ? window.Orientation.USER_ROTATION_PORTRAIT
+          : window.Orientation.USER_ROTATION_LANDSCAPE;
+      } else {
+        SafeArea.playerScreenLocked = false;
+        targetOrient = portraitVideo
+          ? window.Orientation.PORTRAIT
+          : window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED;
+      }
+      forceApply = true;
+    } else {
+      SafeArea.forcedLandscapeFromLargePortrait = false;
+      SafeArea.playerScreenLocked = false;
+      if (!autoRotateEnabled) {
+        SafeArea.playerPortraitLocked = true;
+        targetOrient = window.Orientation.PORTRAIT;
+      } else {
+        SafeArea.playerPortraitLocked = false;
+        targetOrient = SafeArea.defaultAutoRotation();
+        forceApply = true;
+      }
+    }
+
+    try {
+      await SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply);
+    } catch (_e) {
+    }
+    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
+      return;
+    }
+    try {
+      await win.setWindowSystemBarEnable(isFullscreen ? [] : ['status']);
+    } catch (_e) {
+    }
+    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
+      return;
+    }
+    try {
+      await win.setWindowKeepScreenOn(isFullscreen);
+    } catch (_e) {
+    }
+    if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
+      SafeArea.refreshInsets(win);
+      await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
   }
 
@@ -478,20 +698,21 @@ export class SafeArea {
     if (!preserveOrientation) {
       if (fullscreen) {
         SafeArea.playerPortraitLocked = false;
+        SafeArea.playerScreenLocked = false;
         if (isMultiWin) {
           SafeArea.forcedLandscapeFromLargePortrait = false;
         } else if (isLargeScreen) {
-          if (isCurrentlyLandscape) {
-            // 平板 / 展开大屏当前已是横屏：保持自由旋转策略，避免竖屏视频把横放平板强转竖屏
+          if (isCurrentlyLandscape || SafeArea.isNearSquareWindow(win)) {
+            // 平板 / 展开大屏当前已是横屏，或近方形双折内屏：保持自由旋转策略，避免竖屏视频或方形屏无谓强转
             SafeArea.forcedLandscapeFromLargePortrait = false;
-            targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+            targetOrient = SafeArea.defaultAutoRotation();
           } else if (!portraitVideo) {
             // 平板 / 展开大屏当前竖屏播放横屏视频点击全屏：临时横置，记录以便旋转锁定时回正
             SafeArea.forcedLandscapeFromLargePortrait = true;
             targetOrient = window.Orientation.USER_ROTATION_LANDSCAPE;
           } else {
             SafeArea.forcedLandscapeFromLargePortrait = false;
-            targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+            targetOrient = SafeArea.defaultAutoRotation();
           }
         } else {
           SafeArea.forcedLandscapeFromLargePortrait = false;
@@ -508,18 +729,19 @@ export class SafeArea {
       } else {
         const shouldRestorePortraitOnLarge: boolean = SafeArea.forcedLandscapeFromLargePortrait;
         SafeArea.forcedLandscapeFromLargePortrait = false;
+        SafeArea.playerScreenLocked = false;
         if (isMultiWin) {
           SafeArea.playerPortraitLocked = false;
           // 多窗模式仅恢复受控自动旋转，避免写入 USER_ROTATION_PORTRAIT 影响退出多窗后的方向
-          targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+          targetOrient = SafeArea.defaultAutoRotation();
         } else if (isLargeScreen) {
           SafeArea.playerPortraitLocked = false;
           if (shouldRestorePortraitOnLarge && SafeArea.isSystemRotationLocked()) {
             // 仅当进入全屏前平板原本竖屏、系统开启旋转锁定且进入全屏时被主动横置，才回正竖屏
             targetOrient = window.Orientation.USER_ROTATION_PORTRAIT;
           } else {
-            // 恢复与 module.json5 一致的受控自由旋转策略，横屏平板切回窗口模式保持横屏
-            targetOrient = window.Orientation.AUTO_ROTATION_RESTRICTED;
+            // 恢复四向受控自由旋转策略，横屏平板与展开大屏切回窗口模式保持当前方向
+            targetOrient = SafeArea.defaultAutoRotation();
           }
         } else if (!autoRotateEnabled) {
           SafeArea.playerPortraitLocked = true;
@@ -531,6 +753,9 @@ export class SafeArea {
       }
     } else if (fullscreen) {
       SafeArea.playerPortraitLocked = false;
+      SafeArea.playerScreenLocked = false;
+    } else {
+      SafeArea.playerScreenLocked = false;
     }
 
     if (targetOrient !== null) {
