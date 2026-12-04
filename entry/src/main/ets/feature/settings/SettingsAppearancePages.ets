@@ -115,6 +115,7 @@ export struct SettingsAppearancePage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'layout' | 'anim' | 'material' | 'dockW' | 'dockL'
@@ -447,31 +448,33 @@ export struct SettingsAppearancePage {
                   cardDelay: this.cardDelayOf('c_theme', 40),
                   onTap: () => { this.openSheet('accent'); }
                 })
-                SettingsDivider()
-                SettingsToggleRow({
-                  icon: $r('sys.symbol.moon_fill'),
-                  title: '纯黑深色主题（AMOLED）',
-                  subtitle: '深色模式下采用 #000000 纯黑背景，护眼且更省电',
-                  isOn: this.cfg.pureBlackDark,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_theme', 40),
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.pureBlackDark = v; });
-                    applyPureBlackDark(v);
-                  }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  icon: $r('sys.symbol.eye_slash'),
-                  title: '深色下封面压暗护眼',
-                  subtitle: '深色模式下为明亮视频封面叠加柔和压暗滤镜（查看大图不受影响）',
-                  isOn: this.cfg.darkCoverDim,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_theme', 40),
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.darkCoverDim = v; });
-                  }
-                })
+                if (!this.simpleSettingsMode) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.moon_fill'),
+                    title: '纯黑深色主题（AMOLED）',
+                    subtitle: '深色模式下采用 #000000 纯黑背景，护眼且更省电',
+                    isOn: this.cfg.pureBlackDark,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_theme', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.pureBlackDark = v; });
+                      applyPureBlackDark(v);
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.eye_slash'),
+                    title: '深色下封面压暗护眼',
+                    subtitle: '深色模式下为明亮视频封面叠加柔和压暗滤镜（查看大图不受影响）',
+                    isOn: this.cfg.darkCoverDim,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_theme', 40),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.darkCoverDim = v; });
+                    }
+                  })
+                }
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
@@ -492,103 +495,105 @@ export struct SettingsAppearancePage {
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_theme', n); })
 
-              SettingsGroupTitle({
-                label: '动效与皮肤',
-                entered: this.entered,
-                distanceVp: this.cardDist('g_motion', 140)
-              })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_motion', n); })
+              if (!this.simpleSettingsMode) {
+                SettingsGroupTitle({
+                  label: '动效与皮肤',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('g_motion', 140)
+                })
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_motion', n); })
 
-              // 独立圆角卡：交互动效（灵动/经典 锚点玻璃下拉实时零重启切换）
-              Column() {
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.wand_and_stars'),
-                  title: '交互动效',
-                  subtitle: '灵动（瀑布绽放/180°旋正/顶栏横扫） / 经典',
-                  valueText: this.optionLabel(MOTION_OPTIONS, this.cfg.motionMode),
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_motion', 180),
-                  onTap: () => { this.motionPopupOpen = true; }
-                })
-                  .bindPopup(
-                    this.motionPopupOpen,
-                    Mat.popupOpts(
-                      this.hdsOn,
-                      () => { this.motionPopupBuilder(); },
-                      Placement.BottomRight,
-                      { x: -12, y: 2 },
-                      (visible: boolean) => { this.motionPopupOpen = visible; },
-                      18,
-                      Motion.popupMenuTransition(this.motionMode, true)
+                // 独立圆角卡：交互动效（灵动/经典 锚点玻璃下拉实时零重启切换）
+                Column() {
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.wand_and_stars'),
+                    title: '交互动效',
+                    subtitle: '灵动（瀑布绽放/180°旋正/顶栏横扫） / 经典',
+                    valueText: this.optionLabel(MOTION_OPTIONS, this.cfg.motionMode),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onTap: () => { this.motionPopupOpen = true; }
+                  })
+                    .bindPopup(
+                      this.motionPopupOpen,
+                      Mat.popupOpts(
+                        this.hdsOn,
+                        () => { this.motionPopupBuilder(); },
+                        Placement.BottomRight,
+                        { x: -12, y: 2 },
+                        (visible: boolean) => { this.motionPopupOpen = visible; },
+                        18,
+                        Motion.popupMenuTransition(this.motionMode, true)
+                      )
                     )
-                  )
-                SettingsDivider()
-                SettingsToggleRow({
-                  icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
-                  title: '一镜到底转场',
-                  subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位（关闭则保留默认转场）',
-                  isOn: this.cfg.longTakeTransitionOn,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_motion', 180),
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
-                    Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
-                  }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.rectangle_stack'),
-                  title: '视觉皮肤',
-                  subtitle: '沉浸光感（液态玻璃） / 经典实色',
-                  valueText: this.hdsOn ? '沉浸光感' : '经典实色',
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_motion', 180),
-                  onTap: () => { this.skinPopupOpen = true; }
-                })
-                  .bindPopup(
-                    this.skinPopupOpen,
-                    Mat.popupOpts(
-                      this.hdsOn,
-                      () => { this.skinPopupBuilder(); },
-                      Placement.BottomRight,
-                      { x: -12, y: 2 },
-                      (visible: boolean) => { this.skinPopupOpen = visible; },
-                      18,
-                      Motion.popupMenuTransition(this.motionMode, true)
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                    title: '一镜到底转场',
+                    subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位（关闭则保留默认转场）',
+                    isOn: this.cfg.longTakeTransitionOn,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
+                      Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.rectangle_stack'),
+                    title: '视觉皮肤',
+                    subtitle: '沉浸光感（液态玻璃） / 经典实色',
+                    valueText: this.hdsOn ? '沉浸光感' : '经典实色',
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onTap: () => { this.skinPopupOpen = true; }
+                  })
+                    .bindPopup(
+                      this.skinPopupOpen,
+                      Mat.popupOpts(
+                        this.hdsOn,
+                        () => { this.skinPopupBuilder(); },
+                        Placement.BottomRight,
+                        { x: -12, y: 2 },
+                        (visible: boolean) => { this.skinPopupOpen = visible; },
+                        18,
+                        Motion.popupMenuTransition(this.motionMode, true)
+                      )
                     )
-                  )
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.paintbrush'),
-                  title: '沉浸光感材质',
-                  subtitle: '精美 / 轻柔 / 流畅',
-                  valueText: this.optionLabel(MATERIAL_OPTIONS, this.cfg.materialQuality),
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_motion', 180),
-                  onTap: () => { this.openSheet('material'); }
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.paintbrush'),
+                    title: '沉浸光感材质',
+                    subtitle: '精美 / 轻柔 / 流畅',
+                    valueText: this.optionLabel(MATERIAL_OPTIONS, this.cfg.materialQuality),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onTap: () => { this.openSheet('material'); }
+                  })
+                }
+                .width('100%')
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
                 })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_motion', n); })
               }
-              .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
-              .clip(true)
-              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .scale({
-                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
-              })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_motion', n); })
 
               SettingsGroupTitle({
                 label: '首页与卡片',
@@ -608,28 +613,30 @@ export struct SettingsAppearancePage {
                   cardDelay: this.cardDelayOf('c_ui', 380),
                   onTap: () => { this.openSheet('layout'); }
                 })
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.square_grid_2x2'),
-                  title: '动态条目展示',
-                  subtitle: '自动 / 长条 / 双列卡 / 三列卡 / 大卡片',
-                  valueText: this.optionLabel(DYN_LAYOUT_OPTIONS, this.cfg.dynLayout),
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_ui', 380),
-                  onTap: () => { this.openSheet('dynLayout'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.bolt_fill'),
-                  title: '条目入场动效',
-                  subtitle: '缩放展开 / 微亮落位 / 上浮',
-                  valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_ui', 380),
-                  onTap: () => { this.openSheet('anim'); }
-                })
+                if (!this.simpleSettingsMode) {
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.square_grid_2x2'),
+                    title: '动态条目展示',
+                    subtitle: '自动 / 长条 / 双列卡 / 三列卡 / 大卡片',
+                    valueText: this.optionLabel(DYN_LAYOUT_OPTIONS, this.cfg.dynLayout),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_ui', 380),
+                    onTap: () => { this.openSheet('dynLayout'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    icon: $r('sys.symbol.bolt_fill'),
+                    title: '条目入场动效',
+                    subtitle: '缩放展开 / 微亮落位 / 上浮',
+                    valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
+                    showArrow: false,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_ui', 380),
+                    onTap: () => { this.openSheet('anim'); }
+                  })
+                }
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
@@ -650,101 +657,103 @@ export struct SettingsAppearancePage {
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_ui', n); })
 
-              SettingsGroupTitle({
-                label: '底栏',
-                entered: this.entered,
-                distanceVp: this.cardDist('g_dock', 500)
-              })
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dock', n); })
+              if (!this.simpleSettingsMode) {
+                SettingsGroupTitle({
+                  label: '底栏',
+                  entered: this.entered,
+                  distanceVp: this.cardDist('g_dock', 500)
+                })
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dock', n); })
 
-              Column() {
-                SettingsLinkRow({
-                  title: '底部导航栏宽度',
-                  subtitle: '自适应 / 标准 / 紧凑 / 迷你',
-                  valueText: this.optionLabel(DOCK_WIDTH_OPTIONS, this.cfg.dockWidth),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('dockW'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '页签与迷你栏布局',
-                  subtitle: '居中 / 分开（默认居中）',
-                  valueText: this.optionLabel(DOCK_LAYOUT_OPTIONS, this.cfg.dockLayout),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('dockL'); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '底栏滚动隐藏',
-                  subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
-                  isOn: this.cfg.dockAutoHide,
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.dockAutoHide = v; });
-                    if (!v) {
-                      AppStorage.setOrCreate('dockHidden', false);
+                Column() {
+                  SettingsLinkRow({
+                    title: '底部导航栏宽度',
+                    subtitle: '自适应 / 标准 / 紧凑 / 迷你',
+                    valueText: this.optionLabel(DOCK_WIDTH_OPTIONS, this.cfg.dockWidth),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('dockW'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: '页签与迷你栏布局',
+                    subtitle: '居中 / 分开（默认居中）',
+                    valueText: this.optionLabel(DOCK_LAYOUT_OPTIONS, this.cfg.dockLayout),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('dockL'); }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: '底栏滚动隐藏',
+                    subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
+                    isOn: this.cfg.dockAutoHide,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.dockAutoHide = v; });
+                      if (!v) {
+                        AppStorage.setOrCreate('dockHidden', false);
+                      }
                     }
-                  }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: '默认启动页',
+                    subtitle: '冷启动应用时默认进入的底栏页签',
+                    valueText: this.optionLabel(START_TAB_OPTIONS, String(this.cfg.defaultStartTab)),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('startTab'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: '首页默认频道',
+                    subtitle: '进入首页时默认打开的内容频道',
+                    valueText: this.optionLabel(HOME_TAB_OPTIONS, this.cfg.defaultHomeTab),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('homeTab'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: '首页横滑切频道',
+                    subtitle: '调整灵敏度或关闭横滑切换',
+                    valueText: this.optionLabel(HOME_SWIPE_OPTIONS, this.cfg.homeSwipeMode),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('homeSwipe'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: 'UP 主空间默认标签',
+                    subtitle: '打开 UP 主个人空间时优先展示投稿视频或动态',
+                    valueText: this.optionLabel(UP_TAB_OPTIONS, this.cfg.upSpaceDefaultTab),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('upTab'); }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: '返回时直接退出',
+                    subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」，再按退出应用',
+                    isOn: this.cfg.backExitDirect,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.backExitDirect = v; });
+                    }
+                  })
+                }
+                .width('100%')
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clip(true)
+                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .scale({
+                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
                 })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '默认启动页',
-                  subtitle: '冷启动应用时默认进入的底栏页签',
-                  valueText: this.optionLabel(START_TAB_OPTIONS, String(this.cfg.defaultStartTab)),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('startTab'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '首页默认频道',
-                  subtitle: '进入首页时默认打开的内容频道',
-                  valueText: this.optionLabel(HOME_TAB_OPTIONS, this.cfg.defaultHomeTab),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('homeTab'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '首页横滑切频道',
-                  subtitle: '调整灵敏度或关闭横滑切换',
-                  valueText: this.optionLabel(HOME_SWIPE_OPTIONS, this.cfg.homeSwipeMode),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('homeSwipe'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: 'UP 主空间默认标签',
-                  subtitle: '打开 UP 主个人空间时优先展示投稿视频或动态',
-                  valueText: this.optionLabel(UP_TAB_OPTIONS, this.cfg.upSpaceDefaultTab),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('upTab'); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '返回时直接退出',
-                  subtitle: '关闭后在「动态 / 我的」按返回先切回「首页」，再按退出应用',
-                  isOn: this.cfg.backExitDirect,
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.backExitDirect = v; });
-                  }
-                })
+                .animation(this.useBloom() && this.entered
+                  ? Motion.bloomTransformAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                  : null)
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dock', n); })
               }
-              .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .shadow(Mat.cardShadow(this.hdsOn))
-              .clip(true)
-              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .scale({
-                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
-              })
-              .animation(this.useBloom() && this.entered
-                ? Motion.bloomTransformAnimByDist(this.cardDist('c_dock', 540), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                : null)
-              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_dock', n); })
 
               SettingsGroupTitle({
                 label: '触感反馈',
@@ -762,24 +771,26 @@ export struct SettingsAppearancePage {
                     this.save((c: AppSettings) => { c.haptics = v; });
                   }
                 })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '点赞震动反馈',
-                  subtitle: '点赞成功时的触感确认，取消点赞不震',
-                  isOn: this.cfg.likeHaptics,
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.likeHaptics = v; });
-                  }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '三连长按震动',
-                  subtitle: '长按点赞三连期间持续震动，松手即停',
-                  isOn: this.cfg.tripleHoldHaptics,
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.tripleHoldHaptics = v; });
-                  }
-                })
+                if (!this.simpleSettingsMode) {
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: '点赞震动反馈',
+                    subtitle: '点赞成功时的触感确认，取消点赞不震',
+                    isOn: this.cfg.likeHaptics,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.likeHaptics = v; });
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: '三连长按震动',
+                    subtitle: '长按点赞三连期间持续震动，松手即停',
+                    isOn: this.cfg.tripleHoldHaptics,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.tripleHoldHaptics = v; });
+                    }
+                  })
+                }
               }
               .width('100%')
               .borderRadius(Tokens.rLg)
@@ -799,6 +810,15 @@ export struct SettingsAppearancePage {
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_hap', 740), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_hap', n); })
+
+              if (this.simpleSettingsMode) {
+                Text('当前处于简洁模式，已隐藏进阶外观与底栏自定义项；可在设置底部关闭「简洁模式」查看全部。')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                  .lineHeight(17)
+                  .width('100%')
+                  .padding({ left: 6, right: 6, top: 2 })
+              }
 
               Blank().height(this.bottomInset + 24)
             }

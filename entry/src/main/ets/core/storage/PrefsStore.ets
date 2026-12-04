@@ -285,6 +285,7 @@ export interface AppSettings {
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
+  simpleSettingsMode: boolean; // 简洁模式：隐藏进阶折腾项，仅保留基础常用设置
 
   // 弹幕（全面对齐并超越 PiliNara：高清样式、自适应字号、Pakku 合并缩放、智能分级与直播专属定制）
   danmakuOn: boolean;
@@ -517,6 +518,7 @@ export function defaultAppSettings(): AppSettings {
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
     showVipBadge: true,
+    simpleSettingsMode: false,
 
     danmakuOn: true,
     danmakuOpacity: 0.85,
@@ -1282,6 +1284,7 @@ export class PrefsStore {
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
         out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);
+        out.simpleSettingsMode = mergeBool('simpleSettingsMode', def.simpleSettingsMode);
 
         out.danmakuOn = mergeBool('danmakuOn', def.danmakuOn);
         out.danmakuOpacity = Math.max(0.15, Math.min(1.0, mergeNum('danmakuOpacity', def.danmakuOpacity)));
@@ -1423,6 +1426,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
+    AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);

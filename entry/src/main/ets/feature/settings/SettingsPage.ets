@@ -24,25 +24,28 @@ import {
 
 interface SearchableSettingItem {
   title: string;
+  simpleTitle?: string;
   keywords: string;
   group: string;
   route: string;
+  basic: boolean;
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/AMOLED纯黑/一镜到底/启动页/防误触/列数/底栏/震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 一镜到底 转场 共享元素 卡片 展开 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance' },
-  { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon' },
-  { title: '播放设置（分辨率/HDR/音质/直播画质/解码/缓冲/倍速/全屏/线路）', keywords: '播放 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player' },
-  { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku' },
-  { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture' },
-  { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor' },
-  { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter' },
-  { title: '动态与评论（大肥鱼/AI评论净化/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment' },
-  { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai' },
-  { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr' },
-  { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist' },
-  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav' },
-  { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback' }
+  { title: '外观设置（主题/AMOLED纯黑/一镜到底/启动页/防误触/列数/底栏/震动）', simpleTitle: '外观设置（主题 / 主题色 / 条目展示 / 震动）', keywords: '外观 主题 纯黑 AMOLED 压暗 护眼 主题色 动效 一镜到底 转场 共享元素 卡片 展开 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 底栏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance', basic: true },
+  { title: '应用图标（默认 / 小电视）', keywords: '应用图标 桌面图标 小电视 图标', group: '外观', route: 'settings_icon', basic: false },
+  { title: '播放设置（分辨率/HDR/音质/直播画质/解码/缓冲/倍速/全屏/线路）', simpleTitle: '播放设置（分辨率 / 倍速 / 自动播放 / 字幕 / 连播）', keywords: '播放 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 接续 省流 流量 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 悬浮小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页', group: '播放与手势', route: 'settings_player', basic: true },
+  { title: '弹幕与字幕（不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度 / 字幕）', keywords: '弹幕 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku', basic: true },
+  { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条', group: '播放与手势', route: 'settings_gesture', basic: false },
+  { title: '空降助手（9 大类别独立策略与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor', basic: false },
+  { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter', basic: false },
+  { title: '动态与评论（大肥鱼/AI评论净化/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment', basic: false },
+  { title: 'AI 总结（DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai', basic: false },
+  { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr', basic: false },
+  { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist', basic: false },
+  { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav', basic: false },
+  { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', simpleTitle: '问题反馈与建议（提交问题或功能建议）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback', basic: true },
+  { title: '简洁模式（隐藏进阶设置项，仅保留基础常用设置）', simpleTitle: '简洁模式（隐藏进阶设置项，仅保留基础常用设置）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 隐藏 进阶 折腾 设置', group: '显示模式', route: '__simple_mode__', basic: true }
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
@@ -79,6 +82,7 @@ export struct SettingsPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
@@ -95,7 +99,9 @@ export struct SettingsPage {
   @State private entered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
+  private scroller: Scroller = new Scroller();
   private enterTimer: number = -1;
+  private scrollBottomTimer: number = -1;
 
   aboutToAppear(): void {
     this.syncFromStore();
@@ -115,6 +121,10 @@ export struct SettingsPage {
     if (this.enterTimer >= 0) {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
+    }
+    if (this.scrollBottomTimer >= 0) {
+      clearTimeout(this.scrollBottomTimer);
+      this.scrollBottomTimer = -1;
     }
   }
 
@@ -172,6 +182,16 @@ export struct SettingsPage {
     return v !== undefined ? v : '粉';
   }
 
+  private themeShortLabel(): string {
+    if (this.cfg.themeMode === 'dark') {
+      return '深色';
+    }
+    if (this.cfg.themeMode === 'light') {
+      return '浅色';
+    }
+    return '跟随系统';
+  }
+
   private materialShortLabel(): string {
     if (this.cfg.materialQuality === 'smooth') {
       return '实色';
@@ -186,21 +206,67 @@ export struct SettingsPage {
     return gesturePresetDisplayName(this.cfg.gesturePreset);
   }
 
+  private setSimpleSettingsMode(v: boolean, showToast: boolean = true): void {
+    if (v === this.simpleSettingsMode) {
+      return;
+    }
+    this.motionPopupOpen = false;
+    this.cacheSheetOpen = false;
+    this.rcmdSourceSheetOpen = false;
+    this.backupSheetOpen = false;
+    this.getUIContext().animateTo(Motion.readingOpts(), () => {
+      this.simpleSettingsMode = v;
+    });
+    this.save((c: AppSettings) => {
+      c.simpleSettingsMode = v;
+    });
+    if (showToast) {
+      Toast.ok(v ? '已开启简洁模式，仅保留基础设置' : '已关闭简洁模式，恢复完整设置');
+    }
+  }
+
+  private searchItemTitle(it: SearchableSettingItem): string {
+    if (this.simpleSettingsMode && it.simpleTitle !== undefined) {
+      return it.simpleTitle;
+    }
+    return it.title;
+  }
+
   private filteredSearchItems(): SearchableSettingItem[] {
     const q: string = this.searchQuery.trim().toLowerCase();
-    if (q === '') {
-      return SEARCH_INDEX;
-    }
     const out: SearchableSettingItem[] = [];
     for (let i = 0; i < SEARCH_INDEX.length; i++) {
       const it: SearchableSettingItem = SEARCH_INDEX[i];
-      if (it.title.toLowerCase().indexOf(q) >= 0 ||
+      if (this.simpleSettingsMode && !it.basic) {
+        continue;
+      }
+      if (q === '' ||
+        this.searchItemTitle(it).toLowerCase().indexOf(q) >= 0 ||
         it.keywords.toLowerCase().indexOf(q) >= 0 ||
         it.group.toLowerCase().indexOf(q) >= 0) {
         out.push(it);
       }
     }
     return out;
+  }
+
+  private hasHiddenAdvancedSearchMatches(): boolean {
+    if (!this.simpleSettingsMode) {
+      return false;
+    }
+    const q: string = this.searchQuery.trim().toLowerCase();
+    if (q === '') {
+      return false;
+    }
+    for (let i = 0; i < SEARCH_INDEX.length; i++) {
+      const it: SearchableSettingItem = SEARCH_INDEX[i];
+      if (!it.basic && (it.title.toLowerCase().indexOf(q) >= 0 ||
+        it.keywords.toLowerCase().indexOf(q) >= 0 ||
+        it.group.toLowerCase().indexOf(q) >= 0)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Builder
@@ -344,7 +410,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.3.33')
+      Text('BalaBala v1.3.34')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -437,33 +503,79 @@ export struct SettingsPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll() {
+        Scroll(this.scroller) {
           if (this.searchOpen && this.searchQuery.trim() !== '') {
             Column({ space: 8 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-              Column() {
-                ForEach(this.filteredSearchItems(), (it: SearchableSettingItem, idx: number) => {
-                  if (idx > 0) {
-                    SettingsDivider()
-                  }
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.magnifyingglass'),
-                    title: it.title,
-                    subtitle: '分组：' + it.group,
-                    onTap: () => {
-                      this.searchOpen = false;
-                      this.searchQuery = '';
-                      this.stack.pushPathByName(it.route, null);
+              if (this.filteredSearchItems().length > 0) {
+                Column() {
+                  ForEach(this.filteredSearchItems(), (it: SearchableSettingItem, idx: number) => {
+                    if (idx > 0) {
+                      SettingsDivider()
                     }
-                  })
-                }, (it: SearchableSettingItem) => it.route)
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.magnifyingglass'),
+                      title: this.searchItemTitle(it),
+                      subtitle: '分组：' + it.group,
+                      onTap: () => {
+                        this.searchOpen = false;
+                        this.searchQuery = '';
+                        if (it.route === '__simple_mode__') {
+                          if (this.scrollBottomTimer >= 0) {
+                            clearTimeout(this.scrollBottomTimer);
+                          }
+                          this.scrollBottomTimer = setTimeout(() => {
+                            this.scrollBottomTimer = -1;
+                            this.scroller.scrollEdge(Edge.Bottom);
+                          }, 60);
+                        } else {
+                          this.stack.pushPathByName(it.route, null);
+                        }
+                      }
+                    })
+                  }, (it: SearchableSettingItem) => it.route + '_' + (this.simpleSettingsMode ? '1' : '0'))
+                }
+                .width('100%')
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .clip(true)
+              } else if (this.hasHiddenAdvancedSearchMatches()) {
+                Column({ space: 10 }) {
+                  Text('「' + this.searchQuery.trim() + '」属于进阶设置项，当前简洁模式已隐藏')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.dim)
+                    .lineHeight(20)
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+                  Text('关闭简洁模式并查看')
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 18, right: 18, top: 9, bottom: 9 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.setSimpleSettingsMode(false, true);
+                    })
+                }
+                .width('100%')
+                .padding({ left: 18, right: 18, top: 20, bottom: 20 })
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .alignItems(HorizontalAlign.Center)
+              } else {
+                Text('未找到匹配的设置项')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
+                  .padding({ top: 28, bottom: 28 })
               }
-              .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .clip(true)
 
               Blank().height(this.bottomInset + 24)
             }
@@ -485,62 +597,66 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.paintpalette'),
                     title: '外观设置',
-                    valueText: this.accentShortLabel() + ' · ' + this.materialShortLabel(),
+                    valueText: this.simpleSettingsMode
+                      ? (this.themeShortLabel() + ' · ' + this.accentShortLabel())
+                      : (this.accentShortLabel() + ' · ' + this.materialShortLabel()),
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('sc_appear', 36),
                     onTap: () => {
                       this.stack.pushPathByName('settings_appearance', null);
                     }
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.wand_and_stars'),
-                    title: '交互动效',
-                    subtitle: '灵动 / 经典双档实时切换，零重启生效',
-                    valueText: this.cfg.motionMode === MOTION_CLASSIC ? '经典' : '灵动',
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_appear', 36),
-                    onTap: () => {
-                      this.motionPopupOpen = true;
-                    }
-                  })
-                    .bindPopup(
-                      this.motionPopupOpen,
-                      Mat.popupOpts(
-                        this.hdsOn,
-                        () => { this.motionPopupBuilder(); },
-                        Placement.BottomRight,
-                        { x: -12, y: 2 },
-                        (visible: boolean) => { this.motionPopupOpen = visible; },
-                        18,
-                        Motion.popupMenuTransition(this.motionMode, true)
+                  if (!this.simpleSettingsMode) {
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.wand_and_stars'),
+                      title: '交互动效',
+                      subtitle: '灵动 / 经典双档实时切换，零重启生效',
+                      valueText: this.cfg.motionMode === MOTION_CLASSIC ? '经典' : '灵动',
+                      showArrow: false,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_appear', 36),
+                      onTap: () => {
+                        this.motionPopupOpen = true;
+                      }
+                    })
+                      .bindPopup(
+                        this.motionPopupOpen,
+                        Mat.popupOpts(
+                          this.hdsOn,
+                          () => { this.motionPopupBuilder(); },
+                          Placement.BottomRight,
+                          { x: -12, y: 2 },
+                          (visible: boolean) => { this.motionPopupOpen = visible; },
+                          18,
+                          Motion.popupMenuTransition(this.motionMode, true)
+                        )
                       )
-                    )
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
-                    title: '一镜到底转场',
-                    subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位，关闭则保留默认转场',
-                    isOn: this.cfg.longTakeTransitionOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_appear', 36),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
-                      Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.paintbrush'),
-                    title: '应用图标',
-                    valueText: this.cfg.appIcon === 'dark_bala' ? '暗黑 Bala' : (this.cfg.appIcon === 'tv_pink' ? '萌粉电视' : '默认'),
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_appear', 36),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_icon', null);
-                    }
-                  })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                      title: '一镜到底转场',
+                      subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位，关闭则保留默认转场',
+                      isOn: this.cfg.longTakeTransitionOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_appear', 36),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
+                        Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.paintbrush'),
+                      title: '应用图标',
+                      valueText: this.cfg.appIcon === 'dark_bala' ? '暗黑 Bala' : (this.cfg.appIcon === 'tv_pink' ? '萌粉电视' : '默认'),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_appear', 36),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_icon', null);
+                      }
+                    })
+                  }
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
@@ -563,24 +679,26 @@ export struct SettingsPage {
 
                 // 2. 播放与手势
                 SettingsGroupTitle({
-                  label: '播放与手势',
+                  label: this.simpleSettingsMode ? '播放' : '播放与手势',
                   entered: this.entered,
                   distanceVp: this.cardDist('sg_play', 200)
                 })
                   .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_play', n); })
 
                 Column() {
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.eye_slash'),
-                    title: '省流阅读模式',
-                    isOn: this.cfg.dataSaverReadMode,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_play', 240),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.dataSaverReadMode = v; });
-                    }
-                  })
-                  SettingsDivider()
+                  if (!this.simpleSettingsMode) {
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.eye_slash'),
+                      title: '省流阅读模式',
+                      isOn: this.cfg.dataSaverReadMode,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_play', 240),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.dataSaverReadMode = v; });
+                      }
+                    })
+                    SettingsDivider()
+                  }
                   SettingsLinkRow({
                     icon: $r('sys.symbol.play_fill'),
                     title: '播放设置',
@@ -595,7 +713,9 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.message_fill'),
                     title: '弹幕与字幕',
-                    subtitle: '弹幕行高/Pakku/高能曲线/正则屏蔽词与双语字幕样式',
+                    subtitle: this.simpleSettingsMode
+                      ? '弹幕开关、显示区域、字号与字幕基础样式'
+                      : '弹幕行高/Pakku/高能曲线/正则屏蔽词与双语字幕样式',
                     valueText: this.cfg.danmakuOn ? '弹幕开' : '弹幕关',
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('sc_play', 240),
@@ -603,28 +723,30 @@ export struct SettingsPage {
                       this.stack.pushPathByName('settings_danmaku', null);
                     }
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.hand_tap'),
-                    title: '手势操控',
-                    valueText: this.gesturePresetLabel(),
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_play', 240),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_gesture', null);
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.paperplane_fill'),
-                    title: '空降助手',
-                    valueText: this.cfg.sponsorBlockOn ? '已开启' : '已关闭',
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_play', 240),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_sponsor', null);
-                    }
-                  })
+                  if (!this.simpleSettingsMode) {
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.hand_tap'),
+                      title: '手势操控',
+                      valueText: this.gesturePresetLabel(),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_play', 240),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_gesture', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.paperplane_fill'),
+                      title: '空降助手',
+                      valueText: this.cfg.sponsorBlockOn ? '已开启' : '已关闭',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_play', 240),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_sponsor', null);
+                      }
+                    })
+                  }
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.speaker_wave_2'),
@@ -679,282 +801,284 @@ export struct SettingsPage {
                   : null)
                 .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_play', n); })
 
-                // 3. 首页
-                SettingsGroupTitle({
-                  label: '首页',
-                  entered: this.entered,
-                  distanceVp: this.cardDist('sg_home', 560)
-                })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_home', n); })
+                if (!this.simpleSettingsMode) {
+                  // 3. 首页
+                  SettingsGroupTitle({
+                    label: '首页',
+                    entered: this.entered,
+                    distanceVp: this.cardDist('sg_home', 560)
+                  })
+                    .onAreaChange((_o: Area, n: Area) => { this.wave.record('sg_home', n); })
 
-                Column() {
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.funnel'),
-                    title: '全站屏蔽与首页筛选',
-                    valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_home_filter', null);
-                    }
+                  Column() {
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.funnel'),
+                      title: '全站屏蔽与首页筛选',
+                      valueText: this.cfg.homeFilter.enabled ? '已开启' : '',
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_home_filter', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.house'),
+                      title: '首页推荐源',
+                      subtitle: '支持 Web 端 / App 端 / App+Web 混合三态推荐',
+                      valueText: this.rcmdSourceLabel(),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onTap: () => {
+                        this.rcmdSourceSheetOpen = true;
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.star_fill'),
+                      title: '显示视频推荐理由标签',
+                      subtitle: '关闭后隐藏卡片封面左上角「已关注/万赞」等推荐角标',
+                      isOn: this.cfg.showRcmdReason,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.showRcmdReason = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.person_2'),
+                      title: '游客推荐模式',
+                      subtitle: '以未登录态拉取首页推荐，不污染个人推荐算法',
+                      isOn: this.cfg.guestRcmdMode,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.guestRcmdMode = v; });
+                        Toast.info(v ? '已开启游客推荐，首页下拉刷新生效' : '已恢复登录态个性化推荐');
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.magnifyingglass'),
+                      title: '推荐参考搜索历史',
+                      isOn: this.cfg.rcmdUseSearchHistory,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.rcmdUseSearchHistory = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.arrow_clockwise'),
+                      title: '进入App自动刷新推荐',
+                      isOn: this.cfg.enterAutoRefresh,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.enterAutoRefresh = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.rectangle_stack'),
+                      title: '下拉刷新保留上次推荐',
+                      subtitle: '刷新时新推荐插在顶部，保留旧卡片方便回翻',
+                      isOn: this.cfg.keepOldRcmdOnRefresh,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.keepOldRcmdOnRefresh = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.house'),
+                      title: '重复点击底栏回顶并刷新',
+                      subtitle: '再次点击当前选中的首页底栏时自动回到顶部并刷新列表',
+                      isOn: this.cfg.tapCurrentTabRefresh,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.tapCurrentTabRefresh = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.rectangle_stack'),
+                      title: '首页沉浸封面推荐',
+                      isOn: this.cfg.immersiveCoverOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => {
+                          c.immersiveCoverOn = v;
+                          if (!v) {
+                            c.immersiveCoverAutoPlay = false;
+                          }
+                        });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.play_square'),
+                      title: '沉浸封面自动轮播',
+                      isOn: this.cfg.immersiveCoverAutoPlay,
+                      disabled: !this.cfg.immersiveCoverOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.immersiveCoverAutoPlay = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.play_circle_fill'),
+                      title: '首页Story模式入口',
+                      isOn: this.cfg.storyEntryOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => {
+                          c.storyEntryOn = v;
+                          if (!v) {
+                            c.swapSearchStoryBtn = false;
+                          }
+                        });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.arrow_left_arrow_right'),
+                      title: '搜索与Story按钮位置互换',
+                      isOn: this.cfg.swapSearchStoryBtn,
+                      disabled: !this.cfg.storyEntryOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.swapSearchStoryBtn = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.play_video'),
+                      title: '竖屏视频直进 Story 沉浸刷',
+                      subtitle: '点击首页竖屏比例视频时自动进入 Story 上下滑连刷模式',
+                      isOn: this.cfg.autoStoryForPortraitVideo,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.autoStoryForPortraitVideo = v; });
+                      }
+                    })
+                  }
+                  .width('100%')
+                  .borderRadius(Tokens.rLg)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
+                  .clip(true)
+                  .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_home', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .scale({
+                    x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                    y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.house'),
-                    title: '首页推荐源',
-                    subtitle: '支持 Web 端 / App 端 / App+Web 混合三态推荐',
-                    valueText: this.rcmdSourceLabel(),
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onTap: () => {
-                      this.rcmdSourceSheetOpen = true;
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.star_fill'),
-                    title: '显示视频推荐理由标签',
-                    subtitle: '关闭后隐藏卡片封面左上角「已关注/万赞」等推荐角标',
-                    isOn: this.cfg.showRcmdReason,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.showRcmdReason = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.person_2'),
-                    title: '游客推荐模式',
-                    subtitle: '以未登录态拉取首页推荐，不污染个人推荐算法',
-                    isOn: this.cfg.guestRcmdMode,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.guestRcmdMode = v; });
-                      Toast.info(v ? '已开启游客推荐，首页下拉刷新生效' : '已恢复登录态个性化推荐');
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.magnifyingglass'),
-                    title: '推荐参考搜索历史',
-                    isOn: this.cfg.rcmdUseSearchHistory,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.rcmdUseSearchHistory = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.arrow_clockwise'),
-                    title: '进入App自动刷新推荐',
-                    isOn: this.cfg.enterAutoRefresh,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.enterAutoRefresh = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.rectangle_stack'),
-                    title: '下拉刷新保留上次推荐',
-                    subtitle: '刷新时新推荐插在顶部，保留旧卡片方便回翻',
-                    isOn: this.cfg.keepOldRcmdOnRefresh,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.keepOldRcmdOnRefresh = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.house'),
-                    title: '重复点击底栏回顶并刷新',
-                    subtitle: '再次点击当前选中的首页底栏时自动回到顶部并刷新列表',
-                    isOn: this.cfg.tapCurrentTabRefresh,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.tapCurrentTabRefresh = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.rectangle_stack'),
-                    title: '首页沉浸封面推荐',
-                    isOn: this.cfg.immersiveCoverOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => {
-                        c.immersiveCoverOn = v;
-                        if (!v) {
-                          c.immersiveCoverAutoPlay = false;
-                        }
-                      });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.play_square'),
-                    title: '沉浸封面自动轮播',
-                    isOn: this.cfg.immersiveCoverAutoPlay,
-                    disabled: !this.cfg.immersiveCoverOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.immersiveCoverAutoPlay = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.play_circle_fill'),
-                    title: '首页Story模式入口',
-                    isOn: this.cfg.storyEntryOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => {
-                        c.storyEntryOn = v;
-                        if (!v) {
-                          c.swapSearchStoryBtn = false;
-                        }
-                      });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.arrow_left_arrow_right'),
-                    title: '搜索与Story按钮位置互换',
-                    isOn: this.cfg.swapSearchStoryBtn,
-                    disabled: !this.cfg.storyEntryOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.swapSearchStoryBtn = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.play_video'),
-                    title: '竖屏视频直进 Story 沉浸刷',
-                    subtitle: '点击首页竖屏比例视频时自动进入 Story 上下滑连刷模式',
-                    isOn: this.cfg.autoStoryForPortraitVideo,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('sc_home', 600),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.autoStoryForPortraitVideo = v; });
-                    }
-                  })
-                }
-                .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
-                .clip(true)
-                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('sc_home', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .scale({
-                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
-                })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_home', n); })
+                  .animation(this.useBloom() && this.entered
+                    ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                    : null)
+                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_home', n); })
 
-                // 4. 搜索与过滤
-                SettingsGroupTitle({ label: '搜索与过滤' })
-                Column() {
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.message_fill'),
-                    title: '动态评论',
-                    subtitle: '排序、长评折叠与大肥鱼 / AI 评论净化',
-                    valueText: this.cfg.aiCommentFilterMode === 'off'
-                      ? ''
-                      : (this.cfg.aiCommentFilterMode === 'hide' ? 'AI隐藏' : 'AI折叠'),
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_dyn_comment', null);
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.wand_and_stars'),
-                    title: 'AI 总结',
-                    valueText: this.cfg.aiSummaryOn ? (this.cfg.aiApiKey !== '' ? '自定义模型' : 'B站官方') : '已关闭',
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_ai', null);
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.waveform'),
-                    title: '转写模型',
-                    valueText: this.cfg.asrEnabled ? '已开启' : '',
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_asr', null);
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.eye_slash'),
-                    title: '隐藏搜索「发现」',
-                    isOn: this.cfg.hideSearchDiscover,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.hideSearchDiscover = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.flame_fill'),
-                    title: '隐藏搜索「热搜」',
-                    isOn: this.cfg.hideSearchHot,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.hideSearchHot = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.magnifyingglass'),
-                    title: '搜索按钮直达搜索页',
-                    isOn: this.cfg.searchBtnDirect,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.searchBtnDirect = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.clock'),
-                    title: '记录搜索历史',
-                    subtitle: '关闭后执行搜索不再将关键词写入本机搜索记录',
-                    isOn: this.cfg.recordSearchHistory,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.recordSearchHistory = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.magnifyingglass'),
-                    title: '显示搜索建议',
-                    subtitle: '输入关键词时实时展示 B 站联想词补全列表',
-                    isOn: this.cfg.showSearchSuggest,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.showSearchSuggest = v; });
-                    }
-                  })
+                  // 4. 搜索与过滤
+                  SettingsGroupTitle({ label: '搜索与过滤' })
+                  Column() {
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.message_fill'),
+                      title: '动态评论',
+                      subtitle: '排序、长评折叠与大肥鱼 / AI 评论净化',
+                      valueText: this.cfg.aiCommentFilterMode === 'off'
+                        ? ''
+                        : (this.cfg.aiCommentFilterMode === 'hide' ? 'AI隐藏' : 'AI折叠'),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_dyn_comment', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.wand_and_stars'),
+                      title: 'AI 总结',
+                      valueText: this.cfg.aiSummaryOn ? (this.cfg.aiApiKey !== '' ? '自定义模型' : 'B站官方') : '已关闭',
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_ai', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.waveform'),
+                      title: '转写模型',
+                      valueText: this.cfg.asrEnabled ? '已开启' : '',
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_asr', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.eye_slash'),
+                      title: '隐藏搜索「发现」',
+                      isOn: this.cfg.hideSearchDiscover,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.hideSearchDiscover = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.flame_fill'),
+                      title: '隐藏搜索「热搜」',
+                      isOn: this.cfg.hideSearchHot,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.hideSearchHot = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.magnifyingglass'),
+                      title: '搜索按钮直达搜索页',
+                      isOn: this.cfg.searchBtnDirect,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.searchBtnDirect = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.clock'),
+                      title: '记录搜索历史',
+                      subtitle: '关闭后执行搜索不再将关键词写入本机搜索记录',
+                      isOn: this.cfg.recordSearchHistory,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.recordSearchHistory = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.magnifyingglass'),
+                      title: '显示搜索建议',
+                      subtitle: '输入关键词时实时展示 B 站联想词补全列表',
+                      isOn: this.cfg.showSearchSuggest,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.showSearchSuggest = v; });
+                      }
+                    })
+                  }
+                  .width('100%')
+                  .borderRadius(Tokens.rLg)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .shadow(Mat.cardShadow(this.hdsOn))
+                  .clip(true)
                 }
-                .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
-                .clip(true)
 
                 // 5. 通用（不含云空间）
                 SettingsGroupTitle({ label: '通用' })
@@ -969,25 +1093,27 @@ export struct SettingsPage {
                       Toast.info(v ? '已开启无痕模式' : '已恢复观看历史记录');
                     }
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.gearshape'),
-                    title: 'WebDAV 云同步与配置备份',
-                    subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出',
-                    valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_webdav', null);
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.clock'),
-                    title: '我的页显示稍后再看预览',
-                    isOn: this.cfg.mineShowWatchLaterPreview,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.mineShowWatchLaterPreview = v; });
-                    }
-                  })
+                  if (!this.simpleSettingsMode) {
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.gearshape'),
+                      title: 'WebDAV 云同步与配置备份',
+                      subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出',
+                      valueText: this.cfg.webDavUrl !== '' ? '已配置' : '',
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_webdav', null);
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.clock'),
+                      title: '我的页显示稍后再看预览',
+                      isOn: this.cfg.mineShowWatchLaterPreview,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.mineShowWatchLaterPreview = v; });
+                      }
+                    })
+                  }
                   SettingsDivider()
                   SettingsToggleRow({
                     icon: $r('sys.symbol.link'),
@@ -1006,24 +1132,26 @@ export struct SettingsPage {
                       this.save((c: AppSettings) => { c.wifiOnlyDownload = v; });
                     }
                   })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.play_square'),
-                    title: '默认缓存清晰度',
-                    valueText: qualityShortName(this.cfg.defaultCacheQuality),
-                    onTap: () => {
-                      this.cacheSheetOpen = true;
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.nosign'),
-                    title: '黑白名单与 UP 备注',
-                    subtitle: '本地无限拉黑、共享白名单与 UP 本地备注',
-                    onTap: () => {
-                      this.stack.pushPathByName('settings_blacklist', null);
-                    }
-                  })
+                  if (!this.simpleSettingsMode) {
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.play_square'),
+                      title: '默认缓存清晰度',
+                      valueText: qualityShortName(this.cfg.defaultCacheQuality),
+                      onTap: () => {
+                        this.cacheSheetOpen = true;
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.nosign'),
+                      title: '黑白名单与 UP 备注',
+                      subtitle: '本地无限拉黑、共享白名单与 UP 本地备注',
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_blacklist', null);
+                      }
+                    })
+                  }
                   SettingsDivider()
                   SettingsLinkRow({
                     icon: $r('sys.symbol.trash'),
@@ -1036,35 +1164,37 @@ export struct SettingsPage {
                       Toast.ok('已清理应用缓存与临时快照');
                     }
                   })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.star_fill'),
-                    title: '点按快速收藏至默认收藏夹',
-                    subtitle: '视频页轻点收藏图标直接加入/移出默认收藏夹（长按可选夹）',
-                    isOn: this.cfg.quickFavDefault,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.quickFavDefault = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.eye_slash'),
-                    title: '隐藏消息中心入口',
-                    subtitle: '隐藏「我的」页顶部的通知消息中心按钮，减少社交干扰',
-                    isOn: this.cfg.hideMessageEntry,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.hideMessageEntry = v; });
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.crown'),
-                    title: '显示年度大会员徽标',
-                    isOn: this.cfg.showVipBadge,
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.showVipBadge = v; });
-                    }
-                  })
+                  if (!this.simpleSettingsMode) {
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.star_fill'),
+                      title: '点按快速收藏至默认收藏夹',
+                      subtitle: '视频页轻点收藏图标直接加入/移出默认收藏夹（长按可选夹）',
+                      isOn: this.cfg.quickFavDefault,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.quickFavDefault = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.eye_slash'),
+                      title: '隐藏消息中心入口',
+                      subtitle: '隐藏「我的」页顶部的通知消息中心按钮，减少社交干扰',
+                      isOn: this.cfg.hideMessageEntry,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.hideMessageEntry = v; });
+                      }
+                    })
+                    SettingsDivider()
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.crown'),
+                      title: '显示年度大会员徽标',
+                      isOn: this.cfg.showVipBadge,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.showVipBadge = v; });
+                      }
+                    })
+                  }
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
@@ -1079,7 +1209,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.3.33',
+                    valueText: 'v1.3.34',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
@@ -1103,6 +1233,28 @@ export struct SettingsPage {
                         Haptics.success();
                         Toast.ok('已复制 QQ 群号：1131519744');
                       }
+                    }
+                  })
+                }
+                .width('100%')
+                .borderRadius(Tokens.rLg)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .shadow(Mat.cardShadow(this.hdsOn))
+                .clip(true)
+
+                // 7. 显示模式（底部固定入口：打开即可隐藏进阶折腾项，仅保留基础常用设置）
+                SettingsGroupTitle({ label: '显示模式' })
+                Column() {
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.gearshape'),
+                    title: '简洁模式',
+                    subtitle: this.simpleSettingsMode
+                      ? '已隐藏进阶设置项，仅保留基础常用设置，关闭即可恢复全部'
+                      : '开启后隐藏进阶折腾设置项，只保留基础常用设置，界面更干净',
+                    isOn: this.simpleSettingsMode,
+                    onChanged: (v: boolean) => {
+                      this.setSimpleSettingsMode(v, true);
                     }
                   })
                 }

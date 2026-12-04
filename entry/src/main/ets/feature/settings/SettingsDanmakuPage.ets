@@ -120,6 +120,7 @@ export struct SettingsDanmakuPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = ''; // 'area' | 'liveArea' | 'stroke' | 'weight' | 'density' | 'highEnergy' | 'subPref' | 'blockWords'
@@ -493,34 +494,36 @@ export struct SettingsDanmakuPage {
                 isOn: this.cfg.danmakuOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuOn = v; }); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '小窗 / 全屏自适应字号',
-                subtitle: '窗口播放自动微缩防挡画面，横屏全屏与平板自动舒展清晰',
-                isOn: this.cfg.danmakuAdaptiveSize,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuAdaptiveSize = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '统一纯白弹幕文字',
-                subtitle: '保留全部弹幕内容但统一渲染为纯白色，减少花哨色彩干扰',
-                isOn: this.cfg.danmakuUniformWhite,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuUniformWhite = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '底部弹幕自动避让字幕',
-                subtitle: '开启 CC / AI 字幕或显示进度条时，底部弹幕自动上抬不重叠',
-                isOn: this.cfg.danmakuBottomAvoidSub,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBottomAvoidSub = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '启用点击弹幕互动',
-                subtitle: '视频与直播画布均可点选飘过的弹幕，一键复制、屏蔽词或屏蔽发送者',
-                isOn: this.cfg.danmakuClickEnabled,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '小窗 / 全屏自适应字号',
+                  subtitle: '窗口播放自动微缩防挡画面，横屏全屏与平板自动舒展清晰',
+                  isOn: this.cfg.danmakuAdaptiveSize,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuAdaptiveSize = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '统一纯白弹幕文字',
+                  subtitle: '保留全部弹幕内容但统一渲染为纯白色，减少花哨色彩干扰',
+                  isOn: this.cfg.danmakuUniformWhite,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuUniformWhite = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '底部弹幕自动避让字幕',
+                  subtitle: '开启 CC / AI 字幕或显示进度条时，底部弹幕自动上抬不重叠',
+                  isOn: this.cfg.danmakuBottomAvoidSub,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBottomAvoidSub = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '启用点击弹幕互动',
+                  subtitle: '视频与直播画布均可点选飘过的弹幕，一键复制、屏蔽词或屏蔽发送者',
+                  isOn: this.cfg.danmakuClickEnabled,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
+                })
+              }
               SettingsDivider()
               SettingsLinkRow({
                 title: '弹幕显示区域',
@@ -528,42 +531,44 @@ export struct SettingsDanmakuPage {
                 showArrow: false,
                 onTap: () => { this.openSheet('area'); }
               })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '描边与阴影风格',
-                valueText: optLabelOf(DM_STROKE_OPTS, this.cfg.danmakuStrokeStyle),
-                showArrow: false,
-                onTap: () => { this.openSheet('stroke'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '字体粗细',
-                valueText: optLabelOf(DM_WEIGHT_OPTS, this.cfg.danmakuFontWeight),
-                showArrow: false,
-                onTap: () => { this.openSheet('weight'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '同屏弹幕密度',
-                valueText: optLabelOf(DM_DENSITY_OPTS, this.cfg.danmakuDensity),
-                showArrow: false,
-                onTap: () => { this.openSheet('density'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '高能进度条',
-                subtitle: '选择官方高能曲线或本地高斯弹幕密度曲线',
-                valueText: optLabelOf(HIGH_ENERGY_OPTS, this.cfg.danmakuHighEnergyMode),
-                showArrow: false,
-                onTap: () => { this.openSheet('highEnergy'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '画中画小窗不加载弹幕',
-                subtitle: '开启小窗播放时自动隐藏弹幕，画面更干净',
-                isOn: this.cfg.pipHideDanmaku,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pipHideDanmaku = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '描边与阴影风格',
+                  valueText: optLabelOf(DM_STROKE_OPTS, this.cfg.danmakuStrokeStyle),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('stroke'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '字体粗细',
+                  valueText: optLabelOf(DM_WEIGHT_OPTS, this.cfg.danmakuFontWeight),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('weight'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '同屏弹幕密度',
+                  valueText: optLabelOf(DM_DENSITY_OPTS, this.cfg.danmakuDensity),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('density'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '高能进度条',
+                  subtitle: '选择官方高能曲线或本地高斯弹幕密度曲线',
+                  valueText: optLabelOf(HIGH_ENERGY_OPTS, this.cfg.danmakuHighEnergyMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('highEnergy'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '画中画小窗不加载弹幕',
+                  subtitle: '开启小窗播放时自动隐藏弹幕，画面更干净',
+                  isOn: this.cfg.pipHideDanmaku,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pipHideDanmaku = v; }); }
+                })
+              }
               SettingsDivider()
 
               // 字号 / 顶部边距 / 描边强度 / 不透明度 / 行高 / 速度 滑条组
@@ -579,28 +584,30 @@ export struct SettingsDanmakuPage {
                     this.save((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
                   })
 
-                Row() {
-                  Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
-                  })
-
-                if (this.cfg.danmakuStrokeStyle !== 'none') {
+                if (!this.simpleSettingsMode) {
                   Row() {
-                    Text('描边 / 阴影强度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
                     Blank()
-                    Text(this.cfg.danmakuStrokeWidth.toFixed(1)).fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                   }.width('100%')
-                  Slider({ value: Math.round(this.cfg.danmakuStrokeWidth * 10), min: 5, max: 30, step: 1 })
+                  Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
                     .selectedColor(Tokens.accent)
                     .onChange((v: number) => {
-                      this.save((c: AppSettings) => { c.danmakuStrokeWidth = Math.round(v) / 10; });
+                      this.save((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
                     })
+
+                  if (this.cfg.danmakuStrokeStyle !== 'none') {
+                    Row() {
+                      Text('描边 / 阴影强度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                      Blank()
+                      Text(this.cfg.danmakuStrokeWidth.toFixed(1)).fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    }.width('100%')
+                    Slider({ value: Math.round(this.cfg.danmakuStrokeWidth * 10), min: 5, max: 30, step: 1 })
+                      .selectedColor(Tokens.accent)
+                      .onChange((v: number) => {
+                        this.save((c: AppSettings) => { c.danmakuStrokeWidth = Math.round(v) / 10; });
+                      })
+                  }
                 }
 
                 Row() {
@@ -614,27 +621,29 @@ export struct SettingsDanmakuPage {
                     this.save((c: AppSettings) => { c.danmakuOpacity = Math.round(v) / 100; });
                   })
 
-                Row() {
-                  Text('弹幕行高倍率').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuLineHeight.toFixed(2) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: Math.round(this.cfg.danmakuLineHeight * 20), min: 21, max: 40, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.danmakuLineHeight = Math.round(v) / 20; });
-                  })
+                if (!this.simpleSettingsMode) {
+                  Row() {
+                    Text('弹幕行高倍率').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.danmakuLineHeight.toFixed(2) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: Math.round(this.cfg.danmakuLineHeight * 20), min: 21, max: 40, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.danmakuLineHeight = Math.round(v) / 20; });
+                    })
 
-                Row() {
-                  Text('弹幕滚动速度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuSpeed.toFixed(1) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: Math.round(this.cfg.danmakuSpeed * 10), min: 5, max: 20, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.danmakuSpeed = Math.round(v) / 10; });
-                  })
+                  Row() {
+                    Text('弹幕滚动速度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.danmakuSpeed.toFixed(1) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: Math.round(this.cfg.danmakuSpeed * 10), min: 5, max: 20, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.danmakuSpeed = Math.round(v) / 10; });
+                    })
+                }
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -645,171 +654,173 @@ export struct SettingsDanmakuPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            SettingsGroupTitle({ label: '直播弹幕专属设置' })
-            Column() {
-              SettingsLinkRow({
-                title: '直播飘屏独立区域',
-                subtitle: '为直播画面单独指定弹幕占比，不影响普通视频',
-                valueText: danmakuAreaShortLabel(this.cfg.danmakuLiveArea),
-                showArrow: false,
-                onTap: () => { this.openSheet('liveArea'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '飘屏显示发送者昵称',
-                subtitle: '在直播画面飘过的弹幕前附加观众昵称',
-                isOn: this.cfg.danmakuLiveShowUser,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowUser = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '全屏浮显醒目留言（SC）',
-                subtitle: '横竖屏全屏观看直播时，左下角轻盈浮现最新醒目留言',
-                isOn: this.cfg.danmakuLiveShowScBanner,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowScBanner = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '直播聊天流显示粉丝牌',
-                subtitle: '关闭后下半区互动聊天列表更简洁紧凑',
-                isOn: this.cfg.danmakuLiveShowMedal,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowMedal = v; }); }
-              })
-              SettingsDivider()
-              Column({ space: 6 }) {
-                Row() {
-                  Text('直播聊天流字号').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuLiveChatFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.danmakuLiveChatFontSize, min: 11, max: 18, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.danmakuLiveChatFontSize = Math.round(v); });
-                  })
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: 'Pakku 弹幕聚合与类型屏蔽' })
-            Column() {
-              Column({ space: 6 }) {
-                Row() {
-                  Text('智能权重屏蔽等级（视频）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuMinWeight <= 0 ? '关闭' : ('等级 ' + this.cfg.danmakuMinWeight))
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.danmakuMinWeight, min: 0, max: 10, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.danmakuMinWeight = Math.round(v); });
-                  })
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 10, bottom: 8 })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '合并重复弹幕（Pakku）',
-                subtitle: '自动合并相似刷屏弹幕并标注 ×N 计数',
-                isOn: this.cfg.danmakuMergeDup,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuMergeDup = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '合并后动态放大字号',
-                subtitle: '重复条数达到阈值时自动按比例增大弹幕字号',
-                isOn: this.cfg.danmakuMergeScaleOn,
-                disabled: !this.cfg.danmakuMergeDup,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuMergeScaleOn = v; }); }
-              })
-              if (this.cfg.danmakuMergeDup && this.cfg.danmakuMergeScaleOn) {
+            if (!this.simpleSettingsMode) {
+              SettingsGroupTitle({ label: '直播弹幕专属设置' })
+              Column() {
+                SettingsLinkRow({
+                  title: '直播飘屏独立区域',
+                  subtitle: '为直播画面单独指定弹幕占比，不影响普通视频',
+                  valueText: danmakuAreaShortLabel(this.cfg.danmakuLiveArea),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('liveArea'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '飘屏显示发送者昵称',
+                  subtitle: '在直播画面飘过的弹幕前附加观众昵称',
+                  isOn: this.cfg.danmakuLiveShowUser,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowUser = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏浮显醒目留言（SC）',
+                  subtitle: '横竖屏全屏观看直播时，左下角轻盈浮现最新醒目留言',
+                  isOn: this.cfg.danmakuLiveShowScBanner,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowScBanner = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '直播聊天流显示粉丝牌',
+                  subtitle: '关闭后下半区互动聊天列表更简洁紧凑',
+                  isOn: this.cfg.danmakuLiveShowMedal,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuLiveShowMedal = v; }); }
+                })
                 SettingsDivider()
                 Column({ space: 6 }) {
                   Row() {
-                    Text('放大起效阈值').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
+                    Text('直播聊天流字号').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
                     Blank()
-                    Text(this.cfg.danmakuMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    Text(this.cfg.danmakuLiveChatFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                   }.width('100%')
-                  Slider({ value: this.cfg.danmakuMergeThreshold, min: 2, max: 8, step: 1 })
+                  Slider({ value: this.cfg.danmakuLiveChatFontSize, min: 11, max: 18, step: 1 })
                     .selectedColor(Tokens.accent)
                     .onChange((v: number) => {
-                      this.save((c: AppSettings) => { c.danmakuMergeThreshold = Math.round(v); });
-                    })
-
-                  Row() {
-                    Text('字号增长率').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
-                    Blank()
-                    Text('+' + Math.round(this.cfg.danmakuMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                  }.width('100%')
-                  Slider({ value: Math.round(this.cfg.danmakuMergeRate * 100), min: 5, max: 35, step: 5 })
-                    .selectedColor(Tokens.accent)
-                    .onChange((v: number) => {
-                      this.save((c: AppSettings) => { c.danmakuMergeRate = v / 100; });
+                      this.save((c: AppSettings) => { c.danmakuLiveChatFontSize = Math.round(v); });
                     })
                 }
                 .width('100%')
-                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               }
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '显示会员彩色弹幕',
-                subtitle: '关闭后过滤所有非白色彩色弹幕',
-                isOn: !this.cfg.danmakuBlockColor,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockColor = !v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '屏蔽滚动弹幕',
-                isOn: this.cfg.danmakuBlockScroll,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockScroll = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '屏蔽顶部弹幕',
-                isOn: this.cfg.danmakuBlockTop,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockTop = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '屏蔽底部弹幕',
-                isOn: this.cfg.danmakuBlockBottom,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockBottom = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '弹幕屏蔽词 / 正则与 JSON 导入导出',
-                valueText: this.cfg.danmakuBlockedWords.length > 0 ? (this.cfg.danmakuBlockedWords.length + ' 条') : '',
-                onTap: () => { this.openSheet('blockWords'); }
-              })
-              if (this.cfg.danmakuBlockedHashes.length > 0) {
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+
+              SettingsGroupTitle({ label: 'Pakku 弹幕聚合与类型屏蔽' })
+              Column() {
+                Column({ space: 6 }) {
+                  Row() {
+                    Text('智能权重屏蔽等级（视频）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.danmakuMinWeight <= 0 ? '关闭' : ('等级 ' + this.cfg.danmakuMinWeight))
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: this.cfg.danmakuMinWeight, min: 0, max: 10, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.danmakuMinWeight = Math.round(v); });
+                    })
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 10, bottom: 8 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '合并重复弹幕（Pakku）',
+                  subtitle: '自动合并相似刷屏弹幕并标注 ×N 计数',
+                  isOn: this.cfg.danmakuMergeDup,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuMergeDup = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '合并后动态放大字号',
+                  subtitle: '重复条数达到阈值时自动按比例增大弹幕字号',
+                  isOn: this.cfg.danmakuMergeScaleOn,
+                  disabled: !this.cfg.danmakuMergeDup,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuMergeScaleOn = v; }); }
+                })
+                if (this.cfg.danmakuMergeDup && this.cfg.danmakuMergeScaleOn) {
+                  SettingsDivider()
+                  Column({ space: 6 }) {
+                    Row() {
+                      Text('放大起效阈值').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
+                      Blank()
+                      Text(this.cfg.danmakuMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    }.width('100%')
+                    Slider({ value: this.cfg.danmakuMergeThreshold, min: 2, max: 8, step: 1 })
+                      .selectedColor(Tokens.accent)
+                      .onChange((v: number) => {
+                        this.save((c: AppSettings) => { c.danmakuMergeThreshold = Math.round(v); });
+                      })
+
+                    Row() {
+                      Text('字号增长率').fontSize(Tokens.fsFoot).fontColor(Tokens.dim)
+                      Blank()
+                      Text('+' + Math.round(this.cfg.danmakuMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    }.width('100%')
+                    Slider({ value: Math.round(this.cfg.danmakuMergeRate * 100), min: 5, max: 35, step: 5 })
+                      .selectedColor(Tokens.accent)
+                      .onChange((v: number) => {
+                        this.save((c: AppSettings) => { c.danmakuMergeRate = v / 100; });
+                      })
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                }
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '显示会员彩色弹幕',
+                  subtitle: '关闭后过滤所有非白色彩色弹幕',
+                  isOn: !this.cfg.danmakuBlockColor,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockColor = !v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽滚动弹幕',
+                  isOn: this.cfg.danmakuBlockScroll,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockScroll = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽顶部弹幕',
+                  isOn: this.cfg.danmakuBlockTop,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockTop = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽底部弹幕',
+                  isOn: this.cfg.danmakuBlockBottom,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuBlockBottom = v; }); }
+                })
                 SettingsDivider()
                 SettingsLinkRow({
-                  title: '清空已点选屏蔽的弹幕发送者',
-                  valueText: this.cfg.danmakuBlockedHashes.length + ' 人',
-                  danger: true,
-                  onTap: () => {
-                    Haptics.soft();
-                    this.save((c: AppSettings) => { c.danmakuBlockedHashes = []; });
-                    Toast.ok('已清空弹幕发送者屏蔽列表');
-                  }
+                  title: '弹幕屏蔽词 / 正则与 JSON 导入导出',
+                  valueText: this.cfg.danmakuBlockedWords.length > 0 ? (this.cfg.danmakuBlockedWords.length + ' 条') : '',
+                  onTap: () => { this.openSheet('blockWords'); }
                 })
+                if (this.cfg.danmakuBlockedHashes.length > 0) {
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: '清空已点选屏蔽的弹幕发送者',
+                    valueText: this.cfg.danmakuBlockedHashes.length + ' 人',
+                    danger: true,
+                    onTap: () => {
+                      Haptics.soft();
+                      this.save((c: AppSettings) => { c.danmakuBlockedHashes = []; });
+                      Toast.ok('已清空弹幕发送者屏蔽列表');
+                    }
+                  })
+                }
               }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
             }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
 
-            SettingsGroupTitle({ label: '字幕与双语样式' })
+            SettingsGroupTitle({ label: this.simpleSettingsMode ? '字幕' : '字幕与双语样式' })
             Column() {
               SettingsToggleRow({
                 title: '默认开启 CC / AI 字幕',
@@ -817,14 +828,16 @@ export struct SettingsDanmakuPage {
                 isOn: this.cfg.subtitleOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
               })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '自动字幕选择偏好',
-                valueText: optLabelOf(SUB_PREF_OPTS, this.cfg.subtitlePref),
-                showArrow: false,
-                disabled: !this.cfg.subtitleOn,
-                onTap: () => { this.openSheet('subPref'); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '自动字幕选择偏好',
+                  valueText: optLabelOf(SUB_PREF_OPTS, this.cfg.subtitlePref),
+                  showArrow: false,
+                  disabled: !this.cfg.subtitleOn,
+                  onTap: () => { this.openSheet('subPref'); }
+                })
+              }
               SettingsDivider()
               Column({ space: 6 }) {
                 Row() {
@@ -838,38 +851,40 @@ export struct SettingsDanmakuPage {
                     this.save((c: AppSettings) => { c.subtitleFontSize = Math.round(v); });
                   })
 
-                Row() {
-                  Text('副字幕字号（双语）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.secondarySubFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.secondarySubFontSize, min: 10, max: 20, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.secondarySubFontSize = Math.round(v); });
-                  })
+                if (!this.simpleSettingsMode) {
+                  Row() {
+                    Text('副字幕字号（双语）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.secondarySubFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: this.cfg.secondarySubFontSize, min: 10, max: 20, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.secondarySubFontSize = Math.round(v); });
+                    })
 
-                Row() {
-                  Text('副字幕不透明度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(Math.round(this.cfg.secondarySubOpacity * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: Math.round(this.cfg.secondarySubOpacity * 100), min: 30, max: 100, step: 5 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.secondarySubOpacity = v / 100; });
-                  })
+                  Row() {
+                    Text('副字幕不透明度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(Math.round(this.cfg.secondarySubOpacity * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: Math.round(this.cfg.secondarySubOpacity * 100), min: 30, max: 100, step: 5 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.secondarySubOpacity = v / 100; });
+                    })
 
-                Row() {
-                  Text('双语字幕行距').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.subtitleSpacing + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.subtitleSpacing, min: 0, max: 12, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.save((c: AppSettings) => { c.subtitleSpacing = Math.round(v); });
-                  })
+                  Row() {
+                    Text('双语字幕行距').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.subtitleSpacing + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: this.cfg.subtitleSpacing, min: 0, max: 12, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.subtitleSpacing = Math.round(v); });
+                    })
+                }
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -879,6 +894,15 @@ export struct SettingsDanmakuPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
+
+            if (this.simpleSettingsMode) {
+              Text('当前处于简洁模式，已隐藏直播弹幕、Pakku 与双语字幕进阶项；可在设置底部关闭「简洁模式」查看全部。')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(17)
+                .width('100%')
+                .padding({ left: 6, right: 6, top: 2 })
+            }
 
             Blank().height(this.bottomInset + 24)
           }

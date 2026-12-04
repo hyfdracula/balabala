@@ -261,6 +261,7 @@ export struct SettingsPlayerPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
+  @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
@@ -672,14 +673,16 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.autoPlayOnEnter,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '仅 Wi-Fi 自动播放',
-                subtitle: '开启后蜂窝移动网络下进入视频页仅展示封面，手动点击再起播',
-                isOn: this.cfg.autoPlayWifiOnly,
-                disabled: !this.cfg.autoPlayOnEnter,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayWifiOnly = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '仅 Wi-Fi 自动播放',
+                  subtitle: '开启后蜂窝移动网络下进入视频页仅展示封面，手动点击再起播',
+                  isOn: this.cfg.autoPlayWifiOnly,
+                  disabled: !this.cfg.autoPlayOnEnter,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayWifiOnly = v; }); }
+                })
+              }
               SettingsDivider()
               SettingsLinkRow({
                 title: '默认播放倍速',
@@ -688,52 +691,54 @@ export struct SettingsPlayerPage {
                 showArrow: false,
                 onTap: () => { this.openSheet('defSpeed'); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '进入视频页自动全屏',
-                isOn: this.cfg.autoFullscreenOnEnter,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoFullscreenOnEnter = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '默认全屏方向',
-                valueText: optLabel(FS_ORIENT_OPTS, this.cfg.fullscreenOrientation),
-                showArrow: false,
-                onTap: () => { this.openSheet('fsOrient'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '默认展开视频简介',
-                isOn: this.cfg.defaultExpandDesc,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '视频页显示相关推荐',
-                subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
-                isOn: this.cfg.showRelatedVideos,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showRelatedVideos = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '显示同时在看人数',
-                isOn: this.cfg.showOnlineWatching,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showOnlineWatching = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '延长播放控件显示时间',
-                subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
-                isOn: this.cfg.extendControlsDuration,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: 'Story 视频自动竖屏连刷',
-                subtitle: '打开 B 站竖屏视频自动进入上下滑连刷，关闭后保持详情页版式',
-                isOn: this.cfg.storyAutoVertical,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '进入视频页自动全屏',
+                  isOn: this.cfg.autoFullscreenOnEnter,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoFullscreenOnEnter = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '默认全屏方向',
+                  valueText: optLabel(FS_ORIENT_OPTS, this.cfg.fullscreenOrientation),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('fsOrient'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '默认展开视频简介',
+                  isOn: this.cfg.defaultExpandDesc,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '视频页显示相关推荐',
+                  subtitle: '关闭后隐藏简介页底部的相关视频列表，专注当前内容',
+                  isOn: this.cfg.showRelatedVideos,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showRelatedVideos = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '显示同时在看人数',
+                  isOn: this.cfg.showOnlineWatching,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showOnlineWatching = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '延长播放控件显示时间',
+                  subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
+                  isOn: this.cfg.extendControlsDuration,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: 'Story 视频自动竖屏连刷',
+                  subtitle: '打开 B 站竖屏视频自动进入上下滑连刷，关闭后保持详情页版式',
+                  isOn: this.cfg.storyAutoVertical,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
+                })
+              }
               SettingsDivider()
               SettingsToggleRow({
                 title: '流量播放提醒',
@@ -741,64 +746,66 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.cellularWarn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.cellularWarn = v; }); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '省流量阅读模式',
-                subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
-                isOn: this.cfg.dataSaverReadMode,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '进入视频页默认页面',
-                subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
-                valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
-                showArrow: false,
-                onTap: () => { this.openSheet('defaultTab'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '信息面板标签页',
-                subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
-                valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
-                showArrow: false,
-                onTap: () => { this.openSheet('panelTabs'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '播放页自动旋转',
-                isOn: this.cfg.autoRotatePlayer,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '全屏播完自动退出全屏',
-                isOn: this.cfg.exitFullscreenOnComplete,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '默认画面比例',
-                subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
-                valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
-                showArrow: false,
-                onTap: () => { this.openSheet('aspect'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '锁定画面比例',
-                subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
-                isOn: this.cfg.lockAspectRatio,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '播完循环模式',
-                subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
-                valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
-                showArrow: false,
-                onTap: () => { this.openSheet('loopMode'); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '省流量阅读模式',
+                  subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
+                  isOn: this.cfg.dataSaverReadMode,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '进入视频页默认页面',
+                  subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
+                  valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('defaultTab'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '信息面板标签页',
+                  subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
+                  valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
+                  showArrow: false,
+                  onTap: () => { this.openSheet('panelTabs'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '播放页自动旋转',
+                  isOn: this.cfg.autoRotatePlayer,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏播完自动退出全屏',
+                  isOn: this.cfg.exitFullscreenOnComplete,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '默认画面比例',
+                  subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
+                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('aspect'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '锁定画面比例',
+                  subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
+                  isOn: this.cfg.lockAspectRatio,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播完循环模式',
+                  subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
+                  valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('loopMode'); }
+                })
+              }
               SettingsDivider()
               SettingsToggleRow({
                 title: '默认开启 CC / AI 字幕',
@@ -806,13 +813,15 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.subtitleOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '自动跳过番剧片头/片尾',
-                subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
-                isOn: this.cfg.skipBangumiOpEd,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '自动跳过番剧片头/片尾',
+                  subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
+                  isOn: this.cfg.skipBangumiOpEd,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
+                })
+              }
               SettingsDivider()
               SettingsToggleRow({
                 title: '播完自动连播',
@@ -820,58 +829,60 @@ export struct SettingsPlayerPage {
                 isOn: this.cfg.autoPlayNext,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
               })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '切换视频重置倍速为 1.0x',
-                subtitle: '切换新视频自动恢复原速',
-                isOn: this.cfg.speedResetPerVideo,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '长按倍速上滑锁定',
-                subtitle: '长按加速期间手指上滑即可锁定当前倍速，松手不恢复原速',
-                isOn: this.cfg.longPressSlideUpLock,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '全屏显示锁屏按钮',
-                subtitle: '全屏状态下显示防误触锁定按钮',
-                isOn: this.cfg.showFullscreenLockBtn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '全屏右侧也显示锁屏按钮',
-                subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
-                isOn: this.cfg.fullscreenRightLock,
-                disabled: !this.cfg.showFullscreenLockBtn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '本地高斯核高能进度条',
-                subtitle: '当 B 站官方高能曲线缺失时，根据弹幕时间密度自动生成高能波纹',
-                isOn: this.cfg.danmakuGaussianCurve,
-                onChanged: (v: boolean) => {
-                  this.save((c: AppSettings) => {
-                    c.danmakuGaussianCurve = v;
-                    if (v && c.danmakuHighEnergyMode === 'off') {
-                      c.danmakuHighEnergyMode = 'auto';
-                    } else if (!v && c.danmakuHighEnergyMode === 'gaussian') {
-                      c.danmakuHighEnergyMode = 'official';
-                    }
-                  });
-                }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '手动拖入空降片段时自动跳过',
-                subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
-                isOn: this.cfg.sponsorSeekAutoSkip,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '切换视频重置倍速为 1.0x',
+                  subtitle: '切换新视频自动恢复原速',
+                  isOn: this.cfg.speedResetPerVideo,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '长按倍速上滑锁定',
+                  subtitle: '长按加速期间手指上滑即可锁定当前倍速，松手不恢复原速',
+                  isOn: this.cfg.longPressSlideUpLock,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏显示锁屏按钮',
+                  subtitle: '全屏状态下显示防误触锁定按钮',
+                  isOn: this.cfg.showFullscreenLockBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏右侧也显示锁屏按钮',
+                  subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
+                  isOn: this.cfg.fullscreenRightLock,
+                  disabled: !this.cfg.showFullscreenLockBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '本地高斯核高能进度条',
+                  subtitle: '当 B 站官方高能曲线缺失时，根据弹幕时间密度自动生成高能波纹',
+                  isOn: this.cfg.danmakuGaussianCurve,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => {
+                      c.danmakuGaussianCurve = v;
+                      if (v && c.danmakuHighEnergyMode === 'off') {
+                        c.danmakuHighEnergyMode = 'auto';
+                      } else if (!v && c.danmakuHighEnergyMode === 'gaussian') {
+                        c.danmakuHighEnergyMode = 'official';
+                      }
+                    });
+                  }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '手动拖入空降片段时自动跳过',
+                  subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
+                  isOn: this.cfg.sponsorSeekAutoSkip,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
+                })
+              }
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -879,75 +890,81 @@ export struct SettingsPlayerPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            // 2. 窗口与接续
-            SettingsGroupTitle({ label: '窗口与接续' })
-            Column() {
-              SettingsToggleRow({
-                title: '启用应用内悬浮小窗',
-                subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
-                isOn: this.cfg.inAppPipEnabled,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '返回自动小窗',
-                subtitle: '播放中返回时自动切入应用内悬浮小窗',
-                isOn: this.cfg.autoPip,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '减弱动态效果',
-                isOn: this.cfg.reduceMotion,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.reduceMotion = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '应用接续',
-                subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
-                isOn: this.cfg.appContinueOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
-              })
+            if (!this.simpleSettingsMode) {
+              // 2. 窗口与接续
+              SettingsGroupTitle({ label: '窗口与接续' })
+              Column() {
+                SettingsToggleRow({
+                  title: '启用应用内悬浮小窗',
+                  subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
+                  isOn: this.cfg.inAppPipEnabled,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '返回自动小窗',
+                  subtitle: '播放中返回时自动切入应用内悬浮小窗',
+                  isOn: this.cfg.autoPip,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '减弱动态效果',
+                  isOn: this.cfg.reduceMotion,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.reduceMotion = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '应用接续',
+                  subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
+                  isOn: this.cfg.appContinueOn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
             }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
 
             // 3. 画质
             SettingsGroupTitle({ label: '画质' })
             Column() {
-              SettingsToggleRow({
-                title: '低清秒开→自动升清（推荐）',
-                subtitle: '开播优先以 480P/360P 极速出首帧，起播稳定后无缝切至目标高画质',
-                isOn: this.cfg.smartFastStart,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: 'HDR 高动态范围播放',
-                subtitle: SafeArea.isDisplayHdrSupported()
-                  ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮'
-                  : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 片源并由系统映射为 SDR',
-                isOn: this.cfg.hdrPlayEnabled,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
-              })
-              SettingsDivider()
+              if (!this.simpleSettingsMode) {
+                SettingsToggleRow({
+                  title: '低清秒开→自动升清（推荐）',
+                  subtitle: '开播优先以 480P/360P 极速出首帧，起播稳定后无缝切至目标高画质',
+                  isOn: this.cfg.smartFastStart,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartFastStart = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: 'HDR 高动态范围播放',
+                  subtitle: SafeArea.isDisplayHdrSupported()
+                    ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮'
+                    : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 片源并由系统映射为 SDR',
+                  isOn: this.cfg.hdrPlayEnabled,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
+                })
+                SettingsDivider()
+              }
               SettingsLinkRow({
                 title: 'Wi-Fi 默认分辨率',
                 valueText: qualityShortName(this.cfg.wifiQuality),
                 showArrow: false,
                 onTap: () => { this.openSheet('wifiQn'); }
               })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '全屏独立默认分辨率',
-                subtitle: '横屏全屏播放时自动切换的清晰度',
-                valueText: this.cfg.fullscreenQuality > 0 ? qualityShortName(this.cfg.fullscreenQuality) : '跟随默认',
-                showArrow: false,
-                onTap: () => { this.openSheet('fsQn'); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '全屏独立默认分辨率',
+                  subtitle: '横屏全屏播放时自动切换的清晰度',
+                  valueText: this.cfg.fullscreenQuality > 0 ? qualityShortName(this.cfg.fullscreenQuality) : '跟随默认',
+                  showArrow: false,
+                  onTap: () => { this.openSheet('fsQn'); }
+                })
+              }
               SettingsDivider()
               SettingsLinkRow({
                 title: '流量默认分辨率',
@@ -955,28 +972,30 @@ export struct SettingsPlayerPage {
                 showArrow: false,
                 onTap: () => { this.openSheet('cellQn'); }
               })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: 'Story 模式分辨率',
-                subtitle: '竖屏连刷页起播与预取优先请求的清晰度档位',
-                valueText: qualityShortName(this.cfg.storyQuality),
-                showArrow: false,
-                onTap: () => { this.openSheet('storyQn'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: 'Wi-Fi 默认音质',
-                valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.wifiAudioQuality)),
-                showArrow: false,
-                onTap: () => { this.openSheet('wifiAudio'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '流量默认音质',
-                valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.cellularAudioQuality)),
-                showArrow: false,
-                onTap: () => { this.openSheet('cellAudio'); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'Story 模式分辨率',
+                  subtitle: '竖屏连刷页起播与预取优先请求的清晰度档位',
+                  valueText: qualityShortName(this.cfg.storyQuality),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('storyQn'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'Wi-Fi 默认音质',
+                  valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.wifiAudioQuality)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('wifiAudio'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '流量默认音质',
+                  valueText: optLabel(AUDIO_QN_OPTS, String(this.cfg.cellularAudioQuality)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('cellAudio'); }
+                })
+              }
               SettingsDivider()
               SettingsLinkRow({
                 title: '直播默认画质',
@@ -984,44 +1003,46 @@ export struct SettingsPlayerPage {
                 showArrow: false,
                 onTap: () => { this.openSheet('liveQn'); }
               })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '首选视频编码格式',
-                subtitle: 'DASH 播放优先挑选的编码轨（H.264 / HEVC / AV1）',
-                valueText: optLabel(CODEC_OPTS, this.cfg.preferVideoCodec),
-                showArrow: false,
-                onTap: () => { this.openSheet('codec'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '播放器预缓冲时长',
-                subtitle: '弱网可调大至 8–15 秒',
-                valueText: this.cfg.bufferDurationSec + ' 秒',
-                showArrow: false,
-                onTap: () => { this.openSheet('bufDur'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '免登录1080P',
-                subtitle: '未登录时请求 1080P 试看清晰度（try_look），登录后走账号权限',
-                isOn: this.cfg.guest1080p,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guest1080p = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '卡顿自动降清晰度',
-                subtitle: '连续卡顿时自动切换到更低的清晰度',
-                isOn: this.cfg.autoDowngradeStutter,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoDowngradeStutter = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '流畅优先',
-                subtitle: '低端设备自动优化：停用预抓帧、收紧缓冲、起播最高 720P',
-                valueText: optLabel(SMOOTH_OPTS, this.cfg.smoothPriority),
-                showArrow: false,
-                onTap: () => { this.openSheet('smooth'); }
-              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '首选视频编码格式',
+                  subtitle: 'DASH 播放优先挑选的编码轨（H.264 / HEVC / AV1）',
+                  valueText: optLabel(CODEC_OPTS, this.cfg.preferVideoCodec),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('codec'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放器预缓冲时长',
+                  subtitle: '弱网可调大至 8–15 秒',
+                  valueText: this.cfg.bufferDurationSec + ' 秒',
+                  showArrow: false,
+                  onTap: () => { this.openSheet('bufDur'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '免登录1080P',
+                  subtitle: '未登录时请求 1080P 试看清晰度（try_look），登录后走账号权限',
+                  isOn: this.cfg.guest1080p,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.guest1080p = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '卡顿自动降清晰度',
+                  subtitle: '连续卡顿时自动切换到更低的清晰度',
+                  isOn: this.cfg.autoDowngradeStutter,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoDowngradeStutter = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '流畅优先',
+                  subtitle: '低端设备自动优化：停用预抓帧、收紧缓冲、起播最高 720P',
+                  valueText: optLabel(SMOOTH_OPTS, this.cfg.smoothPriority),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('smooth'); }
+                })
+              }
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -1029,42 +1050,53 @@ export struct SettingsPlayerPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            // 4. 引擎与线路
-            SettingsGroupTitle({ label: '引擎与线路' })
-            Column() {
-              SettingsLinkRow({
-                title: '播放引擎',
-                subtitle: 'DASH 双流的播放内核（AVPlayer 统一时钟 / 直链兼容 / 自动）',
-                valueText: optLabel(ENGINE_OPTS, this.cfg.playerEngine),
-                showArrow: false,
-                onTap: () => { this.openSheet('engine'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '播放线路',
-                valueText: optLabel(CDN_OPTS, this.cfg.cdnNode),
-                showArrow: false,
-                onTap: () => { this.openSheet('cdn'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '音频不跟随 CDN 设置',
-                isOn: this.cfg.audioIgnoreCdn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.audioIgnoreCdn = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: 'B站定向流量支持',
-                subtitle: '定向流量标识头 + mcdn 免流节点优先，自动启用',
-                isOn: this.cfg.biliDirectTraffic,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.biliDirectTraffic = v; }); }
-              })
+            if (!this.simpleSettingsMode) {
+              // 4. 引擎与线路
+              SettingsGroupTitle({ label: '引擎与线路' })
+              Column() {
+                SettingsLinkRow({
+                  title: '播放引擎',
+                  subtitle: 'DASH 双流的播放内核（AVPlayer 统一时钟 / 直链兼容 / 自动）',
+                  valueText: optLabel(ENGINE_OPTS, this.cfg.playerEngine),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('engine'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放线路',
+                  valueText: optLabel(CDN_OPTS, this.cfg.cdnNode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('cdn'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '音频不跟随 CDN 设置',
+                  isOn: this.cfg.audioIgnoreCdn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.audioIgnoreCdn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: 'B站定向流量支持',
+                  subtitle: '定向流量标识头 + mcdn 免流节点优先，自动启用',
+                  isOn: this.cfg.biliDirectTraffic,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.biliDirectTraffic = v; }); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
             }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
+
+            if (this.simpleSettingsMode) {
+              Text('当前处于简洁模式，已隐藏编码、缓冲与线路等进阶项；可在设置底部关闭「简洁模式」查看全部。')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(17)
+                .width('100%')
+                .padding({ left: 6, right: 6, top: 2 })
+            }
 
             Blank().height(this.bottomInset + 24)
           }
