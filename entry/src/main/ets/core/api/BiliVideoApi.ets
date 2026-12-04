@@ -20,7 +20,7 @@ import {
   VideoViewPoint
 } from '../../common/Types';
 
-import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
@@ -1674,14 +1674,18 @@ export class BiliVideoApi {
     };
   }
 
-  /** 拉取拖动进度条缩略图雪碧图元数据（videoshot） */
+  /** 拉取拖动进度条缩略图雪碧图元数据（videoshot），兼容无 cid 极速首开与仅返回 pvdata.bin 的稿件 */
   static async fetchVideoShot(bvid: string, cid: number): Promise<VideoShotInfo | null> {
-    if (bvid === '' || cid <= 0) {
+    if (bvid === '') {
       return null;
+    }
+    const params: Record<string, string> = { 'bvid': bvid, 'index': '1' };
+    if (cid > 0) {
+      params['cid'] = String(cid);
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/player/videoshot',
-      { 'bvid': bvid, 'cid': String(cid), 'index': '1' }
+      params
     );
     if (!res.ok || res.raw === null) {
       return null;
@@ -1705,11 +1709,26 @@ export class BiliVideoApi {
         }
       }
     }
+    let pvDataUrl: string = asStr(d['pvdata']);
+    if (pvDataUrl.startsWith('//')) {
+      pvDataUrl = 'https:' + pvDataUrl;
+    } else if (pvDataUrl.startsWith('http://')) {
+      pvDataUrl = 'https://' + pvDataUrl.substring(7);
+    }
     const rawIdx = d['index'];
     const idxSec: number[] = [];
     if (Array.isArray(rawIdx)) {
       for (let i = 0; i < rawIdx.length; i++) {
         idxSec.push(asNum(rawIdx[i] as Object, 0));
+      }
+    }
+    if (imgs.length > 0 && idxSec.length === 0 && pvDataUrl !== '') {
+      const pvRes: HttpBytesResult = await BiliHttp.getBytes(pvDataUrl, { '__guest__': '1' });
+      if (pvRes.ok && pvRes.data !== null && pvRes.data.byteLength >= 2) {
+        const bytes: Uint8Array = new Uint8Array(pvRes.data);
+        for (let i = 0; i + 1 < bytes.length; i += 2) {
+          idxSec.push((bytes[i] << 8) | bytes[i + 1]);
+        }
       }
     }
     // B 站 /x/player/videoshot?index=1 首项为与 pvdata.bin 头部 0x0000 对应的 0 哨兵位，
@@ -1725,7 +1744,7 @@ export class BiliVideoApi {
     const xSizeRaw: number = Math.floor(asNum(d['img_x_size'], 160));
     const ySizeRaw: number = Math.floor(asNum(d['img_y_size'], 90));
     return {
-      pvData: asStr(d['pvdata']),
+      pvData: pvDataUrl,
       imgXLen: xLenRaw > 0 ? xLenRaw : 10,
       imgYLen: yLenRaw > 0 ? yLenRaw : 10,
       imgXSize: xSizeRaw > 0 ? xSizeRaw : 160,

@@ -1,7 +1,6 @@
 import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
-import { image } from '@kit.ImageKit';
 import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -67,7 +66,12 @@ import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
-import { resolveVideoShotFrame, VideoShotCache, VideoShotFrameLoc } from '../../core/player/VideoShotPreview';
+import {
+  resolveVideoShotFrame,
+  VideoShotCache,
+  VideoShotFrameLoc,
+  VideoShotPreviewCanvas
+} from '../../core/player/VideoShotPreview';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -268,8 +272,12 @@ export struct PlayerPage {
   @State private highEnergy: VideoHighEnergy | null = null;
   @State private highEnergyBars: number[] = [];
   @State private videoShot: VideoShotInfo | null = null;
-  @State private dragPreviewFrame: image.PixelMap | null = null;
+  @State private dragPreviewSheetUrl: string = '';
+  @State private dragPreviewCol: number = 0;
+  @State private dragPreviewRow: number = 0;
+  @State private dragPreviewRev: number = 0;
   private videoShotCache: VideoShotCache = new VideoShotCache();
+  private videoShotRequestedKey: string = '';
   private lastPreviewFrameKey: string = '';
   @State private onlineTotal: string = '';
   @State private videoTags: string[] = [];
@@ -2430,9 +2438,49 @@ export struct PlayerPage {
 
   private resetPreviewShotState(dispose: boolean = false): void {
     this.videoShot = null;
-    this.dragPreviewFrame = null;
+    this.dragPreviewSheetUrl = '';
+    this.dragPreviewCol = 0;
+    this.dragPreviewRow = 0;
+    this.dragPreviewRev = 0;
+    this.videoShotRequestedKey = '';
     this.lastPreviewFrameKey = '';
     this.videoShotCache.clear(!dispose);
+  }
+
+  private requestVideoShotMeta(bvid: string, cid: number, sessionSeq: number): void {
+    if (bvid === '') {
+      return;
+    }
+    const reqKey: string = bvid + ':' + String(cid > 0 ? cid : 0);
+    if (this.videoShotRequestedKey === reqKey) {
+      return;
+    }
+    if (cid <= 0 && this.videoShot !== null) {
+      return;
+    }
+    this.videoShotRequestedKey = reqKey;
+    void BiliVideoApi.fetchVideoShot(bvid, cid).then((vs: VideoShotInfo | null) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || bvid !== this.currentBvid) {
+        return;
+      }
+      if (cid > 0 && this.currentCid > 0 && cid !== this.currentCid) {
+        return;
+      }
+      if (vs === null) {
+        if (this.videoShotRequestedKey === reqKey) {
+          this.videoShotRequestedKey = '';
+        }
+        return;
+      }
+      this.videoShot = vs;
+      if (vs.images.length > 0) {
+        if (this.isDraggingSlider) {
+          this.syncDragPreviewFrame(this.dragPreviewMs);
+        } else if (!NetUtil.isCellular()) {
+          void this.videoShotCache.ensureSheet(vs.images[0], vs);
+        }
+      }
+    });
   }
 
   private previewShotBoxW(): number {
@@ -2465,42 +2513,54 @@ export struct PlayerPage {
 
   private syncDragPreviewFrame(ms: number): void {
     const shot: VideoShotInfo | null = this.videoShot;
+    if (shot === null) {
+      if (this.currentBvid !== '' && this.param.isLive !== true) {
+        this.requestVideoShotMeta(this.currentBvid, this.currentCid, this.videoSessionSeq);
+      }
+      this.dragPreviewSheetUrl = '';
+      this.lastPreviewFrameKey = '';
+      return;
+    }
     const loc: VideoShotFrameLoc | null = resolveVideoShotFrame(shot, ms);
-    if (shot === null || loc === null) {
-      this.dragPreviewFrame = null;
+    if (loc === null) {
+      this.dragPreviewSheetUrl = '';
       this.lastPreviewFrameKey = '';
       return;
     }
     const frameKey: string = String(loc.sheetIdx) + ':' + String(loc.col) + ':' + String(loc.row);
-    if (frameKey === this.lastPreviewFrameKey && this.dragPreviewFrame !== null) {
+    if (frameKey === this.lastPreviewFrameKey &&
+      this.dragPreviewSheetUrl === loc.sheetUrl &&
+      this.videoShotCache.hasSheet(loc.sheetUrl)) {
       return;
     }
-    const pm: image.PixelMap | null = this.videoShotCache.getFrameSync(loc);
-    if (pm !== null) {
-      this.dragPreviewFrame = pm;
+    if (this.videoShotCache.hasSheet(loc.sheetUrl)) {
+      this.dragPreviewSheetUrl = loc.sheetUrl;
+      this.dragPreviewCol = loc.col;
+      this.dragPreviewRow = loc.row;
+      this.dragPreviewRev += 1;
       this.lastPreviewFrameKey = frameKey;
       if (loc.nextSheetUrl !== '' && !this.videoShotCache.hasSheet(loc.nextSheetUrl) && !this.videoShotCache.isFailed(loc.nextSheetUrl)) {
         void this.videoShotCache.ensureSheet(loc.nextSheetUrl, shot);
       }
       return;
     }
-    const targetCid: number = this.currentCid;
+    const reqSessionSeq: number = this.videoSessionSeq;
     void this.videoShotCache.ensureSheet(loc.sheetUrl, shot).then((ok: boolean) => {
-      if (!ok || this.pageDisposed || targetCid !== this.currentCid || this.videoShot !== shot) {
+      if (!ok || this.pageDisposed || reqSessionSeq !== this.videoSessionSeq || this.videoShot !== shot) {
         return;
       }
       if (!this.isDraggingSlider) {
         return;
       }
       const latestLoc: VideoShotFrameLoc | null = resolveVideoShotFrame(this.videoShot, this.dragPreviewMs);
-      if (latestLoc === null) {
+      if (latestLoc === null || !this.videoShotCache.hasSheet(latestLoc.sheetUrl)) {
         return;
       }
-      const latestPm: image.PixelMap | null = this.videoShotCache.getFrameSync(latestLoc);
-      if (latestPm !== null) {
-        this.dragPreviewFrame = latestPm;
-        this.lastPreviewFrameKey = String(latestLoc.sheetIdx) + ':' + String(latestLoc.col) + ':' + String(latestLoc.row);
-      }
+      this.dragPreviewSheetUrl = latestLoc.sheetUrl;
+      this.dragPreviewCol = latestLoc.col;
+      this.dragPreviewRow = latestLoc.row;
+      this.dragPreviewRev += 1;
+      this.lastPreviewFrameKey = String(latestLoc.sheetIdx) + ':' + String(latestLoc.col) + ':' + String(latestLoc.row);
     });
   }
 
@@ -2695,18 +2755,7 @@ export struct PlayerPage {
     } else if (heMode !== 'off') {
       this.fetchOfficialHighEnergy(bvid, cid, aid);
     }
-    void BiliVideoApi.fetchVideoShot(bvid, cid).then((vs: VideoShotInfo | null) => {
-      if (!this.pageDisposed && cid === this.currentCid) {
-        this.videoShot = vs;
-        if (vs !== null && vs.images.length > 0) {
-          if (this.isDraggingSlider) {
-            this.syncDragPreviewFrame(this.dragPreviewMs);
-          } else if (!NetUtil.isCellular()) {
-            void this.videoShotCache.ensureSheet(vs.images[0], vs);
-          }
-        }
-      }
-    });
+    this.requestVideoShotMeta(bvid, cid, this.videoSessionSeq);
     void BiliVideoApi.fetchPlayerV2Meta(bvid, cid).then((meta: PlayerV2Meta) => {
       if (cid !== this.currentCid) {
         return;
@@ -3485,13 +3534,17 @@ export struct PlayerPage {
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
     }
-    // 兜底：若次要加载已派发但当时缺少有效 aid，拿到详情真实 aid 后自动补刷对应评论区
-    if (detail.aid > 0 &&
-      detail.bvid === this.currentBvid &&
+    // 兜底：若次要加载已派发但当时缺少有效 aid/cid，拿到详情真实 aid/cid 后自动补刷评论区与进度条预览快照
+    if (detail.bvid === this.currentBvid &&
       this.secondaryDispatchedSessionSeq === this.videoSessionSeq) {
-      const detailOid: string = String(detail.aid);
-      if (this.loadedCommentOid !== detailOid && this.loadingCommentOid !== detailOid) {
-        void this.loadVideoComments(detailOid, this.commentSortMode, this.videoSessionSeq);
+      if (detail.aid > 0) {
+        const detailOid: string = String(detail.aid);
+        if (this.loadedCommentOid !== detailOid && this.loadingCommentOid !== detailOid) {
+          void this.loadVideoComments(detailOid, this.commentSortMode, this.videoSessionSeq);
+        }
+      }
+      if (this.currentCid > 0 && this.videoShot === null) {
+        this.requestVideoShotMeta(detail.bvid, this.currentCid, this.videoSessionSeq);
       }
     }
   }
@@ -7396,16 +7449,16 @@ export struct PlayerPage {
                     .fontColor('#FCA5A5')
                 }
               } else {
-                if (this.dragPreviewFrame !== null) {
-                  Image(this.dragPreviewFrame)
-                    .width(this.previewShotBoxW())
-                    .height(this.previewShotBoxH())
-                    .borderRadius(8)
-                    .objectFit(ImageFit.Cover)
-                    .interpolation(ImageInterpolation.Medium)
-                    .syncLoad(true)
-                    .backgroundColor('#FF111111')
-                    .border({ width: 1, color: '#66FFFFFF' })
+                if (this.dragPreviewSheetUrl !== '') {
+                  VideoShotPreviewCanvas({
+                    cache: this.videoShotCache,
+                    sheetUrl: this.dragPreviewSheetUrl,
+                    col: this.dragPreviewCol,
+                    row: this.dragPreviewRow,
+                    renderRev: this.dragPreviewRev,
+                    boxW: this.previewShotBoxW(),
+                    boxH: this.previewShotBoxH()
+                  })
                 }
                 Text(Format.durationMs(this.dragPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
                   .fontSize(Tokens.fsSub)
@@ -7859,6 +7912,9 @@ export struct PlayerPage {
                         .blockSize({ width: 12, height: 12 })
                         .onChange((val: number, mode: SliderChangeMode) => {
                           if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                            if (mode === SliderChangeMode.Begin) {
+                              this.seekCancelArmed = false;
+                            }
                             this.isDraggingSlider = true;
                             this.dragPreviewMs = val;
                             this.syncDragPreviewFrame(val);

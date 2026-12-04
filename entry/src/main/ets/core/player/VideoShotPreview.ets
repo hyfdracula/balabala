@@ -1,4 +1,7 @@
+import { common2D, drawing } from '@kit.ArkGraphics2D';
+import { LengthMetricsUnit } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
+import { DiagLog } from '../../common/DiagLog';
 import { VideoShotInfo } from '../../common/Types';
 import { BiliHttp, HttpBytesResult } from '../net/BiliHttp';
 
@@ -13,7 +16,7 @@ export interface VideoShotFrameLoc {
   nextSheetUrl: string;
 }
 
-interface DecodedShotSheet {
+export interface DecodedShotSheet {
   url: string;
   pixelMap: image.PixelMap;
   width: number;
@@ -24,7 +27,7 @@ interface DecodedShotSheet {
 
 interface DeferredReleaseJob {
   timerId: number;
-  frames: image.PixelMap[];
+  sheets: image.PixelMap[];
 }
 
 /**
@@ -84,29 +87,23 @@ function safeReleasePixelMap(pm: image.PixelMap | null | undefined): void {
 }
 
 /**
- * 进度条拖拽预览雪碧图解码与单帧裁剪缓存：
- * - 按需通过 BiliHttp 下载雪碧图（自动携带合法 Referer/UA），将 4800x2700 超大雪碧图安全降采样解码，避免显存/内存峰值；
- * - 从已解码的雪碧图 PixelMap 同步切出当前时间对应的单格小图 PixelMap，供 Image 组件零闪烁、零越界精准展示；
- * - 维护双层有界 LRU 缓存（最多 2 张整图 + 12 帧单格），并在切集/离页时安全释放全部原生 PixelMap 内存。
+ * 进度条拖拽预览雪碧图解码缓存：
+ * - 通过 BiliHttp 按需下载雪碧图（自动携带合法 Referer/UA），以鸿蒙默认原生格式做安全限宽解码；
+ * - 完全不依赖 readPixelsSync / BGRA 手动拷像素 / editable 位图，避免 DMA 步幅与通道反转问题；
+ * - 维护有界 LRU（最多 3 张整图），并在淘汰、切集与离页时安全延迟/立即释放原生 PixelMap 内存。
  */
 export class VideoShotCache {
-  private static readonly MAX_SHEETS: number = 2;
-  private static readonly MAX_FRAMES: number = 12;
+  private static readonly MAX_SHEETS: number = 3;
   private static readonly MAX_DECODE_W: number = 1920;
   private static readonly MAX_DECODE_H: number = 1440;
   private static readonly FAIL_COOLDOWN_MS: number = 5000;
 
   private sheets: Map<string, DecodedShotSheet> = new Map<string, DecodedShotSheet>();
-  private frames: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
   private inFlight: Map<string, Promise<DecodedShotSheet | null>> = new Map<string, Promise<DecodedShotSheet | null>>();
   private failedUntil: Map<string, number> = new Map<string, number>();
   private deferredJobs: DeferredReleaseJob[] = [];
-  private activeFrameKey: string = '';
+  private activeSheetUrl: string = '';
   private gen: number = 0;
-
-  private frameCacheKey(loc: VideoShotFrameLoc): string {
-    return loc.sheetUrl + '#' + String(loc.col) + 'x' + String(loc.row);
-  }
 
   hasSheet(sheetUrl: string): boolean {
     return sheetUrl !== '' && this.sheets.has(sheetUrl);
@@ -127,39 +124,22 @@ export class VideoShotCache {
     return true;
   }
 
-  /**
-   * 同步获取目标单帧 PixelMap（命中帧缓存或由已缓存雪碧图立即切帧）；若整图尚未下载解码则返回 null。
-   */
-  getFrameSync(loc: VideoShotFrameLoc): image.PixelMap | null {
-    const key: string = this.frameCacheKey(loc);
-    const cachedFrame: image.PixelMap | undefined = this.frames.get(key);
-    if (cachedFrame !== undefined) {
-      this.frames.delete(key);
-      this.frames.set(key, cachedFrame);
-      this.activeFrameKey = key;
-      return cachedFrame;
+  /** 同步获取已解码整图并刷新 LRU；若尚未就绪则返回 null。 */
+  getSheetSync(sheetUrl: string): DecodedShotSheet | null {
+    if (sheetUrl === '') {
+      return null;
     }
-    const sheet: DecodedShotSheet | undefined = this.sheets.get(loc.sheetUrl);
+    const sheet: DecodedShotSheet | undefined = this.sheets.get(sheetUrl);
     if (sheet === undefined) {
       return null;
     }
-    // 刷新整图 LRU 位置
-    this.sheets.delete(loc.sheetUrl);
-    this.sheets.set(loc.sheetUrl, sheet);
-
-    const sliced: image.PixelMap | null = this.sliceCellSync(sheet, loc.col, loc.row);
-    if (sliced === null) {
-      return null;
-    }
-    this.frames.set(key, sliced);
-    this.activeFrameKey = key;
-    this.evictOldFrames();
-    return sliced;
+    this.sheets.delete(sheetUrl);
+    this.sheets.set(sheetUrl, sheet);
+    this.activeSheetUrl = sheetUrl;
+    return sheet;
   }
 
-  /**
-   * 异步下载并解码指定雪碧图分片（同 URL 并发去重，受代际号保护防止切集串图与泄漏）。
-   */
+  /** 异步下载并解码指定雪碧图分片（同 URL 并发去重，受代际号保护防止切集串图与泄漏）。 */
   ensureSheet(sheetUrl: string, shot: VideoShotInfo): Promise<boolean> {
     if (sheetUrl === '' || this.isFailed(sheetUrl)) {
       return Promise.resolve(false);
@@ -197,141 +177,80 @@ export class VideoShotCache {
 
   /**
    * 清空缓存并释放原生 PixelMap。
-   * 页面仍在展示时传 deferFrameRelease=true，延迟 120ms 释放旧单帧避免 ArkUI 渲染管线读到已释放位图；
+   * 页面仍在展示时传 deferRelease=true，延迟 200ms 释放避免 GPU 渲染管线正在采样旧整图；
    * 离页销毁时传 false 立即回收全部资源。
    */
-  clear(deferFrameRelease: boolean): void {
+  clear(deferRelease: boolean): void {
     this.gen += 1;
     this.inFlight.clear();
     this.failedUntil.clear();
-    this.activeFrameKey = '';
+    this.activeSheetUrl = '';
 
+    const staleSheets: image.PixelMap[] = [];
     this.sheets.forEach((sheet: DecodedShotSheet) => {
-      safeReleasePixelMap(sheet.pixelMap);
+      staleSheets.push(sheet.pixelMap);
     });
     this.sheets.clear();
 
-    const staleFrames: image.PixelMap[] = [];
-    this.frames.forEach((pm: image.PixelMap) => {
-      staleFrames.push(pm);
-    });
-    this.frames.clear();
-
-    if (!deferFrameRelease) {
+    if (!deferRelease) {
       for (let i = 0; i < this.deferredJobs.length; i++) {
         const job: DeferredReleaseJob = this.deferredJobs[i];
         clearTimeout(job.timerId);
-        for (let j = 0; j < job.frames.length; j++) {
-          safeReleasePixelMap(job.frames[j]);
+        for (let j = 0; j < job.sheets.length; j++) {
+          safeReleasePixelMap(job.sheets[j]);
         }
       }
       this.deferredJobs = [];
-      for (let i = 0; i < staleFrames.length; i++) {
-        safeReleasePixelMap(staleFrames[i]);
+      for (let i = 0; i < staleSheets.length; i++) {
+        safeReleasePixelMap(staleSheets[i]);
       }
       return;
     }
 
-    this.scheduleDeferredRelease(staleFrames);
+    this.scheduleDeferredRelease(staleSheets);
   }
 
-  private scheduleDeferredRelease(frames: image.PixelMap[]): void {
-    if (frames.length === 0) {
+  private scheduleDeferredRelease(list: image.PixelMap[]): void {
+    if (list.length === 0) {
       return;
     }
-    const job: DeferredReleaseJob = { timerId: -1, frames: frames };
+    const job: DeferredReleaseJob = { timerId: -1, sheets: list };
     job.timerId = setTimeout(() => {
-      for (let i = 0; i < job.frames.length; i++) {
-        safeReleasePixelMap(job.frames[i]);
+      for (let i = 0; i < job.sheets.length; i++) {
+        safeReleasePixelMap(job.sheets[i]);
       }
       const idx: number = this.deferredJobs.indexOf(job);
       if (idx >= 0) {
         this.deferredJobs.splice(idx, 1);
       }
-    }, 120);
+    }, 200);
     this.deferredJobs.push(job);
   }
 
   private putSheet(sheet: DecodedShotSheet): void {
     const old: DecodedShotSheet | undefined = this.sheets.get(sheet.url);
     if (old !== undefined) {
-      safeReleasePixelMap(old.pixelMap);
       this.sheets.delete(sheet.url);
+      this.scheduleDeferredRelease([old.pixelMap]);
     }
     this.sheets.set(sheet.url, sheet);
-    while (this.sheets.size > VideoShotCache.MAX_SHEETS) {
-      const firstIter = this.sheets.keys().next();
-      if (firstIter.done) {
-        break;
-      }
-      const oldestKey: string = firstIter.value;
-      const evicted: DecodedShotSheet | undefined = this.sheets.get(oldestKey);
-      this.sheets.delete(oldestKey);
-      if (evicted !== undefined) {
-        safeReleasePixelMap(evicted.pixelMap);
-      }
-    }
-  }
-
-  private evictOldFrames(): void {
-    if (this.frames.size <= VideoShotCache.MAX_FRAMES) {
+    if (this.sheets.size <= VideoShotCache.MAX_SHEETS) {
       return;
     }
-    const keys: string[] = Array.from(this.frames.keys());
+    const keys: string[] = Array.from(this.sheets.keys());
     const evicted: image.PixelMap[] = [];
-    for (let i = 0; i < keys.length && this.frames.size > VideoShotCache.MAX_FRAMES; i++) {
+    for (let i = 0; i < keys.length && this.sheets.size > VideoShotCache.MAX_SHEETS; i++) {
       const k: string = keys[i];
-      if (k === this.activeFrameKey) {
+      if (k === this.activeSheetUrl || k === sheet.url) {
         continue;
       }
-      const pm: image.PixelMap | undefined = this.frames.get(k);
-      this.frames.delete(k);
-      if (pm !== undefined) {
-        evicted.push(pm);
+      const item: DecodedShotSheet | undefined = this.sheets.get(k);
+      this.sheets.delete(k);
+      if (item !== undefined) {
+        evicted.push(item.pixelMap);
       }
     }
     this.scheduleDeferredRelease(evicted);
-  }
-
-  private sliceCellSync(sheet: DecodedShotSheet, col: number, row: number): image.PixelMap | null {
-    if (sheet.width <= 0 || sheet.height <= 0 || sheet.cols <= 0 || sheet.rows <= 0) {
-      return null;
-    }
-    const safeCol: number = Math.max(0, Math.min(sheet.cols - 1, col));
-    const safeRow: number = Math.max(0, Math.min(sheet.rows - 1, row));
-    const x: number = Math.floor((safeCol * sheet.width) / sheet.cols);
-    const y: number = Math.floor((safeRow * sheet.height) / sheet.rows);
-    const nextX: number = Math.floor(((safeCol + 1) * sheet.width) / sheet.cols);
-    const nextY: number = Math.floor(((safeRow + 1) * sheet.height) / sheet.rows);
-    const w: number = Math.max(1, Math.min(sheet.width - x, nextX - x));
-    const h: number = Math.max(1, Math.min(sheet.height - y, nextY - y));
-    if (x < 0 || y < 0 || x + w > sheet.width || y + h > sheet.height) {
-      return null;
-    }
-    try {
-      const buf: ArrayBuffer = new ArrayBuffer(w * h * 4);
-      const area: image.PositionArea = {
-        pixels: buf,
-        offset: 0,
-        stride: w * 4,
-        region: {
-          x: x,
-          y: y,
-          size: { width: w, height: h }
-        }
-      };
-      sheet.pixelMap.readPixelsSync(area);
-      const initOpts: image.InitializationOptions = {
-        size: { width: w, height: h },
-        srcPixelFormat: image.PixelMapFormat.BGRA_8888,
-        pixelFormat: image.PixelMapFormat.BGRA_8888,
-        alphaType: image.AlphaType.OPAQUE,
-        editable: false
-      };
-      return image.createPixelMapSync(buf, initOpts);
-    } catch (_e) {
-      return null;
-    }
   }
 
   private async downloadAndDecodeSheet(
@@ -344,7 +263,11 @@ export class VideoShotCache {
       'accept': 'image/jpeg,image/webp,image/png,image/*,*/*;q=0.8'
     };
     const res: HttpBytesResult = await BiliHttp.getBytes(sheetUrl, headers);
-    if (reqGen !== this.gen || !res.ok || res.data === null || res.data.byteLength <= 0) {
+    if (reqGen !== this.gen) {
+      return null;
+    }
+    if (!res.ok || res.data === null || res.data.byteLength <= 0) {
+      DiagLog.record('SHOT', 'fetch fail ' + DiagLog.cleanUrl(sheetUrl) + ' http=' + String(res.statusCode));
       return null;
     }
     let imgSrc: image.ImageSource | null = null;
@@ -377,21 +300,26 @@ export class VideoShotCache {
       const scaleW: number = origW > VideoShotCache.MAX_DECODE_W ? (VideoShotCache.MAX_DECODE_W / origW) : 1;
       const scaleH: number = origH > VideoShotCache.MAX_DECODE_H ? (VideoShotCache.MAX_DECODE_H / origH) : 1;
       const scale: number = Math.min(1, scaleW, scaleH);
-      const decodeOpts: image.DecodingOptions = {
-        editable: true,
-        desiredPixelFormat: image.PixelMapFormat.BGRA_8888
-      };
+      let pm: image.PixelMap | null = null;
       if (scale < 1) {
         const origCellW: number = origW / cols;
         const origCellH: number = origH / rows;
         const targetCellW: number = Math.max(16, Math.floor(origCellW * scale));
         const targetCellH: number = Math.max(16, Math.round(targetCellW * (origCellH / origCellW)));
-        decodeOpts.desiredSize = {
-          width: targetCellW * cols,
-          height: targetCellH * rows
+        const decodeOpts: image.DecodingOptions = {
+          desiredSize: {
+            width: targetCellW * cols,
+            height: targetCellH * rows
+          }
         };
+        try {
+          pm = await imgSrc.createPixelMap(decodeOpts);
+        } catch (_eDown) {
+          pm = await imgSrc.createPixelMap();
+        }
+      } else {
+        pm = await imgSrc.createPixelMap();
       }
-      const pm: image.PixelMap = await imgSrc.createPixelMap(decodeOpts);
       if (reqGen !== this.gen) {
         safeReleasePixelMap(pm);
         return null;
@@ -409,7 +337,8 @@ export class VideoShotCache {
         cols: cols,
         rows: rows
       };
-    } catch (_e) {
+    } catch (e) {
+      DiagLog.record('SHOT', 'decode fail ' + DiagLog.cleanUrl(sheetUrl) + ' err=' + String(e));
       return null;
     } finally {
       if (imgSrc !== null) {
@@ -419,5 +348,102 @@ export class VideoShotCache {
         }
       }
     }
+  }
+}
+
+/**
+ * 硬件加速单帧雪碧图预览画布：
+ * - 基于 DrawingRenderingContext(LengthMetricsUnit.PX) + drawing.Canvas.drawImageRectWithSrc(STRICT)，
+ *   源矩形与目标矩形均为精确物理像素坐标，无 API 18 vp/px 单位歧义、无 readPixels 步幅/偏色风险、无相邻格渗色；
+ * - 每次挂载持有独立渲染上下文，彻底杜绝条件渲染切换导致的 Canvas 上下文冲突。
+ */
+@Component
+export struct VideoShotPreviewCanvas {
+  cache: VideoShotCache = new VideoShotCache();
+  @Prop @Watch('redraw') sheetUrl: string = '';
+  @Prop @Watch('redraw') col: number = 0;
+  @Prop @Watch('redraw') row: number = 0;
+  @Prop @Watch('redraw') renderRev: number = 0;
+  @Prop boxW: number = 128;
+  @Prop boxH: number = 72;
+
+  private drawCtx: DrawingRenderingContext = new DrawingRenderingContext(LengthMetricsUnit.PX);
+  private ready: boolean = false;
+
+  private redraw(): void {
+    if (!this.ready || this.sheetUrl === '') {
+      return;
+    }
+    const sheet: DecodedShotSheet | null = this.cache.getSheetSync(this.sheetUrl);
+    if (sheet === null || sheet.width <= 0 || sheet.height <= 0 || sheet.cols <= 0 || sheet.rows <= 0) {
+      return;
+    }
+    let dstW: number = this.drawCtx.size.width;
+    let dstH: number = this.drawCtx.size.height;
+    if (!Number.isFinite(dstW) || dstW <= 0 || !Number.isFinite(dstH) || dstH <= 0) {
+      dstW = this.getUIContext().vp2px(this.boxW);
+      dstH = this.getUIContext().vp2px(this.boxH);
+    }
+    if (dstW <= 0 || dstH <= 0) {
+      return;
+    }
+    const safeCol: number = Math.max(0, Math.min(sheet.cols - 1, this.col));
+    const safeRow: number = Math.max(0, Math.min(sheet.rows - 1, this.row));
+    const sx: number = Math.floor((safeCol * sheet.width) / sheet.cols);
+    const sy: number = Math.floor((safeRow * sheet.height) / sheet.rows);
+    const nextX: number = Math.floor(((safeCol + 1) * sheet.width) / sheet.cols);
+    const nextY: number = Math.floor(((safeRow + 1) * sheet.height) / sheet.rows);
+    const sw: number = Math.max(1, Math.min(sheet.width - sx, nextX - sx));
+    const sh: number = Math.max(1, Math.min(sheet.height - sy, nextY - sy));
+    const srcRect: common2D.Rect = {
+      left: sx,
+      top: sy,
+      right: sx + sw,
+      bottom: sy + sh
+    };
+    const dstRect: common2D.Rect = {
+      left: 0,
+      top: 0,
+      right: dstW,
+      bottom: dstH
+    };
+    try {
+      const bgColor: common2D.Color = { alpha: 255, red: 17, green: 17, blue: 17 };
+      const sampling: drawing.SamplingOptions = new drawing.SamplingOptions(drawing.FilterMode.FILTER_MODE_LINEAR);
+      this.drawCtx.canvas.clear(bgColor);
+      this.drawCtx.canvas.drawImageRectWithSrc(
+        sheet.pixelMap,
+        srcRect,
+        dstRect,
+        sampling,
+        drawing.SrcRectConstraint.STRICT
+      );
+      this.drawCtx.invalidate();
+    } catch (e) {
+      DiagLog.record('SHOT', 'draw fail: ' + String(e));
+    }
+  }
+
+  build() {
+    Stack() {
+      Canvas(this.drawCtx)
+        .width('100%')
+        .height('100%')
+        .onReady(() => {
+          this.ready = true;
+          this.redraw();
+        })
+        .onAreaChange(() => {
+          if (this.ready) {
+            this.redraw();
+          }
+        })
+    }
+    .width(this.boxW)
+    .height(this.boxH)
+    .borderRadius(8)
+    .clip(true)
+    .backgroundColor('#FF111111')
+    .border({ width: 1, color: '#66FFFFFF' })
   }
 }
