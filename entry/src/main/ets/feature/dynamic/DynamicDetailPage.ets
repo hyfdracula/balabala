@@ -290,8 +290,16 @@ export struct DynamicDetailPage {
     this.scheduleMainAvatarScan(list, true);
   }
 
+  private gridImageCols(total: number): number {
+    return (total === 2 || total === 4) ? 2 : 3;
+  }
+
+  private gridFlatIndex(total: number, rIdx: number, cIdx: number): number {
+    return rIdx * this.gridImageCols(total) + cIdx;
+  }
+
   private chunkImages(imgs: string[]): string[][] {
-    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
+    const cols: number = this.gridImageCols(imgs.length);
     const rows: string[][] = [];
     for (let i = 0; i < imgs.length; i += cols) {
       rows.push(imgs.slice(i, i + cols));
@@ -302,6 +310,15 @@ export struct DynamicDetailPage {
   private openBigImage(url: string, nodeId: string, radiusVp: number = Tokens.rSm): void {
     Haptics.tap();
     HeroTransition.openBigImage(this.getUIContext(), url, nodeId, radiusVp);
+  }
+
+  private openBigImageGallery(imgs: string[], idx: number, radiusVp: number = Tokens.rSm): void {
+    Haptics.tap();
+    const ids: string[] = [];
+    for (let i = 0; i < imgs.length; i++) {
+      ids.push('hl_dynd_img_' + this.dyn.id + '_' + String(i));
+    }
+    HeroTransition.openBigImageGallery(this.getUIContext(), imgs, idx, ids, radiusVp);
   }
 
   private openUp(mid: number, name: string, face: string): void {
@@ -1322,22 +1339,26 @@ export struct DynamicDetailPage {
                       Row({ space: 6 }) {
                         ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
                           Image(imgUrl)
-                            .id('hl_dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx))
+                            .id('hl_dynd_img_' + this.dyn.id + '_' + this.gridFlatIndex(this.dyn.images.length, rIdx, cIdx))
                             .layoutWeight(1)
                             .aspectRatio(1)
                             .borderRadius(Tokens.rSm)
                             .objectFit(ImageFit.Cover)
                             .backgroundColor(Tokens.surface2)
                             .onClick(() => {
-                              this.openBigImage(imgUrl, 'hl_dynd_img_' + this.dyn.id + '_' + (rIdx * 3 + cIdx), Tokens.rSm);
+                              this.openBigImageGallery(
+                                this.dyn.images,
+                                this.gridFlatIndex(this.dyn.images.length, rIdx, cIdx),
+                                Tokens.rSm
+                              );
                             })
                         }, (imgUrl: string, cIdx: number) => 'dimg_r' + rIdx + '_c' + cIdx + '_' + imgUrl)
-                        if (rowImgs.length < ((this.dyn.images.length === 2 || this.dyn.images.length === 4) ? 2 : 3)) {
-                          Blank().layoutWeight(((this.dyn.images.length === 2 || this.dyn.images.length === 4) ? 2 : 3) - rowImgs.length)
+                        if (rowImgs.length < this.gridImageCols(this.dyn.images.length)) {
+                          Blank().layoutWeight(this.gridImageCols(this.dyn.images.length) - rowImgs.length)
                         }
                       }
                       .width('100%')
-                    }, (_row: string[], rIdx: number) => 'drow_' + rIdx)
+                    }, (_row: string[], rIdx: number) => 'drow_' + rIdx + '_' + this.dyn.images.length)
                   }
                   .width('100%')
                 }

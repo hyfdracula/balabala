@@ -304,8 +304,24 @@ export struct DynamicFeedCard {
     };
   }
 
+  private gridImageCols(total: number): number {
+    return (total === 2 || total === 4) ? 2 : 3;
+  }
+
+  private gridFlatIndex(total: number, rIdx: number, cIdx: number): number {
+    return rIdx * this.gridImageCols(total) + cIdx;
+  }
+
+  private buildImageNodeIds(count: number, suffix: string): string[] {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      ids.push(this.heroPrefix + suffix + String(i));
+    }
+    return ids;
+  }
+
   private chunkImages(imgs: string[]): string[][] {
-    const cols: number = (imgs.length === 2 || imgs.length === 4) ? 2 : 3;
+    const cols: number = this.gridImageCols(imgs.length);
     const rows: string[][] = [];
     for (let i = 0; i < imgs.length; i += cols) {
       rows.push(imgs.slice(i, i + cols));
@@ -638,7 +654,13 @@ export struct DynamicFeedCard {
               );
             } else if (kind === 'image' && item.images.length > 0) {
               Haptics.tap();
-              HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_lm', Tokens.rSm);
+              HeroTransition.openBigImageGallery(
+                this.getUIContext(),
+                item.images,
+                0,
+                [this.heroPrefix + '_lm'],
+                Tokens.rSm
+              );
             } else if (kind === 'orig_video') {
               Haptics.tap();
               HeroTransition.captureForPlayer(
@@ -1005,7 +1027,13 @@ export struct DynamicFeedCard {
           .width('100%')
           .onClick(() => {
             Haptics.tap();
-            HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
+            HeroTransition.openBigImageGallery(
+              this.getUIContext(),
+              item.images,
+              0,
+              [this.heroPrefix + '_i0'],
+              Tokens.rSm
+            );
           })
         } else if (compact) {
           Column({ space: 4 }) {
@@ -1039,10 +1067,11 @@ export struct DynamicFeedCard {
                       this.onOpenDetail(item, false);
                     } else {
                       Haptics.tap();
-                      HeroTransition.openBigImage(
+                      HeroTransition.openBigImageGallery(
                         this.getUIContext(),
-                        imgUrl,
-                        this.heroPrefix + '_ic_' + (rIdx * 2 + cIdx),
+                        item.images,
+                        rIdx * 2 + cIdx,
+                        this.buildImageNodeIds(item.images.length > 4 ? 3 : item.images.length, '_ic_'),
                         Tokens.rSm
                       );
                     }
@@ -1062,7 +1091,7 @@ export struct DynamicFeedCard {
               Row({ space: 6 }) {
                 ForEach(rowImgs, (imgUrl: string, cIdx: number) => {
                   Image(imgUrl)
-                    .id(this.heroPrefix + '_ig_' + (rIdx * 3 + cIdx))
+                    .id(this.heroPrefix + '_ig_' + this.gridFlatIndex(item.images.length, rIdx, cIdx))
                     .layoutWeight(1)
                     .aspectRatio(1)
                     .borderRadius(Tokens.rSm)
@@ -1070,16 +1099,17 @@ export struct DynamicFeedCard {
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
                       Haptics.tap();
-                      HeroTransition.openBigImage(
+                      HeroTransition.openBigImageGallery(
                         this.getUIContext(),
-                        imgUrl,
-                        this.heroPrefix + '_ig_' + (rIdx * 3 + cIdx),
+                        item.images,
+                        this.gridFlatIndex(item.images.length, rIdx, cIdx),
+                        this.buildImageNodeIds(item.images.length, '_ig_'),
                         Tokens.rSm
                       );
                     })
                 }, (_imgUrl: string, cIdx: number) => item.id + '_r' + rIdx + '_c' + cIdx)
-                if (rowImgs.length < ((item.images.length === 2 || item.images.length === 4) ? 2 : 3)) {
-                  Blank().layoutWeight(((item.images.length === 2 || item.images.length === 4) ? 2 : 3) - rowImgs.length)
+                if (rowImgs.length < this.gridImageCols(item.images.length)) {
+                  Blank().layoutWeight(this.gridImageCols(item.images.length) - rowImgs.length)
                 }
               }
               .width('100%')

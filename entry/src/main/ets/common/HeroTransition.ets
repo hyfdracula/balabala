@@ -62,6 +62,9 @@ export interface BigImageOpenSnapshot {
   radiusVp: number;
   winW: number;
   winH: number;
+  urls: string[];
+  initialIndex: number;
+  nodeIds: string[];
 }
 
 /**
@@ -378,7 +381,7 @@ export class HeroTransition {
   }
 
   /**
-   * 统一全站大图打开入口：
+   * 统一全站大图打开入口（单图）：
    * - 一镜到底开启且提供有效缩略图节点 id 时，捕获实时坐标并以一镜到底展开；
    * - 关闭或无源节点（如更多菜单「看高清封面」）时，保留原有优雅居中缩放淡入。
    */
@@ -391,6 +394,52 @@ export class HeroTransition {
     if (url === '') {
       return;
     }
+    HeroTransition.openBigImageGallery(
+      uiCtx,
+      [url],
+      0,
+      nodeId !== '' ? [nodeId] : [],
+      radiusVp
+    );
+  }
+
+  /**
+   * 统一全站多图画廊大图打开入口（支持左右滑动切换与对应缩略图一镜到底归位）：
+   * - 自动过滤空链接并安全钳制起始索引；
+   * - nodeIds 与 urls 按索引一一对应，缺失或空串项在关闭时自动平滑淡出退场。
+   */
+  static openBigImageGallery(
+    uiCtx: UIContext | null,
+    urls: string[],
+    initialIndex: number = 0,
+    nodeIds: string[] = [],
+    radiusVp: number = 8
+  ): void {
+    const cleanUrls: string[] = [];
+    const cleanNodeIds: string[] = [];
+    let mappedIndex: number = -1;
+    const rawTarget: number = Number.isFinite(initialIndex) ? Math.floor(initialIndex) : 0;
+    for (let i = 0; i < urls.length; i++) {
+      const u: string = urls[i];
+      if (u === undefined || u === null || u.trim() === '') {
+        continue;
+      }
+      const nid: string = (i < nodeIds.length && nodeIds[i] !== undefined && nodeIds[i] !== null) ? nodeIds[i] : '';
+      if (i === rawTarget) {
+        mappedIndex = cleanUrls.length;
+      }
+      cleanUrls.push(u);
+      cleanNodeIds.push(nid);
+    }
+    if (cleanUrls.length === 0) {
+      return;
+    }
+    const safeIdx: number = mappedIndex >= 0
+      ? mappedIndex
+      : Math.max(0, Math.min(cleanUrls.length - 1, rawTarget));
+    const url: string = cleanUrls[safeIdx];
+    const nodeId: string = safeIdx < cleanNodeIds.length ? cleanNodeIds[safeIdx] : '';
+
     const winW: number = HeroTransition.currentWinW();
     const winH: number = HeroTransition.currentWinH();
     let rect: HeroRectVp | null = null;
@@ -403,7 +452,10 @@ export class HeroTransition {
       rect: rect,
       radiusVp: rect !== null ? Math.max(0, radiusVp) : 0,
       winW: winW,
-      winH: winH
+      winH: winH,
+      urls: cleanUrls,
+      initialIndex: safeIdx,
+      nodeIds: cleanNodeIds
     };
     AppStorage.setOrCreate('bigImgGeoId', rect !== null ? nodeId : '');
     AppStorage.setOrCreate('bigImg', url);

@@ -173,7 +173,11 @@ export struct CommentImageStrip {
               .backgroundColor(Tokens.surface2)
               .onClick(() => {
                 Haptics.tap();
-                HeroTransition.openBigImage(this.getUIContext(), imgUrl, this.heroPrefix + '_' + imgIdx, 8);
+                const ids: string[] = [];
+                for (let i = 0; i < this.images.length; i++) {
+                  ids.push(this.heroPrefix + '_' + String(i));
+                }
+                HeroTransition.openBigImageGallery(this.getUIContext(), this.images, imgIdx, ids, 8);
               })
           }, (imgUrl: string, imgIdx: number) => this.keyPrefix + '_' + imgIdx + '_' + imgUrl)
         }
