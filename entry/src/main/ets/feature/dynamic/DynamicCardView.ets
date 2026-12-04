@@ -10,6 +10,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { DynamicReserveCard } from './DynamicReserveCard';
 
 export interface DynBucketEntry {
   item: DynamicFeedItem;
@@ -83,17 +84,19 @@ export class DynamicLayoutCalc {
     const innerW: number = Math.max(80, cardW - 22);
 
     if (effectiveLayout === 'list') {
+      const resInfo = item.reserve !== undefined ? item.reserve : item.origReserve;
+      const resH: number = resInfo !== undefined ? (resInfo.desc3 !== '' ? 78 : 60) : 0;
       const hasThumb: boolean = (item.videoBvid !== '' && item.videoCover !== '')
         || ((item.liveRoomId ?? 0) > 0)
         || item.images.length > 0
         || (item.origVideoBvid !== '' && item.origVideoCover !== '');
       if (hasThumb) {
-        return 146;
+        return 146 + resH;
       }
       const charsPerLine: number = Math.max(12, Math.floor(innerW / 14));
       const textLines: number = item.text !== '' ? Math.min(3, Math.max(1, Math.ceil(item.text.length / charsPerLine))) : 0;
       const origH: number = (item.origAuthorName !== '' || item.origText !== '') ? 54 : 0;
-      return 66 + textLines * 19 + origH;
+      return 66 + textLines * 19 + origH + resH;
     }
 
     if (effectiveLayout === 'large') {
@@ -116,8 +119,14 @@ export class DynamicLayoutCalc {
         const cell: number = (innerW - 6 * (imgCols - 1)) / imgCols;
         h += Math.round(rows * cell + (rows - 1) * 6) + 10;
       }
-      if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+      if (item.reserve !== undefined) {
+        h += item.reserve.desc3 !== '' ? 88 : 68;
+      }
+      if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
         h += item.origVideoCover !== '' ? 112 : 76;
+        if (item.origReserve !== undefined) {
+          h += item.origReserve.desc3 !== '' ? 82 : 64;
+        }
       }
       return h;
     }
@@ -160,11 +169,23 @@ export class DynamicLayoutCalc {
         h += Math.round(rows * cell + (rows - 1) * 6) + 8;
       }
     }
-    if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+    if (item.reserve !== undefined) {
+      if (isDense) {
+        h += item.reserve.desc3 !== '' ? 94 : 78;
+      } else if (isCompact) {
+        h += item.reserve.desc3 !== '' ? 104 : 84;
+      } else {
+        h += item.reserve.desc3 !== '' ? 84 : 66;
+      }
+    }
+    if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
       if (item.origVideoCover !== '') {
         h += isCompact ? (Math.round((contentW - 14) / 1.77) + 56) : 96;
       } else {
         h += isDense ? 46 : 64;
+      }
+      if (item.origReserve !== undefined) {
+        h += isCompact ? (item.origReserve.desc3 !== '' ? 96 : 78) : (item.origReserve.desc3 !== '' ? 80 : 62);
       }
     }
     return h;
@@ -356,8 +377,11 @@ export struct DynamicFeedCard {
     if (item.type === 'DYNAMIC_TYPE_ARTICLE') {
       return '专栏';
     }
-    if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+    if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
       return '转发';
+    }
+    if (item.reserve !== undefined) {
+      return item.reserve.desc3 !== '' ? '预约抽奖' : '预约';
     }
     if (item.images.length > 0) {
       return '图文';
@@ -723,8 +747,8 @@ export struct DynamicFeedCard {
             maxLinesVal: 3
           })
         }
-        if (item.origAuthorName !== '' || item.origText !== '') {
-          Column({ space: 3 }) {
+        if (item.origAuthorName !== '' || item.origText !== '' || item.origReserve !== undefined) {
+          Column({ space: 5 }) {
             if (item.origAuthorName !== '') {
               Text('@' + item.origAuthorName)
                 .fontSize(11)
@@ -738,6 +762,19 @@ export struct DynamicFeedCard {
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
+            if (item.origReserve !== undefined) {
+              DynamicReserveCard({
+                reserve: item.origReserve,
+                compact: true,
+                stacked: this.cardWidthVp < 255,
+                inRepost: true,
+                authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
+                authorMid: item.origReserve.upMid,
+                authorFace: '',
+                onOpenVideo: this.onOpenVideo,
+                onOpenLive: this.onOpenLive
+              })
+            }
           }
           .width('100%')
           .padding(8)
@@ -745,6 +782,30 @@ export struct DynamicFeedCard {
           .backgroundColor(Tokens.surface2)
           .alignItems(HorizontalAlign.Start)
         }
+      }
+
+      if (item.reserve !== undefined) {
+        DynamicReserveCard({
+          reserve: item.reserve,
+          compact: true,
+          stacked: this.cardWidthVp < 240,
+          authorName: item.authorName,
+          authorMid: item.authorMid,
+          authorFace: item.authorFace,
+          onOpenVideo: this.onOpenVideo,
+          onOpenLive: this.onOpenLive
+        })
+      } else if (item.origReserve !== undefined && this.listMediaKind(item) !== 'none') {
+        DynamicReserveCard({
+          reserve: item.origReserve,
+          compact: true,
+          stacked: this.cardWidthVp < 240,
+          authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
+          authorMid: item.origReserve.upMid,
+          authorFace: '',
+          onOpenVideo: this.onOpenVideo,
+          onOpenLive: this.onOpenLive
+        })
       }
 
       this.actionBar(item, idx, false, true)
@@ -1119,8 +1180,23 @@ export struct DynamicFeedCard {
         }
       }
 
+      // 预约 / 预约抽奖活动卡片
+      if (item.reserve !== undefined) {
+        DynamicReserveCard({
+          reserve: item.reserve,
+          compact: compact,
+          dense: dense,
+          stacked: dense || this.cardWidthVp < 235,
+          authorName: item.authorName,
+          authorMid: item.authorMid,
+          authorFace: item.authorFace,
+          onOpenVideo: this.onOpenVideo,
+          onOpenLive: this.onOpenLive
+        })
+      }
+
       // 转发原动态
-      if (item.origAuthorName !== '' || item.origVideoTitle !== '') {
+      if (item.origAuthorName !== '' || item.origVideoTitle !== '' || item.origReserve !== undefined) {
         Column({ space: dense ? 4 : 6 }) {
           if (item.origAuthorName !== '') {
             Text('@' + item.origAuthorName)
@@ -1210,6 +1286,20 @@ export struct DynamicFeedCard {
                 this.onOpenVideo(item.origVideoBvid, 0, item.origVideoTitle, item.origVideoCover, item.origAuthorName, 0, '');
               })
             }
+          }
+          if (item.origReserve !== undefined) {
+            DynamicReserveCard({
+              reserve: item.origReserve,
+              compact: compact,
+              dense: dense,
+              stacked: dense || this.cardWidthVp < 255,
+              inRepost: true,
+              authorName: item.origAuthorName !== '' ? item.origAuthorName : item.authorName,
+              authorMid: item.origReserve.upMid,
+              authorFace: '',
+              onOpenVideo: this.onOpenVideo,
+              onOpenLive: this.onOpenLive
+            })
           }
         }
         .width('100%')

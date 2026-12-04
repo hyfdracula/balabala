@@ -138,6 +138,33 @@ export interface DynamicLiveUpItem {
   cover: string;
 }
 
+export interface DynamicReserveInfo {
+  rid: number;
+  title: string;
+  desc1: string;
+  desc1Style: number;
+  desc2: string;
+  desc2Visible: boolean;
+  desc3: string;
+  desc3JumpUrl: string;
+  reserveTotal: number;
+  state: number;
+  stype: number;
+  upMid: number;
+  jumpUrl: string;
+  hasButton: boolean;
+  btnType: number;
+  btnStatus: number;
+  btnCheckText: string;
+  btnUncheckText: string;
+  btnToast: string;
+  btnDisable: boolean;
+  btnJumpText: string;
+  btnJumpUrl: string;
+  dynId: string;
+  fetchedAt: number;
+}
+
 export interface DynamicFeedItem {
   id: string;
   type: string;
@@ -172,6 +199,8 @@ export interface DynamicFeedItem {
   liveCover?: string;
   liveArea?: string;
   liveStatus?: number;
+  reserve?: DynamicReserveInfo;
+  origReserve?: DynamicReserveInfo;
 }
 
 export interface CommentItem {

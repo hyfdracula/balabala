@@ -617,7 +617,9 @@ export struct DynamicTabPage {
             liveTitle: cur.liveTitle,
             liveCover: cur.liveCover,
             liveArea: cur.liveArea,
-            liveStatus: cur.liveStatus
+            liveStatus: cur.liveStatus,
+            reserve: cur.reserve,
+            origReserve: cur.origReserve
           };
           cloned[idx] = updated;
           this.items = cloned;

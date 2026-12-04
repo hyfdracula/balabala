@@ -20,6 +20,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
+import { DynamicReserveCard } from '../dynamic/DynamicReserveCard';
 
 const UP_MAIN_TABS: SegmentOption[] = [
   { id: 'video', label: '投稿视频' },
@@ -124,6 +125,46 @@ export struct UpSpacePage {
     Haptics.tap();
     const p: DynamicDetailRouteParam = { item: d, focusComment: false };
     this.stack.pushPathByName('dynamic_detail', p);
+  }
+
+  private openDynVideo(bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
+    if (bvid === '') {
+      return;
+    }
+    PlayPreloadCache.warmVideo(bvid, 0);
+    const p: PlayerRouteParam = {
+      bvid: bvid,
+      aid: aid,
+      cid: 0,
+      title: title,
+      cover: cover,
+      ownerName: upName,
+      ownerMid: upMid,
+      ownerFace: upFace,
+      duration: 0
+    };
+    this.stack.pushPathByName('player', p);
+  }
+
+  private openDynLive(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
+    if (roomId <= 0) {
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: roomId,
+      cid: roomId,
+      title: title !== '' ? title : (upName + ' 的直播间'),
+      cover: cover !== '' ? cover : upFace,
+      ownerName: upName,
+      ownerMid: upMid,
+      ownerFace: upFace,
+      duration: 0,
+      isLive: true,
+      roomId: roomId
+    };
+    this.stack.pushPathByName('player', p);
   }
 
   private async loadVideos(reset: boolean): Promise<void> {
@@ -654,6 +695,36 @@ export struct UpSpacePage {
                           }, (img: string, idx: number) => d.id + '_uimg_' + idx)
                         }
                         .width('100%')
+                      }
+
+                      if (d.reserve !== undefined) {
+                        DynamicReserveCard({
+                          reserve: d.reserve,
+                          compact: true,
+                          authorName: d.authorName !== '' ? d.authorName : this.param.name,
+                          authorMid: d.authorMid > 0 ? d.authorMid : this.param.mid,
+                          authorFace: d.authorFace !== '' ? d.authorFace : (this.info !== null ? this.info.face : this.param.face),
+                          onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                            this.openDynVideo(bvid, aid, title, cover, upName, upMid, upFace);
+                          },
+                          onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                            this.openDynLive(roomId, title, cover, upName, upMid, upFace);
+                          }
+                        })
+                      } else if (d.origReserve !== undefined) {
+                        DynamicReserveCard({
+                          reserve: d.origReserve,
+                          compact: true,
+                          authorName: d.origAuthorName !== '' ? d.origAuthorName : this.param.name,
+                          authorMid: d.origReserve.upMid,
+                          authorFace: '',
+                          onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                            this.openDynVideo(bvid, aid, title, cover, upName, upMid, upFace);
+                          },
+                          onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                            this.openDynLive(roomId, title, cover, upName, upMid, upFace);
+                          }
+                        })
                       }
 
                       Row({ space: 16 }) {

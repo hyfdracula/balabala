@@ -4,6 +4,7 @@ import { Format } from '../../common/Format';
 import {
   DynamicFeedItem,
   DynamicLiveUpItem,
+  DynamicReserveInfo,
   DynamicUpItem,
   FansMedalItem,
   FavFolderItem,
@@ -56,6 +57,15 @@ export interface DynamicFeedPage {
   offset: string;
   hasMore: boolean;
   error: string;
+}
+
+export interface DynamicReserveClickResult {
+  ok: boolean;
+  finalBtnStatus: number;
+  reserveUpdate: number;
+  descUpdate: string;
+  toast: string;
+  message: string;
 }
 
 export interface HistoryPageResult {
@@ -138,6 +148,121 @@ function hasRawDynamicItems(res: HttpJsonResult): boolean {
   }
   const rawItems = data['items'];
   return Array.isArray(rawItems) && (rawItems as Object[]).length > 0;
+}
+
+function parseReserveAdditional(
+  additional: Record<string, Object> | null,
+  dynId: string
+): DynamicReserveInfo | undefined {
+  if (additional === null) {
+    return undefined;
+  }
+  const addType: string = asStr(additional['type']);
+  const resObj: Record<string, Object> | null = asObj(additional['reserve']);
+  if ((addType === 'ADDITIONAL_TYPE_RESERVE' || resObj !== null) && resObj !== null) {
+    const state: number = asNum(resObj['state'], 0);
+    if (state === -1) {
+      return undefined;
+    }
+    const title: string = asStr(resObj['title']).trim();
+    const desc1Obj: Record<string, Object> | null = asObj(resObj['desc1']);
+    const desc2Obj: Record<string, Object> | null = asObj(resObj['desc2']);
+    const desc3Obj: Record<string, Object> | null = asObj(resObj['desc3']);
+    const desc1: string = desc1Obj !== null ? asStr(desc1Obj['text']).trim() : '';
+    const desc1Style: number = desc1Obj !== null ? asNum(desc1Obj['style'], 0) : 0;
+    const desc2: string = desc2Obj !== null ? asStr(desc2Obj['text']).trim() : '';
+    const desc2Visible: boolean = desc2Obj !== null ? (desc2Obj['visible'] !== false) : false;
+    const desc3: string = desc3Obj !== null ? asStr(desc3Obj['text']).trim() : '';
+    const desc3JumpUrl: string = desc3Obj !== null ? asStr(desc3Obj['jump_url']).trim() : '';
+    if (title === '' && desc1 === '' && desc3 === '') {
+      return undefined;
+    }
+    const jumpUrl: string = asStr(resObj['jump_url']).trim();
+    const btnObj: Record<string, Object> | null = asObj(resObj['button']);
+    const checkObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['check']) : null;
+    const uncheckObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['uncheck']) : null;
+    const jumpStyleObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['jump_style']) : null;
+    const btnType: number = btnObj !== null ? asNum(btnObj['type'], 2) : 0;
+    const btnStatus: number = btnObj !== null ? asNum(btnObj['status'], 1) : 0;
+    const checkTextRaw: string = checkObj !== null ? asStr(checkObj['text']).trim() : '';
+    const uncheckTextRaw: string = uncheckObj !== null ? asStr(uncheckObj['text']).trim() : '';
+    const rawBtnJumpUrl: string = btnObj !== null ? asStr(btnObj['jump_url']).trim() : '';
+    const btnJumpUrl: string = rawBtnJumpUrl !== '' ? rawBtnJumpUrl : (btnType === 1 ? jumpUrl : '');
+    return {
+      rid: asNum(resObj['rid'], 0),
+      title: title,
+      desc1: desc1,
+      desc1Style: desc1Style,
+      desc2: desc2,
+      desc2Visible: desc2Visible,
+      desc3: desc3,
+      desc3JumpUrl: desc3JumpUrl,
+      reserveTotal: Math.max(0, asNum(resObj['reserve_total'], 0)),
+      state: state,
+      stype: asNum(resObj['stype'], 0),
+      upMid: asNum(resObj['up_mid'], 0),
+      jumpUrl: jumpUrl,
+      hasButton: btnObj !== null,
+      btnType: btnType,
+      btnStatus: btnStatus,
+      btnCheckText: checkTextRaw !== '' ? checkTextRaw : '已预约',
+      btnUncheckText: uncheckTextRaw !== '' ? uncheckTextRaw : '预约',
+      btnToast: uncheckObj !== null ? asStr(uncheckObj['toast']).trim() : '',
+      btnDisable: uncheckObj !== null && asNum(uncheckObj['disable'], 0) === 1,
+      btnJumpText: jumpStyleObj !== null ? asStr(jumpStyleObj['text']).trim() : '',
+      btnJumpUrl: btnJumpUrl,
+      dynId: dynId,
+      fetchedAt: Date.now()
+    };
+  }
+
+  const lotObj: Record<string, Object> | null = asObj(additional['upower_lottery']);
+  if ((addType === 'ADDITIONAL_TYPE_UPOWER_LOTTERY' || lotObj !== null) && lotObj !== null) {
+    const title: string = asStr(lotObj['title']).trim();
+    const hintObj: Record<string, Object> | null = asObj(lotObj['hint']);
+    const descObj: Record<string, Object> | null = asObj(lotObj['desc']);
+    const desc1: string = hintObj !== null ? asStr(hintObj['text']).trim() : '';
+    const desc3: string = descObj !== null ? asStr(descObj['text']).trim() : '';
+    const desc3JumpUrl: string = descObj !== null ? asStr(descObj['jump_url']).trim() : '';
+    const jumpUrl: string = asStr(lotObj['jump_url']).trim();
+    if (title === '' && desc3 === '') {
+      return undefined;
+    }
+    const btnObj: Record<string, Object> | null = asObj(lotObj['button']);
+    const jumpStyleObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['jump_style']) : null;
+    const checkObj: Record<string, Object> | null = btnObj !== null ? asObj(btnObj['check']) : null;
+    const btnJumpTextRaw: string = jumpStyleObj !== null ? asStr(jumpStyleObj['text']).trim() : '';
+    const btnCheckTextRaw: string = checkObj !== null ? asStr(checkObj['text']).trim() : '';
+    const rawBtnJumpUrl: string = btnObj !== null ? asStr(btnObj['jump_url']).trim() : '';
+    const finalJumpUrl: string = rawBtnJumpUrl !== '' ? rawBtnJumpUrl : jumpUrl;
+    return {
+      rid: 0,
+      title: title,
+      desc1: desc1,
+      desc1Style: 0,
+      desc2: '',
+      desc2Visible: false,
+      desc3: desc3,
+      desc3JumpUrl: desc3JumpUrl,
+      reserveTotal: 0,
+      state: asNum(lotObj['state'], 0),
+      stype: 0,
+      upMid: asNum(lotObj['up_mid'], 0),
+      jumpUrl: jumpUrl,
+      hasButton: btnObj !== null || finalJumpUrl !== '',
+      btnType: 1,
+      btnStatus: 1,
+      btnCheckText: btnCheckTextRaw !== '' ? btnCheckTextRaw : '去参与',
+      btnUncheckText: btnJumpTextRaw !== '' ? btnJumpTextRaw : (btnCheckTextRaw !== '' ? btnCheckTextRaw : '去参与'),
+      btnToast: '',
+      btnDisable: false,
+      btnJumpText: btnJumpTextRaw !== '' ? btnJumpTextRaw : (btnCheckTextRaw !== '' ? btnCheckTextRaw : '去参与'),
+      btnJumpUrl: finalJumpUrl,
+      dynId: dynId,
+      fetchedAt: Date.now()
+    };
+  }
+  return undefined;
 }
 
 function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
@@ -323,6 +448,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
 
   let isGoods: boolean = false;
   let isChargeOnly: boolean = false;
+  let reserveInfo: DynamicReserveInfo | undefined = undefined;
   const modTag: Record<string, Object> | null = asObj(modules['module_tag']);
   if (modTag !== null && asStr(modTag['text']).indexOf('充电专属') >= 0) {
     isChargeOnly = true;
@@ -341,6 +467,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
       if (addType === 'ADDITIONAL_TYPE_GOODS' || asObj(additional['goods']) !== null) {
         isGoods = true;
       }
+      reserveInfo = parseReserveAdditional(additional, id);
     }
     const major: Record<string, Object> | null = asObj(dyn['major']);
     if (major !== null) {
@@ -367,6 +494,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
   let origVideoBvid: string = '';
   let origVideoTitle: string = '';
   let origVideoCover: string = '';
+  let origReserve: DynamicReserveInfo | undefined = undefined;
   const origRaw: Record<string, Object> | null = asObj(raw['orig']);
   if (origRaw !== null) {
     const parsedOrig: DynamicFeedItem | null = parseDynamicItem(origRaw);
@@ -376,6 +504,7 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
       origVideoBvid = parsedOrig.videoBvid;
       origVideoTitle = parsedOrig.videoTitle;
       origVideoCover = parsedOrig.videoCover;
+      origReserve = parsedOrig.reserve;
       if (parsedOrig.isGoods === true) {
         isGoods = true;
       }
@@ -422,7 +551,9 @@ function parseDynamicItem(raw: Record<string, Object>): DynamicFeedItem | null {
     liveTitle: liveTitle,
     liveCover: liveCover,
     liveArea: liveArea,
-    liveStatus: liveStatus
+    liveStatus: liveStatus,
+    reserve: reserveInfo,
+    origReserve: origReserve
   };
 }
 
@@ -430,6 +561,13 @@ interface DynThumbPayload {
   dyn_id_str: string;
   up: number;
   spmid: string;
+}
+
+interface DynReserveClickPayload {
+  reserve_id: number;
+  cur_btn_status: number;
+  dynamic_id_str: string;
+  reserve_total: number;
 }
 
 interface DynContentPiece {
@@ -847,7 +985,8 @@ export class BiliUserApi {
     if (BiliHttp.hasLoginCookie()) {
       const params: Record<string, string> = {
         'host_mid': String(hostMid),
-        'features': 'itemOpusStyle,opusBigCover,forwardListHidden,eva3CardOpus,eva3CardVideo',
+        'timezone_offset': '-480',
+        'features': 'itemOpusStyle,opusBigCover,forwardListHidden,cardsEnhance,eva3CardOpus,eva3CardVideo',
         'web_location': '333.999'
       };
       if (offset !== '') {
@@ -971,7 +1110,8 @@ export class BiliUserApi {
     }
     const params: Record<string, string> = {
       'id': dynId,
-      'features': 'itemOpusStyle,opusBigCover,eva3CardOpus,eva3CardVideo'
+      'timezone_offset': '-480',
+      'features': 'itemOpusStyle,opusBigCover,cardsEnhance,eva3CardOpus,eva3CardVideo'
     };
     const hdr: Record<string, string> = { 'referer': 'https://t.bilibili.com/' + dynId };
     let res: HttpJsonResult = await BiliHttp.getJson(
@@ -1007,6 +1147,96 @@ export class BiliUserApi {
       { 'referer': 'https://t.bilibili.com/' }
     );
     return res.ok;
+  }
+
+  /** 预约 / 取消预约动态活动卡片（/x/dynamic/feed/reserve/click） */
+  static async clickDynamicReserve(
+    reserveId: number,
+    curBtnStatus: number,
+    dynamicIdStr: string,
+    reserveTotal: number
+  ): Promise<DynamicReserveClickResult> {
+    const safeStatus: number = curBtnStatus > 0 ? curBtnStatus : 1;
+    const safeTotal: number = Math.max(0, reserveTotal);
+    const csrf: string = BiliHttp.csrfToken();
+    if (!BiliHttp.hasLoginCookie() || csrf === '') {
+      return {
+        ok: false,
+        finalBtnStatus: safeStatus,
+        reserveUpdate: safeTotal,
+        descUpdate: '',
+        toast: '',
+        message: '请先登录 B 站账号后再预约'
+      };
+    }
+    if (reserveId <= 0 || dynamicIdStr === '') {
+      return {
+        ok: false,
+        finalBtnStatus: safeStatus,
+        reserveUpdate: safeTotal,
+        descUpdate: '',
+        toast: '',
+        message: '预约参数无效'
+      };
+    }
+    await BiliHttp.ensureBuvid();
+    const payload: DynReserveClickPayload = {
+      reserve_id: reserveId,
+      cur_btn_status: safeStatus,
+      dynamic_id_str: dynamicIdStr,
+      reserve_total: safeTotal
+    };
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/reserve/click',
+      payload,
+      { 'csrf': csrf },
+      { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' }
+    );
+    if (!res.ok || res.raw === null) {
+      return {
+        ok: false,
+        finalBtnStatus: safeStatus,
+        reserveUpdate: safeTotal,
+        descUpdate: '',
+        toast: '',
+        message: res.message !== '' ? res.message : '预约操作失败，请稍后重试'
+      };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return {
+        ok: false,
+        finalBtnStatus: safeStatus,
+        reserveUpdate: safeTotal,
+        descUpdate: '',
+        toast: '',
+        message: '预约响应异常，请刷新重试'
+      };
+    }
+    const finalStatus: number = asNum(data['final_btn_status'], -1);
+    if (finalStatus < 0) {
+      return {
+        ok: false,
+        finalBtnStatus: safeStatus,
+        reserveUpdate: safeTotal,
+        descUpdate: '',
+        toast: '',
+        message: '预约状态返回不完整，请刷新查看'
+      };
+    }
+    const reserveUpdate: number = data['reserve_update'] !== undefined && data['reserve_update'] !== null
+      ? Math.max(0, asNum(data['reserve_update'], safeTotal))
+      : safeTotal;
+    const descUpdate: string = asStr(data['desc_update']).trim();
+    const toast: string = asStr(data['toast']).trim();
+    return {
+      ok: true,
+      finalBtnStatus: finalStatus,
+      reserveUpdate: reserveUpdate,
+      descUpdate: descUpdate,
+      toast: toast,
+      message: ''
+    };
   }
 
   static async fetchHistory(max: number = 0, viewAt: number = 0, ps: number = 20): Promise<HistoryPageResult> {

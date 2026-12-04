@@ -29,6 +29,7 @@ import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { DynamicReserveCard } from './DynamicReserveCard';
 
 /**
  * 动态详情页（完整对齐 PiliPlus 动态详情）：
@@ -267,7 +268,16 @@ export struct DynamicDetailPage {
           origText: full.origText !== '' ? full.origText : prev.origText,
           origVideoBvid: full.origVideoBvid !== '' ? full.origVideoBvid : prev.origVideoBvid,
           origVideoTitle: full.origVideoTitle !== '' ? full.origVideoTitle : prev.origVideoTitle,
-          origVideoCover: full.origVideoCover !== '' ? full.origVideoCover : prev.origVideoCover
+          origVideoCover: full.origVideoCover !== '' ? full.origVideoCover : prev.origVideoCover,
+          isGoods: full.isGoods ?? prev.isGoods,
+          isChargeOnly: full.isChargeOnly ?? prev.isChargeOnly,
+          liveRoomId: (full.liveRoomId ?? 0) > 0 ? full.liveRoomId : prev.liveRoomId,
+          liveTitle: (full.liveTitle !== undefined && full.liveTitle !== '') ? full.liveTitle : prev.liveTitle,
+          liveCover: (full.liveCover !== undefined && full.liveCover !== '') ? full.liveCover : prev.liveCover,
+          liveArea: (full.liveArea !== undefined && full.liveArea !== '') ? full.liveArea : prev.liveArea,
+          liveStatus: full.liveStatus ?? prev.liveStatus,
+          reserve: full.reserve !== undefined ? full.reserve : prev.reserve,
+          origReserve: full.origReserve !== undefined ? full.origReserve : prev.origReserve
         };
       }
     }
@@ -361,6 +371,28 @@ export struct DynamicDetailPage {
     this.stack.pushPathByName('player', p);
   }
 
+  private openLiveRoom(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
+    if (roomId <= 0) {
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
+    Haptics.tap();
+    const p: PlayerRouteParam = {
+      bvid: '',
+      aid: roomId,
+      cid: roomId,
+      title: title !== '' ? title : (upName + ' 的直播间'),
+      cover: cover !== '' ? cover : upFace,
+      ownerName: upName,
+      ownerMid: upMid,
+      ownerFace: upFace,
+      duration: 0,
+      isLive: true,
+      roomId: roomId
+    };
+    this.stack.pushPathByName('player', p);
+  }
+
   private toggleDynLike(): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号');
@@ -398,7 +430,15 @@ export struct DynamicDetailPage {
           origVideoBvid: cur.origVideoBvid,
           origVideoTitle: cur.origVideoTitle,
           origVideoCover: cur.origVideoCover,
-          isGoods: cur.isGoods
+          isGoods: cur.isGoods,
+          isChargeOnly: cur.isChargeOnly,
+          liveRoomId: cur.liveRoomId,
+          liveTitle: cur.liveTitle,
+          liveCover: cur.liveCover,
+          liveArea: cur.liveArea,
+          liveStatus: cur.liveStatus,
+          reserve: cur.reserve,
+          origReserve: cur.origReserve
         };
       } else {
         Toast.err('点赞操作失败');
@@ -1374,8 +1414,25 @@ export struct DynamicDetailPage {
                   .width('100%')
                 }
 
+                // 预约 / 预约抽奖活动卡片
+                if (this.dyn.reserve !== undefined) {
+                  DynamicReserveCard({
+                    reserve: this.dyn.reserve,
+                    isDetail: true,
+                    authorName: this.dyn.authorName,
+                    authorMid: this.dyn.authorMid,
+                    authorFace: this.dyn.authorFace,
+                    onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                      this.openVideo(bvid, aid, title, cover, upName, upMid, upFace);
+                    },
+                    onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                      this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+                    }
+                  })
+                }
+
                 // 转发原动态完整展示
-                if (this.dyn.origAuthorName !== '' || this.dyn.origVideoTitle !== '' || this.dyn.origText !== '') {
+                if (this.dyn.origAuthorName !== '' || this.dyn.origVideoTitle !== '' || this.dyn.origText !== '' || this.dyn.origReserve !== undefined) {
                   Column({ space: 6 }) {
                     if (this.dyn.origAuthorName !== '') {
                       Text('@' + this.dyn.origAuthorName)
@@ -1422,6 +1479,22 @@ export struct DynamicDetailPage {
                           HeroTransition.playerMatchKey(this.dyn.origVideoBvid)
                         );
                         this.openVideo(this.dyn.origVideoBvid, 0, this.dyn.origVideoTitle, this.dyn.origVideoCover, this.dyn.origAuthorName, 0, '');
+                      })
+                    }
+                    if (this.dyn.origReserve !== undefined) {
+                      DynamicReserveCard({
+                        reserve: this.dyn.origReserve,
+                        isDetail: true,
+                        inRepost: true,
+                        authorName: this.dyn.origAuthorName !== '' ? this.dyn.origAuthorName : this.dyn.authorName,
+                        authorMid: this.dyn.origReserve.upMid,
+                        authorFace: '',
+                        onOpenVideo: (bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                          this.openVideo(bvid, aid, title, cover, upName, upMid, upFace);
+                        },
+                        onOpenLive: (roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string) => {
+                          this.openLiveRoom(roomId, title, cover, upName, upMid, upFace);
+                        }
                       })
                     }
                   }
