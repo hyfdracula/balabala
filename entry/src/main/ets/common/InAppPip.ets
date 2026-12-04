@@ -6,27 +6,157 @@ import { Tokens } from './Tokens';
 import { InAppPipPayload, LivePlayInfo, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../core/api/SponsorBlockApi';
-import { AvPlayerController } from '../core/player/AvPlayerController';
+import { AvPlayerController, PlayerCallbacks } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+
+export interface InAppPipHandoff {
+  key: string;
+  ctrl: AvPlayerController;
+  bundle: PlayStreamBundle | null;
+  isHdr: boolean;
+}
 
 /**
  * 全局应用内浮动小窗状态管理器（对齐 PiliNara In-App Floating Mini-Player）：
  * 通过 AppStorage 驱动根页面 Index 中的浮动小窗，支持拖曳、缩放、暂停/续播、
- * 直播刷新、空降助手自动跳过及一键还原回完整播放页。
+ * 直播刷新、空降助手自动跳过及与完整播放页共享同一活跃 AVPlayer 的零中断无缝互转。
  */
 export class InAppPipManager {
   private static revSeq: number = 0;
+  private static openHandoff: InAppPipHandoff | null = null;
+  private static openHandoffTimer: number = -1;
+  private static expandHandoff: InAppPipHandoff | null = null;
+  private static expandHandoffTimer: number = -1;
 
-  static open(payload: InAppPipPayload): void {
+  static makeMediaKey(bvid: string, cid: number, roomId: number = 0, epId: number = 0): string {
+    if (roomId > 0) {
+      return 'live|' + String(roomId);
+    }
+    if (epId > 0) {
+      return 'ep|' + String(epId) + '|' + String(cid);
+    }
+    return 'bv|' + bvid + '|' + String(cid);
+  }
+
+  static hasExpandHandoff(): boolean {
+    return InAppPipManager.expandHandoff !== null && !InAppPipManager.expandHandoff.ctrl.isDisposed();
+  }
+
+  private static clearOpenHandoff(releaseCtrl: boolean): void {
+    if (InAppPipManager.openHandoffTimer >= 0) {
+      clearTimeout(InAppPipManager.openHandoffTimer);
+      InAppPipManager.openHandoffTimer = -1;
+    }
+    const old: InAppPipHandoff | null = InAppPipManager.openHandoff;
+    InAppPipManager.openHandoff = null;
+    if (releaseCtrl && old !== null && !old.ctrl.isDisposed()) {
+      old.ctrl.silenceAndPauseNow(true);
+      void old.ctrl.release();
+    }
+  }
+
+  private static clearExpandHandoff(releaseCtrl: boolean): void {
+    if (InAppPipManager.expandHandoffTimer >= 0) {
+      clearTimeout(InAppPipManager.expandHandoffTimer);
+      InAppPipManager.expandHandoffTimer = -1;
+    }
+    const old: InAppPipHandoff | null = InAppPipManager.expandHandoff;
+    InAppPipManager.expandHandoff = null;
+    if (releaseCtrl && old !== null && !old.ctrl.isDisposed()) {
+      old.ctrl.silenceAndPauseNow(true);
+      void old.ctrl.release();
+    }
+  }
+
+  static open(
+    payload: InAppPipPayload,
+    liveCtrl?: AvPlayerController | null,
+    liveBundle?: PlayStreamBundle | null,
+    liveHdr: boolean = false
+  ): void {
+    InAppPipManager.clearOpenHandoff(true);
+    InAppPipManager.clearExpandHandoff(true);
+    if (liveCtrl !== undefined && liveCtrl !== null && !liveCtrl.isDisposed()) {
+      const key: string = InAppPipManager.makeMediaKey(
+        payload.bvid,
+        payload.cid,
+        payload.roomId ?? 0,
+        payload.epId ?? 0
+      );
+      InAppPipManager.openHandoff = {
+        key: key,
+        ctrl: liveCtrl,
+        bundle: liveBundle !== undefined ? liveBundle : liveCtrl.getActiveStreamBundle(),
+        isHdr: liveHdr || liveCtrl.isHdrActive()
+      };
+      InAppPipManager.openHandoffTimer = setTimeout(() => {
+        InAppPipManager.openHandoffTimer = -1;
+        InAppPipManager.clearOpenHandoff(true);
+      }, 4500);
+    }
     InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', payload);
     AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
   }
 
+  static claimOpenHandoff(key: string): InAppPipHandoff | null {
+    const cur: InAppPipHandoff | null = InAppPipManager.openHandoff;
+    if (cur === null) {
+      return null;
+    }
+    if (cur.key === key && !cur.ctrl.isDisposed()) {
+      InAppPipManager.clearOpenHandoff(false);
+      return cur;
+    }
+    InAppPipManager.clearOpenHandoff(true);
+    return null;
+  }
+
+  static stashExpandHandoff(
+    key: string,
+    ctrl: AvPlayerController,
+    bundle: PlayStreamBundle | null,
+    isHdr: boolean
+  ): void {
+    InAppPipManager.clearExpandHandoff(true);
+    if (ctrl.isDisposed()) {
+      return;
+    }
+    InAppPipManager.expandHandoff = {
+      key: key,
+      ctrl: ctrl,
+      bundle: bundle !== null ? bundle : ctrl.getActiveStreamBundle(),
+      isHdr: isHdr || ctrl.isHdrActive()
+    };
+    InAppPipManager.expandHandoffTimer = setTimeout(() => {
+      InAppPipManager.expandHandoffTimer = -1;
+      InAppPipManager.clearExpandHandoff(true);
+    }, 4500);
+  }
+
+  static claimExpandHandoff(key: string): InAppPipHandoff | null {
+    const cur: InAppPipHandoff | null = InAppPipManager.expandHandoff;
+    if (cur === null) {
+      return null;
+    }
+    if (cur.key === key && !cur.ctrl.isDisposed()) {
+      InAppPipManager.clearExpandHandoff(false);
+      return cur;
+    }
+    InAppPipManager.clearExpandHandoff(true);
+    return null;
+  }
+
   static close(): void {
+    InAppPipManager.clearOpenHandoff(true);
     InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', undefined);
     AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
+  }
+
+  static disposeAllHandoffs(): void {
+    InAppPipManager.clearOpenHandoff(true);
+    InAppPipManager.clearExpandHandoff(true);
   }
 
   static isActive(): boolean {
@@ -63,6 +193,7 @@ export struct InAppPipOverlay {
 
   private xController: XComponentController = new XComponentController();
   private avCtrl: AvPlayerController | null = null;
+  private handoffBundle: PlayStreamBundle | null = null;
   private surfaceId: string = '';
   private dragStartX: number = 0;
   private dragStartY: number = 0;
@@ -166,23 +297,15 @@ export struct InAppPipOverlay {
       old.silenceAndPauseNow(true);
       await old.release();
     }
+    this.handoffBundle = null;
     this.isPlaying = false;
     this.isBuffering = false;
     this.isHdrActive = false;
     SafeArea.leaveWideGamut(this.wideGamutToken);
   }
 
-  private async startPlayback(p: InAppPipPayload): Promise<void> {
-    const seq: number = ++this.playSeq;
-    this.isBuffering = true;
-    this.currentMs = p.startMs;
-    this.durationMs = p.duration * 1000;
-    this.sponsorSegs = [];
-    await this.releasePlayer(false);
-    if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
-      return;
-    }
-    const ctrl: AvPlayerController = new AvPlayerController({
+  private buildPipCallbacks(seq: number): PlayerCallbacks {
+    return {
       onStateChange: (st: string) => {
         if (seq !== this.playSeq) {
           return;
@@ -239,7 +362,62 @@ export struct InAppPipOverlay {
           SafeArea.leaveWideGamut(this.wideGamutToken);
         }
       }
-    });
+    };
+  }
+
+  private async startPlayback(p: InAppPipPayload, allowAdopt: boolean = true): Promise<void> {
+    const seq: number = ++this.playSeq;
+    const mediaKey: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
+    const adopted: InAppPipHandoff | null = allowAdopt ? InAppPipManager.claimOpenHandoff(mediaKey) : null;
+    this.sponsorSegs = [];
+    if (adopted !== null && !adopted.ctrl.isDisposed()) {
+      await this.releasePlayer(false);
+      if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
+        adopted.ctrl.silenceAndPauseNow(true);
+        void adopted.ctrl.release();
+        return;
+      }
+      const ctrl: AvPlayerController = adopted.ctrl;
+      this.avCtrl = ctrl;
+      this.handoffBundle = adopted.bundle;
+      ctrl.rebindCallbacks(this.buildPipCallbacks(seq));
+      ctrl.updateSurface(this.surfaceId);
+      const st: string = ctrl.getState();
+      this.isPlaying = st === 'playing';
+      this.isBuffering = st === 'initialized';
+      const livePos: number = ctrl.getCurrentPosMs();
+      this.currentMs = livePos > 0 ? livePos : p.startMs;
+      const liveDur: number = ctrl.getCurrentDurationMs();
+      this.durationMs = liveDur > 0 ? liveDur : (p.duration * 1000);
+      const allowHdr: boolean = (adopted.isHdr || ctrl.isHdrActive()) && PrefsStore.settings().hdrPlayEnabled;
+      this.isHdrActive = allowHdr;
+      if (allowHdr) {
+        SafeArea.enterWideGamut(this.wideGamutToken);
+      } else {
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+      }
+      if (this.isPlaying) {
+        this.scheduleHideControls();
+      }
+      const cfgAdopt: AppSettings = PrefsStore.settings();
+      if (cfgAdopt.sponsorBlockOn && p.bvid !== '' && p.isLive !== true) {
+        void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfgAdopt.sponsorActions).then((segs: SponsorSegment[]) => {
+          if (seq === this.playSeq) {
+            this.sponsorSegs = segs;
+          }
+        });
+      }
+      return;
+    }
+
+    this.isBuffering = true;
+    this.currentMs = p.startMs;
+    this.durationMs = p.duration * 1000;
+    await this.releasePlayer(false);
+    if (seq !== this.playSeq || this.payload === undefined || this.surfaceId === '') {
+      return;
+    }
+    const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq));
     this.avCtrl = ctrl;
     await ctrl.init(this.surfaceId);
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
@@ -279,6 +457,7 @@ export struct InAppPipOverlay {
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
     }
+    this.handoffBundle = bundle;
     if (bundle !== null) {
       const fallbackQn: number = Math.min(p.quality, 64);
       const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, fallbackQn);
@@ -319,10 +498,27 @@ export struct InAppPipOverlay {
     }
     this.expanding = true;
     Haptics.tap();
-    const resumeMs: number = this.currentMs > 1000 ? this.currentMs : p.startMs;
+    const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
+    const resumeMs: number = livePos > 1000 ? livePos : (this.currentMs > 1000 ? this.currentMs : p.startMs);
     this.clearHideTimer();
     try {
-      await this.releasePlayer(true);
+      if (this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
+        const liveCtrl: AvPlayerController = this.avCtrl;
+        const bundleSnap: PlayStreamBundle | null = this.handoffBundle;
+        const hdrSnap: boolean = this.isHdrActive;
+        this.playSeq += 1;
+        this.avCtrl = null;
+        this.handoffBundle = null;
+        this.isPlaying = false;
+        this.isBuffering = false;
+        this.isHdrActive = false;
+        SafeArea.leaveWideGamut(this.wideGamutToken);
+        liveCtrl.detachCallbacks();
+        const key: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
+        InAppPipManager.stashExpandHandoff(key, liveCtrl, bundleSnap, hdrSnap);
+      } else {
+        await this.releasePlayer(true);
+      }
       InAppPipManager.close();
       const routeParam: PlayerRouteParam = {
         bvid: p.bvid,
@@ -364,12 +560,17 @@ export struct InAppPipOverlay {
               const nextKey: string = this.payload.bvid + '_' + this.payload.cid + '_' + (this.payload.roomId ?? 0) + '_' + this.rev;
               if (nextKey !== this.activeKey) {
                 this.activeKey = nextKey;
-                void this.startPlayback(this.payload);
+                void this.startPlayback(this.payload, true);
+              } else if (this.avCtrl !== null) {
+                this.avCtrl.updateSurface(this.surfaceId);
               }
             }
           })
           .onDestroy(() => {
             this.surfaceId = '';
+            if (this.avCtrl !== null) {
+              this.avCtrl.markSurfaceDetached();
+            }
           })
 
         if (this.isBuffering) {
@@ -400,7 +601,7 @@ export struct InAppPipOverlay {
                 .onClick(() => {
                   if (this.payload !== undefined) {
                     Haptics.tick();
-                    void this.startPlayback(this.payload);
+                    void this.startPlayback(this.payload, false);
                   }
                 })
               }

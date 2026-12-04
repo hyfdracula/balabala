@@ -791,6 +791,12 @@ export struct StoryPage {
     if (slot === undefined) {
       return;
     }
+    // 开启后台播放且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
+    if (this.appBackgrounded && PrefsStore.settings().bgPlay && this.activeSlotId === itemId && !this.pageDisposed) {
+      slot.surfaceId = '';
+      slot.ctrl.markSurfaceDetached();
+      return;
+    }
     this.slots.delete(itemId);
     if (this.activeSlotId === itemId) {
       this.activeSlotId = '';

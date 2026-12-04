@@ -549,6 +549,7 @@ export class AvPlayerController {
   private remoteCastActive: boolean = false;
   private disposed: boolean = false;
   private surfaceId: string = '';
+  private boundNativeSurfaceId: string = '';
   private currentState: string = 'idle';
   private prepareStarted: boolean = false;
   private hadFatalError: boolean = false;
@@ -564,6 +565,10 @@ export class AvPlayerController {
   private metadataDirty: boolean = true;
   private sessionEnsuredForGen: number = 0;
   private pendingSeekMs: number = 0;
+  private awaitingInitialSeekPlay: boolean = false;
+  private initialSeekTargetMs: number = 0;
+  private initialSeekPlayTimer: number = -1;
+  private postPlayVerifySeekMs: number = 0;
   private currentSpeed: number = 1.0;
   private currentVolume: number = 1.0;
   private loopSingle: boolean = false;
@@ -647,6 +652,60 @@ export class AvPlayerController {
 
   constructor(callbacks: PlayerCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  isPureAudioStream(): boolean {
+    return this.pureAudioStream;
+  }
+
+  /** 是否支持零中断移交至应用内小窗/完整播放页（同实例无缝热切换渲染 Surface，不重拉流、不从头起播） */
+  canSeamlessHandoff(): boolean {
+    if (this.disposed || this.player === null || this.pureAudioStream || this.hadFatalError) {
+      return false;
+    }
+    const st: string = this.getNativeState(this.player);
+    return st === 'playing' || st === 'paused' || st === 'prepared';
+  }
+
+  /** 无缝切换宿主页面回调（PlayerPage <-> InAppPipOverlay 共享同一活跃 AVPlayer 时调用） */
+  rebindCallbacks(callbacks: PlayerCallbacks): void {
+    this.callbacks = callbacks;
+  }
+
+  /** 页面退场移交前摘除旧页面回调，保持底层 AVPlayer / AVSession / 后台长时任务持续运行不中断 */
+  detachCallbacks(): void {
+    this.callbacks = {
+      onStateChange: () => {},
+      onTimeUpdate: () => {},
+      onDuration: () => {},
+      onBuffering: () => {},
+      onCompleted: () => {},
+      onError: () => {}
+    };
+  }
+
+  getCurrentPosMs(): number {
+    return this.getBestResumePosMs();
+  }
+
+  getCurrentDurationMs(): number {
+    return this.currentDurationMs;
+  }
+
+  getActiveQualityId(): number {
+    return this.activeQualityId;
+  }
+
+  getActiveStreamBundle(): PlayStreamBundle | null {
+    return this.activeSourceBundle;
+  }
+
+  getCurrentSpeed(): number {
+    return this.currentSpeed;
   }
 
   /** 控制是否为本播放器激活系统 AVSession（Story 后台预加载槽位需关闭，防抢占正在播放的视频播控态） */
@@ -742,7 +801,15 @@ export class AvPlayerController {
     }
   }
 
+  private clearInitialSeekTimer(): void {
+    if (this.initialSeekPlayTimer >= 0) {
+      clearTimeout(this.initialSeekPlayTimer);
+      this.initialSeekPlayTimer = -1;
+    }
+  }
+
   private clearStartupWatchdog(): void {
+    this.clearInitialSeekTimer();
     if (this.startupWatchdogTimer >= 0) {
       clearTimeout(this.startupWatchdogTimer);
       this.startupWatchdogTimer = -1;
@@ -772,6 +839,8 @@ export class AvPlayerController {
     this.seekTargetMs = -1;
     this.pendingNextSeekMs = -1;
     this.seekStartTs = 0;
+    this.awaitingInitialSeekPlay = false;
+    this.clearInitialSeekTimer();
     this.clearMidRecoveryWatchdogs();
   }
 
@@ -823,9 +892,19 @@ export class AvPlayerController {
         return;
       }
       const now: number = Date.now();
-      if (this.bufferingStartTs > 0 &&
+      // 后台期间 UI 回调可能节流，额外校验原生 currentTime 推进，杜绝后台正常播放被误判卡顿并重建重播
+      let nativeAdvanced: boolean = false;
+      try {
+        const curNative: number = av.currentTime;
+        if (Number.isFinite(curNative) && this.bufferingProgressBaseMs >= 0 && (curNative - this.bufferingProgressBaseMs) >= 350) {
+          nativeAdvanced = true;
+          this.lastKnownPosMs = Math.max(this.lastKnownPosMs, Math.floor(curNative));
+        }
+      } catch (_ce) {
+      }
+      if (nativeAdvanced || (this.bufferingStartTs > 0 &&
         this.lastProgressAdvanceTs > this.bufferingStartTs + 500 &&
-        (now - this.lastProgressAdvanceTs) < 2500) {
+        (now - this.lastProgressAdvanceTs) < 2500)) {
         this.isBufferingNow = false;
         this.bufferingStartTs = 0;
         this.callbacks.onBuffering(false);
@@ -1326,6 +1405,10 @@ export class AvPlayerController {
     this.sourceGen = 0;
     this.activeAttemptGen = 0;
     this.prepareStarted = false;
+    this.boundNativeSurfaceId = '';
+    this.awaitingInitialSeekPlay = false;
+    this.postPlayVerifySeekMs = 0;
+    this.clearInitialSeekTimer();
     this.fallbackDirectUrl = '';
     this.fallbackDirectResolver = null;
     this.fallbackProxyBundle = null;
@@ -1471,6 +1554,10 @@ export class AvPlayerController {
     this.sourceGen = 0;
     this.activeAttemptGen = 0;
     this.prepareStarted = false;
+    this.boundNativeSurfaceId = '';
+    this.awaitingInitialSeekPlay = false;
+    this.postPlayVerifySeekMs = 0;
+    this.clearInitialSeekTimer();
 
     if (this.player !== null) {
       const oldAv: media.AVPlayer = this.player;
@@ -1560,19 +1647,51 @@ export class AvPlayerController {
     await this.createPromise;
   }
 
+  /** 仅标记当前原生 Surface 已解绑（不中断播放），确保 Surface 重建后 updateSurface 必定重新绑定 */
+  markSurfaceDetached(): void {
+    this.boundNativeSurfaceId = '';
+  }
+
+  /**
+   * 播放中/暂停态热更新渲染 Surface（鸿蒙 AVPlayer 支持在 prepared/playing/paused/completed/stopped 态直接换绑 surfaceId）：
+   * - 用于 PlayerPage <-> InAppPipOverlay 零中断移交，以及切后台/折叠屏展开 Surface 重建后无缝恢复画面。
+   */
+  updateSurface(surfaceId: string): void {
+    this.surfaceId = surfaceId;
+    if (this.disposed || this.player === null || surfaceId === '' || this.pureAudioStream) {
+      return;
+    }
+    const av: media.AVPlayer = this.player;
+    const st: string = this.getNativeState(av);
+    if (st === 'initialized') {
+      if (this.sourceGen > 0 &&
+        this.sourceGen === this.loadGen &&
+        this.activeAttemptGen > 0 &&
+        this.activeAttemptGen === this.attemptGen) {
+        this.triggerPrepareIfReady(av, this.sourceGen, this.activeAttemptGen);
+      }
+      return;
+    }
+    if (st === 'prepared' || st === 'playing' || st === 'paused' || st === 'completed' || st === 'stopped') {
+      if (surfaceId !== this.boundNativeSurfaceId) {
+        try {
+          av.surfaceId = surfaceId;
+          this.boundNativeSurfaceId = surfaceId;
+          DiagLog.record('PLAYER', 'live surfaceId rebound state=' + st);
+        } catch (se) {
+          DiagLog.record('PLAYER', 'live surfaceId rebind err=' + String(se));
+        }
+      }
+    }
+  }
+
   async init(surfaceId: string): Promise<void> {
     this.surfaceId = surfaceId;
     await this.ensureCreated();
     if (this.disposed || this.player === null || surfaceId === '') {
       return;
     }
-    if (this.getNativeState(this.player) === 'initialized' &&
-      this.sourceGen > 0 &&
-      this.sourceGen === this.loadGen &&
-      this.activeAttemptGen > 0 &&
-      this.activeAttemptGen === this.attemptGen) {
-      this.triggerPrepareIfReady(this.player, this.sourceGen, this.activeAttemptGen);
-    }
+    this.updateSurface(surfaceId);
   }
 
   private triggerPrepareIfReady(av: media.AVPlayer, gen: number, attempt: number): void {
@@ -1621,6 +1740,7 @@ export class AvPlayerController {
     if (!this.pureAudioStream && this.surfaceId !== '') {
       try {
         av.surfaceId = this.surfaceId;
+        this.boundNativeSurfaceId = this.surfaceId;
       } catch (_se) {
       }
     }
@@ -1783,13 +1903,41 @@ export class AvPlayerController {
     return this.selectTrackBySpec(found, media.SwitchMode.SMOOTH);
   }
 
+  private startPreparedPlayback(av: media.AVPlayer, boundGen: number, boundAttempt: number): void {
+    if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
+      return;
+    }
+    if (this.getNativeState(av) !== 'prepared') {
+      return;
+    }
+    this.claimAudioFocus();
+    this.armPostPrepareWatchdog(boundGen, boundAttempt);
+    av.play().catch((err: BusinessError) => {
+      if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
+        return;
+      }
+      const realState: string = this.getNativeState(av);
+      if (realState === 'idle' || realState === 'released') {
+        return;
+      }
+      this.hadFatalError = true;
+      this.handlePlaybackError(boundGen, boundAttempt, '启动播放失败: ' + err.message);
+    });
+    // 开启后台播放时起播即刻准备 AVSession，普通场景延后至首帧后（600ms 兜底）避免竞争首帧
+    if (this.avSessionEnabled && (this.canPlayInBackground() || this.remoteCastActive)) {
+      this.flushDeferredAvSession(boundGen);
+    } else {
+      this.scheduleDeferredAvSession(boundGen);
+    }
+  }
+
   private async recoverFromBackgroundPause(av: media.AVPlayer, gen: number, attempt: number): Promise<void> {
     if (this.bgRecovering || this.disposed) {
       return;
     }
     this.bgRecovering = true;
     this.bgAutoRecoverCount += 1;
-    DiagLog.record('BG', 'auto-recover from BACKGROUND pause #' + String(this.bgAutoRecoverCount));
+    DiagLog.record('BG', 'auto-recover from BACKGROUND state #' + String(this.bgAutoRecoverCount));
     try {
       await this.ensureAvSession();
       await AvPlayerController.acquireBackgroundTask(true);
@@ -1806,6 +1954,17 @@ export class AvPlayerController {
         }
         await av.play();
         DiagLog.record('BG', 'auto-recover play ok');
+        return;
+      }
+      if (realSt === 'stopped') {
+        // 系统后台强停进入 stopped 态时必须保留断点进度再 prepare，严禁从 00:00 重头起播
+        const resumePos: number = this.getBestResumePosMs();
+        if (!this.liveStreamMode && resumePos > 500) {
+          this.pendingSeekMs = Math.max(this.pendingSeekMs, resumePos);
+        }
+        this.autoPlayNextPrepare = true;
+        await av.prepare();
+        DiagLog.record('BG', 'auto-recover prepare from stopped pos=' + String(this.pendingSeekMs));
         return;
       }
     } catch (err) {
@@ -1851,13 +2010,10 @@ export class AvPlayerController {
       if (state === 'initialized') {
         this.triggerPrepareIfReady(av, boundGen, boundAttempt);
       } else if (state === 'prepared') {
+        let deferredPlayForSeek: boolean = false;
         try {
           if (!this.liveStreamMode) {
             av.loop = this.loopSingle;
-            if (this.pendingSeekMs > 1500) {
-              av.seek(this.pendingSeekMs, media.SeekMode.SEEK_PREV_SYNC);
-              this.pendingSeekMs = 0;
-            }
             if (this.currentSpeed !== 1.0) {
               av.setSpeed(this.mapSpeed(this.currentSpeed));
             }
@@ -1868,28 +2024,42 @@ export class AvPlayerController {
           av.setVolume(this.currentVolume);
         } catch (_pe) {
         }
-        if (this.autoPlayNextPrepare) {
-          if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen || this.getNativeState(av) !== 'prepared') {
-            return;
+        if (!this.liveStreamMode && this.pendingSeekMs > 500) {
+          // 必须先完成 prepared 态 seek 再 play()，避免 HiStreamer 并发 play() 冲掉定位或从 00:00 抢播
+          const targetSeekMs: number = Math.floor(this.pendingSeekMs);
+          this.pendingSeekMs = 0;
+          this.initialSeekTargetMs = targetSeekMs;
+          this.postPlayVerifySeekMs = targetSeekMs;
+          this.lastKnownPosMs = targetSeekMs;
+          this.seekPending = true;
+          this.seekTargetMs = targetSeekMs;
+          this.seekStartTs = Date.now();
+          try {
+            av.seek(targetSeekMs, media.SeekMode.SEEK_PREV_SYNC);
+            if (this.autoPlayNextPrepare) {
+              deferredPlayForSeek = true;
+              this.awaitingInitialSeekPlay = true;
+              this.clearInitialSeekTimer();
+              this.initialSeekPlayTimer = setTimeout(() => {
+                this.initialSeekPlayTimer = -1;
+                if (!this.awaitingInitialSeekPlay || this.disposed || this.player !== av ||
+                  boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
+                  return;
+                }
+                this.awaitingInitialSeekPlay = false;
+                if (this.autoPlayNextPrepare && !this.userPausedIntent && this.getNativeState(av) === 'prepared') {
+                  this.startPreparedPlayback(av, boundGen, boundAttempt);
+                }
+              }, 900);
+            }
+          } catch (_ske) {
+            this.awaitingInitialSeekPlay = false;
+            deferredPlayForSeek = false;
           }
-          this.claimAudioFocus();
-          this.armPostPrepareWatchdog(boundGen, boundAttempt);
-          av.play().catch((err: BusinessError) => {
-            if (this.disposed || this.player !== av || boundGen !== this.loadGen || boundAttempt !== this.attemptGen) {
-              return;
-            }
-            const realState: string = this.getNativeState(av);
-            if (realState === 'idle' || realState === 'released') {
-              return;
-            }
-            this.hadFatalError = true;
-            this.handlePlaybackError(boundGen, boundAttempt, '启动播放失败: ' + err.message);
-          });
-          // 开启后台播放时起播即刻准备 AVSession，普通场景延后至首帧后（600ms 兜底）避免竞争首帧
-          if (this.avSessionEnabled && (this.canPlayInBackground() || this.remoteCastActive)) {
-            this.flushDeferredAvSession(boundGen);
-          } else {
-            this.scheduleDeferredAvSession(boundGen);
+        }
+        if (this.autoPlayNextPrepare) {
+          if (!deferredPlayForSeek) {
+            this.startPreparedPlayback(av, boundGen, boundAttempt);
           }
         } else {
           this.clearStartupWatchdog();
@@ -1908,11 +2078,31 @@ export class AvPlayerController {
         this.hadFatalError = false;
         this.pausedByAudioInterrupt = false;
         this.userPausedIntent = false;
+        this.awaitingInitialSeekPlay = false;
+        this.clearInitialSeekTimer();
         this.livePausedAtTs = 0;
         this.isBufferingNow = false;
         this.bufferingStartTs = 0;
         this.clearMidRecoveryWatchdogs();
         this.callbacks.onBuffering(false);
+        // 兜底校验：若个别流忽略了 prepared 态 seek 导致开播回落到 00:00，起播瞬间补发一次定位确保连续
+        if (!this.liveStreamMode && this.postPlayVerifySeekMs > 1500) {
+          const verifyTarget: number = this.postPlayVerifySeekMs;
+          try {
+            const curAtPlay: number = av.currentTime;
+            if (Number.isFinite(curAtPlay) && curAtPlay >= 0) {
+              this.postPlayVerifySeekMs = 0;
+              if (curAtPlay < verifyTarget - 3000) {
+                DiagLog.record('PLAYER', 'post-play seek verify cur=' + String(Math.floor(curAtPlay)) + ' -> ' + String(verifyTarget));
+                this.seekPending = true;
+                this.seekTargetMs = verifyTarget;
+                this.seekStartTs = Date.now();
+                av.seek(verifyTarget, media.SeekMode.SEEK_PREV_SYNC);
+              }
+            }
+          } catch (_vse) {
+          }
+        }
         if (this.avSessionEnabled) {
           if (this.canPlayInBackground() || this.remoteCastActive) {
             this.flushDeferredAvSession(boundGen);
@@ -1959,6 +2149,26 @@ export class AvPlayerController {
           (AvPlayerController.activeOwner === this || AvPlayerController.activeOwner === null)) {
           AvPlayerController.scheduleReleaseBackgroundTask(2500);
         }
+      } else if (state === 'stopped') {
+        this.clearStartupWatchdog();
+        this.resetBufferingTracking();
+        this.callbacks.onBuffering(false);
+        DiagLog.record('PLAYER', 'stopped reason=' + String(reason) + ' bg=' + (AvPlayerController.appInBackground ? '1' : '0') +
+          ' pos=' + String(this.lastKnownPosMs));
+        const isUnintendedBgStop: boolean = reason === media.StateChangeReason.BACKGROUND &&
+          AvPlayerController.activeOwner === this &&
+          this.avSessionEnabled &&
+          this.canPlayInBackground() &&
+          !this.userPausedIntent &&
+          !this.pausedByAudioInterrupt &&
+          (Date.now() - this.lastAudioInterruptTs) > 1500 &&
+          !this.bgRecovering &&
+          this.bgAutoRecoverCount < 2;
+        if (isUnintendedBgStop) {
+          void this.recoverFromBackgroundPause(av, boundGen, boundAttempt);
+          return;
+        }
+        void this.syncAvSessionState(false, this.getBestResumePosMs());
       } else if (state === 'completed') {
         this.clearStartupWatchdog();
         this.resetBufferingTracking();
@@ -1973,6 +2183,28 @@ export class AvPlayerController {
 
     av.on('timeUpdate', (timeMs: number) => {
       if (!this.isCurrentEventSource(av)) {
+        return;
+      }
+      if (this.currentState === 'stopped' || this.currentState === 'idle' || this.currentState === 'initialized') {
+        return;
+      }
+      if (!this.liveStreamMode && this.postPlayVerifySeekMs > 1500 && this.currentState === 'playing') {
+        const verifyTarget: number = this.postPlayVerifySeekMs;
+        this.postPlayVerifySeekMs = 0;
+        if (timeMs < verifyTarget - 3000) {
+          DiagLog.record('PLAYER', 'timeUpdate seek verify cur=' + String(Math.floor(timeMs)) + ' -> ' + String(verifyTarget));
+          this.seekPending = true;
+          this.seekTargetMs = verifyTarget;
+          this.seekStartTs = Date.now();
+          try {
+            av.seek(verifyTarget, media.SeekMode.SEEK_PREV_SYNC);
+          } catch (_tvse) {
+          }
+          return;
+        }
+      }
+      if ((this.awaitingInitialSeekPlay || this.pendingSeekMs > 1500 || (this.bgRecovering && this.lastKnownPosMs > 2000)) &&
+        timeMs < 1500) {
         return;
       }
       if (timeMs > 0 && !this.firstFrameEmitted) {
@@ -2011,8 +2243,14 @@ export class AvPlayerController {
       if (!this.isCurrentEventSource(av)) {
         return;
       }
+      this.clearInitialSeekTimer();
       if (Number.isFinite(seekDoneTime) && seekDoneTime >= 0) {
-        this.lastKnownPosMs = Math.floor(seekDoneTime);
+        if (this.postPlayVerifySeekMs > 1500 && seekDoneTime >= this.postPlayVerifySeekMs - 4000) {
+          this.postPlayVerifySeekMs = 0;
+          this.lastKnownPosMs = Math.floor(seekDoneTime);
+        } else if (!(this.postPlayVerifySeekMs > 1500 && seekDoneTime < 1500)) {
+          this.lastKnownPosMs = Math.floor(seekDoneTime);
+        }
         if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
           void this.syncAvSessionState(this.currentState === 'playing', this.lastKnownPosMs);
         }
@@ -2022,6 +2260,14 @@ export class AvPlayerController {
       if (this.seekWatchdogTimer >= 0) {
         clearTimeout(this.seekWatchdogTimer);
         this.seekWatchdogTimer = -1;
+      }
+      if (this.awaitingInitialSeekPlay) {
+        this.awaitingInitialSeekPlay = false;
+        if (!this.disposed && !this.userPausedIntent && this.autoPlayNextPrepare &&
+          this.player === av && this.getNativeState(av) === 'prepared') {
+          this.startPreparedPlayback(av, this.loadGen, this.attemptGen);
+        }
+        return;
       }
       if (this.pendingNextSeekMs >= 0) {
         const nextMs: number = this.pendingNextSeekMs;
@@ -3278,6 +3524,10 @@ export class AvPlayerController {
           return;
         }
         if (afterSt === 'stopped') {
+          const resumePos: number = this.getBestResumePosMs();
+          if (!this.liveStreamMode && resumePos > 500) {
+            this.pendingSeekMs = Math.max(this.pendingSeekMs, resumePos);
+          }
           this.autoPlayNextPrepare = true;
           void av.prepare().catch(() => {
             if (!this.disposed && this.player === av) {
@@ -3296,6 +3546,10 @@ export class AvPlayerController {
       if (this.liveStreamMode && this.hasRecoverableSource()) {
         void this.recoverPlaybackAt(0, 'live-resume-stopped', true, true);
         return true;
+      }
+      const resumePos: number = this.getBestResumePosMs();
+      if (!this.liveStreamMode && resumePos > 500) {
+        this.pendingSeekMs = Math.max(this.pendingSeekMs, resumePos);
       }
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
@@ -3941,6 +4195,10 @@ export class AvPlayerController {
     this.activeSourceFallbackResolver = null;
     this.activeVideoLadder = [];
     this.activeIsHdr = false;
+    this.boundNativeSurfaceId = '';
+    this.awaitingInitialSeekPlay = false;
+    this.postPlayVerifySeekMs = 0;
+    this.clearInitialSeekTimer();
     const teardownSideTasks: Promise<void> = (async () => {
       await this.stopPiP();
       this.pipCtrl = null;

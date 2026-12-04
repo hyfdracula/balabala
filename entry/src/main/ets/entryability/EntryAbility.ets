@@ -6,6 +6,7 @@ import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
 import { DiagLog } from '../common/DiagLog';
 import { Haptics } from '../common/Haptics';
+import { InAppPipManager } from '../common/InAppPip';
 import { SafeArea } from '../common/SafeArea';
 import { applyAccentColor, applyTheme, isApplyingColorMode, THEME_AUTO } from '../common/Theme';
 import { Tokens } from '../common/Tokens';
@@ -230,6 +231,7 @@ export default class EntryAbility extends UIAbility {
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
     this.detachWindowStageEvents();
+    InAppPipManager.disposeAllHandoffs();
     AvPlayerController.teardownBackgroundTasks();
     Adaptive.detach();
     SafeArea.detach();

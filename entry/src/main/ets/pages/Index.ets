@@ -8,7 +8,7 @@ import { DiagLog } from '../common/DiagLog';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
-import { InAppPipOverlay } from '../common/InAppPip';
+import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
@@ -599,10 +599,12 @@ struct Index {
       // 应用内可拖曳缩放悬浮视频/直播小窗（对齐 PiliNara）
       InAppPipOverlay({
         onExpand: (p: PlayerRouteParam) => {
-          if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
-            PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
-          } else if (p.isLive !== true && p.bvid !== '') {
-            PlayPreloadCache.warmVideo(p.bvid, p.cid);
+          if (!InAppPipManager.hasExpandHandoff()) {
+            if (p.isBangumi === true && ((p.seasonId ?? 0) > 0 || (p.epId ?? 0) > 0)) {
+              PlayPreloadCache.warmBangumi(p.seasonId ?? 0, p.epId ?? 0, false);
+            } else if (p.isLive !== true && p.bvid !== '') {
+              PlayPreloadCache.warmVideo(p.bvid, p.cid);
+            }
           }
           this.stack.pushPathByName('player', p);
         }
