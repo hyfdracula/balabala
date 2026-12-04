@@ -1707,9 +1707,10 @@ export class AvPlayerController {
   /**
    * 同步 0ms 立即静音并中断播放：
    * - 供返回键/侧滑、页面 onHidden、全局音频互斥以及 release() 首行同步调用；
-   * - 不等待任何异步 IPC / 退场动画，彻底消除退出视频后的 1 秒声音残留与双音轨叠加。
+   * - 不等待任何异步 IPC / 退场动画，彻底消除退出视频后的 1 秒声音残留与双音轨叠加；
+   * - keepVideoFrame=true 时用 pause() 代替 stop()，在 0ms 静音停播的同时保留硬件 Surface 末帧，避免退场转场闪黑。
    */
-  silenceAndPauseNow(stopping: boolean = false): void {
+  silenceAndPauseNow(stopping: boolean = false, keepVideoFrame: boolean = false): void {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.resetBufferingTracking();
@@ -1744,7 +1745,7 @@ export class AvPlayerController {
         } catch (_ve) {
         }
       }
-      if (stopping) {
+      if (stopping && !keepVideoFrame) {
         if (canControl) {
           try {
             void this.player.stop().catch(() => {});

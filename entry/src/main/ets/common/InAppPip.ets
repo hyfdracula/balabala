@@ -1,4 +1,5 @@
 import { Haptics } from './Haptics';
+import { HeroRectVp } from './HeroTransition';
 import { Motion } from './Motion';
 import { SafeArea } from './SafeArea';
 import { Toast } from './Toast';
@@ -22,11 +23,44 @@ export interface InAppPipHandoff {
  * 直播刷新、空降助手自动跳过及与完整播放页共享同一活跃 AVPlayer 的零中断无缝互转。
  */
 export class InAppPipManager {
+  static readonly CARD_RADIUS_VP: number = 14;
+
   private static revSeq: number = 0;
   private static openHandoff: InAppPipHandoff | null = null;
   private static openHandoffTimer: number = -1;
   private static expandHandoff: InAppPipHandoff | null = null;
   private static expandHandoffTimer: number = -1;
+
+  /**
+   * 精确预测应用内悬浮小窗在当前窗口尺寸与上次拖曳/缩放记忆下的落点矩形（单位：vp）。
+   * 供 PlayerPage 一镜到底收敛至小窗与 InAppPipOverlay 挂载定位共用，确保像素级对齐。
+   */
+  static predictTargetRect(winW: number, winH: number, topInset: number, bottomInset: number): HeroRectVp {
+    const safeW: number = Number.isFinite(winW) && winW > 100 ? winW : 390;
+    const safeH: number = Number.isFinite(winH) && winH > 100 ? winH : 844;
+    const savedX: number | undefined = AppStorage.get<number>('inAppPipLastX');
+    const savedY: number | undefined = AppStorage.get<number>('inAppPipLastY');
+    const savedS: number | undefined = AppStorage.get<number>('inAppPipLastScale');
+    const scale: number = savedS !== undefined && savedS >= 0.85 && savedS <= 1.55 ? savedS : 1.0;
+    const maxW: number = Math.max(140, Math.round(safeW - 16));
+    const w: number = Math.min(Math.round(196 * scale), maxW);
+    const h: number = Math.round(w * 112 / 196);
+    const clampX = (x: number): number => Math.max(8, Math.min(Math.max(8, safeW - w - 8), x));
+    const clampY = (y: number): number => Math.max(topInset + 8, Math.min(Math.max(topInset + 8, safeH - h - bottomInset - 12), y));
+    const left: number = savedX !== undefined ? clampX(savedX) : Math.max(12, safeW - w - 14);
+    const top: number = savedY !== undefined ? clampY(savedY) : Math.max(topInset + 20, safeH - h - bottomInset - 96);
+    return {
+      left: left,
+      top: top,
+      width: w,
+      height: h
+    };
+  }
+
+  /** 结束一镜到底收敛前的隐藏预热态，使已热切换好画面的小窗就位显形 */
+  static revealFromHero(): void {
+    AppStorage.setOrCreate('inAppPipHeroHidden', false);
+  }
 
   static makeMediaKey(bvid: string, cid: number, roomId: number = 0, epId: number = 0): string {
     if (roomId > 0) {
@@ -72,7 +106,8 @@ export class InAppPipManager {
     payload: InAppPipPayload,
     liveCtrl?: AvPlayerController | null,
     liveBundle?: PlayStreamBundle | null,
-    liveHdr: boolean = false
+    liveHdr: boolean = false,
+    deferRevealForHero: boolean = false
   ): void {
     InAppPipManager.clearOpenHandoff(true);
     InAppPipManager.clearExpandHandoff(true);
@@ -94,6 +129,7 @@ export class InAppPipManager {
         InAppPipManager.clearOpenHandoff(true);
       }, 4500);
     }
+    AppStorage.setOrCreate('inAppPipHeroHidden', deferRevealForHero);
     InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', payload);
     AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
@@ -149,6 +185,7 @@ export class InAppPipManager {
 
   static close(): void {
     InAppPipManager.clearOpenHandoff(true);
+    AppStorage.setOrCreate('inAppPipHeroHidden', false);
     InAppPipManager.revSeq += 1;
     AppStorage.setOrCreate('inAppPipPayload', undefined);
     AppStorage.setOrCreate('inAppPipRev', InAppPipManager.revSeq);
@@ -174,6 +211,7 @@ export struct InAppPipOverlay {
 
   @StorageLink('inAppPipPayload') payload: InAppPipPayload | undefined = undefined;
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
+  @StorageLink('inAppPipHeroHidden') @Watch('onHeroHiddenChanged') heroHidden: boolean = false;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
@@ -189,6 +227,8 @@ export struct InAppPipOverlay {
   @State private durationMs: number = 0;
   @State private controlsShown: boolean = true;
   @State private isHdrActive: boolean = false;
+  @State private suppressEnterAnim: boolean = false;
+  @State private heroControlsOpacity: number = 1;
 
   private readonly wideGamutToken: string = SafeArea.newDarkToken('pip_hdr');
 
@@ -204,25 +244,81 @@ export struct InAppPipOverlay {
   private playSeq: number = 0;
   private expanding: boolean = false;
   private hideTimer: number = -1;
+  private heroRevealGuardTimer: number = -1;
 
   aboutToAppear(): void {
     this.syncPositionForOpen();
+    if (this.heroHidden) {
+      this.suppressEnterAnim = true;
+      this.heroControlsOpacity = 0;
+      this.armHeroRevealGuardTimer();
+    }
   }
 
   aboutToDisappear(): void {
     this.clearHideTimer();
+    this.clearHeroRevealGuardTimer();
     void this.releasePlayer(true);
   }
 
+  private clearHeroRevealGuardTimer(): void {
+    if (this.heroRevealGuardTimer >= 0) {
+      clearTimeout(this.heroRevealGuardTimer);
+      this.heroRevealGuardTimer = -1;
+    }
+  }
+
+  private armHeroRevealGuardTimer(): void {
+    this.clearHeroRevealGuardTimer();
+    this.heroRevealGuardTimer = setTimeout(() => {
+      this.heroRevealGuardTimer = -1;
+      if (this.heroHidden) {
+        InAppPipManager.revealFromHero();
+      }
+    }, 420);
+  }
+
+  private onHeroHiddenChanged(): void {
+    if (this.heroHidden) {
+      this.suppressEnterAnim = true;
+      this.heroControlsOpacity = 0;
+      this.armHeroRevealGuardTimer();
+      return;
+    }
+    this.clearHeroRevealGuardTimer();
+    if (this.heroControlsOpacity < 1) {
+      try {
+        this.getUIContext().animateTo({ duration: 110, curve: Motion.std }, () => {
+          this.heroControlsOpacity = 1;
+        });
+      } catch (_e) {
+        this.heroControlsOpacity = 1;
+      }
+    }
+  }
+
+  private pipTransition(): TransitionEffect {
+    if (!this.suppressEnterAnim) {
+      return Motion.pillFloatTransition();
+    }
+    return TransitionEffect.asymmetric(
+      TransitionEffect.IDENTITY,
+      TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
+        .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }).animation({ duration: 120, curve: Motion.std }))
+    );
+  }
+
   private syncPositionForOpen(): void {
-    const savedX: number | undefined = AppStorage.get<number>('inAppPipLastX');
-    const savedY: number | undefined = AppStorage.get<number>('inAppPipLastY');
     const savedS: number | undefined = AppStorage.get<number>('inAppPipLastScale');
     this.pipScale = savedS !== undefined && savedS >= 0.85 && savedS <= 1.55 ? savedS : 1.0;
-    const w: number = this.cardWidth();
-    const h: number = this.cardHeight();
-    this.posX = savedX !== undefined ? this.clampX(savedX, w) : Math.max(12, this.winWidthVp - w - 14);
-    this.posY = savedY !== undefined ? this.clampY(savedY, h) : Math.max(this.topInset + 20, this.winHeightVp - h - this.bottomInset - 96);
+    const rect: HeroRectVp = InAppPipManager.predictTargetRect(
+      this.winWidthVp,
+      this.winHeightVp,
+      this.topInset,
+      this.bottomInset
+    );
+    this.posX = rect.left;
+    this.posY = rect.top;
   }
 
   private onViewportChanged(): void {
@@ -288,8 +384,21 @@ export struct InAppPipOverlay {
       this.activeKey = '';
       this.surfaceId = '';
       this.clearHideTimer();
+      this.clearHeroRevealGuardTimer();
+      this.suppressEnterAnim = false;
+      this.heroControlsOpacity = 1;
       void this.releasePlayer(true);
       return;
+    }
+    const hideForHero: boolean = this.heroHidden || AppStorage.get<boolean>('inAppPipHeroHidden') === true;
+    if (hideForHero) {
+      this.suppressEnterAnim = true;
+      this.heroControlsOpacity = 0;
+      this.armHeroRevealGuardTimer();
+    } else {
+      this.clearHeroRevealGuardTimer();
+      this.suppressEnterAnim = false;
+      this.heroControlsOpacity = 1;
     }
     if (this.activeKey === '') {
       this.syncPositionForOpen();
@@ -701,17 +810,20 @@ export struct InAppPipOverlay {
           .width('100%')
           .height('100%')
           .backgroundColor('#33000000')
+          .opacity(this.heroControlsOpacity)
         }
       }
       .width(this.cardWidth())
       .height(this.cardHeight())
-      .borderRadius(14)
+      .borderRadius(InAppPipManager.CARD_RADIUS_VP)
       .backgroundColor('#000000')
       .clip(true)
       .border({ width: 1, color: '#4DFFFFFF' })
       .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
-      .position({ x: this.posX, y: this.posY })
-      .transition(Motion.pillFloatTransition())
+      .position(this.heroHidden ? { x: -4000, y: -4000 } : { x: this.posX, y: this.posY })
+      .opacity(this.heroHidden ? 0 : 1)
+      .hitTestBehavior(this.heroHidden ? HitTestMode.None : HitTestMode.Default)
+      .transition(this.pipTransition())
       .gesture(
         GestureGroup(GestureMode.Parallel,
           TapGesture({ count: 2 })
