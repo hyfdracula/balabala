@@ -1371,20 +1371,25 @@ export struct StoryPage {
     this.dmBlockedHashes = cfg.danmakuBlockedHashes.slice();
   }
 
-  private storySheetBodyMaxHeightVp(): number {
-    const w: number = this.winWidthVp > 0 ? this.winWidthVp : 390;
-    const h: number = this.winHeightVp > 0 ? this.winHeightVp : 844;
-    if (w >= 600) {
-      const maxSheetH: number = Math.round(Math.min(w, h) * 0.84);
-      return Math.max(180, Math.min(460, maxSheetH - 76));
+  private storyToolSheetOpts(onDisappear: () => void, scrollablePanel: boolean = false): SheetOptions {
+    const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
+    const landscapeSide: boolean = scrollablePanel && w >= 600 && w > h;
+    const sheetH: SheetSize | Length = landscapeSide
+      ? SheetSize.LARGE
+      : (scrollablePanel && w < 600
+        ? Math.max(260, Math.min(540, Math.round(h * 0.66)))
+        : SheetSize.FIT_CONTENT);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, false, false);
+    if (landscapeSide) {
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = Math.max(320, Math.min(400, Math.round(w * 0.52)));
+    } else if (w >= 600) {
+      opts.preferType = SheetType.CENTER;
+    } else {
+      opts.preferType = SheetType.BOTTOM;
     }
-    const targetSheetH: number = Math.min(500, Math.round(h * 0.58));
-    return Math.max(160, targetSheetH - 76);
-  }
-
-  private storyToolSheetOpts(onDisappear: () => void): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear);
-    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
     return opts;
   }
 
@@ -2242,7 +2247,6 @@ export struct StoryPage {
       isLive: false,
       isStory: true,
       storyDanmakuOn: this.storyDanmakuOn,
-      bodyMaxHeightVp: this.storySheetBodyMaxHeightVp(),
       bottomInset: this.bottomInset,
       onSettingsChanged: () => {
         this.syncDanmakuFromPrefs();
@@ -3750,7 +3754,7 @@ export struct StoryPage {
         Row().width(0).height(0)
           .bindSheet($$this.dmSettingsSheetOpen, this.storyDanmakuSettingsSheet(), this.storyToolSheetOpts(() => {
             this.dmSettingsSheetOpen = false;
-          }))
+          }, true))
       }
       .width('100%')
       .height('100%')

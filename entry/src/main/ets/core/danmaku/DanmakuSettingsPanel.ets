@@ -248,7 +248,6 @@ export struct DanmakuQuickPanel {
   @Prop isLive: boolean = false;
   @Prop isStory: boolean = false;
   @Prop storyDanmakuOn: boolean = false;
-  @Prop bodyMaxHeightVp: number = 420;
   @Prop bottomInset: number = 20;
   onSettingsChanged: () => void = () => {};
   onStoryToggle: (on: boolean) => void = () => {};
@@ -396,17 +395,6 @@ export struct DanmakuQuickPanel {
       })
   }
 
-  private pinPreview(): boolean {
-    return this.bodyMaxHeightVp >= 340;
-  }
-
-  private listMaxHeightVp(): number {
-    if (this.pinPreview()) {
-      return Math.max(140, this.bodyMaxHeightVp - 128);
-    }
-    return Math.max(120, this.bodyMaxHeightVp - 44);
-  }
-
   build() {
     Column({ space: 0 }) {
       // 标题栏：标题 + 一键重置 + 弹幕主开关
@@ -441,30 +429,28 @@ export struct DanmakuQuickPanel {
           })
       }
       .width('100%')
-      .padding({ left: 18, right: 18, top: 8, bottom: 8 })
+      .padding({ left: 18, right: 18, top: 14, bottom: 10 })
       .alignItems(VerticalAlign.Center)
 
-      // 竖屏/平板固定实时预览画布（横屏矮窗自动移入列表首项，杜绝超出弹窗高度）
-      Column({ space: 8 }) {
-        if (this.pinPreview()) {
-          DanmakuPreviewCard({
-            opacityLevel: this.cfg.danmakuOpacity,
-            fontScale: this.cfg.danmakuFontScale,
-            displayArea: this.effectivePreviewArea(),
-            lineHeightScale: this.cfg.danmakuLineHeight,
-            strokeStyle: this.cfg.danmakuStrokeStyle,
-            strokeWidth: this.cfg.danmakuStrokeWidth,
-            fontWeightMode: this.cfg.danmakuFontWeight,
-            topMargin: this.cfg.danmakuTopMargin,
-            adaptiveSize: this.cfg.danmakuAdaptiveSize,
-            uniformWhite: this.cfg.danmakuUniformWhite,
-            blockColor: this.cfg.danmakuBlockColor,
-            mergeDup: this.cfg.danmakuMergeDup,
-            isLive: this.isLive,
-            liveShowUser: this.cfg.danmakuLiveShowUser,
-            cardHeight: 82
-          })
-        }
+      // 单层 Column 内容直接交由 bindSheet 内置 SheetScroll 垂直滚动，避免嵌套 List 导致横屏滑不动
+      Column({ space: 14 }) {
+        DanmakuPreviewCard({
+          opacityLevel: this.cfg.danmakuOpacity,
+          fontScale: this.cfg.danmakuFontScale,
+          displayArea: this.effectivePreviewArea(),
+          lineHeightScale: this.cfg.danmakuLineHeight,
+          strokeStyle: this.cfg.danmakuStrokeStyle,
+          strokeWidth: this.cfg.danmakuStrokeWidth,
+          fontWeightMode: this.cfg.danmakuFontWeight,
+          topMargin: this.cfg.danmakuTopMargin,
+          adaptiveSize: this.cfg.danmakuAdaptiveSize,
+          uniformWhite: this.cfg.danmakuUniformWhite,
+          blockColor: this.cfg.danmakuBlockColor,
+          mergeDup: this.cfg.danmakuMergeDup,
+          isLive: this.isLive,
+          liveShowUser: this.cfg.danmakuLiveShowUser,
+          cardHeight: 78
+        })
 
         Row({ space: 4 }) {
           this.tabPill('style', '显示与样式')
@@ -477,500 +463,438 @@ export struct DanmakuQuickPanel {
         .padding(3)
         .borderRadius(Tokens.rPill)
         .backgroundColor(Tokens.surface2)
-      }
-      .width('100%')
-      .padding({ left: 18, right: 18, bottom: 8 })
-
-      List({ space: 14 }) {
-        if (!this.pinPreview()) {
-          ListItem() {
-            DanmakuPreviewCard({
-              opacityLevel: this.cfg.danmakuOpacity,
-              fontScale: this.cfg.danmakuFontScale,
-              displayArea: this.effectivePreviewArea(),
-              lineHeightScale: this.cfg.danmakuLineHeight,
-              strokeStyle: this.cfg.danmakuStrokeStyle,
-              strokeWidth: this.cfg.danmakuStrokeWidth,
-              fontWeightMode: this.cfg.danmakuFontWeight,
-              topMargin: this.cfg.danmakuTopMargin,
-              adaptiveSize: this.cfg.danmakuAdaptiveSize,
-              uniformWhite: this.cfg.danmakuUniformWhite,
-              blockColor: this.cfg.danmakuBlockColor,
-              mergeDup: this.cfg.danmakuMergeDup,
-              isLive: this.isLive,
-              liveShowUser: this.cfg.danmakuLiveShowUser,
-              cardHeight: 78
-            })
-          }
-          .width('100%')
-        }
 
         if (this.activeTab === 'style') {
           // 1. 场景一键预设
-          ListItem() {
-            Column({ space: 6 }) {
-              Text('一键风格预设').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2).width('100%')
-              Row({ space: 8 }) {
-                Text('极简观影')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-                  .padding({ top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'minimal'); });
-                    Toast.info('已应用「极简观影」弹幕预设');
-                  })
-                Text('标准清爽')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                  .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-                  .padding({ top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.accentSoft)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'clean'); });
-                    Toast.info('已应用「标准清爽」弹幕预设');
-                  })
-                Text('热烈互动')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-                  .padding({ top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'lively'); });
-                    Toast.info('已应用「热烈互动」弹幕预设');
-                  })
-              }.width('100%')
+          Column({ space: 6 }) {
+            Text('一键风格预设').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2).width('100%')
+            Row({ space: 8 }) {
+              Text('极简观影')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .padding({ top: 7, bottom: 7 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'minimal'); });
+                  Toast.info('已应用「极简观影」弹幕预设');
+                })
+              Text('标准清爽')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .padding({ top: 7, bottom: 7 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'clean'); });
+                  Toast.info('已应用「标准清爽」弹幕预设');
+                })
+              Text('热烈互动')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Center)
+                .padding({ top: 7, bottom: 7 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'lively'); });
+                  Toast.info('已应用「热烈互动」弹幕预设');
+                })
             }.width('100%')
-          }
-          .width('100%')
+          }.width('100%')
 
           // 2. 字号缩放（50% ~ 160%）+ 快捷档位
-          ListItem() {
-            Column({ space: 6 }) {
-              Row() {
-                Text('弹幕字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(Math.round(this.cfg.danmakuFontScale * 100) + '%').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: Math.round(this.cfg.danmakuFontScale * 100), min: 50, max: 160, step: 5 })
-                .selectedColor(Tokens.accent)
-                .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
-                })
-              Row({ space: 6 }) {
-                ForEach(DANMAKU_FONT_QUICK_SCALES, (sc: number) => {
-                  Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
-                    .fontSize(11)
-                    .fontWeight(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.dim)
-                    .layoutWeight(1)
-                    .textAlign(TextAlign.Center)
-                    .padding({ top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => {
-                      Haptics.tick();
-                      this.mutate((c: AppSettings) => { c.danmakuFontScale = sc; });
-                    })
-                }, (sc: number) => 'fqs_' + sc)
-              }.width('100%')
+          Column({ space: 6 }) {
+            Row() {
+              Text('弹幕字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(Math.round(this.cfg.danmakuFontScale * 100) + '%').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
             }.width('100%')
-          }
-          .width('100%')
+            Slider({ value: Math.round(this.cfg.danmakuFontScale * 100), min: 50, max: 160, step: 5 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuFontScale = Math.round(v) / 100; });
+              })
+            Row({ space: 6 }) {
+              ForEach(DANMAKU_FONT_QUICK_SCALES, (sc: number) => {
+                Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
+                  .fontSize(11)
+                  .fontWeight(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.dim)
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.mutate((c: AppSettings) => { c.danmakuFontScale = sc; });
+                  })
+              }, (sc: number) => 'fqs_' + sc)
+            }.width('100%')
+          }.width('100%')
 
           // 3. 显示区域 + 顶部起始位置
-          ListItem() {
-            Column({ space: 8 }) {
-              Text(this.isLive && this.cfg.danmakuLiveArea > 0 ? '显示区域（当前由直播独立区域覆盖）' : '显示区域')
-                .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.fg)
-                .width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
-                  this.chipButton(item.label, Math.abs(this.cfg.danmakuArea - item.ratio) < 0.04, () => {
-                    this.mutate((c: AppSettings) => { c.danmakuArea = item.ratio; });
-                  })
-                }, (item: DanmakuAreaChoice) => 'area_' + item.ratio)
-              }.width('100%')
-
-              Row() {
-                Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
-                .selectedColor(Tokens.accent)
-                .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
+          Column({ space: 8 }) {
+            Text(this.isLive && this.cfg.danmakuLiveArea > 0 ? '显示区域（当前由直播独立区域覆盖）' : '显示区域')
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.fg)
+              .width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
+                this.chipButton(item.label, Math.abs(this.cfg.danmakuArea - item.ratio) < 0.04, () => {
+                  this.mutate((c: AppSettings) => { c.danmakuArea = item.ratio; });
                 })
+              }, (item: DanmakuAreaChoice) => 'area_' + item.ratio)
             }.width('100%')
-          }
-          .width('100%')
+
+            Row() {
+              Text('顶部起始边距（越小越靠上）').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(this.cfg.danmakuTopMargin + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: this.cfg.danmakuTopMargin, min: 0, max: 48, step: 2 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuTopMargin = Math.round(v); });
+              })
+          }.width('100%')
 
           // 4. 不透明度 / 行高 / 滚动速度
-          ListItem() {
-            Column({ space: 8 }) {
-              Row() {
-                Text('不透明度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(Math.round(this.cfg.danmakuOpacity * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: Math.round(this.cfg.danmakuOpacity * 100), min: 15, max: 100, step: 5 })
-                .selectedColor(Tokens.accent)
-                .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuOpacity = Math.round(v) / 100; });
-                })
-
-              Row() {
-                Text('行高倍率（越小越紧凑）').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(this.cfg.danmakuLineHeight.toFixed(2) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: Math.round(this.cfg.danmakuLineHeight * 20), min: 21, max: 40, step: 1 })
-                .selectedColor(Tokens.accent)
-                .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuLineHeight = Math.round(v) / 20; });
-                })
-
-              Row() {
-                Text('滚动速度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(this.cfg.danmakuSpeed.toFixed(1) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: Math.round(this.cfg.danmakuSpeed * 10), min: 5, max: 20, step: 1 })
-                .selectedColor(Tokens.accent)
-                .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuSpeed = Math.round(v) / 10; });
-                })
+          Column({ space: 8 }) {
+            Row() {
+              Text('不透明度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(Math.round(this.cfg.danmakuOpacity * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
             }.width('100%')
-          }
-          .width('100%')
+            Slider({ value: Math.round(this.cfg.danmakuOpacity * 100), min: 15, max: 100, step: 5 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuOpacity = Math.round(v) / 100; });
+              })
+
+            Row() {
+              Text('行高倍率（越小越紧凑）').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(this.cfg.danmakuLineHeight.toFixed(2) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: Math.round(this.cfg.danmakuLineHeight * 20), min: 21, max: 40, step: 1 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuLineHeight = Math.round(v) / 20; });
+              })
+
+            Row() {
+              Text('滚动速度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(this.cfg.danmakuSpeed.toFixed(1) + 'x').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: Math.round(this.cfg.danmakuSpeed * 10), min: 5, max: 20, step: 1 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuSpeed = Math.round(v) / 10; });
+              })
+          }.width('100%')
 
           // 5. 描边阴影风格 / 强度 / 字重 / 密度 / 观感增强开关
-          ListItem() {
-            Column({ space: 8 }) {
-              Text('描边与阴影效果').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(DANMAKU_STROKE_CHOICES, (opt: DanmakuChoice) => {
-                  this.chipButton(opt.label, this.cfg.danmakuStrokeStyle === opt.id, () => {
-                    this.mutate((c: AppSettings) => { c.danmakuStrokeStyle = opt.id; });
-                  })
-                }, (opt: DanmakuChoice) => 'st_' + opt.id)
-              }.width('100%')
-
-              if (this.cfg.danmakuStrokeStyle !== 'none') {
-                Row() {
-                  Text('描边 / 阴影强度').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
-                  Blank()
-                  Text(this.cfg.danmakuStrokeWidth.toFixed(1)).fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: Math.round(this.cfg.danmakuStrokeWidth * 10), min: 5, max: 30, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.mutate((c: AppSettings) => { c.danmakuStrokeWidth = Math.round(v) / 10; });
-                  })
-              }
-
-              Text('字体粗细').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Row({ space: 8 }) {
-                ForEach(DANMAKU_WEIGHT_CHOICES, (opt: DanmakuChoice) => {
-                  Text(opt.label)
-                    .fontSize(12)
-                    .fontWeight(this.cfg.danmakuFontWeight === opt.id ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.cfg.danmakuFontWeight === opt.id ? Tokens.accentInk : Tokens.fg)
-                    .layoutWeight(1)
-                    .textAlign(TextAlign.Center)
-                    .padding({ top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.cfg.danmakuFontWeight === opt.id ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => {
-                      Haptics.tick();
-                      this.mutate((c: AppSettings) => { c.danmakuFontWeight = opt.id; });
-                    })
-                }, (opt: DanmakuChoice) => 'wt_' + opt.id)
-              }.width('100%')
-
-              Text('同屏弹幕密度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Row({ space: 8 }) {
-                ForEach(DANMAKU_DENSITY_CHOICES, (opt: DanmakuChoice) => {
-                  Text(opt.label)
-                    .fontSize(12)
-                    .fontWeight(this.cfg.danmakuDensity === opt.id ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.cfg.danmakuDensity === opt.id ? Tokens.accentInk : Tokens.fg)
-                    .layoutWeight(1)
-                    .textAlign(TextAlign.Center)
-                    .padding({ top: 7, bottom: 7 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.cfg.danmakuDensity === opt.id ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => {
-                      Haptics.tick();
-                      this.mutate((c: AppSettings) => { c.danmakuDensity = opt.id; });
-                    })
-                }, (opt: DanmakuChoice) => 'dn_' + opt.id)
-              }.width('100%')
-
-              Text('视觉增强').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                this.chipButton('小窗/全屏自适应字号', this.cfg.danmakuAdaptiveSize, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuAdaptiveSize = !c.danmakuAdaptiveSize; });
+          Column({ space: 8 }) {
+            Text('描边与阴影效果').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(DANMAKU_STROKE_CHOICES, (opt: DanmakuChoice) => {
+                this.chipButton(opt.label, this.cfg.danmakuStrokeStyle === opt.id, () => {
+                  this.mutate((c: AppSettings) => { c.danmakuStrokeStyle = opt.id; });
                 })
-                this.chipButton('统一纯白文字', this.cfg.danmakuUniformWhite, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuUniformWhite = !c.danmakuUniformWhite; });
-                })
-                this.chipButton('底部避让字幕', this.cfg.danmakuBottomAvoidSub, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuBottomAvoidSub = !c.danmakuBottomAvoidSub; });
-                })
-              }.width('100%')
+              }, (opt: DanmakuChoice) => 'st_' + opt.id)
             }.width('100%')
-          }
-          .width('100%')
-        } else if (this.activeTab === 'filter') {
-          // 1. 按类型屏蔽 & Pakku 合并
-          ListItem() {
-            Column({ space: 8 }) {
-              Text('按类型过滤与 Pakku 防刷屏').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                this.chipButton('屏蔽滚动', this.cfg.danmakuBlockScroll, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuBlockScroll = !c.danmakuBlockScroll; });
-                })
-                this.chipButton('屏蔽顶部', this.cfg.danmakuBlockTop, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuBlockTop = !c.danmakuBlockTop; });
-                })
-                this.chipButton('屏蔽底部', this.cfg.danmakuBlockBottom, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuBlockBottom = !c.danmakuBlockBottom; });
-                })
-                this.chipButton('屏蔽彩色', this.cfg.danmakuBlockColor, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuBlockColor = !c.danmakuBlockColor; });
-                })
-                this.chipButton('合并重复弹幕', this.cfg.danmakuMergeDup, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuMergeDup = !c.danmakuMergeDup; });
-                })
-                this.chipButton('Pakku 放大合并字号', this.cfg.danmakuMergeScaleOn, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuMergeScaleOn = !c.danmakuMergeScaleOn; });
-                })
-              }.width('100%')
 
-              if (!this.isLive) {
-                Row() {
-                  Text('智能权重屏蔽等级').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.cfg.danmakuMinWeight <= 0 ? '关闭' : ('等级 ' + this.cfg.danmakuMinWeight))
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.danmakuMinWeight, min: 0, max: 10, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.mutate((c: AppSettings) => { c.danmakuMinWeight = Math.round(v); });
-                  })
-              }
-
-              if (this.cfg.danmakuMergeDup && this.cfg.danmakuMergeScaleOn) {
-                Row() {
-                  Text('放大起效阈值').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
-                  Blank()
-                  Text(this.cfg.danmakuMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: this.cfg.danmakuMergeThreshold, min: 2, max: 8, step: 1 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.mutate((c: AppSettings) => { c.danmakuMergeThreshold = Math.round(v); });
-                  })
-
-                Row() {
-                  Text('字号增长率').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
-                  Blank()
-                  Text('+' + Math.round(this.cfg.danmakuMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-                }.width('100%')
-                Slider({ value: Math.round(this.cfg.danmakuMergeRate * 100), min: 5, max: 35, step: 5 })
-                  .selectedColor(Tokens.accent)
-                  .onChange((v: number) => {
-                    this.mutate((c: AppSettings) => { c.danmakuMergeRate = Math.round(v) / 100; });
-                  })
-              }
-            }.width('100%')
-          }
-          .width('100%')
-
-          // 2. 关键词 / 正则屏蔽 & 导入导出
-          ListItem() {
-            Column({ space: 8 }) {
+            if (this.cfg.danmakuStrokeStyle !== 'none') {
               Row() {
-                Text('关键词 / 正则屏蔽').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                Text('描边 / 阴影强度').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
                 Blank()
-                Text('导出规则')
-                  .fontSize(11)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .onClick(() => { this.exportRulesJson(); })
+                Text(this.cfg.danmakuStrokeWidth.toFixed(1)).fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
               }.width('100%')
-
-              Row({ space: 8 }) {
-                TextInput({ text: this.wordInput, placeholder: '普通词或 /正则/i ...' })
-                  .layoutWeight(1)
-                  .height(36)
-                  .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 12, right: 12 })
-                  .onChange((v: string) => { this.wordInput = v; })
-                Text('添加')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    const w: string = this.wordInput.trim();
-                    if (w !== '' && this.cfg.danmakuBlockedWords.indexOf(w) < 0) {
-                      Haptics.tick();
-                      this.wordInput = '';
-                      this.mutate((c: AppSettings) => {
-                        c.danmakuBlockedWords = c.danmakuBlockedWords.concat([w]);
-                      });
-                    }
-                  })
-              }.width('100%')
-
-              Row({ space: 8 }) {
-                TextInput({ text: this.ruleJsonInput, placeholder: '粘贴规则 JSON 批量导入...' })
-                  .layoutWeight(1)
-                  .height(34)
-                  .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 12, right: 12 })
-                  .onChange((v: string) => { this.ruleJsonInput = v; })
-                Text('导入')
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => { this.importRulesJson(); })
-              }.width('100%')
-
-              if (this.cfg.danmakuBlockedHashes.length > 0) {
-                Row({ space: 8 }) {
-                  Text('已点选屏蔽发送者：' + this.cfg.danmakuBlockedHashes.length + ' 人')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                  Blank()
-                  Text('清空')
-                    .fontSize(11)
-                    .fontColor(Tokens.err)
-                    .onClick(() => {
-                      Haptics.soft();
-                      this.mutate((c: AppSettings) => { c.danmakuBlockedHashes = []; });
-                      Toast.ok('已清空弹幕发送者屏蔽列表');
-                    })
-                }.width('100%')
-              }
-
-              if (this.cfg.danmakuBlockedWords.length > 0) {
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(this.cfg.danmakuBlockedWords, (kw: string) => {
-                    Row({ space: 4 }) {
-                      Text(kw).fontSize(11.5).fontColor(Tokens.fg)
-                      SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
-                    }
-                    .padding({ left: 10, right: 8, top: 5, bottom: 5 })
-                    .margin({ right: 6, bottom: 6 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      Haptics.soft();
-                      this.mutate((c: AppSettings) => {
-                        c.danmakuBlockedWords = c.danmakuBlockedWords.filter((item: string) => item !== kw);
-                      });
-                    })
-                  }, (kw: string) => kw)
-                }.width('100%')
-              }
-            }.width('100%')
-          }
-          .width('100%')
-        } else {
-          // 直播专属自定义 tab
-          ListItem() {
-            Column({ space: 10 }) {
-              Text('直播飘屏独立区域').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                this.chipButton('跟随全局', this.cfg.danmakuLiveArea <= 0, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveArea = 0; });
-                })
-                ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
-                  this.chipButton(item.label, this.cfg.danmakuLiveArea > 0 && Math.abs(this.cfg.danmakuLiveArea - item.ratio) < 0.04, () => {
-                    this.mutate((c: AppSettings) => { c.danmakuLiveArea = item.ratio; });
-                  })
-                }, (item: DanmakuAreaChoice) => 'larea_' + item.ratio)
-              }.width('100%')
-
-              Text('直播飘屏与聊天流选项').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
-              Flex({ wrap: FlexWrap.Wrap }) {
-                this.chipButton('飘屏显示发送者昵称', this.cfg.danmakuLiveShowUser, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveShowUser = !c.danmakuLiveShowUser; });
-                })
-                this.chipButton('全屏浮显醒目留言 SC', this.cfg.danmakuLiveShowScBanner, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveShowScBanner = !c.danmakuLiveShowScBanner; });
-                })
-                this.chipButton('聊天流显示粉丝牌', this.cfg.danmakuLiveShowMedal, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveShowMedal = !c.danmakuLiveShowMedal; });
-                })
-              }.width('100%')
-
-              Row() {
-                Text('聊天流文字字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
-                Blank()
-                Text(this.cfg.danmakuLiveChatFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
-              }.width('100%')
-              Slider({ value: this.cfg.danmakuLiveChatFontSize, min: 11, max: 18, step: 1 })
+              Slider({ value: Math.round(this.cfg.danmakuStrokeWidth * 10), min: 5, max: 30, step: 1 })
                 .selectedColor(Tokens.accent)
                 .onChange((v: number) => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveChatFontSize = Math.round(v); });
+                  this.mutate((c: AppSettings) => { c.danmakuStrokeWidth = Math.round(v) / 10; });
+                })
+            }
+
+            Text('字体粗细').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Row({ space: 8 }) {
+              ForEach(DANMAKU_WEIGHT_CHOICES, (opt: DanmakuChoice) => {
+                Text(opt.label)
+                  .fontSize(12)
+                  .fontWeight(this.cfg.danmakuFontWeight === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.cfg.danmakuFontWeight === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.cfg.danmakuFontWeight === opt.id ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.mutate((c: AppSettings) => { c.danmakuFontWeight = opt.id; });
+                  })
+              }, (opt: DanmakuChoice) => 'wt_' + opt.id)
+            }.width('100%')
+
+            Text('同屏弹幕密度').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Row({ space: 8 }) {
+              ForEach(DANMAKU_DENSITY_CHOICES, (opt: DanmakuChoice) => {
+                Text(opt.label)
+                  .fontSize(12)
+                  .fontWeight(this.cfg.danmakuDensity === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.cfg.danmakuDensity === opt.id ? Tokens.accentInk : Tokens.fg)
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Center)
+                  .padding({ top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.cfg.danmakuDensity === opt.id ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.mutate((c: AppSettings) => { c.danmakuDensity = opt.id; });
+                  })
+              }, (opt: DanmakuChoice) => 'dn_' + opt.id)
+            }.width('100%')
+
+            Text('视觉增强').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              this.chipButton('小窗/全屏自适应字号', this.cfg.danmakuAdaptiveSize, () => {
+                this.mutate((c: AppSettings) => { c.danmakuAdaptiveSize = !c.danmakuAdaptiveSize; });
+              })
+              this.chipButton('统一纯白文字', this.cfg.danmakuUniformWhite, () => {
+                this.mutate((c: AppSettings) => { c.danmakuUniformWhite = !c.danmakuUniformWhite; });
+              })
+              this.chipButton('底部避让字幕', this.cfg.danmakuBottomAvoidSub, () => {
+                this.mutate((c: AppSettings) => { c.danmakuBottomAvoidSub = !c.danmakuBottomAvoidSub; });
+              })
+            }.width('100%')
+          }.width('100%')
+        } else if (this.activeTab === 'filter') {
+          // 1. 按类型屏蔽 & Pakku 合并
+          Column({ space: 8 }) {
+            Text('按类型过滤与 Pakku 防刷屏').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              this.chipButton('屏蔽滚动', this.cfg.danmakuBlockScroll, () => {
+                this.mutate((c: AppSettings) => { c.danmakuBlockScroll = !c.danmakuBlockScroll; });
+              })
+              this.chipButton('屏蔽顶部', this.cfg.danmakuBlockTop, () => {
+                this.mutate((c: AppSettings) => { c.danmakuBlockTop = !c.danmakuBlockTop; });
+              })
+              this.chipButton('屏蔽底部', this.cfg.danmakuBlockBottom, () => {
+                this.mutate((c: AppSettings) => { c.danmakuBlockBottom = !c.danmakuBlockBottom; });
+              })
+              this.chipButton('屏蔽彩色', this.cfg.danmakuBlockColor, () => {
+                this.mutate((c: AppSettings) => { c.danmakuBlockColor = !c.danmakuBlockColor; });
+              })
+              this.chipButton('合并重复弹幕', this.cfg.danmakuMergeDup, () => {
+                this.mutate((c: AppSettings) => { c.danmakuMergeDup = !c.danmakuMergeDup; });
+              })
+              this.chipButton('Pakku 放大合并字号', this.cfg.danmakuMergeScaleOn, () => {
+                this.mutate((c: AppSettings) => { c.danmakuMergeScaleOn = !c.danmakuMergeScaleOn; });
+              })
+            }.width('100%')
+
+            if (!this.isLive) {
+              Row() {
+                Text('智能权重屏蔽等级').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                Blank()
+                Text(this.cfg.danmakuMinWeight <= 0 ? '关闭' : ('等级 ' + this.cfg.danmakuMinWeight))
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.accent)
+              }.width('100%')
+              Slider({ value: this.cfg.danmakuMinWeight, min: 0, max: 10, step: 1 })
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  this.mutate((c: AppSettings) => { c.danmakuMinWeight = Math.round(v); });
+                })
+            }
+
+            if (this.cfg.danmakuMergeDup && this.cfg.danmakuMergeScaleOn) {
+              Row() {
+                Text('放大起效阈值').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                Blank()
+                Text(this.cfg.danmakuMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+              }.width('100%')
+              Slider({ value: this.cfg.danmakuMergeThreshold, min: 2, max: 8, step: 1 })
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  this.mutate((c: AppSettings) => { c.danmakuMergeThreshold = Math.round(v); });
+                })
+
+              Row() {
+                Text('字号增长率').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                Blank()
+                Text('+' + Math.round(this.cfg.danmakuMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+              }.width('100%')
+              Slider({ value: Math.round(this.cfg.danmakuMergeRate * 100), min: 5, max: 35, step: 5 })
+                .selectedColor(Tokens.accent)
+                .onChange((v: number) => {
+                  this.mutate((c: AppSettings) => { c.danmakuMergeRate = Math.round(v) / 100; });
+                })
+            }
+          }.width('100%')
+
+          // 2. 关键词 / 正则屏蔽 & 导入导出
+          Column({ space: 8 }) {
+            Row() {
+              Text('关键词 / 正则屏蔽').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text('导出规则')
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => { this.exportRulesJson(); })
+            }.width('100%')
+
+            Row({ space: 8 }) {
+              TextInput({ text: this.wordInput, placeholder: '普通词或 /正则/i ...' })
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(Tokens.fsFoot)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Tokens.surface2)
+                .borderRadius(Tokens.rPill)
+                .padding({ left: 12, right: 12 })
+                .onChange((v: string) => { this.wordInput = v; })
+              Text('添加')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .onClick(() => {
+                  const w: string = this.wordInput.trim();
+                  if (w !== '' && this.cfg.danmakuBlockedWords.indexOf(w) < 0) {
+                    Haptics.tick();
+                    this.wordInput = '';
+                    this.mutate((c: AppSettings) => {
+                      c.danmakuBlockedWords = c.danmakuBlockedWords.concat([w]);
+                    });
+                  }
                 })
             }.width('100%')
-          }
-          .width('100%')
-        }
 
-        ListItem() {
-          Row().width('100%').height(Math.max(14, this.bottomInset + 6))
+            Row({ space: 8 }) {
+              TextInput({ text: this.ruleJsonInput, placeholder: '粘贴规则 JSON 批量导入...' })
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12)
+                .fontColor(Tokens.fg)
+                .placeholderColor(Tokens.dim2)
+                .backgroundColor(Tokens.surface2)
+                .borderRadius(Tokens.rPill)
+                .padding({ left: 12, right: 12 })
+                .onChange((v: string) => { this.ruleJsonInput = v; })
+              Text('导入')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .onClick(() => { this.importRulesJson(); })
+            }.width('100%')
+
+            if (this.cfg.danmakuBlockedHashes.length > 0) {
+              Row({ space: 8 }) {
+                Text('已点选屏蔽发送者：' + this.cfg.danmakuBlockedHashes.length + ' 人')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim2)
+                Blank()
+                Text('清空')
+                  .fontSize(11)
+                  .fontColor(Tokens.err)
+                  .onClick(() => {
+                    Haptics.soft();
+                    this.mutate((c: AppSettings) => { c.danmakuBlockedHashes = []; });
+                    Toast.ok('已清空弹幕发送者屏蔽列表');
+                  })
+              }.width('100%')
+            }
+
+            if (this.cfg.danmakuBlockedWords.length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.cfg.danmakuBlockedWords, (kw: string) => {
+                  Row({ space: 4 }) {
+                    Text(kw).fontSize(11.5).fontColor(Tokens.fg)
+                    SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
+                  }
+                  .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+                  .margin({ right: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    Haptics.soft();
+                    this.mutate((c: AppSettings) => {
+                      c.danmakuBlockedWords = c.danmakuBlockedWords.filter((item: string) => item !== kw);
+                    });
+                  })
+                }, (kw: string) => kw)
+              }.width('100%')
+            }
+          }.width('100%')
+        } else {
+          // 直播专属自定义 tab
+          Column({ space: 10 }) {
+            Text('直播飘屏独立区域').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              this.chipButton('跟随全局', this.cfg.danmakuLiveArea <= 0, () => {
+                this.mutate((c: AppSettings) => { c.danmakuLiveArea = 0; });
+              })
+              ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
+                this.chipButton(item.label, this.cfg.danmakuLiveArea > 0 && Math.abs(this.cfg.danmakuLiveArea - item.ratio) < 0.04, () => {
+                  this.mutate((c: AppSettings) => { c.danmakuLiveArea = item.ratio; });
+                })
+              }, (item: DanmakuAreaChoice) => 'larea_' + item.ratio)
+            }.width('100%')
+
+            Text('直播飘屏与聊天流选项').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              this.chipButton('飘屏显示发送者昵称', this.cfg.danmakuLiveShowUser, () => {
+                this.mutate((c: AppSettings) => { c.danmakuLiveShowUser = !c.danmakuLiveShowUser; });
+              })
+              this.chipButton('全屏浮显醒目留言 SC', this.cfg.danmakuLiveShowScBanner, () => {
+                this.mutate((c: AppSettings) => { c.danmakuLiveShowScBanner = !c.danmakuLiveShowScBanner; });
+              })
+              this.chipButton('聊天流显示粉丝牌', this.cfg.danmakuLiveShowMedal, () => {
+                this.mutate((c: AppSettings) => { c.danmakuLiveShowMedal = !c.danmakuLiveShowMedal; });
+              })
+            }.width('100%')
+
+            Row() {
+              Text('聊天流文字字号').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+              Blank()
+              Text(this.cfg.danmakuLiveChatFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+            }.width('100%')
+            Slider({ value: this.cfg.danmakuLiveChatFontSize, min: 11, max: 18, step: 1 })
+              .selectedColor(Tokens.accent)
+              .onChange((v: number) => {
+                this.mutate((c: AppSettings) => { c.danmakuLiveChatFontSize = Math.round(v); });
+              })
+          }.width('100%')
         }
-        .width('100%')
       }
       .width('100%')
-      .constraintSize({ maxHeight: this.listMaxHeightVp() })
-      .padding({ left: 18, right: 18, top: 4 })
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring)
-      .nestedScroll({
-        scrollForward: NestedScrollMode.SELF_FIRST,
-        scrollBackward: NestedScrollMode.SELF_FIRST
-      })
+      .padding({ left: 18, right: 18, top: 2, bottom: Math.max(24, this.bottomInset + 14) })
     }
     .width('100%')
+    .height('auto')
   }
 }

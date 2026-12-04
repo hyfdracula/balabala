@@ -4239,116 +4239,95 @@ export struct PlayerPage {
   @Builder
   qualitySheet() {
     Column({ space: 8 }) {
-      Text('选择画质清晰度')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-        .padding({ bottom: 4 })
-
-      Scroll() {
-        Column({ space: 8 }) {
-          if (this.param.isLive === true) {
-            ForEach(
-              this.liveQualityOptions(),
-              (opt: LiveQualityOption) => {
-                Row({ space: 6 }) {
-                  Text(opt.desc !== '' ? opt.desc : liveQualityLabelOf(opt.qn))
-                    .fontSize(Tokens.fsBody)
-                    .fontWeight(this.currentLiveQn === opt.qn ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.currentLiveQn === opt.qn ? Tokens.accent : Tokens.fg)
-                  Blank()
-                  if (this.currentLiveQn === opt.qn) {
-                    SymbolGlyph($r('sys.symbol.checkmark'))
-                      .fontSize(16)
-                      .fontColor([Tokens.accent])
-                  }
-                }
-                .width('100%')
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(this.currentLiveQn === opt.qn ? Tokens.accentSoft : Tokens.surface2)
-                .onClick(() => {
-                  void this.switchLiveQuality(opt.qn);
-                })
-              },
-              (opt: LiveQualityOption) => 'lqn_' + String(opt.qn) + '_' + (this.currentLiveQn === opt.qn ? '1' : '0')
-            )
-          } else {
-            ForEach(
-              this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
-                ? this.streamBundle.acceptQuality
-                : [80, 64, 32, 16],
-              (qn: number) => {
-                Row({ space: 6 }) {
-                  Text(qualityLabelOf(qn))
-                    .fontSize(Tokens.fsBody)
-                    .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.currentQuality === qn ? Tokens.accent : Tokens.fg)
-                  if (isHdrQuality(qn)) {
-                    Text(qn === 126 ? 'Dolby' : 'HDR')
-                      .fontSize(10)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(this.currentQuality === qn ? Tokens.accent : '#D97706')
-                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
-                  }
-                  if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
-                    Text('SDR映射')
-                      .fontSize(10)
-                      .fontColor(Tokens.dim2)
-                      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.surface)
-                  }
-                  if (qn >= 112 && this.streamBundle !== null && this.streamBundle.dashVideos.length > 0 && !this.hasTrackForQuality(qn)) {
-                    Text('大会员')
-                      .fontSize(10)
-                      .fontColor(Tokens.dim2)
-                      .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.surface)
-                  }
-                  Blank()
-                  if (this.currentQuality === qn) {
-                    SymbolGlyph($r('sys.symbol.checkmark'))
-                      .fontSize(16)
-                      .fontColor([Tokens.accent])
-                  }
-                }
-                .width('100%')
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
-                .onClick(() => {
-                  void this.switchQuality(qn);
-                })
-              },
-              (qn: number) => String(qn) + '_' + (this.currentQuality === qn ? '1' : '0')
-            )
-          }
-        }
-        .width('100%')
+      if (this.param.isLive === true) {
+        ForEach(
+          this.liveQualityOptions(),
+          (opt: LiveQualityOption) => {
+            Row({ space: 6 }) {
+              Text(opt.desc !== '' ? opt.desc : liveQualityLabelOf(opt.qn))
+                .fontSize(Tokens.fsBody)
+                .fontWeight(this.currentLiveQn === opt.qn ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.currentLiveQn === opt.qn ? Tokens.accent : Tokens.fg)
+              Blank()
+              if (this.currentLiveQn === opt.qn) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.currentLiveQn === opt.qn ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              void this.switchLiveQuality(opt.qn);
+            })
+          },
+          (opt: LiveQualityOption) => 'lqn_' + String(opt.qn) + '_' + (this.currentLiveQn === opt.qn ? '1' : '0')
+        )
+      } else {
+        ForEach(
+          this.streamBundle !== null && this.streamBundle.acceptQuality.length > 0
+            ? this.streamBundle.acceptQuality
+            : [80, 64, 32, 16],
+          (qn: number) => {
+            Row({ space: 6 }) {
+              Text(qualityLabelOf(qn))
+                .fontSize(Tokens.fsBody)
+                .fontWeight(this.currentQuality === qn ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.currentQuality === qn ? Tokens.accent : Tokens.fg)
+              if (isHdrQuality(qn)) {
+                Text(qn === 126 ? 'Dolby' : 'HDR')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.currentQuality === qn ? Tokens.accent : '#D97706')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
+              }
+              if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
+                Text('SDR映射')
+                  .fontSize(10)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface)
+              }
+              if (qn >= 112 && this.streamBundle !== null && this.streamBundle.dashVideos.length > 0 && !this.hasTrackForQuality(qn)) {
+                Text('大会员')
+                  .fontSize(10)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface)
+              }
+              Blank()
+              if (this.currentQuality === qn) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.currentQuality === qn ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              void this.switchQuality(qn);
+            })
+          },
+          (qn: number) => String(qn) + '_' + (this.currentQuality === qn ? '1' : '0')
+        )
       }
-      .width('100%')
-      .constraintSize({ maxHeight: 360 })
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 
   @Builder
   speedSheet() {
     Column({ space: 10 }) {
-      Text('播放倍速')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(SPEED_LIST, (sp: number) => {
           Text(sp + 'x')
@@ -4367,7 +4346,8 @@ export struct PlayerPage {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 
   @Builder
@@ -4890,6 +4870,11 @@ export struct PlayerPage {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 20 })
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
       }
     }
     .width('100%')
@@ -5186,7 +5171,7 @@ export struct PlayerPage {
         .width('100%')
         .padding({ top: 10, bottom: 8 })
         .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
+        .edgeEffect(EdgeEffect.None)
         .nestedScroll({
           scrollForward: NestedScrollMode.SELF_FIRST,
           scrollBackward: NestedScrollMode.SELF_FIRST
@@ -5303,23 +5288,105 @@ export struct PlayerPage {
     .height('100%')
   }
 
-  private toolSheetBodyMaxHeightVp(): number {
-    const w: number = this.winWidthVp > 0 ? this.winWidthVp : 390;
-    const h: number = this.winHeightVp > 0 ? this.winHeightVp : 844;
-    // 预留 dragBar / 顶栏标题(~48vp) / 底部安全区余量，避免内容超出面板可视区域
-    if (w >= 600) {
-      // 宽屏 / 横屏全屏使用 CENTER 弹窗，系统最大高度为短边 90%
-      const maxSheetH: number = Math.round(Math.min(w, h) * 0.84);
-      return Math.max(180, Math.min(460, maxSheetH - 76));
+  private sheetViewportWidthVp(): number {
+    if (this.isFullscreen && this.stageW > 100) {
+      return Math.round(this.stageW);
     }
-    // 竖屏底部面板使用显式数值上限（避免百分比高度下 SHEET_BOTTOM 约束按满屏高度计算导致无法滚动）
-    const targetSheetH: number = Math.min(500, Math.round(h * 0.58));
-    return Math.max(160, targetSheetH - 76);
+    return this.winWidthVp > 100 ? this.winWidthVp : 390;
   }
 
-  private toolSheetOpts(onDisappear: () => void): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear);
-    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+  private sheetViewportHeightVp(): number {
+    if (this.isFullscreen && this.stageH > 100) {
+      return Math.round(this.stageH);
+    }
+    return this.winHeightVp > 100 ? this.winHeightVp : 844;
+  }
+
+  /**
+   * 播放工具类半模态统一配置：
+   * - 横屏宽窗（w >= 600 && w > h）使用原生 SheetType.SIDE 右侧全高抽屉，彻底消除居中弹窗矮窗与下拉手势冲突；
+   * - 宽屏竖态（折叠屏展开/平板竖屏）使用 SheetType.CENTER + FIT_CONTENT；
+   * - 竖屏手机使用 SheetType.BOTTOM + 明确数值高度（上方留出播放器画幅），并完全交由 bindSheet 内置 SheetScroll 单层滚动。
+   */
+  private toolSheetOpts(
+    onDisappear: () => void,
+    titleText?: string,
+    portraitMaxVp: number = 540,
+    portraitRatio: number = 0.66
+  ): SheetOptions {
+    const w: number = this.sheetViewportWidthVp();
+    const h: number = this.sheetViewportHeightVp();
+    const landscapeSide: boolean = w >= 600 && w > h;
+    const portraitHeightVp: number = w < 600 && w > h
+      ? Math.max(220, Math.round(h * 0.86))
+      : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio)));
+    const sheetH: SheetSize | Length = landscapeSide
+      ? SheetSize.LARGE
+      : (w >= 600 ? SheetSize.FIT_CONTENT : portraitHeightVp);
+    const hasTitle: boolean = titleText !== undefined && titleText !== '';
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, false);
+    if (landscapeSide) {
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = Math.max(320, Math.min(400, Math.round(w * 0.52)));
+    } else if (w >= 600) {
+      opts.preferType = SheetType.CENTER;
+    } else {
+      opts.preferType = SheetType.BOTTOM;
+    }
+    if (hasTitle && titleText !== undefined) {
+      opts.title = { title: titleText };
+    }
+    return opts;
+  }
+
+  /** 轻量选择类面板（画质 / 倍速）：横屏右侧抽屉，竖屏自适应高度，避免 >= 840vp 误退化为锚定 0x0 节点的 POPUP */
+  private compactSheetOpts(onDisappear: () => void, titleText: string): SheetOptions {
+    const w: number = this.sheetViewportWidthVp();
+    const h: number = this.sheetViewportHeightVp();
+    const landscapeSide: boolean = w >= 600 && w > h;
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, false);
+    if (landscapeSide) {
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = Math.max(300, Math.min(360, Math.round(w * 0.46)));
+    } else if (w >= 600) {
+      opts.preferType = SheetType.CENTER;
+    } else {
+      opts.preferType = SheetType.BOTTOM;
+    }
+    opts.title = { title: titleText };
+    return opts;
+  }
+
+  /** 短输入表单类弹窗（发射弹幕 / 笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：宽屏居中，竖屏贴底，杜绝 0x0 POPUP */
+  private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
+    const w: number = this.sheetViewportWidthVp();
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, false);
+    opts.preferType = w >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    return opts;
+  }
+
+  /** 长列表固定顶底栏面板（楼中楼评论 / 合集选集）：横屏右侧全高抽屉，宽屏竖态居中，竖屏贴底数值高度 */
+  private listSheetOpts(onDisappear: () => void, portraitRatio: number): SheetOptions {
+    const w: number = this.sheetViewportWidthVp();
+    const h: number = this.sheetViewportHeightVp();
+    const landscapeSide: boolean = w >= 600 && w > h;
+    const targetH: SheetSize | Length = landscapeSide
+      ? SheetSize.LARGE
+      : (w >= 600
+        ? Math.max(360, Math.min(640, Math.round(h * portraitRatio)))
+        : Math.max(300, Math.round(h * portraitRatio)));
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, false);
+    if (landscapeSide) {
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = Math.max(360, Math.min(440, Math.round(w * 0.52)));
+    } else if (w >= 600) {
+      opts.preferType = SheetType.CENTER;
+    } else {
+      opts.preferType = SheetType.BOTTOM;
+    }
     return opts;
   }
 
@@ -5328,7 +5395,6 @@ export struct PlayerPage {
     DanmakuQuickPanel({
       isLive: this.param.isLive === true,
       isStory: false,
-      bodyMaxHeightVp: this.toolSheetBodyMaxHeightVp(),
       bottomInset: this.bottomInset,
       onSettingsChanged: () => {
         this.syncDanmakuStateFromPrefs();
@@ -5370,610 +5436,519 @@ export struct PlayerPage {
 
   @Builder
   castSheet() {
-    Column({ space: 0 }) {
-      Row() {
-        Text('电视投屏')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-        Blank()
-        Text(this.castState.scanning ? '扫描中...' : '刷新')
-          .fontSize(Tokens.fsCaption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.accent)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .onClick(() => {
-            Haptics.tap();
-            void CastManager.shared().scanDevices();
-          })
-      }
-      .width('100%')
-      .padding({ left: 18, right: 18, top: 10, bottom: 8 })
-      .alignItems(VerticalAlign.Center)
-
-      List({ space: 14 }) {
-        // 1. 正在投屏时的遥控面板（播放/暂停/进度/音量/云视听小电视弹幕/断开）
-        if (this.castState.protocol !== 'none' && this.castState.activeDeviceName !== '') {
-          ListItem() {
-            Column({ space: 12 }) {
-              Row({ space: 8 }) {
-                SymbolGlyph($r('sys.symbol.TV_tv_fill'))
-                  .fontSize(20)
-                  .fontColor([Tokens.accent])
-                Column({ space: 2 }) {
-                  Text(this.castState.activeDeviceName)
-                    .fontSize(Tokens.fsBody)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(this.castState.statusText)
-                    .fontSize(11)
-                    .fontColor(Tokens.accent)
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                Text('退出投屏')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.err)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface)
-                  .onClick(() => {
-                    Haptics.soft();
-                    void CastManager.shared().stopCasting();
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              if (this.castState.durationSec > 0) {
-                Row({ space: 8 }) {
-                  Text(Format.duration(this.castState.positionSec))
-                    .fontSize(11)
-                    .fontColor(Tokens.dim2)
-                  Slider({
-                    value: this.castState.positionSec,
-                    min: 0,
-                    max: Math.max(1, this.castState.durationSec),
-                    style: SliderStyle.OutSet
-                  })
-                    .layoutWeight(1)
-                    .selectedColor(Tokens.accent)
-                    .onChange((val: number, mode: SliderChangeMode) => {
-                      if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                        void CastManager.shared().seekToSec(val);
-                      }
-                    })
-                  Text(Format.duration(this.castState.durationSec))
-                    .fontSize(11)
-                    .fontColor(Tokens.dim2)
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-
-              Row({ space: 8 }) {
-                Text(this.castState.playing ? '暂停' : '播放')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .layoutWeight(1)
-                  .textAlign(TextAlign.Center)
-                  .padding({ top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    Haptics.tap();
-                    void CastManager.shared().togglePlayPause();
-                  })
-
-                Text('音量 -')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface)
-                  .onClick(() => {
-                    Haptics.tick();
-                    void CastManager.shared().adjustVolume(-10);
-                  })
-
-                Text('音量 +')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface)
-                  .onClick(() => {
-                    Haptics.tick();
-                    void CastManager.shared().adjustVolume(10);
-                  })
-
-                if (this.castState.protocol === 'nva') {
-                  Text(this.castState.danmakuOn ? '弹幕开' : '弹幕关')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(this.castState.danmakuOn ? Tokens.accent : Tokens.dim)
-                    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.castState.danmakuOn ? Tokens.accentSoft : Tokens.surface)
-                    .onClick(() => {
-                      Haptics.tick();
-                      void CastManager.shared().toggleTvDanmaku();
-                    })
-                }
-              }
-              .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(Tokens.accentTintCard)
-            .border({ width: 1, color: Tokens.accentTintBorder })
-          }
-          .width('100%')
-        }
-
-        // 2. 华为系统投播入口（Cast+ / 智慧屏 / 系统 DLNA）
-        ListItem() {
-          Row({ space: 12 }) {
-            AVCastPicker({
-              sessionType: 'video',
-              pickerStyle: AVCastPickerStyle.STYLE_PANEL,
-              normalColor: Tokens.accent,
-              activeColor: Tokens.accent
-            })
-              .width(30)
-              .height(30)
-
+    Column({ space: 14 }) {
+      // 1. 正在投屏时的遥控面板（播放/暂停/进度/音量/云视听小电视弹幕/断开）
+      if (this.castState.protocol !== 'none' && this.castState.activeDeviceName !== '') {
+        Column({ space: 12 }) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.TV_tv_fill'))
+              .fontSize(20)
+              .fontColor([Tokens.accent])
             Column({ space: 2 }) {
-              Text('系统投播（华为 Cast+ / 智慧屏）')
+              Text(this.castState.activeDeviceName)
                 .fontSize(Tokens.fsBody)
-                .fontWeight(FontWeight.Medium)
+                .fontWeight(FontWeight.Bold)
                 .fontColor(Tokens.fg)
-              Text('点击左侧图标呼出系统投播设备列表')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.castState.statusText)
                 .fontSize(11)
-                .fontColor(Tokens.dim2)
+                .fontColor(Tokens.accent)
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
+
+            Text('退出投屏')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.err)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface)
+              .onClick(() => {
+                Haptics.soft();
+                void CastManager.shared().stopCasting();
+              })
           }
           .width('100%')
-          .padding(12)
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Tokens.surface2)
           .alignItems(VerticalAlign.Center)
-        }
-        .width('100%')
 
-        // 3. 局域网设备列表（自动识别云视听小电视 + 标准 DLNA 电视）
-        ListItem() {
-          Column({ space: 8 }) {
-            Row() {
-              Text('局域网设备')
-                .fontSize(Tokens.fsFoot)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-              Blank()
-              if (this.castState.lanIp !== '') {
-                Text('本机 ' + this.castState.lanIp)
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
-              }
+          if (this.castState.durationSec > 0) {
+            Row({ space: 8 }) {
+              Text(Format.duration(this.castState.positionSec))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+              Slider({
+                value: this.castState.positionSec,
+                min: 0,
+                max: Math.max(1, this.castState.durationSec),
+                style: SliderStyle.OutSet
+              })
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .onChange((val: number, mode: SliderChangeMode) => {
+                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                    void CastManager.shared().seekToSec(val);
+                  }
+                })
+              Text(Format.duration(this.castState.durationSec))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
             }
             .width('100%')
-
-            if (this.castState.scanning && this.castState.devices.length === 0) {
-              Row({ space: 8 }) {
-                LoadingProgress().width(18).height(18).color(Tokens.accent)
-                Text('正在搜索电视设备...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-              }
-              .width('100%')
-              .padding({ top: 14, bottom: 14 })
-              .justifyContent(FlexAlign.Center)
-            } else if (this.castState.devices.length === 0) {
-              Text(this.castState.statusText !== '' ? this.castState.statusText : '未发现设备，请确保手机与电视在同一 Wi-Fi')
-                .fontSize(Tokens.fsCaption)
-                .fontColor(Tokens.dim2)
-                .width('100%')
-                .padding({ top: 8, bottom: 8 })
-            } else {
-              ForEach(this.castState.devices, (dev: CastDevice) => {
-                Row({ space: 10 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.TV_tv'))
-                      .fontSize(18)
-                      .fontColor([dev.isBiliTv ? Tokens.accent : Tokens.fg])
-                  }
-                  .width(36)
-                  .height(36)
-                  .borderRadius(18)
-                  .backgroundColor(dev.isBiliTv ? Tokens.accentSoft : Tokens.surface)
-
-                  Column({ space: 2 }) {
-                    Row({ space: 6 }) {
-                      Text(dev.name)
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Text(dev.isBiliTv ? '云视听小电视' : 'DLNA')
-                        .fontSize(9.5)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(dev.isBiliTv ? Tokens.accentInk : Tokens.dim)
-                        .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(dev.isBiliTv ? Tokens.accent : Tokens.surface)
-                    }
-                    Text(dev.host + (dev.modelName !== '' ? (' · ' + dev.modelName) : ''))
-                      .fontSize(11)
-                      .fontColor(Tokens.dim2)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-
-                  Text('投屏')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
-                }
-                .width('100%')
-                .padding(11)
-                .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
-                .alignItems(VerticalAlign.Center)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-                .onClick(() => {
-                  Haptics.confirm();
-                  if (this.avCtrl !== null) {
-                    this.avCtrl.pause();
-                  }
-                  void CastManager.shared().castToDevice(dev, this.buildCastRequest()).then((ok: boolean) => {
-                    if (ok) {
-                      Haptics.success();
-                      Toast.ok('已投屏到 ' + dev.name);
-                    } else {
-                      Toast.err('投屏失败');
-                    }
-                  });
-                })
-              }, (dev: CastDevice) => dev.id + '_' + dev.host)
-            }
+            .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-        }
-        .width('100%')
 
-        // 4. 手动输入电视 IP（路由器隔离组播兜底）+ 复制投屏诊断日志
-        ListItem() {
           Row({ space: 8 }) {
-            TextInput({ text: this.castManualIp, placeholder: '输入电视 IP（如 192.168.1.8）' })
-              .layoutWeight(1)
-              .height(36)
-              .fontSize(12.5)
-              .placeholderFont({ size: 12 })
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 12, right: 12 })
-              .onChange((v: string) => { this.castManualIp = v; })
-            Text('添加')
+            Text(this.castState.playing ? '暂停' : '播放')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.accentInk)
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .layoutWeight(1)
+              .textAlign(TextAlign.Center)
+              .padding({ top: 9, bottom: 9 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accent)
               .onClick(() => {
-                const ip: string = this.castManualIp.trim();
-                if (ip === '') {
-                  return;
-                }
                 Haptics.tap();
-                void CastManager.shared().addManualDevice(ip).then(() => {
-                  this.castManualIp = '';
-                  Toast.ok('已添加设备，点击即可投屏');
-                });
+                void CastManager.shared().togglePlayPause();
               })
-          }
-          .width('100%')
-        }
-        .width('100%')
 
-        ListItem() {
-          Row() {
-            Text('复制投屏诊断日志')
-              .fontSize(11.5)
-              .fontColor(Tokens.dim2)
-              .padding({ top: 4, bottom: 4 })
+            Text('音量 -')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.fg)
+              .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface)
               .onClick(() => {
-                const logs: string = CastManager.shared().getDiagnosticLogs();
-                if (Format.copyText(logs !== '' ? logs : '暂无投屏日志')) {
-                  Haptics.tick();
-                  Toast.ok('已复制投屏诊断日志');
-                }
+                Haptics.tick();
+                void CastManager.shared().adjustVolume(-10);
               })
+
+            Text('音量 +')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.fg)
+              .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface)
+              .onClick(() => {
+                Haptics.tick();
+                void CastManager.shared().adjustVolume(10);
+              })
+
+            if (this.castState.protocol === 'nva') {
+              Text(this.castState.danmakuOn ? '弹幕开' : '弹幕关')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.castState.danmakuOn ? Tokens.accent : Tokens.dim)
+                .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.castState.danmakuOn ? Tokens.accentSoft : Tokens.surface)
+                .onClick(() => {
+                  Haptics.tick();
+                  void CastManager.shared().toggleTvDanmaku();
+                })
+            }
           }
           .width('100%')
-          .justifyContent(FlexAlign.End)
         }
         .width('100%')
+        .padding(14)
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.accentTintCard)
+        .border({ width: 1, color: Tokens.accentTintBorder })
+      }
 
-        ListItem() {
-          Row().width('100%').height(Math.max(14, this.bottomInset + 6))
+      // 2. 华为系统投播入口（Cast+ / 智慧屏 / 系统 DLNA）
+      Row({ space: 12 }) {
+        AVCastPicker({
+          sessionType: 'video',
+          pickerStyle: AVCastPickerStyle.STYLE_PANEL,
+          normalColor: Tokens.accent,
+          activeColor: Tokens.accent
+        })
+          .width(30)
+          .height(30)
+
+        Column({ space: 2 }) {
+          Text('系统投播（华为 Cast+ / 智慧屏）')
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+          Text('点击左侧图标呼出系统投播设备列表')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
         }
-        .width('100%')
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .constraintSize({ maxHeight: this.toolSheetBodyMaxHeightVp() })
-      .padding({ left: 18, right: 18, top: 6 })
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring)
-      .nestedScroll({
-        scrollForward: NestedScrollMode.SELF_FIRST,
-        scrollBackward: NestedScrollMode.SELF_FIRST
-      })
+      .padding(12)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.surface2)
+      .alignItems(VerticalAlign.Center)
+
+      // 3. 局域网设备列表（自动识别云视听小电视 + 标准 DLNA 电视）
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Text('局域网设备')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+          if (this.castState.lanIp !== '') {
+            Text('本机 ' + this.castState.lanIp)
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          Blank()
+          Text(this.castState.scanning ? '扫描中...' : '刷新')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .onClick(() => {
+              Haptics.tap();
+              void CastManager.shared().scanDevices();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.castState.scanning && this.castState.devices.length === 0) {
+          Row({ space: 8 }) {
+            LoadingProgress().width(18).height(18).color(Tokens.accent)
+            Text('正在搜索电视设备...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+          }
+          .width('100%')
+          .padding({ top: 14, bottom: 14 })
+          .justifyContent(FlexAlign.Center)
+        } else if (this.castState.devices.length === 0) {
+          Text(this.castState.statusText !== '' ? this.castState.statusText : '未发现设备，请确保手机与电视在同一 Wi-Fi')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .width('100%')
+            .padding({ top: 8, bottom: 8 })
+        } else {
+          ForEach(this.castState.devices, (dev: CastDevice) => {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.TV_tv'))
+                  .fontSize(18)
+                  .fontColor([dev.isBiliTv ? Tokens.accent : Tokens.fg])
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .backgroundColor(dev.isBiliTv ? Tokens.accentSoft : Tokens.surface)
+
+              Column({ space: 2 }) {
+                Row({ space: 6 }) {
+                  Text(dev.name)
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(dev.isBiliTv ? '云视听小电视' : 'DLNA')
+                    .fontSize(9.5)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(dev.isBiliTv ? Tokens.accentInk : Tokens.dim)
+                    .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(dev.isBiliTv ? Tokens.accent : Tokens.surface)
+                }
+                Text(dev.host + (dev.modelName !== '' ? (' · ' + dev.modelName) : ''))
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Text('投屏')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+            }
+            .width('100%')
+            .padding(11)
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .onClick(() => {
+              Haptics.confirm();
+              if (this.avCtrl !== null) {
+                this.avCtrl.pause();
+              }
+              void CastManager.shared().castToDevice(dev, this.buildCastRequest()).then((ok: boolean) => {
+                if (ok) {
+                  Haptics.success();
+                  Toast.ok('已投屏到 ' + dev.name);
+                } else {
+                  Toast.err('投屏失败');
+                }
+              });
+            })
+          }, (dev: CastDevice) => dev.id + '_' + dev.host)
+        }
+      }
+      .width('100%')
+
+      // 4. 手动输入电视 IP（路由器隔离组播兜底）+ 复制投屏诊断日志
+      Row({ space: 8 }) {
+        TextInput({ text: this.castManualIp, placeholder: '输入电视 IP（如 192.168.1.8）' })
+          .layoutWeight(1)
+          .height(36)
+          .fontSize(12.5)
+          .placeholderFont({ size: 12 })
+          .fontColor(Tokens.fg)
+          .placeholderColor(Tokens.dim2)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rPill)
+          .padding({ left: 12, right: 12 })
+          .onChange((v: string) => { this.castManualIp = v; })
+        Text('添加')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .onClick(() => {
+            const ip: string = this.castManualIp.trim();
+            if (ip === '') {
+              return;
+            }
+            Haptics.tap();
+            void CastManager.shared().addManualDevice(ip).then(() => {
+              this.castManualIp = '';
+              Toast.ok('已添加设备，点击即可投屏');
+            });
+          })
+      }
+      .width('100%')
+
+      Row() {
+        Text('复制投屏诊断日志')
+          .fontSize(11.5)
+          .fontColor(Tokens.dim2)
+          .padding({ top: 4, bottom: 4 })
+          .onClick(() => {
+            const logs: string = CastManager.shared().getDiagnosticLogs();
+            if (Format.copyText(logs !== '' ? logs : '暂无投屏日志')) {
+              Haptics.tick();
+              Toast.ok('已复制投屏诊断日志');
+            }
+          })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
     }
     .width('100%')
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 
   @Builder
   moreOptionsSheet() {
-    Column({ space: 0 }) {
-      Row({ space: 8 }) {
-        Text('播放工具箱')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .layoutWeight(1)
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.xmark'))
-            .fontSize(15)
-            .fontColor([Tokens.dim])
-        }
-        .width(30)
-        .height(30)
-        .borderRadius(15)
-        .backgroundColor(Tokens.surface2)
-        .onClick(() => {
-          this.moreSheetOpen = false;
-        })
-      }
-      .width('100%')
-      .padding({ left: 18, right: 18, top: 10, bottom: 8 })
-      .alignItems(VerticalAlign.Center)
+    Column({ space: 16 }) {
+      // 1. 画面比例（6 档无拉伸适配）
+      Column({ space: 8 }) {
+        Row() {
+          Text('画面比例').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Blank()
+          Text(this.videoW + ' × ' + this.videoH).fontSize(11).fontColor(Tokens.dim2)
+        }.width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(ASPECT_MODES, (m: string) => {
+            Text(this.aspectLabelOf(m))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.aspectMode === m ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.aspectMode === m ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.aspectMode === m ? Tokens.accent : Tokens.surface2)
+              .onClick(() => {
+                this.applyAspectMode(m);
+              })
+          }, (m: string) => m)
+        }.width('100%')
+      }.width('100%')
 
-      List({ space: 16 }) {
-        // 1. 画面比例（6 档无拉伸适配）
-        ListItem() {
-          Column({ space: 8 }) {
-            Row() {
-              Text('画面比例').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
-              Blank()
-              Text(this.videoW + ' × ' + this.videoH).fontSize(11).fontColor(Tokens.dim2)
-            }.width('100%')
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(ASPECT_MODES, (m: string) => {
-                Text(this.aspectLabelOf(m))
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(this.aspectMode === m ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(this.aspectMode === m ? Tokens.accentInk : Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ right: 8, bottom: 8 })
+      // 2. 快捷功能格（投屏 / 听视频 / 镜像 / 弹幕设置 / 画中画 / 复制链接 / 查看封面）
+      Column() {
+        Flex({ wrap: FlexWrap.Wrap }) {
+          this.moreToolTile($r('sys.symbol.TV_tv'), this.castState.protocol !== 'none' ? '投屏中' : '投屏电视', this.castState.protocol !== 'none', () => {
+            this.moreSheetOpen = false;
+            this.openCastSheet();
+          })
+          this.moreToolTile($r('sys.symbol.headphones'), this.audioOnlyMode ? '返回画面' : '听视频', this.audioOnlyMode, () => {
+            this.moreSheetOpen = false;
+            void this.toggleAudioOnlyMode();
+          })
+          this.moreToolTile($r('sys.symbol.arrow_left_arrow_right'), '镜像翻转', this.videoMirrored, () => {
+            Haptics.tick();
+            this.videoMirrored = !this.videoMirrored;
+            Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
+          })
+          this.moreToolTile($r('sys.symbol.gearshape'), '弹幕设置', false, () => {
+            this.moreSheetOpen = false;
+            this.dmSettingsSheetOpen = true;
+          })
+          this.moreToolTile($r('sys.symbol.picture_on_square'), '应用内小窗', false, () => {
+            this.moreSheetOpen = false;
+            void this.openInAppMiniWindow();
+          })
+          this.moreToolTile($r('sys.symbol.picture_on_square'), '系统画中画', false, () => {
+            this.moreSheetOpen = false;
+            this.triggerPiP();
+          })
+          this.moreToolTile($r('sys.symbol.link'), '复制链接', false, () => {
+            const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+            const link: string = this.param.isLive === true
+              ? ('https://live.bilibili.com/' + String(rid))
+              : ('https://www.bilibili.com/video/' + this.currentBvid);
+            if (Format.copyText(link)) {
+              Haptics.success();
+              Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
+            }
+            this.moreSheetOpen = false;
+          })
+          this.moreToolTile($r('sys.symbol.picture_on_square'), '看高清封面', false, () => {
+            const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+            if (cov !== '') {
+              this.moreSheetOpen = false;
+              AppStorage.setOrCreate('bigImgGeoId', 'cover_big_' + this.currentBvid);
+              AppStorage.setOrCreate('bigImg', cov);
+            }
+          })
+        }.width('100%')
+      }.width('100%')
+
+      // 3. CC / AI 外挂双语字幕切换与 SRT / VTT 导出
+      if (this.subtitleTracks.length > 0) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('CC / AI 双语字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            if (this.subtitleCues.length > 0) {
+              Row({ space: 6 }) {
+                Text('导出 SRT')
+                  .fontSize(11)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.aspectMode === m ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => {
-                    this.applyAspectMode(m);
-                  })
-              }, (m: string) => m)
-            }.width('100%')
-          }.width('100%')
-        }
-        .width('100%')
-
-        // 2. 快捷功能格（投屏 / 听视频 / 镜像 / 弹幕设置 / 画中画 / 复制链接 / 查看封面）
-        ListItem() {
-          Column() {
-            Flex({ wrap: FlexWrap.Wrap }) {
-              this.moreToolTile($r('sys.symbol.TV_tv'), this.castState.protocol !== 'none' ? '投屏中' : '投屏电视', this.castState.protocol !== 'none', () => {
-                this.moreSheetOpen = false;
-                this.openCastSheet();
-              })
-              this.moreToolTile($r('sys.symbol.headphones'), this.audioOnlyMode ? '返回画面' : '听视频', this.audioOnlyMode, () => {
-                this.moreSheetOpen = false;
-                void this.toggleAudioOnlyMode();
-              })
-              this.moreToolTile($r('sys.symbol.arrow_left_arrow_right'), '镜像翻转', this.videoMirrored, () => {
-                Haptics.tick();
-                this.videoMirrored = !this.videoMirrored;
-                Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
-              })
-              this.moreToolTile($r('sys.symbol.gearshape'), '弹幕设置', false, () => {
-                this.moreSheetOpen = false;
-                this.dmSettingsSheetOpen = true;
-              })
-              this.moreToolTile($r('sys.symbol.picture_on_square'), '应用内小窗', false, () => {
-                this.moreSheetOpen = false;
-                void this.openInAppMiniWindow();
-              })
-              this.moreToolTile($r('sys.symbol.picture_on_square'), '系统画中画', false, () => {
-                this.moreSheetOpen = false;
-                this.triggerPiP();
-              })
-              this.moreToolTile($r('sys.symbol.link'), '复制链接', false, () => {
-                const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-                const link: string = this.param.isLive === true
-                  ? ('https://live.bilibili.com/' + String(rid))
-                  : ('https://www.bilibili.com/video/' + this.currentBvid);
-                if (Format.copyText(link)) {
-                  Haptics.success();
-                  Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
-                }
-                this.moreSheetOpen = false;
-              })
-              this.moreToolTile($r('sys.symbol.picture_on_square'), '看高清封面', false, () => {
-                const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
-                if (cov !== '') {
-                  this.moreSheetOpen = false;
-                  AppStorage.setOrCreate('bigImgGeoId', 'cover_big_' + this.currentBvid);
-                  AppStorage.setOrCreate('bigImg', cov);
-                }
-              })
-            }.width('100%')
-          }.width('100%')
-        }
-        .width('100%')
-
-        // 3. CC / AI 外挂双语字幕切换与 SRT / VTT 导出
-        if (this.subtitleTracks.length > 0) {
-          ListItem() {
-            Column({ space: 8 }) {
-              Row() {
-                Text('CC / AI 双语字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
-                Blank()
-                if (this.subtitleCues.length > 0) {
-                  Row({ space: 6 }) {
-                    Text('导出 SRT')
-                      .fontSize(11)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
-                      .onClick(() => { this.exportSubtitles('srt'); })
-                    Text('导出 VTT')
-                      .fontSize(11)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
-                      .onClick(() => { this.exportSubtitles('vtt'); })
-                  }
-                }
-              }.width('100%')
-
-              Flex({ wrap: FlexWrap.Wrap }) {
-                Text('关闭字幕')
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(!this.subtitleOn ? Tokens.accentInk : Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ right: 8, bottom: 8 })
+                  .backgroundColor(Tokens.accentSoft)
+                  .onClick(() => { this.exportSubtitles('srt'); })
+                Text('导出 VTT')
+                  .fontSize(11)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(!this.subtitleOn ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => { void this.selectSubtitleTrack(-1); })
-                ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-                  Text('主 · ' + tr.lanDoc)
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                    .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                    .margin({ right: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => { void this.selectSubtitleTrack(tIdx); })
-                }, (tr: SubtitleTrackMeta) => 'sub1_' + tr.id + '_' + tr.lan)
-              }.width('100%')
+                  .backgroundColor(Tokens.accentSoft)
+                  .onClick(() => { this.exportSubtitles('vtt'); })
+              }
+            }
+          }.width('100%')
 
-              if (this.subtitleTracks.length > 1 && this.subtitleOn) {
-                Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim2).width('100%')
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  Text('关闭副轨')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            Text('关闭字幕')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(!this.subtitleOn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(!this.subtitleOn ? Tokens.accent : Tokens.surface2)
+              .onClick(() => { void this.selectSubtitleTrack(-1); })
+            ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
+              Text('主 · ' + tr.lanDoc)
+                .fontSize(Tokens.fsCaption)
+                .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                .onClick(() => { void this.selectSubtitleTrack(tIdx); })
+            }, (tr: SubtitleTrackMeta) => 'sub1_' + tr.id + '_' + tr.lan)
+          }.width('100%')
+
+          if (this.subtitleTracks.length > 1 && this.subtitleOn) {
+            Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim2).width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              Text('关闭副轨')
+                .fontSize(11.5)
+                .fontColor(this.secondarySubIdx < 0 ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.secondarySubIdx < 0 ? Tokens.accent : Tokens.surface2)
+                .onClick(() => { void this.selectSecondarySubtitleTrack(-1); })
+              ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
+                if (tIdx !== this.activeSubIdx) {
+                  Text('副 · ' + tr.lanDoc)
                     .fontSize(11.5)
-                    .fontColor(this.secondarySubIdx < 0 ? Tokens.accentInk : Tokens.fg)
+                    .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
                     .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .margin({ right: 8, bottom: 8 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.secondarySubIdx < 0 ? Tokens.accent : Tokens.surface2)
-                    .onClick(() => { void this.selectSecondarySubtitleTrack(-1); })
-                  ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-                    if (tIdx !== this.activeSubIdx) {
-                      Text('副 · ' + tr.lanDoc)
-                        .fontSize(11.5)
-                        .fontColor(this.secondarySubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
-                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                        .margin({ right: 8, bottom: 8 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
-                        .onClick(() => { void this.selectSecondarySubtitleTrack(tIdx); })
-                    }
-                  }, (tr: SubtitleTrackMeta) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx)
-                }.width('100%')
-              }
+                    .backgroundColor(this.secondarySubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                    .onClick(() => { void this.selectSecondarySubtitleTrack(tIdx); })
+                }
+              }, (tr: SubtitleTrackMeta) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx)
             }.width('100%')
           }
-          .width('100%')
-        }
-
-        // 4. 播放循环模式
-        ListItem() {
-          Column({ space: 8 }) {
-            Text('播完行为 / 循环模式').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg).width('100%')
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(LOOP_MODES, (lm: string) => {
-                Text(this.loopModeLabel(lm))
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(this.playLoopMode === lm ? Tokens.accentInk : Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ right: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.playLoopMode === lm ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => { this.setLoopMode(lm); })
-              }, (lm: string) => lm)
-            }.width('100%')
-          }.width('100%')
-        }
-        .width('100%')
-
-        // 5. 定时关闭
-        ListItem() {
-          Column({ space: 8 }) {
-            Row() {
-              Text('定时关闭').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
-              Blank()
-              if (this.sleepRemainSec > 0) {
-                Text('剩余 ' + Format.duration(this.sleepRemainSec)).fontSize(11).fontColor(Tokens.accent)
-              }
-            }.width('100%')
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(SLEEP_MINUTES, (sm: number) => {
-                Text(this.sleepLabelOf(sm))
-                  .fontSize(Tokens.fsCaption)
-                  .fontColor(this.sleepModeMin === sm ? Tokens.accentInk : Tokens.fg)
-                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                  .margin({ right: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.sleepModeMin === sm ? Tokens.accent : Tokens.surface2)
-                  .onClick(() => { this.setSleepTimer(sm); })
-              }, (sm: number) => String(sm))
-            }.width('100%')
-          }.width('100%')
-        }
-        .width('100%')
-
-        ListItem() {
-          Row().width('100%').height(Math.max(8, this.bottomInset))
-        }
-        .width('100%')
+        }.width('100%')
       }
-      .width('100%')
-      .constraintSize({ maxHeight: this.toolSheetBodyMaxHeightVp() })
-      .padding({ left: 18, right: 18, top: 6 })
-      .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.Spring)
-      .nestedScroll({
-        scrollForward: NestedScrollMode.SELF_FIRST,
-        scrollBackward: NestedScrollMode.SELF_FIRST
-      })
+
+      // 4. 播放循环模式
+      Column({ space: 8 }) {
+        Text('播完行为 / 循环模式').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg).width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(LOOP_MODES, (lm: string) => {
+            Text(this.loopModeLabel(lm))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.playLoopMode === lm ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.playLoopMode === lm ? Tokens.accent : Tokens.surface2)
+              .onClick(() => { this.setLoopMode(lm); })
+          }, (lm: string) => lm)
+        }.width('100%')
+      }.width('100%')
+
+      // 5. 定时关闭
+      Column({ space: 8 }) {
+        Row() {
+          Text('定时关闭').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Blank()
+          if (this.sleepRemainSec > 0) {
+            Text('剩余 ' + Format.duration(this.sleepRemainSec)).fontSize(11).fontColor(Tokens.accent)
+          }
+        }.width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(SLEEP_MINUTES, (sm: number) => {
+            Text(this.sleepLabelOf(sm))
+              .fontSize(Tokens.fsCaption)
+              .fontColor(this.sleepModeMin === sm ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.sleepModeMin === sm ? Tokens.accent : Tokens.surface2)
+              .onClick(() => { this.setSleepTimer(sm); })
+          }, (sm: number) => String(sm))
+        }.width('100%')
+      }.width('100%')
     }
     .width('100%')
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 
   @Builder
@@ -9441,57 +9416,57 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 8 个 bindSheet 分别挂载于独立 0x0 锚点，彻底杜绝 HarmonyOS 6 同节点互相覆盖
+        // 各 bindSheet 分别挂载于独立 0x0 锚点，彻底杜绝 HarmonyOS 6 同节点互相覆盖
         Row().width(0).height(0)
-          .bindSheet($$this.qualitySheetOpen, this.qualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.qualitySheetOpen, this.qualitySheet(), this.compactSheetOpts(() => {
             this.qualitySheetOpen = false;
-          }))
+          }, '选择画质清晰度'))
         Row().width(0).height(0)
-          .bindSheet($$this.speedSheetOpen, this.speedSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.speedSheetOpen, this.speedSheet(), this.compactSheetOpts(() => {
             this.speedSheetOpen = false;
-          }))
+          }, '播放倍速'))
         Row().width(0).height(0)
-          .bindSheet($$this.noteSheetOpen, this.noteSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.noteSheetOpen, this.noteSheet(), this.modalFitSheetOpts(() => {
             this.noteSheetOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), this.toolSheetOpts(() => {
+          .bindSheet($$this.dmSheetOpen, this.dmComposeSheet(), this.modalFitSheetOpts(() => {
             this.dmSheetOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.favSheetOpen, this.favPickSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.favSheetOpen, this.favPickSheet(), this.modalFitSheetOpts(() => {
             this.favSheetOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplySheet(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+          .bindSheet($$this.subSheetOpen, this.subReplySheet(), this.listSheetOpts(() => {
             this.subSheetOpen = false;
-          }))
+          }, 0.74))
         Row().width(0).height(0)
-          .bindSheet($$this.episodeSheetOpen, this.episodeListSheet(), Mat.sheetOpts(this.hdsOn, '66%', () => {
+          .bindSheet($$this.episodeSheetOpen, this.episodeListSheet(), this.listSheetOpts(() => {
             this.episodeSheetOpen = false;
-          }))
+          }, 0.66))
         Row().width(0).height(0)
           .bindSheet($$this.dmSettingsSheetOpen, this.dmSettingsSheet(), this.toolSheetOpts(() => {
             this.dmSettingsSheetOpen = false;
-          }))
+          }, undefined, 560, 0.68))
         Row().width(0).height(0)
           .bindSheet($$this.moreSheetOpen, this.moreOptionsSheet(), this.toolSheetOpts(() => {
             this.moreSheetOpen = false;
-          }))
+          }, '播放工具箱', 520, 0.66))
         Row().width(0).height(0)
-          .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.modalFitSheetOpts(() => {
             this.commentComposeOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.medalSheetOpen, this.fansMedalSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.medalSheetOpen, this.fansMedalSheet(), this.modalFitSheetOpts(() => {
             this.medalSheetOpen = false;
           }))
         Row().width(0).height(0)
           .bindSheet($$this.castSheetOpen, this.castSheet(), this.toolSheetOpts(() => {
             this.castSheetOpen = false;
-          }))
+          }, '电视投屏', 520, 0.66))
         Row().width(0).height(0)
-          .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+          .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), this.modalFitSheetOpts(() => {
             this.downloadSheetOpen = false;
           }))
       }
