@@ -1,6 +1,8 @@
 import preferences from '@ohos.data.preferences';
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
 import {
+  AccountProfile,
   AiChatMessage,
   AiSummaryItem,
   OfflineCacheFolder,
@@ -15,7 +17,17 @@ import { THEME_AUTO } from '../../common/Theme';
 import { DEFAULT_SPONSOR_SERVER, SponsorBlockApi, defaultSponsorActions, normalizeSponsorServer } from '../api/SponsorBlockApi';
 
 const STORE_NAME: string = 'balabala_cfg';
+const AUTH_STORE_NAME: string = 'balabala_auth';
+const AUTH_BACKUP_FILE: string = 'bili_auth_v1.json';
 const SETTINGS_JSON_KEY: string = 'app_settings_v2';
+
+interface AuthBackupPayload {
+  cookies: Record<string, string>;
+  explicitLogout: boolean;
+  savedAccounts?: SavedAccountEntry[];
+  cachedProfile?: AccountProfile;
+  refreshToken?: string;
+}
 
 export interface BlockedUpEntry {
   mid: number;
@@ -903,15 +915,167 @@ export function applyGesturePresetTo(cfg: AppSettings, preset: string): void {
  */
 export class PrefsStore {
   private static pref: preferences.Preferences | null = null;
+  private static authPref: preferences.Preferences | null = null;
+  private static authBackupPath: string = '';
+  private static ready: boolean = false;
   private static cachedSettings: AppSettings = defaultAppSettings();
 
+  static isInitialized(): boolean {
+    return PrefsStore.ready;
+  }
+
   static init(ctx: common.UIAbilityContext): void {
+    try {
+      if (ctx.filesDir !== undefined && ctx.filesDir !== '') {
+        PrefsStore.authBackupPath = ctx.filesDir + '/' + AUTH_BACKUP_FILE;
+      }
+    } catch (_fe) {
+    }
+    try {
+      PrefsStore.authPref = preferences.getPreferencesSync(ctx, { name: AUTH_STORE_NAME });
+    } catch (_ae) {
+      PrefsStore.authPref = null;
+    }
     try {
       PrefsStore.pref = preferences.getPreferencesSync(ctx, { name: STORE_NAME });
       PrefsStore.cachedSettings = PrefsStore.loadSettingsFromDisk();
       SponsorBlockApi.setServerUrl(PrefsStore.cachedSettings.sponsorBlockServer);
     } catch (_e) {
       PrefsStore.pref = null;
+    }
+    PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
+  }
+
+  private static getAuthStr(key: string, fallback: string): string {
+    if (PrefsStore.authPref !== null) {
+      try {
+        const v = PrefsStore.authPref.getSync(key, fallback);
+        if (typeof v === 'string') {
+          return v;
+        }
+      } catch (_e) {
+      }
+    }
+    return fallback;
+  }
+
+  private static putAuthStr(key: string, val: string): void {
+    if (PrefsStore.authPref === null) {
+      return;
+    }
+    try {
+      PrefsStore.authPref.putSync(key, val);
+      try {
+        PrefsStore.authPref.flushSync();
+      } catch (_fs) {
+        void PrefsStore.authPref.flush();
+      }
+    } catch (_e) {
+    }
+  }
+
+  private static readAuthBackupFile(): AuthBackupPayload | null {
+    if (PrefsStore.authBackupPath === '') {
+      return null;
+    }
+    try {
+      if (!fileIo.accessSync(PrefsStore.authBackupPath)) {
+        return null;
+      }
+      const raw: string = fileIo.readTextSync(PrefsStore.authBackupPath);
+      if (raw.trim() === '') {
+        return null;
+      }
+      const parsed = JSON.parse(raw) as AuthBackupPayload;
+      if (parsed === null || typeof parsed !== 'object') {
+        return null;
+      }
+      return parsed;
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  private static writeAuthBackupFile(
+    cookiesObj: Record<string, string>,
+    explicitLogout: boolean,
+    savedAccounts?: SavedAccountEntry[],
+    cachedProfile?: AccountProfile | null,
+    refreshToken?: string
+  ): void {
+    if (PrefsStore.authBackupPath === '') {
+      return;
+    }
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const resolvedProfile: AccountProfile | undefined = cachedProfile === null
+      ? undefined
+      : (cachedProfile !== undefined ? cachedProfile : (existing !== null ? existing.cachedProfile : undefined));
+    const payload: AuthBackupPayload = {
+      cookies: cookiesObj,
+      explicitLogout: explicitLogout,
+      savedAccounts: savedAccounts !== undefined ? savedAccounts : (existing !== null ? existing.savedAccounts : undefined),
+      cachedProfile: resolvedProfile,
+      refreshToken: refreshToken !== undefined ? refreshToken : (existing !== null ? existing.refreshToken : undefined)
+    };
+    const tmpPath: string = PrefsStore.authBackupPath + '.tmp';
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, JSON.stringify(payload));
+      try {
+        fileIo.fsyncSync(file.fd);
+      } catch (_sy) {
+      }
+      fileIo.closeSync(file.fd);
+      file = null;
+      fileIo.renameSync(tmpPath, PrefsStore.authBackupPath);
+    } catch (_e) {
+      if (file !== null) {
+        try {
+          fileIo.closeSync(file.fd);
+        } catch (_ce) {
+        }
+      }
+      try {
+        fileIo.unlinkSync(tmpPath);
+      } catch (_ue) {
+      }
+    }
+  }
+
+  private static parseCookiesJsonInto(raw: string, map: Map<string, string>): void {
+    if (raw.trim() === '') {
+      return;
+    }
+    try {
+      const obj = JSON.parse(raw) as Record<string, string>;
+      if (obj === null || typeof obj !== 'object') {
+        return;
+      }
+      const keys: string[] = Object.keys(obj);
+      for (let i = 0; i < keys.length; i++) {
+        const k: string = keys[i];
+        const v: string = obj[k];
+        if (typeof v === 'string' && v !== '') {
+          map.set(k, k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v);
+        }
+      }
+    } catch (_e) {
+    }
+  }
+
+  private static parseCookieHeaderInto(raw: string, map: Map<string, string>): void {
+    const parts: string[] = raw.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      const eq: number = p.indexOf('=');
+      if (eq > 0) {
+        const k: string = p.substring(0, eq).trim();
+        const v: string = p.substring(eq + 1).trim();
+        if (k !== '' && v !== '') {
+          map.set(k, k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v);
+        }
+      }
     }
   }
 
@@ -1497,35 +1661,188 @@ export class PrefsStore {
 
   // ===================== Cookie & WBI =====================
 
+  static isExplicitLogout(): boolean {
+    const flag: string = PrefsStore.getAuthStr('auth_logged_out', '');
+    if (flag === '1') {
+      return true;
+    }
+    if (flag === '0') {
+      return false;
+    }
+    const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    return bak !== null && bak.explicitLogout === true;
+  }
+
+  static markExplicitLogout(flag: boolean): void {
+    PrefsStore.putAuthStr('auth_logged_out', flag ? '1' : '0');
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const rawCookies: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    const cookiesObj: Record<string, string> = {};
+    const keys: string[] = Object.keys(rawCookies);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      if (flag && (k === 'SESSDATA' || k === 'bili_jct' || k === 'DedeUserID' || k === 'DedeUserID__ckMd5' || k === 'sid')) {
+        continue;
+      }
+      cookiesObj[k] = rawCookies[k];
+    }
+    if (flag) {
+      PrefsStore.putAuthStr('cached_profile_v1', '');
+      PrefsStore.putAuthStr('bili_refresh_token', '');
+      PrefsStore.writeAuthBackupFile(cookiesObj, true, undefined, null, '');
+    } else {
+      PrefsStore.writeAuthBackupFile(cookiesObj, false);
+    }
+  }
+
   static loadCookiesMap(): Map<string, string> {
     const map: Map<string, string> = new Map<string, string>();
-    const raw: string = PrefsStore.getStr('bili_cookies', '');
-    if (raw === '') {
-      return map;
-    }
-    try {
-      const obj = JSON.parse(raw) as Record<string, string>;
-      const keys: string[] = Object.keys(obj);
-      for (let i = 0; i < keys.length; i++) {
-        const k: string = keys[i];
-        const v: string = obj[k];
-        if (typeof v === 'string' && v !== '') {
-          map.set(k, v);
+    let recoveredFromFallback: boolean = false;
+    const explicitOut: boolean = PrefsStore.isExplicitLogout();
+
+    // 1. 优先读取独立隔离的认证库（避免受业务缓存高频异步 flush 干扰）
+    const authRaw: string = PrefsStore.getAuthStr('bili_cookies', '');
+    PrefsStore.parseCookiesJsonInto(authRaw, map);
+
+    // 2. 兜底读取原子落盘备份文件 bili_auth_v1.json
+    const hasSess = (): boolean => {
+      const s: string | undefined = map.get('SESSDATA');
+      return s !== undefined && s.trim() !== '' && s.trim().toLowerCase() !== 'deleted';
+    };
+    if (!hasSess()) {
+      const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+      if (bak !== null && bak.cookies !== undefined && typeof bak.cookies === 'object') {
+        const ks: string[] = Object.keys(bak.cookies);
+        for (let i = 0; i < ks.length; i++) {
+          const k: string = ks[i];
+          const v: string = bak.cookies[k];
+          if (typeof v === 'string' && v !== '') {
+            if (!explicitOut || (k !== 'SESSDATA' && k !== 'bili_jct' && k !== 'DedeUserID' && k !== 'DedeUserID__ckMd5')) {
+              map.set(k, k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v);
+            }
+          }
+        }
+        if (hasSess()) {
+          recoveredFromFallback = true;
         }
       }
-    } catch (_e) {
+    }
+
+    // 3. 兼容老版本 balabala_cfg 中的 bili_cookies（无缝迁移升级）
+    if (!hasSess()) {
+      const legacyRaw: string = PrefsStore.getStr('bili_cookies', '');
+      const legacyMap: Map<string, string> = new Map<string, string>();
+      PrefsStore.parseCookiesJsonInto(legacyRaw, legacyMap);
+      legacyMap.forEach((v: string, k: string) => {
+        if (!map.has(k) || map.get(k) === '') {
+          if (!explicitOut || (k !== 'SESSDATA' && k !== 'bili_jct' && k !== 'DedeUserID' && k !== 'DedeUserID__ckMd5')) {
+            map.set(k, v);
+          }
+        }
+      });
+      if (hasSess()) {
+        recoveredFromFallback = true;
+      }
+    }
+
+    // 4. 非主动退出场景下，若主凭据异常丢失但已保存账号列表完整，自动静默恢复最近账号
+    if (!hasSess() && !explicitOut) {
+      const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+      if (saved.length > 0 && saved[0].cookieStr !== '') {
+        PrefsStore.parseCookieHeaderInto(saved[0].cookieStr, map);
+        if (hasSess()) {
+          recoveredFromFallback = true;
+        }
+      }
+    }
+
+    // 检查是否需要把历史含原始逗号的 SESSDATA 规范化或回写至独立认证库
+    const curSess: string | undefined = map.get('SESSDATA');
+    if (curSess !== undefined && authRaw.indexOf(',') >= 0 && curSess.indexOf('%2C') >= 0) {
+      recoveredFromFallback = true;
+    }
+    if (recoveredFromFallback || (authRaw === '' && map.size > 0)) {
+      PrefsStore.saveCookiesMap(map);
     }
     return map;
   }
 
   static saveCookiesMap(map: Map<string, string>): void {
     const obj: Record<string, string> = {};
+    let hasSess: boolean = false;
     map.forEach((v: string, k: string) => {
       if (v !== '') {
-        obj[k] = v;
+        const cleanVal: string = k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v;
+        obj[k] = cleanVal;
+        if (k === 'SESSDATA' && cleanVal.trim() !== '' && cleanVal.trim().toLowerCase() !== 'deleted') {
+          hasSess = true;
+        }
       }
     });
-    PrefsStore.putStr('bili_cookies', JSON.stringify(obj));
+    const json: string = JSON.stringify(obj);
+    if (hasSess) {
+      PrefsStore.putAuthStr('auth_logged_out', '0');
+    }
+    PrefsStore.putAuthStr('bili_cookies', json);
+    PrefsStore.writeAuthBackupFile(obj, hasSess ? false : PrefsStore.isExplicitLogout());
+    PrefsStore.putStr('bili_cookies', json);
+  }
+
+  static loadCachedProfile(): AccountProfile | null {
+    let raw: string = PrefsStore.getAuthStr('cached_profile_v1', '');
+    if (raw !== '') {
+      try {
+        const p = JSON.parse(raw) as AccountProfile;
+        if (p !== null && typeof p === 'object' && p.isLogin === true && p.mid > 0) {
+          return p;
+        }
+      } catch (_e) {
+      }
+    }
+    const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (bak !== null && bak.cachedProfile !== undefined && bak.cachedProfile.isLogin === true && bak.cachedProfile.mid > 0) {
+      return bak.cachedProfile;
+    }
+    return null;
+  }
+
+  static saveCachedProfile(profile: AccountProfile): void {
+    if (!profile.isLogin || profile.mid <= 0) {
+      return;
+    }
+    PrefsStore.putAuthStr('cached_profile_v1', JSON.stringify(profile));
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    PrefsStore.writeAuthBackupFile(cookiesObj, false, undefined, profile);
+  }
+
+  static clearCachedProfile(): void {
+    PrefsStore.putAuthStr('cached_profile_v1', '');
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (existing !== null) {
+      const cookiesObj: Record<string, string> = existing.cookies !== undefined ? existing.cookies : {};
+      PrefsStore.writeAuthBackupFile(cookiesObj, existing.explicitLogout === true, undefined, null);
+    }
+  }
+
+  static saveRefreshToken(token: string): void {
+    const clean: string = token.trim();
+    if (clean === '') {
+      return;
+    }
+    PrefsStore.putAuthStr('bili_refresh_token', clean);
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    PrefsStore.writeAuthBackupFile(cookiesObj, false, undefined, undefined, clean);
+  }
+
+  static loadRefreshToken(): string {
+    const v: string = PrefsStore.getAuthStr('bili_refresh_token', '');
+    if (v !== '') {
+      return v;
+    }
+    const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    return bak !== null && typeof bak.refreshToken === 'string' ? bak.refreshToken : '';
   }
 
   static loadWbiKey(): string {
@@ -1839,16 +2156,27 @@ export class PrefsStore {
   // ===================== 多账号保存与配置 JSON 导入导出 =====================
 
   static loadSavedAccounts(): SavedAccountEntry[] {
-    const raw: string = PrefsStore.getStr('saved_accounts_v1', '');
+    let raw: string = PrefsStore.getAuthStr('saved_accounts_v1', '');
     if (raw === '') {
-      return [];
+      raw = PrefsStore.getStr('saved_accounts_v1', '');
+      if (raw !== '') {
+        PrefsStore.putAuthStr('saved_accounts_v1', raw);
+      }
     }
-    try {
-      const arr = JSON.parse(raw) as SavedAccountEntry[];
-      return Array.isArray(arr) ? arr : [];
-    } catch (_e) {
-      return [];
+    if (raw !== '') {
+      try {
+        const arr = JSON.parse(raw) as SavedAccountEntry[];
+        if (Array.isArray(arr) && arr.length > 0) {
+          return arr;
+        }
+      } catch (_e) {
+      }
     }
+    const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    if (bak !== null && Array.isArray(bak.savedAccounts) && bak.savedAccounts.length > 0) {
+      return bak.savedAccounts;
+    }
+    return [];
   }
 
   static saveAccountEntry(entry: SavedAccountEntry): SavedAccountEntry[] {
@@ -1862,13 +2190,23 @@ export class PrefsStore {
         next.push(list[i]);
       }
     }
-    PrefsStore.putStr('saved_accounts_v1', JSON.stringify(next));
+    const json: string = JSON.stringify(next);
+    PrefsStore.putAuthStr('saved_accounts_v1', json);
+    PrefsStore.putStr('saved_accounts_v1', json);
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    PrefsStore.writeAuthBackupFile(cookiesObj, PrefsStore.isExplicitLogout(), next);
     return next;
   }
 
   static removeAccountEntry(mid: number): SavedAccountEntry[] {
     const next: SavedAccountEntry[] = PrefsStore.loadSavedAccounts().filter((a: SavedAccountEntry) => a.mid !== mid);
-    PrefsStore.putStr('saved_accounts_v1', JSON.stringify(next));
+    const json: string = JSON.stringify(next);
+    PrefsStore.putAuthStr('saved_accounts_v1', json);
+    PrefsStore.putStr('saved_accounts_v1', json);
+    const existing: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
+    const cookiesObj: Record<string, string> = existing !== null && existing.cookies !== undefined ? existing.cookies : {};
+    PrefsStore.writeAuthBackupFile(cookiesObj, PrefsStore.isExplicitLogout(), next);
     return next;
   }
 

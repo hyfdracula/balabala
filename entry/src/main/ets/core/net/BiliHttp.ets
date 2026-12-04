@@ -97,15 +97,62 @@ export class BiliHttp {
     if (BiliHttp.cookiesLoaded) {
       return;
     }
+    if (!PrefsStore.isInitialized()) {
+      return;
+    }
     BiliHttp.cookies = PrefsStore.loadCookiesMap();
     BiliHttp.wbiMixin = PrefsStore.loadWbiKey();
     BiliHttp.cookiesLoaded = true;
   }
 
+  private static isAuthCookieKey(name: string): boolean {
+    return name === 'SESSDATA' || name === 'bili_jct' || name === 'DedeUserID' || name === 'DedeUserID__ckMd5';
+  }
+
+  private static normalizeCookieVal(name: string, val: string): string {
+    let clean: string = val.trim();
+    if (clean.length >= 2 &&
+      ((clean.startsWith('"') && clean.endsWith('"')) || (clean.startsWith("'") && clean.endsWith("'")))) {
+      clean = clean.substring(1, clean.length - 1).trim();
+    }
+    if (name === 'SESSDATA' && clean.indexOf(',') >= 0) {
+      clean = clean.replace(/,/g, '%2C');
+    }
+    return clean;
+  }
+
+  private static isInvalidOrDeletedCookie(name: string, val: string): boolean {
+    const clean: string = BiliHttp.normalizeCookieVal(name, val);
+    if (clean === '') {
+      return true;
+    }
+    const low: string = clean.toLowerCase();
+    if (low === 'deleted' || low === 'null' || low === 'undefined') {
+      return true;
+    }
+    if (name === 'DedeUserID') {
+      const n: number = Number(clean);
+      if (!Number.isFinite(n) || n <= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static isPassportAuthUrl(url: string): boolean {
+    const low: string = url.toLowerCase();
+    return low.startsWith('https://passport.bilibili.com/') || low.startsWith('https://passport.biligame.com/');
+  }
+
   static hasLoginCookie(): boolean {
     BiliHttp.initCookies();
     const sess: string | undefined = BiliHttp.cookies.get('SESSDATA');
-    return sess !== undefined && sess.trim() !== '';
+    return sess !== undefined && !BiliHttp.isInvalidOrDeletedCookie('SESSDATA', sess);
+  }
+
+  static getCookie(name: string): string {
+    BiliHttp.initCookies();
+    return BiliHttp.cookies.get(name) ?? '';
   }
 
   static csrfToken(): string {
@@ -130,7 +177,8 @@ export class BiliHttp {
     const parts: string[] = [];
     BiliHttp.cookies.forEach((v: string, k: string) => {
       if (v !== '') {
-        parts.push(k + '=' + v);
+        const outV: string = k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v;
+        parts.push(k + '=' + outV);
       }
     });
     return parts.join('; ');
@@ -138,15 +186,72 @@ export class BiliHttp {
 
   static setCookiePair(name: string, value: string): void {
     BiliHttp.initCookies();
-    if (name.trim() === '' || value.trim() === '') {
+    const k: string = name.trim();
+    const v: string = BiliHttp.normalizeCookieVal(k, value);
+    if (k === '' || BiliHttp.isInvalidOrDeletedCookie(k, v)) {
       return;
     }
-    BiliHttp.cookies.set(name.trim(), value.trim());
+    if (BiliHttp.cookies.get(k) === v) {
+      return;
+    }
+    BiliHttp.cookies.set(k, v);
+    if (k === 'SESSDATA') {
+      PrefsStore.markExplicitLogout(false);
+    }
     PrefsStore.saveCookiesMap(BiliHttp.cookies);
+  }
+
+  static setCookiePairs(pairs: Record<string, string>, overwriteExisting: boolean = true): boolean {
+    BiliHttp.initCookies();
+    const keys: string[] = Object.keys(pairs);
+    let dirty: boolean = false;
+    let updatedSess: boolean = false;
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i].trim();
+      const v: string = BiliHttp.normalizeCookieVal(k, pairs[keys[i]]);
+      if (k === '' || BiliHttp.isInvalidOrDeletedCookie(k, v)) {
+        continue;
+      }
+      const prev: string | undefined = BiliHttp.cookies.get(k);
+      if (!overwriteExisting && prev !== undefined && !BiliHttp.isInvalidOrDeletedCookie(k, prev)) {
+        continue;
+      }
+      if (prev !== v) {
+        BiliHttp.cookies.set(k, v);
+        dirty = true;
+        if (k === 'SESSDATA') {
+          updatedSess = true;
+        }
+      }
+    }
+    if (updatedSess) {
+      PrefsStore.markExplicitLogout(false);
+    }
+    if (dirty) {
+      PrefsStore.saveCookiesMap(BiliHttp.cookies);
+    }
+    return dirty;
+  }
+
+  static hasValidSessionInRawString(raw: string): boolean {
+    const parts: string[] = raw.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      const eq: number = p.indexOf('=');
+      if (eq > 0) {
+        const k: string = p.substring(0, eq).trim();
+        const v: string = p.substring(eq + 1).trim();
+        if (k === 'SESSDATA' && !BiliHttp.isInvalidOrDeletedCookie(k, v)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   static importRawCookieString(raw: string): boolean {
     BiliHttp.initCookies();
+    const parsed: Map<string, string> = new Map<string, string>();
     const parts: string[] = raw.split(';');
     let foundSess: boolean = false;
     for (let i = 0; i < parts.length; i++) {
@@ -154,51 +259,129 @@ export class BiliHttp {
       const eq: number = p.indexOf('=');
       if (eq > 0) {
         const k: string = p.substring(0, eq).trim();
-        const v: string = p.substring(eq + 1).trim();
-        if (k !== '' && v !== '') {
-          BiliHttp.cookies.set(k, v);
+        const v: string = BiliHttp.normalizeCookieVal(k, p.substring(eq + 1));
+        if (k !== '' && !BiliHttp.isInvalidOrDeletedCookie(k, v)) {
+          parsed.set(k, v);
           if (k === 'SESSDATA') {
             foundSess = true;
           }
         }
       }
     }
-    if (foundSess) {
-      PrefsStore.saveCookiesMap(BiliHttp.cookies);
+    if (!foundSess) {
+      return false;
     }
-    return foundSess;
+    parsed.forEach((v: string, k: string) => {
+      BiliHttp.cookies.set(k, v);
+    });
+    PrefsStore.markExplicitLogout(false);
+    PrefsStore.saveCookiesMap(BiliHttp.cookies);
+    return true;
   }
 
-  static clearAuthCookies(): void {
+  static clearAuthCookies(explicitLogout: boolean = false): void {
     BiliHttp.initCookies();
     BiliHttp.cookies.delete('SESSDATA');
     BiliHttp.cookies.delete('bili_jct');
     BiliHttp.cookies.delete('DedeUserID');
     BiliHttp.cookies.delete('DedeUserID__ckMd5');
     BiliHttp.cookies.delete('sid');
+    PrefsStore.clearCachedProfile();
+    if (explicitLogout) {
+      PrefsStore.markExplicitLogout(true);
+    }
     PrefsStore.saveCookiesMap(BiliHttp.cookies);
   }
 
-  private static captureResponseCookies(res: rcp.Response): void {
+  private static tryApplyResponseCookie(name: string, rawValue: string, allowAuthWrite: boolean): boolean {
+    const k: string = name.trim();
+    if (k === '') {
+      return false;
+    }
+    const v: string = BiliHttp.normalizeCookieVal(k, rawValue);
+    if (BiliHttp.isInvalidOrDeletedCookie(k, v)) {
+      return false;
+    }
+    if (BiliHttp.isAuthCookieKey(k)) {
+      // 非登录/认证域（如 api/live/app 接口）严禁覆盖现有登录态 Cookie，防止风控/跨子域响应误写掉登录
+      if (!allowAuthWrite) {
+        return false;
+      }
+    }
+    if (BiliHttp.cookies.get(k) === v) {
+      return false;
+    }
+    BiliHttp.cookies.set(k, v);
+    return true;
+  }
+
+  private static isExpiredSetCookieAttrs(line: string): boolean {
+    const semi: number = line.indexOf(';');
+    if (semi < 0) {
+      return false;
+    }
+    const attrs: string[] = line.substring(semi + 1).split(';');
+    for (let i = 0; i < attrs.length; i++) {
+      const part: string = attrs[i].trim();
+      const eq: number = part.indexOf('=');
+      if (eq <= 0) {
+        continue;
+      }
+      const ak: string = part.substring(0, eq).trim().toLowerCase();
+      const av: string = part.substring(eq + 1).trim();
+      if (ak === 'max-age') {
+        const sec: number = Number(av);
+        if (Number.isFinite(sec) && sec <= 0) {
+          return true;
+        }
+      } else if (ak === 'expires') {
+        if (av.indexOf('1970') >= 0) {
+          return true;
+        }
+        const ts: number = Date.parse(av);
+        if (Number.isFinite(ts) && ts <= Date.now()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static captureResponseCookies(res: rcp.Response, requestUrl: string): void {
+    const allowAuthWrite: boolean = BiliHttp.isPassportAuthUrl(requestUrl);
     let dirty: boolean = false;
     if (res.cookies !== undefined && res.cookies.length > 0) {
       for (let i = 0; i < res.cookies.length; i++) {
         const c = res.cookies[i];
         if (c.name !== undefined && c.name !== '' && c.value !== undefined && c.value !== '') {
-          BiliHttp.cookies.set(c.name, c.value);
-          dirty = true;
+          if (c.maxAge !== undefined && c.maxAge <= 0) {
+            continue;
+          }
+          if (c.expires !== undefined && c.expires !== '') {
+            if (c.expires.indexOf('1970') >= 0) {
+              continue;
+            }
+            const expTs: number = Date.parse(c.expires);
+            if (Number.isFinite(expTs) && expTs <= Date.now()) {
+              continue;
+            }
+          }
+          dirty = BiliHttp.tryApplyResponseCookie(c.name, c.value, allowAuthWrite) || dirty;
         }
       }
     }
     if (res.headers !== undefined) {
       const sc: Object | undefined = res.headers['set-cookie'];
       if (typeof sc === 'string') {
-        dirty = BiliHttp.parseSetCookieLine(sc) || dirty;
+        const lines: string[] = sc.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          dirty = BiliHttp.parseSetCookieLine(lines[i], allowAuthWrite) || dirty;
+        }
       } else if (Array.isArray(sc)) {
         const arr: string[] = sc as string[];
         for (let i = 0; i < arr.length; i++) {
           if (typeof arr[i] === 'string') {
-            dirty = BiliHttp.parseSetCookieLine(arr[i]) || dirty;
+            dirty = BiliHttp.parseSetCookieLine(arr[i], allowAuthWrite) || dirty;
           }
         }
       }
@@ -208,7 +391,10 @@ export class BiliHttp {
     }
   }
 
-  private static parseSetCookieLine(line: string): boolean {
+  private static parseSetCookieLine(line: string, allowAuthWrite: boolean): boolean {
+    if (line.trim() === '' || BiliHttp.isExpiredSetCookieAttrs(line)) {
+      return false;
+    }
     const semi: number = line.indexOf(';');
     const pair: string = semi > 0 ? line.substring(0, semi) : line;
     const eq: number = pair.indexOf('=');
@@ -217,11 +403,7 @@ export class BiliHttp {
     }
     const k: string = pair.substring(0, eq).trim();
     const v: string = pair.substring(eq + 1).trim();
-    if (k === '' || v === '') {
-      return false;
-    }
-    BiliHttp.cookies.set(k, v);
-    return true;
+    return BiliHttp.tryApplyResponseCookie(k, v, allowAuthWrite);
   }
 
   private static decodeResponseText(res: rcp.Response): string {
@@ -433,7 +615,7 @@ export class BiliHttp {
       const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders, guestMode));
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
       if (!guestMode) {
-        BiliHttp.captureResponseCookies(res);
+        BiliHttp.captureResponseCookies(res, url);
       }
       const txt: string = BiliHttp.decodeResponseText(res);
       if (txt === '') {
@@ -497,7 +679,7 @@ export class BiliHttp {
     try {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      BiliHttp.captureResponseCookies(res);
+      BiliHttp.captureResponseCookies(res, url);
       const txt: string = BiliHttp.decodeResponseText(res);
       if (txt === '') {
         DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
@@ -544,7 +726,7 @@ export class BiliHttp {
     try {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      BiliHttp.captureResponseCookies(res);
+      BiliHttp.captureResponseCookies(res, url);
       const txt: string = BiliHttp.decodeResponseText(res);
       if (txt === '') {
         DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
@@ -710,7 +892,7 @@ export class BiliHttp {
     try {
       const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(hdrs), mergedBuf);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      BiliHttp.captureResponseCookies(res);
+      BiliHttp.captureResponseCookies(res, url);
       const txt: string = BiliHttp.decodeResponseText(res);
       if (txt === '') {
         DiagLog.record('NET', 'POST(mp) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');

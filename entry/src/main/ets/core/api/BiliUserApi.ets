@@ -84,6 +84,14 @@ export interface FavFolderPageResult {
 export interface DynamicPortalResult {
   ups: DynamicUpItem[];
   liveUps: DynamicLiveUpItem[];
+  upHasMore?: boolean;
+  upOffset?: string;
+}
+
+export interface DynamicUpListMoreResult {
+  ups: DynamicUpItem[];
+  hasMore: boolean;
+  offset: string;
 }
 
 export interface UpSpaceInfo {
@@ -610,13 +618,34 @@ export class BiliUserApi {
     rawList: Object | undefined,
     liveByMid: Map<number, DynamicLiveUpItem>,
     ups: DynamicUpItem[]
-  ): void {
+  ): DynamicUpListMoreResult {
     const listObj: Record<string, Object> | null = asObj(rawList);
-    const arr = Array.isArray(rawList)
-      ? rawList
-      : (listObj !== null ? listObj['items'] : undefined);
+    let arr: Object | undefined = undefined;
+    let hasMore: boolean = false;
+    let offset: string = '';
+    if (Array.isArray(rawList)) {
+      arr = rawList;
+    } else if (listObj !== null) {
+      if (Array.isArray(listObj['items'])) {
+        arr = listObj['items'];
+        hasMore = listObj['has_more'] === true;
+        offset = asStr(listObj['offset']);
+      } else if (Array.isArray(listObj['up_list'])) {
+        arr = listObj['up_list'];
+        hasMore = listObj['has_more'] === true;
+        offset = asStr(listObj['offset']);
+      } else if (asObj(listObj['up_list']) !== null) {
+        const inner: Record<string, Object> = asObj(listObj['up_list']) as Record<string, Object>;
+        arr = inner['items'] ?? inner['list'];
+        hasMore = inner['has_more'] === true;
+        offset = asStr(inner['offset']);
+      } else if (Array.isArray(listObj['list'])) {
+        arr = listObj['list'];
+      }
+    }
+    const added: DynamicUpItem[] = [];
     if (!Array.isArray(arr)) {
-      return;
+      return { ups: added, hasMore: false, offset: '' };
     }
     const seen: Set<number> = new Set<number>();
     for (let i = 0; i < ups.length; i++) {
@@ -627,22 +656,45 @@ export class BiliUserApi {
       if (obj === null) {
         continue;
       }
-      const mid: number = asNum(obj['mid']);
+      const mid: number = asNum(obj['mid'] ?? obj['uid']);
       if (mid <= 0 || seen.has(mid)) {
         continue;
       }
       seen.add(mid);
       const liveHit: DynamicLiveUpItem | undefined = liveByMid.get(mid);
-      ups.push({
+      const entry: DynamicUpItem = {
         mid: mid,
-        uname: asStr(obj['uname']),
+        uname: asStr(obj['uname'] ?? obj['name']),
         face: Format.imgUrl(asStr(obj['face']), 120),
         hasUpdate: obj['has_update'] === true,
         isLive: liveHit !== undefined,
         roomId: liveHit !== undefined ? liveHit.roomId : 0,
         liveTitle: liveHit !== undefined ? liveHit.title : ''
-      });
+      };
+      ups.push(entry);
+      added.push(entry);
     }
+    return { ups: added, hasMore: hasMore, offset: offset };
+  }
+
+  private static async resolveSelfMidForUpList(): Promise<number> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      return mid;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      return 0;
+    }
+    const navRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/nav');
+    if (navRes.ok && navRes.raw !== null) {
+      const d: Record<string, Object> | null = asObj(navRes.raw['data']);
+      const navMid: number = d !== null ? asNum(d['mid']) : 0;
+      if (navMid > 0) {
+        BiliHttp.setCookiePair('DedeUserID', String(Math.floor(navMid)));
+        return Math.floor(navMid);
+      }
+    }
+    return 0;
   }
 
   static async fetchDynamicPortal(): Promise<DynamicPortalResult> {
@@ -664,6 +716,8 @@ export class BiliUserApi {
     const liveUps: DynamicLiveUpItem[] = [];
     const liveByMid: Map<number, DynamicLiveUpItem> = new Map<number, DynamicLiveUpItem>();
     const ups: DynamicUpItem[] = [];
+    let upHasMore: boolean = false;
+    let upOffset: string = '';
 
     if (res.ok && res.raw !== null) {
       const data: Record<string, Object> | null = asObj(res.raw['data']);
@@ -703,18 +757,76 @@ export class BiliUserApi {
       }
 
       // up_list_more=1 时 B 站返回 { items: [...], has_more, offset } 对象，兼容直接数组结构
-      BiliUserApi.appendPortalUps(data !== null ? data['up_list'] : undefined, liveByMid, ups);
+      const meta: DynamicUpListMoreResult = BiliUserApi.appendPortalUps(
+        data !== null ? data['up_list'] : undefined,
+        liveByMid,
+        ups
+      );
+      upHasMore = meta.hasMore;
+      upOffset = meta.offset;
     }
 
-    // 若 portal 未返回关注 UP 列表，使用新版 uplist 接口兜底一次
+    // 兜底 1：部分账号带 up_list_more=1 时 portal 可能省略 up_list，不带该参数补拉一次
     if (ups.length === 0 && BiliHttp.hasLoginCookie()) {
-      const uRes: HttpJsonResult = await BiliHttp.getJson(
-        BILI_API_BASE + '/x/polymer/web-dynamic/v1/uplist',
-        { 'platform': 'web', 'web_location': '333.1365' },
+      const p2: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/portal',
+        { 'web_location': '333.1365' },
         portalHeaders
       );
+      if (p2.ok && p2.raw !== null) {
+        const d2: Record<string, Object> | null = asObj(p2.raw['data']);
+        const meta2: DynamicUpListMoreResult = BiliUserApi.appendPortalUps(
+          d2 !== null ? d2['up_list'] : undefined,
+          liveByMid,
+          ups
+        );
+        if (meta2.offset !== '') {
+          upHasMore = meta2.hasMore;
+          upOffset = meta2.offset;
+        }
+      }
+    }
+
+    // 兜底 2：使用新版 uplist 接口（普通 + WBI 双试）
+    if (ups.length === 0 && BiliHttp.hasLoginCookie()) {
+      const uParams: Record<string, string> = { 'platform': 'web', 'web_location': '333.1365' };
+      let uRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/uplist',
+        uParams,
+        portalHeaders
+      );
+      if (!uRes.ok || uRes.raw === null) {
+        uRes = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/polymer/web-dynamic/v1/uplist',
+          uParams,
+          portalHeaders
+        );
+      }
       if (uRes.ok && uRes.raw !== null) {
-        BiliUserApi.appendPortalUps(uRes.raw['data'], liveByMid, ups);
+        const metaU: DynamicUpListMoreResult = BiliUserApi.appendPortalUps(uRes.raw['data'], liveByMid, ups);
+        upHasMore = metaU.hasMore;
+        upOffset = metaU.offset;
+      }
+    }
+
+    // 兜底 3：若动态门户均未返回关注 UP，自动按常访问顺序拉取用户关注列表，确保顶部 UP 栏永远可用
+    if (ups.length === 0 && BiliHttp.hasLoginCookie()) {
+      const selfMid: number = await BiliUserApi.resolveSelfMidForUpList();
+      if (selfMid > 0) {
+        const folRes: HttpJsonResult = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/relation/followings',
+          {
+            'vmid': String(selfMid),
+            'pn': '1',
+            'ps': '50',
+            'order': 'desc',
+            'order_type': 'attention'
+          },
+          { 'referer': 'https://space.bilibili.com/' + String(selfMid) + '/fans/follow' }
+        );
+        if (folRes.ok && folRes.raw !== null) {
+          BiliUserApi.appendPortalUps(folRes.raw['data'], liveByMid, ups);
+        }
       }
     }
 
@@ -766,6 +878,24 @@ export class BiliUserApi {
       }
     }
 
+    // 兜底 4：若仍为空但存在已关注的开播 UP，直接合并进顶部 UP 列表
+    if (ups.length === 0 && liveUps.length > 0) {
+      for (let i = 0; i < liveUps.length; i++) {
+        const lu: DynamicLiveUpItem = liveUps[i];
+        if (lu.mid > 0) {
+          ups.push({
+            mid: lu.mid,
+            uname: lu.uname,
+            face: lu.face,
+            hasUpdate: true,
+            isLive: true,
+            roomId: lu.roomId,
+            liveTitle: lu.title
+          });
+        }
+      }
+    }
+
     if (ups.length > 0) {
       const mids: number[] = [];
       for (let i = 0; i < ups.length; i++) {
@@ -773,7 +903,48 @@ export class BiliUserApi {
       }
       PrefsStore.saveFollowedMids(mids);
     }
-    return { ups: ups, liveUps: liveUps };
+    return { ups: ups, liveUps: liveUps, upHasMore: upHasMore, upOffset: upOffset };
+  }
+
+  /** 分页加载更多关注 UP（供动态顶部 UP 栏横滑到底自动补拉） */
+  static async fetchDynamicUpListMore(
+    offset: string,
+    liveUps: DynamicLiveUpItem[]
+  ): Promise<DynamicUpListMoreResult> {
+    if (offset.trim() === '' || !BiliHttp.hasLoginCookie()) {
+      return { ups: [], hasMore: false, offset: '' };
+    }
+    await BiliHttp.ensureBuvid();
+    const portalHeaders: Record<string, string> = { 'referer': 'https://t.bilibili.com/', 'origin': 'https://t.bilibili.com' };
+    const uParams: Record<string, string> = {
+      'offset': offset.trim(),
+      'platform': 'web',
+      'web_location': '333.1365'
+    };
+    let uRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/polymer/web-dynamic/v1/uplist',
+      uParams,
+      portalHeaders
+    );
+    if (!uRes.ok || uRes.raw === null) {
+      uRes = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/polymer/web-dynamic/v1/uplist',
+        uParams,
+        portalHeaders
+      );
+    }
+    if (!uRes.ok || uRes.raw === null) {
+      return { ups: [], hasMore: false, offset: '' };
+    }
+    const liveByMid: Map<number, DynamicLiveUpItem> = new Map<number, DynamicLiveUpItem>();
+    for (let i = 0; i < liveUps.length; i++) {
+      if (liveUps[i].mid > 0) {
+        liveByMid.set(liveUps[i].mid, liveUps[i]);
+      }
+    }
+    const collected: DynamicUpItem[] = [];
+    const meta: DynamicUpListMoreResult = BiliUserApi.appendPortalUps(uRes.raw['data'], liveByMid, collected);
+    return { ups: collected, hasMore: meta.hasMore, offset: meta.offset };
   }
 
   static async fetchDynamicUpList(): Promise<DynamicUpItem[]> {
@@ -785,10 +956,14 @@ export class BiliUserApi {
     hostMid: number,
     type: string,
     offset: string,
-    pageNum: number
+    pageNum: number,
+    fallbackAuthorName: string = '',
+    fallbackAuthorFace: string = ''
   ): Promise<RawDynPageResult> {
+    const resolvedType: string = hostMid > 0 ? 'all' : (type !== '' ? type : 'all');
     const params: Record<string, string> = {
       'timezone_offset': '-480',
+      'type': resolvedType,
       'platform': 'web',
       'page': String(Math.max(1, pageNum)),
       'web_location': '333.1365',
@@ -796,8 +971,6 @@ export class BiliUserApi {
     };
     if (hostMid > 0) {
       params['host_mid'] = String(hostMid);
-    } else {
-      params['type'] = type;
     }
     if (offset !== '') {
       params['offset'] = offset;
@@ -812,7 +985,12 @@ export class BiliUserApi {
       dynHeaders
     );
     if ((!res.ok || res.raw === null) && hostMid > 0 && res.code !== 4101132) {
-      const fb: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(hostMid, offset);
+      const fb: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(
+        hostMid,
+        offset,
+        fallbackAuthorName,
+        fallbackAuthorFace
+      );
       return {
         items: fb.items,
         rawCount: fb.items.length,
@@ -828,12 +1006,11 @@ export class BiliUserApi {
       (offset === '' && !hasRawDynamicItems(res) && res.code !== 4101132);
     if (shouldRetry && res.code !== 4101132) {
       const minParams: Record<string, string> = {
+        'type': resolvedType,
         'features': DYN_FEED_FEATURES
       };
       if (hostMid > 0) {
         minParams['host_mid'] = String(hostMid);
-      } else {
-        minParams['type'] = type;
       }
       if (offset !== '') {
         minParams['offset'] = offset;
@@ -859,7 +1036,12 @@ export class BiliUserApi {
         }
       }
       if ((!res.ok || res.raw === null || !hasRawDynamicItems(res)) && hostMid > 0 && res.code !== 4101132) {
-        const fb: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(hostMid, offset);
+        const fb: DynamicFeedPage = await BiliUserApi.fetchUpDynamics(
+          hostMid,
+          offset,
+          fallbackAuthorName,
+          fallbackAuthorFace
+        );
         if (fb.items.length > 0 || !res.ok) {
           return {
             items: fb.items,
@@ -877,7 +1059,7 @@ export class BiliUserApi {
       return { items: [], rawCount: 0, offset: '', hasMore: false, error: '', noData: true };
     }
     if (!res.ok || res.raw === null) {
-      DiagLog.record('DYN', 'feed/all fail type=' + type + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
+      DiagLog.record('DYN', 'feed/all fail type=' + resolvedType + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
       return {
         items: [],
         rawCount: 0,
@@ -889,7 +1071,7 @@ export class BiliUserApi {
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     if (data === null) {
-      DiagLog.record('DYN', 'feed/all null data type=' + type + ' code=' + String(res.code));
+      DiagLog.record('DYN', 'feed/all null data type=' + resolvedType + ' code=' + String(res.code));
       return { items: [], rawCount: 0, offset: '', hasMore: false, error: '', noData: true };
     }
     const rawItems = data['items'];
@@ -919,7 +1101,9 @@ export class BiliUserApi {
     hostMid: number = 0,
     type: string = 'all',
     offset: string = '',
-    pageNum: number = 1
+    pageNum: number = 1,
+    fallbackAuthorName: string = '',
+    fallbackAuthorFace: string = ''
   ): Promise<DynamicFeedPage> {
     await BiliHttp.ensureBuvid();
     let curOffset: string = offset;
@@ -936,7 +1120,14 @@ export class BiliUserApi {
 
     // 若服务端返回了动态但整页被本地屏蔽规则过滤完，自动向后补拉最多 2 页（对齐 PiliPlus loadNext）
     for (let attempt = 0; attempt < 3; attempt++) {
-      lastPage = await BiliUserApi.fetchDynamicFeedSinglePage(hostMid, type, curOffset, curPage);
+      lastPage = await BiliUserApi.fetchDynamicFeedSinglePage(
+        hostMid,
+        type,
+        curOffset,
+        curPage,
+        fallbackAuthorName,
+        fallbackAuthorFace
+      );
       totalRawCount += lastPage.rawCount;
       if (lastPage.error !== '' || lastPage.items.length > 0 || lastPage.rawCount === 0) {
         break;

@@ -14,10 +14,11 @@ import {
   OfflineCacheItem,
   PlayerRouteParam,
   RelationsRouteParam,
+  SavedAccountEntry,
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliAuthApi, emptyAccountProfile } from '../../core/api/BiliAuthApi';
+import { BiliAuthApi, ProfileFetchResult, emptyAccountProfile } from '../../core/api/BiliAuthApi';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -47,6 +48,7 @@ export struct MineTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
+  @StorageLink('appForegroundResumeTick') @Watch('onForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
   @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -74,8 +76,45 @@ export struct MineTabPage {
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private enterTimer: number = -1;
+  private profileNeedsRetry: boolean = false;
+  private reloadSeq: number = 0;
+
+  private buildHydratedLocalProfile(): AccountProfile | null {
+    if (!BiliHttp.hasLoginCookie()) {
+      return null;
+    }
+    const cookieMid: number = BiliHttp.cookieMid();
+    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+    if (cached !== null && cached.isLogin && cached.mid > 0 && (cookieMid <= 0 || cached.mid === cookieMid)) {
+      return cached;
+    }
+    const saved: SavedAccountEntry[] = PrefsStore.loadSavedAccounts();
+    for (let i = 0; i < saved.length; i++) {
+      if (cookieMid > 0 && saved[i].mid === cookieMid) {
+        const p: AccountProfile = emptyAccountProfile();
+        p.isLogin = true;
+        p.mid = saved[i].mid;
+        p.uname = saved[i].uname !== '' ? saved[i].uname : ('UID ' + saved[i].mid);
+        p.face = saved[i].face;
+        return p;
+      }
+    }
+    if (cookieMid > 0) {
+      const fallback: AccountProfile = emptyAccountProfile();
+      fallback.isLogin = true;
+      fallback.mid = cookieMid;
+      fallback.uname = 'UID ' + cookieMid;
+      return fallback;
+    }
+    return null;
+  }
 
   aboutToAppear(): void {
+    const hydrated: AccountProfile | null = this.buildHydratedLocalProfile();
+    if (hydrated !== null) {
+      this.profile = hydrated;
+      this.syncTopBarState();
+    }
     this.reloadLocalCounts();
     void this.reloadAll();
     if (this.shellTab === 2) {
@@ -93,6 +132,15 @@ export struct MineTabPage {
   private onShellTabChange(): void {
     if (this.shellTab === 2) {
       this.triggerEntrance();
+      if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
+        void this.reloadAll();
+      }
+    }
+  }
+
+  private onForegroundResume(): void {
+    if (this.profileNeedsRetry && BiliHttp.hasLoginCookie() && !this.refreshing) {
+      void this.reloadAll();
     }
   }
 
@@ -179,17 +227,35 @@ export struct MineTabPage {
   }
 
   private async reloadAll(): Promise<void> {
+    const seq: number = ++this.reloadSeq;
     this.refreshing = true;
     this.reloadLocalCounts();
-    const prof: AccountProfile = await BiliAuthApi.fetchProfile();
-    this.profile = prof;
-    if (prof.isLogin && prof.mid > 0) {
+    if (!BiliHttp.hasLoginCookie()) {
+      this.profileNeedsRetry = false;
+      this.profile = emptyAccountProfile();
+      this.historyItems = PrefsStore.loadLocalHistory();
+      this.watchLaterItems = [];
+      this.watchLaterCount = 0;
+      this.favFolders = [];
+      this.unreadMsgCount = 0;
+      this.todayCoinExp = 0;
+      this.syncTopBarState();
+      this.refreshing = false;
+      return;
+    }
+    const res: ProfileFetchResult = await BiliAuthApi.fetchProfileWithStatus();
+    if (seq !== this.reloadSeq) {
+      return;
+    }
+    if (res.authState === 'logged_in' && res.profile.isLogin && res.profile.mid > 0) {
+      this.profileNeedsRetry = false;
+      this.profile = res.profile;
       const ck: string = BiliHttp.cookieHeader();
       if (ck !== '') {
         PrefsStore.saveAccountEntry({
-          mid: prof.mid,
-          uname: prof.uname,
-          face: prof.face,
+          mid: res.profile.mid,
+          uname: res.profile.uname,
+          face: res.profile.face,
           cookieStr: ck,
           updatedAt: Date.now()
         });
@@ -197,17 +263,31 @@ export struct MineTabPage {
       const results = await Promise.all([
         BiliUserApi.fetchHistory(0, 0, 12),
         BiliUserApi.fetchWatchLater(1, 50),
-        BiliUserApi.fetchFavFoldersWithFirstCovers(prof.mid),
+        BiliUserApi.fetchFavFoldersWithFirstCovers(res.profile.mid),
         BiliUserApi.fetchMessageUnreadTotal(),
         BiliUserApi.fetchTodayCoinExp()
       ]);
+      if (seq !== this.reloadSeq) {
+        return;
+      }
       this.historyItems = results[0].items.length > 0 ? results[0].items : PrefsStore.loadLocalHistory();
       this.watchLaterItems = results[1];
       this.watchLaterCount = results[1].length;
       this.favFolders = results[2];
       this.unreadMsgCount = results[3];
       this.todayCoinExp = results[4];
+    } else if (res.authState === 'transient_error' && BiliHttp.hasLoginCookie()) {
+      // 网络抖动或冷启动风控时保留已登录态缓存，避免闪回「点击登录」造成假掉登录
+      this.profileNeedsRetry = true;
+      if (!this.profile.isLogin) {
+        const hydrated: AccountProfile | null = this.buildHydratedLocalProfile();
+        if (hydrated !== null) {
+          this.profile = hydrated;
+        }
+      }
     } else {
+      this.profileNeedsRetry = false;
+      this.profile = emptyAccountProfile();
       this.historyItems = PrefsStore.loadLocalHistory();
       this.watchLaterItems = [];
       this.watchLaterCount = 0;

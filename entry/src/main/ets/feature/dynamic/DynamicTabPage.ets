@@ -28,7 +28,7 @@ import {
   UploadedDynPic,
   UpSpaceRouteParam
 } from '../../common/Types';
-import { BiliUserApi, DynamicFeedPage, DynamicPortalResult } from '../../core/api/BiliUserApi';
+import { BiliUserApi, DynamicFeedPage, DynamicPortalResult, DynamicUpListMoreResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
@@ -58,6 +58,7 @@ export struct DynamicTabPage {
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
+  @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('dynFilterType') @Watch('onExternalFilterType') syncedFilterType: string = 'all';
   @StorageLink('dynComposeTick') @Watch('onExternalCompose') dynComposeTick: number = 0;
@@ -75,6 +76,8 @@ export struct DynamicTabPage {
   @State private loggedIn: boolean = false;
   @State private liveUps: DynamicLiveUpItem[] = [];
   @State private upList: DynamicUpItem[] = [];
+  @State private readUpMids: number[] = [];
+  @State private loadingMoreUps: boolean = false;
   @State private selectedUpIdx: number = 0; // 0 = 全部关注, 1..N = upList[idx-1]
   @State private selectedMid: number = 0;
   @State private filterType: string = 'all';
@@ -116,16 +119,20 @@ export struct DynamicTabPage {
   @State private composeEmoteOpen: boolean = false;
 
   private scroller: Scroller = new Scroller();
-  private upScroller: Scroller = new Scroller();
+  private upListScroller: ListScroller = new ListScroller();
   private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private indexById: Map<string, number> = new Map<string, number>();
   private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
   private pageNum: number = 1;
+  private upHasMore: boolean = false;
+  private upOffset: string = '';
+  private portalLoading: boolean = false;
   private feedReqSeq: number = 0;
   private hdrTimer: number = -1;
   private layoutScrollTimer: number = -1;
+  private upCenterTimer: number = -1;
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
@@ -147,20 +154,152 @@ export struct DynamicTabPage {
       String(cfg.homeFilter.whitelistUps.length);
   }
 
-  private applyPortalResult(portal: DynamicPortalResult, keepPrevUpsIfEmpty: boolean): void {
-    this.liveUps = portal.liveUps;
-    if (portal.ups.length > 0 || !keepPrevUpsIfEmpty) {
-      this.upList = portal.ups;
+  private selectedUpItem(): DynamicUpItem | null {
+    if (this.selectedUpIdx > 0 && (this.selectedUpIdx - 1) < this.upList.length) {
+      return this.upList[this.selectedUpIdx - 1];
     }
     if (this.selectedMid > 0) {
-      let matchedIdx: number = 0;
       for (let i = 0; i < this.upList.length; i++) {
         if (this.upList[i].mid === this.selectedMid) {
-          matchedIdx = i + 1;
-          break;
+          return this.upList[i];
         }
       }
-      this.selectedUpIdx = matchedIdx;
+    }
+    return null;
+  }
+
+  private upBarEndOffsetVp(): number {
+    const halfSpan: number = Math.floor((this.winWidthVp - 64) / 2);
+    return Math.max(Tokens.pagePad, halfSpan);
+  }
+
+  /** 将当前选中的 UP 主平滑滚动至顶部横排正中央（选中「全部」时顺滑回到最左端） */
+  private centerSelectedUp(targetIdx: number, smooth: boolean, delayMs: number = 0): void {
+    const run = (): void => {
+      if (this.pageDisposed || !this.dynShowUpBar || this.upList.length === 0) {
+        return;
+      }
+      const safeIdx: number = Math.max(0, Math.min(this.upList.length, targetIdx));
+      try {
+        if (safeIdx === 0) {
+          this.upListScroller.scrollToIndex(0, smooth, ScrollAlign.START);
+        } else {
+          this.upListScroller.scrollToIndex(safeIdx, smooth, ScrollAlign.CENTER);
+        }
+      } catch (_e) {
+      }
+    };
+    if (this.upCenterTimer >= 0) {
+      clearTimeout(this.upCenterTimer);
+      this.upCenterTimer = -1;
+    }
+    if (delayMs > 0) {
+      this.upCenterTimer = setTimeout(() => {
+        this.upCenterTimer = -1;
+        run();
+      }, delayMs);
+    } else {
+      run();
+    }
+  }
+
+  private applyPortalResult(portal: DynamicPortalResult, keepPrevUpsIfEmpty: boolean): void {
+    const prevSelected: DynamicUpItem | null = this.selectedUpItem();
+    this.liveUps = portal.liveUps;
+    if (portal.ups.length > 0 || !keepPrevUpsIfEmpty) {
+      const nextUps: DynamicUpItem[] = portal.ups.slice();
+      this.upHasMore = portal.upHasMore === true;
+      this.upOffset = portal.upOffset ?? '';
+      if (this.selectedMid > 0) {
+        let matchedIdx: number = 0;
+        for (let i = 0; i < nextUps.length; i++) {
+          if (nextUps[i].mid === this.selectedMid) {
+            matchedIdx = i + 1;
+            break;
+          }
+        }
+        if (matchedIdx === 0 && prevSelected !== null && prevSelected.mid === this.selectedMid) {
+          nextUps.unshift(prevSelected);
+          matchedIdx = 1;
+        }
+        this.upList = nextUps;
+        if (matchedIdx > 0) {
+          this.selectedUpIdx = matchedIdx;
+          this.centerSelectedUp(matchedIdx, false, 32);
+        } else {
+          this.selectedUpIdx = 0;
+          this.selectedMid = 0;
+        }
+      } else {
+        this.upList = nextUps;
+      }
+    }
+  }
+
+  private seedUpsFromFeedIfEmpty(feedItems: DynamicFeedItem[]): void {
+    if (this.upList.length > 0 || feedItems.length === 0) {
+      return;
+    }
+    const seen: Set<number> = new Set<number>();
+    const liveByMid: Map<number, DynamicLiveUpItem> = new Map<number, DynamicLiveUpItem>();
+    for (let i = 0; i < this.liveUps.length; i++) {
+      if (this.liveUps[i].mid > 0) {
+        liveByMid.set(this.liveUps[i].mid, this.liveUps[i]);
+      }
+    }
+    const seeded: DynamicUpItem[] = [];
+    for (let i = 0; i < feedItems.length; i++) {
+      const d: DynamicFeedItem = feedItems[i];
+      if (d.authorMid <= 0 || d.authorName === '' || seen.has(d.authorMid)) {
+        continue;
+      }
+      seen.add(d.authorMid);
+      const liveHit: DynamicLiveUpItem | undefined = liveByMid.get(d.authorMid);
+      seeded.push({
+        mid: d.authorMid,
+        uname: d.authorName,
+        face: d.authorFace,
+        hasUpdate: false,
+        isLive: liveHit !== undefined,
+        roomId: liveHit !== undefined ? liveHit.roomId : 0,
+        liveTitle: liveHit !== undefined ? liveHit.title : ''
+      });
+    }
+    if (seeded.length > 0) {
+      this.upList = seeded;
+    }
+  }
+
+  private async loadMoreUps(): Promise<void> {
+    if (this.loadingMoreUps || !this.upHasMore || this.upOffset === '' || !this.loggedIn) {
+      return;
+    }
+    this.loadingMoreUps = true;
+    try {
+      const more: DynamicUpListMoreResult = await BiliUserApi.fetchDynamicUpListMore(this.upOffset, this.liveUps);
+      if (this.pageDisposed) {
+        return;
+      }
+      this.upHasMore = more.hasMore;
+      this.upOffset = more.offset;
+      if (more.ups.length > 0) {
+        const seen: Set<number> = new Set<number>();
+        for (let i = 0; i < this.upList.length; i++) {
+          seen.add(this.upList[i].mid);
+        }
+        const merged: DynamicUpItem[] = this.upList.slice();
+        for (let i = 0; i < more.ups.length; i++) {
+          if (!seen.has(more.ups[i].mid)) {
+            seen.add(more.ups[i].mid);
+            merged.push(more.ups[i]);
+          }
+        }
+        this.upList = merged;
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.loadingMoreUps = false;
+      }
     }
   }
 
@@ -176,11 +315,11 @@ export struct DynamicTabPage {
 
   private estimateHeaderOffsetVp(): number {
     let h: number = FloatingBarSpec.contentTopPad(this.topInset, false);
-    if (this.dynShowUpBar && this.liveUps.length > 0) {
-      h += 96;
-    }
     if (this.dynShowUpBar && this.upList.length > 0) {
-      h += 88;
+      h += 98;
+    }
+    if (this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0) {
+      h += 96;
     }
     return h;
   }
@@ -268,6 +407,9 @@ export struct DynamicTabPage {
 
   private onWinWidthChange(): void {
     this.recomputeLayout(true, false);
+    if (this.selectedUpIdx > 0) {
+      this.centerSelectedUp(this.selectedUpIdx, false, 36);
+    }
   }
 
   private onExternalDynLayout(): void {
@@ -345,6 +487,25 @@ export struct DynamicTabPage {
       clearTimeout(this.layoutScrollTimer);
       this.layoutScrollTimer = -1;
     }
+    if (this.upCenterTimer >= 0) {
+      clearTimeout(this.upCenterTimer);
+      this.upCenterTimer = -1;
+    }
+  }
+
+  private onTabReselect(): void {
+    if (this.tabReselectTick.startsWith('1|')) {
+      this.scroller.scrollTo({
+        xOffset: 0,
+        yOffset: 0,
+        animation: { curve: Motion.unifiedElasticScroll }
+      });
+      AppStorage.setOrCreate('dockHidden', false);
+      if (this.loggedIn && PrefsStore.settings().tapCurrentTabRefresh && !this.refreshing) {
+        this.refreshing = true;
+        void this.refreshPortalAndFeed();
+      }
+    }
   }
 
   private onShellTabChange(): void {
@@ -355,7 +516,31 @@ export struct DynamicTabPage {
       this.loggedIn = nowLogged;
       if (nowLogged && (authChanged || (this.items.length === 0 && !this.loading))) {
         void this.initLoad();
+      } else if (nowLogged && this.upList.length === 0 && !this.portalLoading) {
+        void this.reloadPortalOnly();
+      } else if (nowLogged && this.selectedUpIdx > 0) {
+        this.centerSelectedUp(this.selectedUpIdx, false, 24);
       }
+    }
+  }
+
+  private async reloadPortalOnly(): Promise<void> {
+    if (this.portalLoading || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    this.portalLoading = true;
+    try {
+      const portal: DynamicPortalResult = await BiliUserApi.fetchDynamicPortal();
+      if (this.pageDisposed) {
+        return;
+      }
+      this.applyPortalResult(portal, true);
+      if (this.upList.length === 0 && this.items.length > 0 && this.selectedMid === 0) {
+        this.seedUpsFromFeedIfEmpty(this.items);
+      }
+      this.syncTopBarState();
+    } finally {
+      this.portalLoading = false;
     }
   }
 
@@ -390,6 +575,9 @@ export struct DynamicTabPage {
       this.feedReqSeq += 1;
       this.liveUps = [];
       this.upList = [];
+      this.readUpMids = [];
+      this.upHasMore = false;
+      this.upOffset = '';
       this.selectedUpIdx = 0;
       this.selectedMid = 0;
       this.errorMsg = '';
@@ -402,15 +590,23 @@ export struct DynamicTabPage {
     if (this.items.length === 0) {
       this.loading = true;
     }
-    const pair = await Promise.all([
-      BiliUserApi.fetchDynamicPortal(),
-      this.loadFeed(true)
-    ]);
-    if (this.pageDisposed) {
-      return;
+    this.portalLoading = true;
+    try {
+      const pair = await Promise.all([
+        BiliUserApi.fetchDynamicPortal(),
+        this.loadFeed(true)
+      ]);
+      if (this.pageDisposed) {
+        return;
+      }
+      this.applyPortalResult(pair[0], false);
+      if (this.upList.length === 0 && this.items.length > 0 && this.selectedMid === 0) {
+        this.seedUpsFromFeedIfEmpty(this.items);
+      }
+      this.syncTopBarState();
+    } finally {
+      this.portalLoading = false;
     }
-    this.applyPortalResult(pair[0], false);
-    this.syncTopBarState();
   }
 
   private async refreshPortalAndFeed(): Promise<void> {
@@ -418,6 +614,7 @@ export struct DynamicTabPage {
       this.refreshing = false;
       return;
     }
+    this.portalLoading = true;
     try {
       const pair = await Promise.all([
         BiliUserApi.fetchDynamicPortal(),
@@ -427,8 +624,12 @@ export struct DynamicTabPage {
         return;
       }
       this.applyPortalResult(pair[0], true);
+      if (this.upList.length === 0 && this.items.length > 0 && this.selectedMid === 0) {
+        this.seedUpsFromFeedIfEmpty(this.items);
+      }
       this.syncTopBarState();
     } finally {
+      this.portalLoading = false;
       if (!this.pageDisposed) {
         this.refreshing = false;
       }
@@ -485,14 +686,17 @@ export struct DynamicTabPage {
       this.loadingMore = true;
     }
     const targetMid: number = this.selectedMid;
-    const targetType: string = this.filterType;
+    const targetType: string = targetMid > 0 ? 'all' : this.filterType;
+    const curUp: DynamicUpItem | null = targetMid > 0 ? this.selectedUpItem() : null;
     const page: DynamicFeedPage = await BiliUserApi.fetchDynamicFeed(
       targetMid,
       targetType,
       reset ? '' : this.nextOffset,
-      reqPage
+      reqPage,
+      curUp !== null ? curUp.uname : '',
+      curUp !== null ? curUp.face : ''
     );
-    if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid || this.filterType !== targetType) {
+    if (this.pageDisposed || reqSeq !== this.feedReqSeq || this.selectedMid !== targetMid || (targetMid === 0 && this.filterType !== targetType)) {
       return;
     }
     this.loading = false;
@@ -504,6 +708,9 @@ export struct DynamicTabPage {
     this.errorMsg = page.error;
     if (reset) {
       this.setDynamicItems(page.items);
+      if (targetMid === 0 && this.upList.length === 0 && page.items.length > 0) {
+        this.seedUpsFromFeedIfEmpty(page.items);
+      }
     } else {
       const merged: DynamicFeedItem[] = this.items.slice();
       for (let i = 0; i < page.items.length; i++) {
@@ -515,28 +722,29 @@ export struct DynamicTabPage {
     }
   }
 
-  /** 带方向性弹簧视差过渡的 UP 主切换 */
+  /** 带方向性弹簧视差过渡与顶部选中自动居中的 UP 主切换 */
   private selectUpIndex(nextIdx: number): void {
     const total: number = this.upList.length + 1;
-    if (nextIdx < 0 || nextIdx >= total || nextIdx === this.selectedUpIdx) {
+    if (nextIdx < 0 || nextIdx >= total) {
+      return;
+    }
+    if (nextIdx === this.selectedUpIdx) {
+      // 再次点击当前已选 UP：将其重新居中并平滑回顶
+      Haptics.soft();
+      this.centerSelectedUp(nextIdx, true);
+      this.scroller.scrollTo({
+        xOffset: 0,
+        yOffset: 0,
+        animation: { curve: Motion.unifiedElasticScroll }
+      });
       return;
     }
     const forward: boolean = nextIdx > this.selectedUpIdx;
     Haptics.tick();
     const nextMid: number = nextIdx === 0 ? 0 : this.upList[nextIdx - 1].mid;
-    // 切换并立即消除未读小红点
-    if (nextIdx > 0 && this.upList[nextIdx - 1].hasUpdate) {
-      const cloned: DynamicUpItem[] = this.upList.slice();
-      cloned[nextIdx - 1] = {
-        mid: cloned[nextIdx - 1].mid,
-        uname: cloned[nextIdx - 1].uname,
-        face: cloned[nextIdx - 1].face,
-        hasUpdate: false,
-        isLive: cloned[nextIdx - 1].isLive,
-        roomId: cloned[nextIdx - 1].roomId,
-        liveTitle: cloned[nextIdx - 1].liveTitle
-      };
-      this.upList = cloned;
+    // 切换并立即消除未读小红点（不重建 ListItem，保持头像与居中动画顺滑零闪烁）
+    if (nextIdx > 0 && this.upList[nextIdx - 1].hasUpdate && this.readUpMids.indexOf(nextMid) < 0) {
+      this.readUpMids = this.readUpMids.concat([nextMid]);
     }
 
     this.getUIContext().animateTo(Motion.flagshipParallax(), () => {
@@ -544,8 +752,9 @@ export struct DynamicTabPage {
       this.selectedUpIdx = nextIdx;
       this.selectedMid = nextMid;
       this.setDynamicItems([]);
-      this.feedPaneKey = 'dyn_' + nextMid + '_' + this.filterType + '_' + Date.now();
+      this.feedPaneKey = 'dyn_' + nextMid + '_' + (nextMid > 0 ? 'all' : this.filterType) + '_' + Date.now();
     });
+    this.centerSelectedUp(nextIdx, true);
     this.syncTopBarState();
     this.scroller.scrollEdge(Edge.Top);
     void this.loadFeed(true);
@@ -1335,6 +1544,50 @@ export struct DynamicTabPage {
     .alignItems(HorizontalAlign.Start)
   }
 
+  @Builder
+  selectedUpLiveBanner() {
+    if (this.selectedUpIdx > 0 && (this.selectedUpIdx - 1) < this.upList.length &&
+      this.upList[this.selectedUpIdx - 1].isLive === true &&
+      (this.upList[this.selectedUpIdx - 1].roomId ?? 0) > 0) {
+      Row({ space: 8 }) {
+        Row()
+          .width(7)
+          .height(7)
+          .borderRadius(3.5)
+          .backgroundColor(Tokens.accent)
+        Text('正在直播')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.accent)
+        Text((this.upList[this.selectedUpIdx - 1].liveTitle ?? '') !== ''
+          ? (this.upList[this.selectedUpIdx - 1].liveTitle ?? '')
+          : (this.upList[this.selectedUpIdx - 1].uname + ' 的直播间'))
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('进入 >')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        const up: DynamicUpItem = this.upList[this.selectedUpIdx - 1];
+        const rid: number = up.roomId ?? 0;
+        const ltitle: string = up.liveTitle ?? '';
+        HeroTransition.clearPendingPlayerSource();
+        this.openLiveRoom(rid, ltitle, up.face, up.uname, up.mid, up.face);
+      })
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (!this.loggedIn) {
@@ -1355,11 +1608,190 @@ export struct DynamicTabPage {
       } else {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll(this.scroller) {
-            Column({ space: 12 }) {
+            Column({ space: 10 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-              // 顶部关注开播直播横滑栏（点击直达关注 UP 的直播间）
-              if (this.dynShowUpBar && this.liveUps.length > 0) {
+              // 顶部关注 UP 主横滑筛选栏（置于最顶层，点击任意 UP 自动平滑居中并在下方展示其动态）
+              if (this.dynShowUpBar && this.upList.length > 0) {
+                List({ space: 6, scroller: this.upListScroller }) {
+                  // 索引 0：全部关注动态
+                  ListItem() {
+                    Column({ space: 4 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                            .fontSize(20)
+                            .fontColor([this.selectedUpIdx === 0
+                              ? Tokens.accentInk
+                              : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
+                        }
+                        .width(46)
+                        .height(46)
+                        .borderRadius(23)
+                        .backgroundColor(this.selectedUpIdx === 0
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : Tokens.accentSoft)
+                      }
+                      .width(54)
+                      .height(54)
+                      .borderRadius(27)
+                      .border({
+                        width: this.selectedUpIdx === 0 ? 2 : 0,
+                        color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
+                      })
+                      .scale({
+                        x: this.selectedUpIdx === 0 ? 1.04 : 1,
+                        y: this.selectedUpIdx === 0 ? 1.04 : 1
+                      })
+                      .animation(Motion.flagshipSnappy())
+
+                      Text('全部')
+                        .fontSize(11.5)
+                        .fontWeight(this.selectedUpIdx === 0 ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.selectedUpIdx === 0
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : (this.themeDark ? Tokens.dim : Tokens.dim))
+                        .maxLines(1)
+                        .width(60)
+                        .textAlign(TextAlign.Center)
+
+                      Row()
+                        .width(this.selectedUpIdx === 0 ? 16 : 0)
+                        .height(3)
+                        .borderRadius(1.5)
+                        .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                        .animation(Motion.flagshipSnappy())
+                    }
+                    .width(64)
+                    .padding({ top: 3, bottom: 3 })
+                    .alignItems(HorizontalAlign.Center)
+                    .opacity(this.selectedUpIdx > 0 ? 0.72 : 1)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      this.selectUpIndex(0);
+                    })
+                  }
+
+                  // 索引 1..N：关注的 UP 主头像
+                  ForEach(this.upList, (up: DynamicUpItem, i: number) => {
+                    ListItem() {
+                      Column({ space: 4 }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          Stack({ alignContent: Alignment.Center }) {
+                            Image(up.face)
+                              .width(46)
+                              .height(46)
+                              .borderRadius(23)
+                              .objectFit(ImageFit.Cover)
+                              .backgroundColor(Tokens.surface2)
+                              .border({
+                                width: this.selectedUpIdx === i + 1 ? 0 : 1,
+                                color: Tokens.lineSoft
+                              })
+                          }
+                          .width(54)
+                          .height(54)
+                          .borderRadius(27)
+                          .border({
+                            width: this.selectedUpIdx === i + 1 ? 2.2 : 0,
+                            color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent
+                          })
+                          .scale({
+                            x: this.selectedUpIdx === i + 1 ? 1.04 : 1,
+                            y: this.selectedUpIdx === i + 1 ? 1.04 : 1
+                          })
+                          .animation(Motion.flagshipSnappy())
+
+                          if (up.isLive) {
+                            Row() {
+                              Text('直播')
+                                .fontSize(8)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor('#FFFFFF')
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                                .border({ width: 1.2, color: Tokens.bg })
+                            }
+                            .width('100%')
+                            .height('100%')
+                            .justifyContent(FlexAlign.Center)
+                            .alignItems(VerticalAlign.Bottom)
+                            .hitTestBehavior(HitTestMode.None)
+                          } else if (up.hasUpdate && this.selectedUpIdx !== i + 1 && this.readUpMids.indexOf(up.mid) < 0) {
+                            Row() {
+                              Row()
+                                .width(9.5)
+                                .height(9.5)
+                                .borderRadius(5)
+                                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                                .border({ width: 1.5, color: Tokens.bg })
+                            }
+                            .width('100%')
+                            .height('100%')
+                            .padding({ top: 3, right: 3 })
+                            .justifyContent(FlexAlign.End)
+                            .alignItems(VerticalAlign.Top)
+                            .hitTestBehavior(HitTestMode.None)
+                          }
+                        }
+                        .width(54)
+                        .height(54)
+
+                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
+                          .fontSize(11.5)
+                          .fontWeight(this.selectedUpIdx === i + 1 ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.selectedUpIdx === i + 1
+                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                            : (this.themeDark ? Tokens.dim : Tokens.dim))
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width(60)
+                          .textAlign(TextAlign.Center)
+
+                        Row()
+                          .width(this.selectedUpIdx === i + 1 ? 16 : 0)
+                          .height(3)
+                          .borderRadius(1.5)
+                          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          .animation(Motion.flagshipSnappy())
+                      }
+                      .width(64)
+                      .padding({ top: 3, bottom: 3 })
+                      .alignItems(HorizontalAlign.Center)
+                      .opacity(this.selectedUpIdx > 0 && this.selectedUpIdx !== i + 1 ? 0.72 : 1)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        this.selectUpIndex(i + 1);
+                      })
+                    }
+                  }, (up: DynamicUpItem) => String(up.mid))
+
+                  if (this.loadingMoreUps) {
+                    ListItem() {
+                      Stack({ alignContent: Alignment.Center }) {
+                        LoadingProgress().width(20).height(20).color(Tokens.accent)
+                      }
+                      .width(40)
+                      .height(54)
+                    }
+                  }
+                }
+                .listDirection(Axis.Horizontal)
+                .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring)
+                .contentStartOffset(Tokens.pagePad)
+                .contentEndOffset(this.upBarEndOffsetVp())
+                .alignListItem(ListItemAlign.Center)
+                .width('100%')
+                .height(94)
+                .onReachEnd(() => {
+                  void this.loadMoreUps();
+                })
+              }
+
+              // 正在直播横滑栏（仅在「全部」视图展示；选中单个 UP 时改为下方单行直播直达条，避免干扰其个人动态）
+              if (this.dynShowUpBar && this.selectedUpIdx === 0 && this.liveUps.length > 0) {
                 Column({ space: 6 }) {
                   Row({ space: 6 }) {
                     Row()
@@ -1448,85 +1880,11 @@ export struct DynamicTabPage {
                 .width('100%')
               }
 
-              // 顶部关注 UP 主横滑栏（受「动态评论 / 显示 UP 列表」控制）
-              if (this.dynShowUpBar && this.upList.length > 0) {
-                Scroll(this.upScroller) {
-                  Row({ space: 14 }) {
-                    // 全部按钮
-                    Column({ space: 5 }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                          .fontSize(20)
-                          .fontColor([this.selectedUpIdx === 0 ? Tokens.accentInk : Tokens.accent])
-                      }
-                      .width(48)
-                      .height(48)
-                      .borderRadius(24)
-                      .backgroundColor(this.selectedUpIdx === 0 ? Tokens.accent : Tokens.accentSoft)
-                      .border({ width: this.selectedUpIdx === 0 ? 2 : 0, color: Tokens.accent })
-
-                      Text('全部')
-                        .fontSize(11.5)
-                        .fontWeight(this.selectedUpIdx === 0 ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.selectedUpIdx === 0 ? Tokens.accent : Tokens.dim)
-                    }
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                    .onClick(() => {
-                      this.selectUpIndex(0);
-                    })
-
-                    ForEach(this.upList, (up: DynamicUpItem, i: number) => {
-                      Column({ space: 5 }) {
-                        Stack({ alignContent: Alignment.TopEnd }) {
-                          Image(up.face)
-                            .width(48)
-                            .height(48)
-                            .borderRadius(24)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .border({
-                              width: this.selectedUpIdx === i + 1 ? 2.2 : 0,
-                              color: Tokens.accent
-                            })
-
-                          if (up.hasUpdate) {
-                            Row()
-                              .width(10)
-                              .height(10)
-                              .borderRadius(5)
-                              .backgroundColor(Tokens.accent)
-                              .border({ width: 1.5, color: Tokens.bg })
-                          }
-                        }
-                        .width(48)
-                        .height(48)
-
-                        Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
-                          .fontSize(11.5)
-                          .fontWeight(this.selectedUpIdx === i + 1 ? FontWeight.Bold : FontWeight.Normal)
-                          .fontColor(this.selectedUpIdx === i + 1 ? Tokens.accent : Tokens.dim)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .width(56)
-                          .textAlign(TextAlign.Center)
-                      }
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                      .onClick(() => {
-                        this.selectUpIndex(i + 1);
-                      })
-                    }, (up: DynamicUpItem) => String(up.mid))
-                  }
-                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 4, bottom: 4 })
-                }
-                .scrollable(ScrollDirection.Horizontal)
-                .align(Alignment.Start)
-                .scrollBar(BarState.Off)
-                .width('100%')
-              }
-
-              // 带方向性弹簧视差过渡的动态流主体（支持左右滑手势直接切换 UP 主！）
+              // 带方向性弹簧视差过渡的动态流主体（左右轻扫手势限定在动态内容区，避免与顶部 UP 栏横滑冲突）
               ForEach([this.feedPaneKey], (_key: string) => {
                 Column({ space: 10 }) {
+                  this.selectedUpLiveBanner()
+
                   if (this.loading && this.items.length === 0) {
                     Column({ space: 10 }) {
                       LoadingProgress().width(30).height(30).color(Tokens.accent)
@@ -1538,11 +1896,11 @@ export struct DynamicTabPage {
                   } else if (this.items.length === 0) {
                     EmptyStateView({
                       symbol: $r('sys.symbol.bolt'),
-                      title: '暂时没有动态',
+                      title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
                       desc: this.errorMsg,
                       actionLabel: '重新加载',
                       onAction: () => {
-                        void this.initLoad();
+                        void this.loadFeed(true);
                       }
                     })
                   } else {
@@ -1601,6 +1959,20 @@ export struct DynamicTabPage {
                 .alignItems(HorizontalAlign.Center)
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
                 .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
+                .gesture(
+                  SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })
+                    .onAction((event: GestureEvent) => {
+                      if (this.upList.length === 0) {
+                        return;
+                      }
+                      // 左滑切下一个 UP，右滑切上一个 UP
+                      if (event.angle < -120 || event.angle > 120) {
+                        this.selectUpIndex(this.selectedUpIdx + 1);
+                      } else if (event.angle > -60 && event.angle < 60) {
+                        this.selectUpIndex(this.selectedUpIdx - 1);
+                      }
+                    })
+                )
               }, (k: string) => k)
 
               Blank().height(this.bottomInset + Tokens.dockReserve + 18)
@@ -1624,20 +1996,6 @@ export struct DynamicTabPage {
               void this.loadFeed(false);
             }
           })
-          .gesture(
-            SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })
-              .onAction((event: GestureEvent) => {
-                if (this.upList.length === 0) {
-                  return;
-                }
-                // 左滑切下一个 UP，右滑切上一个 UP
-                if (event.angle < -120 || event.angle > 120) {
-                  this.selectUpIndex(this.selectedUpIdx + 1);
-                } else if (event.angle > -60 && event.angle < 60) {
-                  this.selectUpIndex(this.selectedUpIdx - 1);
-                }
-              })
-          )
         }
         .onRefreshing(() => {
           Haptics.soft();

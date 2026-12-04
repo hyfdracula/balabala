@@ -1,6 +1,14 @@
 import { Format } from '../../common/Format';
 import { AccountProfile } from '../../common/Types';
 import { BILI_API_BASE, BILI_PASS_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { PrefsStore } from '../storage/PrefsStore';
+
+export type ProfileAuthState = 'logged_in' | 'logged_out' | 'transient_error';
+
+export interface ProfileFetchResult {
+  profile: AccountProfile;
+  authState: ProfileAuthState;
+}
 
 export interface QrGenerateResult {
   ok: boolean;
@@ -74,6 +82,7 @@ export class BiliAuthApi {
   }
 
   static async pollWebQr(qrcodeKey: string): Promise<QrPollResult> {
+    const prevSess: string = BiliHttp.getCookie('SESSDATA');
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_PASS_BASE + '/x/passport-login/web/qrcode/poll',
       { 'qrcode_key': qrcodeKey }
@@ -88,8 +97,14 @@ export class BiliAuthApi {
     const code: number = Number(data['code'] ?? -1);
     if (code === 0) {
       // 同时从回调 URL 兜底解析 SESSDATA / bili_jct / DedeUserID，防止某些环境下 Set-Cookie 缺失
+      // 若本次响应 Set-Cookie 已写入新 SESSDATA，仅补全缺失字段，严禁覆盖原编码
+      const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
       const jumpUrl: string = String(data['url'] ?? '');
-      BiliAuthApi.extractCookiesFromUrl(jumpUrl);
+      BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess);
+      const refreshTok: string = String(data['refresh_token'] ?? '').trim();
+      if (refreshTok !== '') {
+        PrefsStore.saveRefreshToken(refreshTok);
+      }
       return { status: 'success', message: '登录成功' };
     }
     if (code === 86101) {
@@ -176,6 +191,7 @@ export class BiliAuthApi {
     code: string,
     captchaKey: string
   ): Promise<SmsLoginResult> {
+    const prevSess: string = BiliHttp.getCookie('SESSDATA');
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_PASS_BASE + '/x/passport-login/web/sms/login',
       {
@@ -193,7 +209,12 @@ export class BiliAuthApi {
         const statusNum: number = Number(data['status'] ?? 0);
         const jumpUrl: string = String(data['url'] ?? '');
         if (jumpUrl !== '') {
-          BiliAuthApi.extractCookiesFromUrl(jumpUrl);
+          const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
+          BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess);
+        }
+        const refreshTok: string = String(data['refresh_token'] ?? '').trim();
+        if (refreshTok !== '') {
+          PrefsStore.saveRefreshToken(refreshTok);
         }
         if (statusNum === 0 && BiliHttp.hasLoginCookie()) {
           return { ok: true, message: '登录成功' };
@@ -213,7 +234,7 @@ export class BiliAuthApi {
     };
   }
 
-  private static extractCookiesFromUrl(url: string): void {
+  private static extractCookiesFromUrl(url: string, overwriteExisting: boolean = false): void {
     const qIdx: number = url.indexOf('?');
     if (qIdx < 0) {
       return;
@@ -221,30 +242,76 @@ export class BiliAuthApi {
     const query: string = url.substring(qIdx + 1);
     const pairs: string[] = query.split('&');
     const keep: string[] = ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'];
+    const batch: Record<string, string> = {};
     for (let i = 0; i < pairs.length; i++) {
       const eq: number = pairs[i].indexOf('=');
       if (eq > 0) {
-        const k: string = decodeURIComponent(pairs[i].substring(0, eq));
-        const v: string = decodeURIComponent(pairs[i].substring(eq + 1));
+        let k: string = pairs[i].substring(0, eq);
+        let v: string = pairs[i].substring(eq + 1);
+        try {
+          k = decodeURIComponent(k);
+          v = decodeURIComponent(v);
+        } catch (_de) {
+        }
         if (keep.indexOf(k) >= 0 && v !== '') {
-          BiliHttp.setCookiePair(k, v);
+          batch[k] = k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v;
         }
       }
     }
+    BiliHttp.setCookiePairs(batch, overwriteExisting);
   }
 
-  static async fetchProfile(): Promise<AccountProfile> {
+  private static isTransientNavFailure(res: HttpJsonResult): boolean {
+    if (res.raw === null) {
+      return true;
+    }
+    if (res.statusCode === 0 || res.statusCode === 412 || res.statusCode >= 500) {
+      return true;
+    }
+    if (res.code === -352 || res.code === -1 || res.code === -412) {
+      return true;
+    }
+    return false;
+  }
+
+  private static delayMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+
+  static async fetchProfileWithStatus(): Promise<ProfileFetchResult> {
     const profile: AccountProfile = emptyAccountProfile();
     if (!BiliHttp.hasLoginCookie()) {
-      return profile;
+      return { profile: profile, authState: 'logged_out' };
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/nav');
+    await BiliHttp.ensureBuvid();
+    let res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/nav');
+    const firstTransient: boolean = BiliAuthApi.isTransientNavFailure(res);
+    const firstData: Record<string, Object> | undefined =
+      res.raw !== null ? (res.raw['data'] as Record<string, Object> | undefined) : undefined;
+    const firstNotLogin: boolean = !firstTransient && (res.code === -101 ||
+      (firstData !== undefined && firstData['isLogin'] !== true));
+    if (firstTransient || firstNotLogin) {
+      // 网络波动、冷启动风控或偶发边界节点抖动时自动重试一次，杜绝误判掉登录
+      await BiliAuthApi.delayMs(300);
+      await BiliHttp.ensureBuvid();
+      res = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/nav');
+    }
+    if (BiliAuthApi.isTransientNavFailure(res)) {
+      return { profile: profile, authState: 'transient_error' };
+    }
     if (!res.ok || res.raw === null) {
-      return profile;
+      return {
+        profile: profile,
+        authState: res.code === -101 ? 'logged_out' : 'transient_error'
+      };
     }
     const data = res.raw['data'] as Record<string, Object> | undefined;
     if (data === undefined || data['isLogin'] !== true) {
-      return profile;
+      return { profile: profile, authState: 'logged_out' };
     }
     profile.isLogin = true;
     profile.mid = Number(data['mid'] ?? 0);
@@ -276,7 +343,13 @@ export class BiliAuthApi {
         profile.dynamicCount = Number(s['dynamic_count'] ?? 0);
       }
     }
-    return profile;
+    PrefsStore.saveCachedProfile(profile);
+    return { profile: profile, authState: 'logged_in' };
+  }
+
+  static async fetchProfile(): Promise<AccountProfile> {
+    const r: ProfileFetchResult = await BiliAuthApi.fetchProfileWithStatus();
+    return r.profile;
   }
 
   static async logout(): Promise<void> {
@@ -284,6 +357,6 @@ export class BiliAuthApi {
     if (csrf !== '') {
       await BiliHttp.postFormJson(BILI_PASS_BASE + '/login/exit/v2', { 'biliCSRF': csrf });
     }
-    BiliHttp.clearAuthCookies();
+    BiliHttp.clearAuthCookies(true);
   }
 }

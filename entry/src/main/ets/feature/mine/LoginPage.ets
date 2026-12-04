@@ -223,7 +223,11 @@ export struct LoginPage {
 
   private switchAccount(acc: SavedAccountEntry): void {
     Haptics.confirm();
-    BiliHttp.clearAuthCookies();
+    if (!BiliHttp.hasValidSessionInRawString(acc.cookieStr)) {
+      Toast.err('凭据已失效，请重新登录');
+      return;
+    }
+    BiliHttp.clearAuthCookies(false);
     const ok: boolean = BiliHttp.importRawCookieString(acc.cookieStr);
     if (ok) {
       Toast.ok('已切换至「' + acc.uname + '」');
