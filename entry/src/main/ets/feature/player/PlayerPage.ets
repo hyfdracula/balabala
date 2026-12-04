@@ -1,6 +1,7 @@
 import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
 import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -66,6 +67,7 @@ import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
+import { resolveVideoShotFrame, VideoShotCache, VideoShotFrameLoc } from '../../core/player/VideoShotPreview';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -266,6 +268,9 @@ export struct PlayerPage {
   @State private highEnergy: VideoHighEnergy | null = null;
   @State private highEnergyBars: number[] = [];
   @State private videoShot: VideoShotInfo | null = null;
+  @State private dragPreviewFrame: image.PixelMap | null = null;
+  private videoShotCache: VideoShotCache = new VideoShotCache();
+  private lastPreviewFrameKey: string = '';
   @State private onlineTotal: string = '';
   @State private videoTags: string[] = [];
   @State private ownerFollowed: boolean = false;
@@ -853,6 +858,7 @@ export struct PlayerPage {
     this.clearHideTimer();
     this.clearSleepTimer();
     this.clearPendingSecondaryLoads();
+    this.resetPreviewShotState(true);
     if (this.liveWs !== null) {
       this.liveWs.disconnect();
       this.liveWs = null;
@@ -2268,22 +2274,80 @@ export struct PlayerPage {
     return '';
   }
 
-  private previewShotUrlAt(ms: number): string {
-    if (this.videoShot === null || this.videoShot.images.length === 0) {
-      return '';
+  private resetPreviewShotState(dispose: boolean = false): void {
+    this.videoShot = null;
+    this.dragPreviewFrame = null;
+    this.lastPreviewFrameKey = '';
+    this.videoShotCache.clear(!dispose);
+  }
+
+  private previewShotBoxW(): number {
+    const shot: VideoShotInfo | null = this.videoShot;
+    const rawRatio: number = (shot !== null && shot.imgXSize > 0 && shot.imgYSize > 0)
+      ? (shot.imgXSize / shot.imgYSize)
+      : (16 / 9);
+    const ratio: number = Math.max(0.5, Math.min(2.5, rawRatio));
+    const large: boolean = this.isFullscreen || this.stageH >= 280;
+    const maxW: number = large ? 160 : 128;
+    const maxH: number = large ? 96 : 76;
+    const hAtMaxW: number = Math.round(maxW / ratio);
+    if (hAtMaxW <= maxH) {
+      return maxW;
     }
-    const sec: number = ms / 1000;
-    let frameIdx: number = 0;
-    for (let i = 0; i < this.videoShot.indexSec.length; i++) {
-      if (this.videoShot.indexSec[i] <= sec) {
-        frameIdx = i;
-      } else {
-        break;
+    return Math.max(48, Math.round(maxH * ratio));
+  }
+
+  private previewShotBoxH(): number {
+    const shot: VideoShotInfo | null = this.videoShot;
+    const rawRatio: number = (shot !== null && shot.imgXSize > 0 && shot.imgYSize > 0)
+      ? (shot.imgXSize / shot.imgYSize)
+      : (16 / 9);
+    const ratio: number = Math.max(0.5, Math.min(2.5, rawRatio));
+    const large: boolean = this.isFullscreen || this.stageH >= 280;
+    const maxW: number = large ? 160 : 128;
+    const maxH: number = large ? 96 : 76;
+    return Math.min(maxH, Math.max(44, Math.round(maxW / ratio)));
+  }
+
+  private syncDragPreviewFrame(ms: number): void {
+    const shot: VideoShotInfo | null = this.videoShot;
+    const loc: VideoShotFrameLoc | null = resolveVideoShotFrame(shot, ms);
+    if (shot === null || loc === null) {
+      this.dragPreviewFrame = null;
+      this.lastPreviewFrameKey = '';
+      return;
+    }
+    const frameKey: string = String(loc.sheetIdx) + ':' + String(loc.col) + ':' + String(loc.row);
+    if (frameKey === this.lastPreviewFrameKey && this.dragPreviewFrame !== null) {
+      return;
+    }
+    const pm: image.PixelMap | null = this.videoShotCache.getFrameSync(loc);
+    if (pm !== null) {
+      this.dragPreviewFrame = pm;
+      this.lastPreviewFrameKey = frameKey;
+      if (loc.nextSheetUrl !== '' && !this.videoShotCache.hasSheet(loc.nextSheetUrl) && !this.videoShotCache.isFailed(loc.nextSheetUrl)) {
+        void this.videoShotCache.ensureSheet(loc.nextSheetUrl, shot);
       }
+      return;
     }
-    const perSheet: number = Math.max(1, this.videoShot.imgXLen * this.videoShot.imgYLen);
-    const sheetIdx: number = Math.min(this.videoShot.images.length - 1, Math.floor(frameIdx / perSheet));
-    return this.videoShot.images[sheetIdx];
+    const targetCid: number = this.currentCid;
+    void this.videoShotCache.ensureSheet(loc.sheetUrl, shot).then((ok: boolean) => {
+      if (!ok || this.pageDisposed || targetCid !== this.currentCid || this.videoShot !== shot) {
+        return;
+      }
+      if (!this.isDraggingSlider) {
+        return;
+      }
+      const latestLoc: VideoShotFrameLoc | null = resolveVideoShotFrame(this.videoShot, this.dragPreviewMs);
+      if (latestLoc === null) {
+        return;
+      }
+      const latestPm: image.PixelMap | null = this.videoShotCache.getFrameSync(latestLoc);
+      if (latestPm !== null) {
+        this.dragPreviewFrame = latestPm;
+        this.lastPreviewFrameKey = String(latestLoc.sheetIdx) + ':' + String(latestLoc.col) + ':' + String(latestLoc.row);
+      }
+    });
   }
 
   private clearHideTimer(): void {
@@ -2356,6 +2420,7 @@ export struct PlayerPage {
     this.highEnergy = null;
     this.highEnergyBars = [];
     this.hasPlayerDuration = false;
+    this.resetPreviewShotState(false);
     this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
     this.resetCommentStateForSwitch(true);
 
@@ -2457,8 +2522,15 @@ export struct PlayerPage {
       this.fetchOfficialHighEnergy(bvid, cid, aid);
     }
     void BiliVideoApi.fetchVideoShot(bvid, cid).then((vs: VideoShotInfo | null) => {
-      if (cid === this.currentCid) {
+      if (!this.pageDisposed && cid === this.currentCid) {
         this.videoShot = vs;
+        if (vs !== null && vs.images.length > 0) {
+          if (this.isDraggingSlider) {
+            this.syncDragPreviewFrame(this.dragPreviewMs);
+          } else if (!NetUtil.isCellular()) {
+            void this.videoShotCache.ensureSheet(vs.images[0], vs);
+          }
+        }
       }
     });
     void BiliVideoApi.fetchPlayerV2Meta(bvid, cid).then((meta: PlayerV2Meta) => {
@@ -2871,7 +2943,7 @@ export struct PlayerPage {
     this.highEnergy = null;
     this.highEnergyBars = [];
     this.hasPlayerDuration = false;
-    this.videoShot = null;
+    this.resetPreviewShotState(false);
     this.onlineTotal = '';
     this.videoTags = [];
     this.aiSummary = null;
@@ -6381,6 +6453,7 @@ export struct PlayerPage {
                           this.dragMode = 'seek';
                           this.isDraggingSlider = true;
                           this.dragPreviewMs = this.currentMs;
+                          this.syncDragPreviewFrame(this.dragPreviewMs);
                         } else {
                           this.dragMode = '';
                         }
@@ -6490,6 +6563,7 @@ export struct PlayerPage {
                             : (rangeCfg === '90' ? 90000 : (rangeCfg === '180' ? 180000 : this.durationMs));
                           const deltaMs: number = (e.offsetX / Math.max(200, this.stageW)) * spanMs;
                           this.dragPreviewMs = Math.max(0, Math.min(this.durationMs, this.gestureStartMs + deltaMs));
+                          this.syncDragPreviewFrame(this.dragPreviewMs);
                         }
                       } else if (this.dragMode === 'brightness') {
                         const dragSpan: number = this.isFullscreen ? Math.max(280, this.stageH * 0.78) : Math.max(260, this.stageH * 1.15);
@@ -7089,12 +7163,15 @@ export struct PlayerPage {
                     .fontColor('#FCA5A5')
                 }
               } else {
-                if (this.previewShotUrlAt(this.dragPreviewMs) !== '') {
-                  Image(this.previewShotUrlAt(this.dragPreviewMs))
-                    .width(128)
-                    .height(72)
+                if (this.dragPreviewFrame !== null) {
+                  Image(this.dragPreviewFrame)
+                    .width(this.previewShotBoxW())
+                    .height(this.previewShotBoxH())
                     .borderRadius(8)
                     .objectFit(ImageFit.Cover)
+                    .interpolation(ImageInterpolation.Medium)
+                    .syncLoad(true)
+                    .backgroundColor('#FF111111')
                     .border({ width: 1, color: '#66FFFFFF' })
                 }
                 Text(Format.durationMs(this.dragPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
@@ -7551,6 +7628,7 @@ export struct PlayerPage {
                           if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
                             this.isDraggingSlider = true;
                             this.dragPreviewMs = val;
+                            this.syncDragPreviewFrame(val);
                           } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
                             this.isDraggingSlider = false;
                             this.seekAndSync(val, true);

@@ -1602,6 +1602,8 @@ export class BiliVideoApi {
         let u: string = asStr(rawImgs[i] as Object);
         if (u.startsWith('//')) {
           u = 'https:' + u;
+        } else if (u.startsWith('http://')) {
+          u = 'https://' + u.substring(7);
         }
         if (u !== '') {
           imgs.push(u);
@@ -1615,15 +1617,24 @@ export class BiliVideoApi {
         idxSec.push(asNum(rawIdx[i] as Object, 0));
       }
     }
+    // B 站 /x/player/videoshot?index=1 首项为与 pvdata.bin 头部 0x0000 对应的 0 哨兵位，
+    // [0, 0, t1, t2, ...] 共 N+1 项实际对应雪碧图中的 N 帧（0..N-1），剔除首项避免错位与末尾黑帧。
+    if (idxSec.length >= 2 && idxSec[0] === 0 && idxSec[1] === 0) {
+      idxSec.shift();
+    }
     if (imgs.length === 0 || idxSec.length === 0) {
       return null;
     }
+    const xLenRaw: number = Math.floor(asNum(d['img_x_len'], 10));
+    const yLenRaw: number = Math.floor(asNum(d['img_y_len'], 10));
+    const xSizeRaw: number = Math.floor(asNum(d['img_x_size'], 160));
+    const ySizeRaw: number = Math.floor(asNum(d['img_y_size'], 90));
     return {
       pvData: asStr(d['pvdata']),
-      imgXLen: asNum(d['img_x_len'], 10),
-      imgYLen: asNum(d['img_y_len'], 10),
-      imgXSize: asNum(d['img_x_size'], 160),
-      imgYSize: asNum(d['img_y_size'], 90),
+      imgXLen: xLenRaw > 0 ? xLenRaw : 10,
+      imgYLen: yLenRaw > 0 ? yLenRaw : 10,
+      imgXSize: xSizeRaw > 0 ? xSizeRaw : 160,
+      imgYSize: ySizeRaw > 0 ? ySizeRaw : 90,
       images: imgs,
       indexSec: idxSec
     };
