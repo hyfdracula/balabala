@@ -103,7 +103,7 @@ export class Format {
     return u;
   }
 
-  /** 还原 B 站图床缩略图后缀（如 @720w.webp），获取原图直链供高清保存 */
+  /** 还原 B 站图床缩略图后缀（如 @720w.webp），获取原图直链供高清查看与保存 */
   static origImgUrl(raw: string): string {
     const u: string = Format.imgUrl(raw, 0);
     if (u === '') {
@@ -117,6 +117,72 @@ export class Format {
       }
     }
     return u;
+  }
+
+  /** 判断是否为 B 站 BFS 图床链接 */
+  static isBiliBfsImg(raw: string): boolean {
+    const u: string = Format.imgUrl(raw, 0);
+    return u !== '' && (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0);
+  }
+
+  /** 判断去后缀后的原图是否为 GIF 动图（避免附加 @w.webp 导致动图静帧化） */
+  static isGifImg(raw: string): boolean {
+    const orig: string = Format.origImgUrl(raw);
+    if (orig === '') {
+      return false;
+    }
+    const qIdx: number = orig.indexOf('?');
+    const hIdx: number = orig.indexOf('#');
+    let endIdx: number = orig.length;
+    if (qIdx >= 0 && qIdx < endIdx) {
+      endIdx = qIdx;
+    }
+    if (hIdx >= 0 && hIdx < endIdx) {
+      endIdx = hIdx;
+    }
+    return orig.substring(0, endIdx).toLowerCase().endsWith('.gif');
+  }
+
+  /** 判断大图查看器是否支持对该链接切换清晰度 */
+  static canSwitchBigImgQuality(raw: string): boolean {
+    if (!Format.isBiliBfsImg(raw)) {
+      return false;
+    }
+    const orig: string = Format.origImgUrl(raw);
+    return orig !== '' && orig.indexOf('?') < 0 && orig.indexOf('#') < 0;
+  }
+
+  /** 按清晰度档位（orig 原图 / hd 高清 / std 省流）解析大图预览链接 */
+  static bigImgUrl(raw: string, quality: string): string {
+    const norm: string = Format.imgUrl(raw, 0);
+    if (norm === '') {
+      return '';
+    }
+    if (!Format.isBiliBfsImg(norm)) {
+      return norm;
+    }
+    const orig: string = Format.origImgUrl(norm);
+    if (orig === '') {
+      return norm;
+    }
+    const hasQueryOrHash: boolean = orig.indexOf('?') >= 0 || orig.indexOf('#') >= 0;
+    const isGif: boolean = Format.isGifImg(orig);
+    if (quality === 'std') {
+      if (norm !== orig) {
+        return norm;
+      }
+      if (!hasQueryOrHash && !isGif) {
+        return orig + '@640w.webp';
+      }
+      return orig;
+    }
+    if (quality === 'hd') {
+      if (isGif || hasQueryOrHash) {
+        return orig;
+      }
+      return orig + '@1920w.webp';
+    }
+    return orig;
   }
 
   static stripHtml(raw: string): string {

@@ -3,8 +3,10 @@ import { common, Configuration } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
+import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { FloatingBarSpec } from '../common/Chrome';
 import { DiagLog } from '../common/DiagLog';
+import { Format } from '../common/Format';
 import { GlassToastHost } from '../common/GlassToastHost';
 import { Haptics } from '../common/Haptics';
 import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } from '../common/HeroTransition';
@@ -122,15 +124,23 @@ struct Index {
   @State private bigImgDragX: number = 0;
   @State private bigImgDragY: number = 0;
   @State private bigImgDragScale: number = 1;
-  // 多图左右滑动浏览状态
+  // 多图左右滑动、清晰度与手势缩放浏览状态
   @State private bigImgUrls: string[] = [];
   @State private bigImgIndex: number = 0;
   @State private bigImgDisplayIndex: number = 0;
   @State private bigImgSessionId: number = 0;
   @State private bigImgHeroStage: boolean = false;
-  @State private bigImgSwiperVisible: boolean = false;
+  @State private bigImgContentVisible: boolean = false;
   @State private bigImgClosing: boolean = false;
   @State private bigImgDragging: boolean = false;
+  @State private bigImgQuality: string = PrefsStore.loadBigImgQuality();
+  @State private bigImgQualityMenuOpen: boolean = false;
+  @State private bigImgZoomed: boolean = false;
+  @State private bigImgPinching: boolean = false;
+  @State private bigImgCurScale: number = 1;
+  @State private bigImgZoomResetSeq: number = 0;
+  @State private bigImgChromeHidden: boolean = false;
+  @State private bigImgLoadingHd: boolean = false;
 
   private themeSwapSeq: number = 0;
   private themeSwapTimers: number[] = [];
@@ -217,7 +227,7 @@ struct Index {
     this.bigImgTimers.push(id);
   }
 
-  private scheduleHeroToSwiperHandoff(seq: number, delayMs: number): void {
+  private scheduleHeroToContentHandoff(seq: number, delayMs: number): void {
     if (this.bigImgHandoffTimer >= 0) {
       clearTimeout(this.bigImgHandoffTimer);
       this.bigImgHandoffTimer = -1;
@@ -227,14 +237,14 @@ struct Index {
       if (seq !== this.bigImgAnimSeq || this.bigImgClosing || !this.bigImgOpen) {
         return;
       }
-      if (this.bigImgUrls.length <= 1 || !this.bigImgHeroStage) {
+      if (!this.bigImgHeroStage) {
         return;
       }
       if (this.bigImgDragging) {
-        this.scheduleHeroToSwiperHandoff(seq, 120);
+        this.scheduleHeroToContentHandoff(seq, 120);
         return;
       }
-      this.bigImgSwiperVisible = true;
+      this.bigImgContentVisible = true;
       this.scheduleBigImgTimer(() => {
         if (seq !== this.bigImgAnimSeq || this.bigImgClosing || !this.bigImgOpen || this.bigImgDragging) {
           return;
@@ -276,7 +286,7 @@ struct Index {
   }
 
   private canTapCloseBigImg(): boolean {
-    if (this.bigImgDragging || this.bigImgSwiping || this.bigImgClosing) {
+    if (this.bigImgDragging || this.bigImgSwiping || this.bigImgClosing || this.bigImgPinching || this.bigImgZoomed) {
       return false;
     }
     const now: number = Date.now();
@@ -286,12 +296,124 @@ struct Index {
     return true;
   }
 
+  private effectiveBigImgW(): number {
+    return this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+  }
+
+  private effectiveBigImgH(): number {
+    return this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+  }
+
+  private effectiveBigImgChromeOpacity(): number {
+    return this.bigImgChromeHidden ? 0 : this.bigImgChromeOpacity;
+  }
+
+  private curBigImgRawUrl(): string {
+    if (this.bigImgDisplayIndex >= 0 && this.bigImgDisplayIndex < this.bigImgUrls.length) {
+      return this.bigImgUrls[this.bigImgDisplayIndex];
+    }
+    return this.viewerImgUrl !== '' ? this.viewerImgUrl : this.bigImg;
+  }
+
+  private canSwitchCurBigImgQuality(): boolean {
+    return Format.canSwitchBigImgQuality(this.curBigImgRawUrl());
+  }
+
+  private isCurBigImgGif(): boolean {
+    return Format.isGifImg(this.curBigImgRawUrl());
+  }
+
+  private bigImgQualityLabel(q: string): string {
+    if (q === 'std') {
+      return '省流';
+    }
+    if (q === 'hd') {
+      return this.isCurBigImgGif() ? '原图' : '高清';
+    }
+    return '原图';
+  }
+
+  private bigImgLoadingHintText(): string {
+    if (this.bigImgQuality === 'hd' && !this.isCurBigImgGif()) {
+      return '正在加载高清图...';
+    }
+    return '正在加载原图...';
+  }
+
+  private selectBigImgQuality(nextQ: string): void {
+    Haptics.tick();
+    this.bigImgQualityMenuOpen = false;
+    if (this.bigImgQuality === nextQ) {
+      return;
+    }
+    this.bigImgQuality = nextQ;
+    PrefsStore.saveBigImgQuality(nextQ);
+    this.showViewerToast('已切换为' + this.bigImgQualityLabel(nextQ) + '预览', false);
+  }
+
+  private handleBigImgZoomChange(idx: number, zoomed: boolean, scale: number): void {
+    if (idx !== this.bigImgDisplayIndex) {
+      return;
+    }
+    this.bigImgZoomed = zoomed;
+    this.bigImgCurScale = scale;
+    if (zoomed && this.bigImgQualityMenuOpen) {
+      this.bigImgQualityMenuOpen = false;
+    }
+    if (!zoomed && this.bigImgChromeHidden) {
+      this.bigImgChromeHidden = false;
+    }
+  }
+
+  private handleBigImgPinchState(idx: number, pinching: boolean): void {
+    if (idx !== this.bigImgDisplayIndex && pinching) {
+      return;
+    }
+    this.bigImgPinching = pinching;
+    if (pinching) {
+      this.bigImgQualityMenuOpen = false;
+      if (this.bigImgDragging) {
+        this.resetBigImgDragImmediate();
+      }
+    }
+  }
+
+  private handleBigImgLoadingState(idx: number, loading: boolean, _degraded: boolean): void {
+    if (idx !== this.bigImgDisplayIndex) {
+      return;
+    }
+    this.bigImgLoadingHd = loading;
+  }
+
+  private handleBigImgSingleTap(): void {
+    if (this.bigImgClosing) {
+      return;
+    }
+    if (this.bigImgQualityMenuOpen) {
+      this.bigImgQualityMenuOpen = false;
+      return;
+    }
+    if (this.bigImgZoomed || this.bigImgCurScale > 1.02) {
+      this.bigImgChromeHidden = !this.bigImgChromeHidden;
+      return;
+    }
+    if (this.canTapCloseBigImg()) {
+      this.closeBigImg();
+    }
+  }
+
   private updateBigImgSelection(nextIdx: number): void {
     if (nextIdx < 0 || nextIdx >= this.bigImgUrls.length) {
       return;
     }
     if (nextIdx !== this.bigImgDisplayIndex) {
       this.bigImgDisplayIndex = nextIdx;
+      this.bigImgZoomed = false;
+      this.bigImgPinching = false;
+      this.bigImgCurScale = 1;
+      this.bigImgChromeHidden = false;
+      this.bigImgQualityMenuOpen = false;
+      this.bigImgLoadingHd = false;
       Haptics.tick();
     }
     const nextUrl: string = this.bigImgUrls[nextIdx];
@@ -356,6 +478,13 @@ struct Index {
     this.bigImgDragging = false;
     this.bigImgSwiping = false;
     this.bigImgSwipeAnimating = false;
+    this.bigImgZoomed = false;
+    this.bigImgPinching = false;
+    this.bigImgCurScale = 1;
+    this.bigImgChromeHidden = false;
+    this.bigImgQualityMenuOpen = false;
+    this.bigImgLoadingHd = false;
+    this.bigImgQuality = PrefsStore.loadBigImgQuality();
     this.bigImgDragX = 0;
     this.bigImgDragY = 0;
     this.bigImgDragScale = 1;
@@ -379,11 +508,10 @@ struct Index {
     this.bigImgDisplayIndex = startIdx;
     this.viewerImgUrl = urls[startIdx];
 
-    const isMulti: boolean = urls.length > 1;
     const useHero: boolean = HeroTransition.isEnabled() && snap !== null && snap.rect !== null;
     this.bigImgHeroMode = useHero;
     this.bigImgHeroStage = useHero;
-    this.bigImgSwiperVisible = isMulti && !useHero;
+    this.bigImgContentVisible = !useHero;
     SafeArea.enterDarkSurface(this.bigImgDarkToken);
 
     if (useHero && snap !== null && snap.rect !== null) {
@@ -430,9 +558,7 @@ struct Index {
           this.bigImgBgOpacity = 1;
           this.bigImgChromeOpacity = 1;
         }
-        if (isMulti) {
-          this.scheduleHeroToSwiperHandoff(seq, 290);
-        }
+        this.scheduleHeroToContentHandoff(seq, 290);
       }, 16);
     } else {
       this.bigImgBoxX = 0;
@@ -504,8 +630,8 @@ struct Index {
         this.bigImgBoxW = target.width;
         this.bigImgBoxH = target.height;
       }
-      if (this.bigImgUrls.length > 1 && this.bigImgHandoffTimer >= 0) {
-        this.scheduleHeroToSwiperHandoff(seq, 240);
+      if (this.bigImgHandoffTimer >= 0) {
+        this.scheduleHeroToContentHandoff(seq, 240);
       }
     }, 0);
   }
@@ -527,7 +653,13 @@ struct Index {
     this.bigImgIndex = 0;
     this.bigImgDisplayIndex = 0;
     this.bigImgHeroStage = false;
-    this.bigImgSwiperVisible = false;
+    this.bigImgContentVisible = false;
+    this.bigImgZoomed = false;
+    this.bigImgPinching = false;
+    this.bigImgCurScale = 1;
+    this.bigImgChromeHidden = false;
+    this.bigImgQualityMenuOpen = false;
+    this.bigImgLoadingHd = false;
     this.bigImgSource = null;
     this.bigImgNatW = 0;
     this.bigImgNatH = 0;
@@ -735,7 +867,7 @@ struct Index {
     if (seq !== this.bigImgAnimSeq) {
       return;
     }
-    this.bigImgSwiperVisible = false;
+    this.bigImgContentVisible = false;
     try {
       this.getUIContext().animateTo({
         duration: 245,
@@ -776,13 +908,16 @@ struct Index {
     this.bigImgDragging = false;
     this.bigImgSwiping = false;
     this.bigImgSwipeAnimating = false;
+    this.bigImgQualityMenuOpen = false;
+    this.bigImgLoadingHd = false;
     this.clearBigImgTimers();
     const seq: number = this.bigImgAnimSeq;
-    const retRect: HeroRectVp | null = this.resolveBigImgReturnRect();
+    const isZoomedNow: boolean = this.bigImgZoomed || this.bigImgCurScale > 1.02;
+    const retRect: HeroRectVp | null = isZoomedNow ? null : this.resolveBigImgReturnRect();
     const curNat: BigImgNaturalSize | undefined = this.bigImgNatSizes.get(this.bigImgDisplayIndex);
     const hasCurNat: boolean = (curNat !== undefined && curNat.width > 0 && curNat.height > 0)
       || (this.bigImgNatW > 0 && this.bigImgNatH > 0);
-    const canHeroClose: boolean = retRect !== null && this.bigImgSource !== null && (this.bigImgHeroStage || hasCurNat);
+    const canHeroClose: boolean = !isZoomedNow && retRect !== null && this.bigImgSource !== null && (this.bigImgHeroStage || hasCurNat);
 
     // 兜底定时器，确保即使切后台打断 animateTo 也能安全关闭模态层
     this.scheduleBigImgTimer(() => {
@@ -904,31 +1039,36 @@ struct Index {
         .backgroundColor('#F2000000')
         .opacity(this.bigImgBgOpacity)
         .onClick(() => {
-          if (this.canTapCloseBigImg()) {
-            this.closeBigImg();
-          }
+          this.handleBigImgSingleTap();
         })
 
-      // 多图横向滑动画廊（原生 Swiper 跟手翻页 + 边缘弹性 + 预加载相邻图）
+      // 多图横向滑动画廊（原生 Swiper 跟手翻页 + 每页高清原图与双指/双击缩放平移）
       if (this.bigImgUrls.length > 1) {
         Swiper(this.bigImgSwiperCtrl) {
           ForEach(this.bigImgUrls, (imgUrl: string, idx: number) => {
-            Stack({ alignContent: Alignment.Center }) {
-              Image(imgUrl)
-                .width('100%')
-                .height('100%')
-                .objectFit(ImageFit.Contain)
-                .onComplete((ev) => {
-                  if (ev !== undefined && ev.width > 0 && ev.height > 0) {
-                    this.recordBigImgSize(idx, ev.width, ev.height);
-                  }
-                })
-            }
-            .width('100%')
-            .height('100%')
-            .onClick(() => {
-              if (this.canTapCloseBigImg()) {
-                this.closeBigImg();
+            BigImageZoomPane({
+              thumbUrl: imgUrl,
+              quality: this.bigImgQuality,
+              slideIndex: idx,
+              activeIndex: this.bigImgDisplayIndex,
+              viewW: this.effectiveBigImgW(),
+              viewH: this.effectiveBigImgH(),
+              resetSeq: this.bigImgZoomResetSeq,
+              disabled: this.bigImgClosing || this.bigImgHeroStage || !this.bigImgContentVisible,
+              onDecodedSize: (i: number, w: number, h: number) => {
+                this.recordBigImgSize(i, w, h);
+              },
+              onZoomChange: (i: number, zoomed: boolean, scale: number) => {
+                this.handleBigImgZoomChange(i, zoomed, scale);
+              },
+              onPinchStateChange: (i: number, pinching: boolean) => {
+                this.handleBigImgPinchState(i, pinching);
+              },
+              onLoadingStateChange: (i: number, loading: boolean, degraded: boolean) => {
+                this.handleBigImgLoadingState(i, loading, degraded);
+              },
+              onSingleTap: () => {
+                this.handleBigImgSingleTap();
               }
             })
           }, (imgUrl: string, idx: number) => this.bigImgSessionId + '_' + idx + '_' + imgUrl)
@@ -940,19 +1080,28 @@ struct Index {
         .loop(false)
         .indicator(false)
         .itemSpace(16)
-        .cachedCount(2)
+        .cachedCount(1)
         .effectMode(EdgeEffect.Spring)
-        .disableSwipe(this.bigImgDragging || this.bigImgClosing || this.bigImgHeroStage)
+        .disableSwipe(this.bigImgDragging || this.bigImgClosing || this.bigImgHeroStage || this.bigImgZoomed || this.bigImgPinching)
+        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+          if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+            if (this.bigImgZoomed || this.bigImgPinching || this.bigImgDragging || event.fingerList.length >= 2) {
+              return GestureJudgeResult.REJECT;
+            }
+          }
+          return GestureJudgeResult.CONTINUE;
+        })
         .scale({
           x: this.bigImgFadeScale * this.bigImgDragScale,
           y: this.bigImgFadeScale * this.bigImgDragScale
         })
         .translate({ x: this.bigImgDragX, y: this.bigImgDragY })
-        .opacity(this.bigImgSwiperVisible ? this.bigImgFadeAlpha : 0)
-        .hitTestBehavior(this.bigImgSwiperVisible ? HitTestMode.Default : HitTestMode.None)
+        .opacity(this.bigImgContentVisible ? this.bigImgFadeAlpha : 0)
+        .hitTestBehavior(this.bigImgContentVisible ? HitTestMode.Default : HitTestMode.None)
         .onGestureSwipe((_idx: number, _extra: SwiperAnimationEvent) => {
           this.bigImgSwiping = true;
           this.bigImgSwipeAnimating = false;
+          this.bigImgQualityMenuOpen = false;
           if (this.bigImgDragging) {
             this.resetBigImgDragImmediate();
           }
@@ -984,6 +1133,41 @@ struct Index {
             this.scheduleBigImgSwipeGuard(90, false);
           }
         })
+      } else if (this.bigImgUrls.length === 1) {
+        // 单图高清可缩放画布（一镜到底期间在底层静默预载原图，落定后零闪烁接管交互）
+        Stack({ alignContent: Alignment.Center }) {
+          BigImageZoomPane({
+            thumbUrl: this.bigImgUrls[0],
+            quality: this.bigImgQuality,
+            slideIndex: 0,
+            activeIndex: 0,
+            viewW: this.effectiveBigImgW(),
+            viewH: this.effectiveBigImgH(),
+            resetSeq: this.bigImgZoomResetSeq,
+            disabled: this.bigImgClosing || this.bigImgHeroStage || !this.bigImgContentVisible,
+            onDecodedSize: (i: number, w: number, h: number) => {
+              this.recordBigImgSize(i, w, h);
+            },
+            onZoomChange: (i: number, zoomed: boolean, scale: number) => {
+              this.handleBigImgZoomChange(i, zoomed, scale);
+            },
+            onPinchStateChange: (i: number, pinching: boolean) => {
+              this.handleBigImgPinchState(i, pinching);
+            },
+            onLoadingStateChange: (i: number, loading: boolean, degraded: boolean) => {
+              this.handleBigImgLoadingState(i, loading, degraded);
+            },
+            onSingleTap: () => {
+              this.handleBigImgSingleTap();
+            }
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .scale({ x: this.bigImgFadeScale * this.bigImgDragScale, y: this.bigImgFadeScale * this.bigImgDragScale })
+        .translate({ x: this.bigImgDragX, y: this.bigImgDragY })
+        .opacity(this.bigImgContentVisible ? this.bigImgFadeAlpha : 0)
+        .hitTestBehavior(this.bigImgContentVisible ? HitTestMode.Default : HitTestMode.None)
       }
 
       if (this.bigImgHeroMode && this.bigImgHeroStage) {
@@ -993,6 +1177,7 @@ struct Index {
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
+            .draggable(false)
             .syncLoad(this.bigImgClosing)
             .onComplete((ev) => {
               if (ev !== undefined && ev.width > 0 && ev.height > 0) {
@@ -1016,23 +1201,32 @@ struct Index {
             this.closeBigImg();
           }
         })
-      } else if (this.bigImgUrls.length <= 1) {
-        // 单图默认模式 / 无源锚点（如「看高清封面」）：保留清爽居中缩放淡入体验
-        Stack({ alignContent: Alignment.Center }) {
-          Image(this.viewerImgUrl)
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
+      }
+
+      // 放大倍率提示胶囊（左上角，仅放大时显现，点击一键还原 1.0x）
+      if (this.bigImgCurScale > 1.02) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(12)
+            .fontColor(['#CCFFFFFF'])
+          Text(this.bigImgCurScale.toFixed(1) + '×')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
         }
-        .width('100%')
-        .height('100%')
-        .scale({ x: this.bigImgFadeScale * this.bigImgDragScale, y: this.bigImgFadeScale * this.bigImgDragScale })
-        .translate({ x: this.bigImgDragX, y: this.bigImgDragY })
-        .opacity(this.bigImgFadeAlpha)
+        .height(36)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor('#73000000')
+        .border({ width: 0.5, color: '#33FFFFFF' })
+        .alignItems(VerticalAlign.Center)
+        .position({ left: 16, top: this.topInset + 10 })
+        .opacity(this.effectiveBigImgChromeOpacity())
+        .animation({ duration: 160, curve: Motion.std })
+        .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Default)
         .onClick(() => {
-          if (this.canTapCloseBigImg()) {
-            this.closeBigImg();
-          }
+          Haptics.tick();
+          this.bigImgZoomResetSeq += 1;
         })
       }
 
@@ -1053,7 +1247,8 @@ struct Index {
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .position({ x: 0, top: this.topInset + 10 })
-        .opacity(this.bigImgChromeOpacity)
+        .opacity(this.effectiveBigImgChromeOpacity())
+        .animation({ duration: 160, curve: Motion.std })
         .hitTestBehavior(HitTestMode.None)
       }
 
@@ -1068,7 +1263,9 @@ struct Index {
       .backgroundColor('#73000000')
       .border({ width: 0.5, color: '#33FFFFFF' })
       .position({ right: 16, top: this.topInset + 10 })
-      .opacity(this.bigImgChromeOpacity)
+      .opacity(this.effectiveBigImgChromeOpacity())
+      .animation({ duration: 160, curve: Motion.std })
+      .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Default)
       .onClick(() => {
         this.closeBigImg();
       })
@@ -1091,64 +1288,141 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
         }
 
-        if (this.savingBigImg) {
+        if (this.savingBigImg || this.bigImgLoadingHd) {
           Row({ space: 6 }) {
             LoadingProgress()
               .width(14)
               .height(14)
               .color('#FFFFFF')
-            Text('正在保存原图...')
+            Text(this.savingBigImg ? '正在保存原图...' : this.bigImgLoadingHintText())
               .fontSize(12.5)
               .fontColor('#FFFFFF')
           }
           .padding({ left: 14, right: 14, top: 7, bottom: 7 })
           .borderRadius(Tokens.rPill)
           .backgroundColor('#B3000000')
+          .hitTestBehavior(HitTestMode.None)
         }
 
-        SaveButton({
-          icon: SaveIconStyle.FULL_FILLED,
-          text: SaveDescription.SAVE_IMAGE,
-          buttonType: ButtonType.Capsule
-        })
-          .iconSize(16)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .iconColor('#FFFFFF')
-          .backgroundColor('#E6242936')
-          .borderWidth(1)
-          .borderStyle(BorderStyle.Solid)
-          .borderColor('#4DFFFFFF')
-          .textIconSpace(6)
-          .padding({ left: 18, right: 20, top: 10, bottom: 10 })
-          .userCancelEvent(true)
-          .enabled(!this.savingBigImg)
-          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
-            void this.onSaveBigImgClick(result, error);
+        if (this.bigImgQualityMenuOpen && this.canSwitchCurBigImgQuality()) {
+          Row({ space: 4 }) {
+            ForEach(
+              this.isCurBigImgGif() ? ['std', 'orig'] : ['std', 'hd', 'orig'],
+              (q: string) => {
+                Row({ space: 4 }) {
+                  if ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
+                    (q !== 'orig' && this.bigImgQuality === q)) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(11)
+                      .fontColor(['#FFFFFF'])
+                  }
+                  Text(q === 'std' ? '省流' : (q === 'hd' ? '高清' : '原图'))
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                }
+                .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(
+                  ((q === 'orig' && (this.bigImgQuality === 'orig' || (this.bigImgQuality === 'hd' && this.isCurBigImgGif()))) ||
+                    (q !== 'orig' && this.bigImgQuality === q))
+                    ? Tokens.accent
+                    : Color.Transparent
+                )
+                .onClick(() => {
+                  this.selectBigImgQuality(q);
+                })
+              },
+              (q: string) => 'biq_' + q
+            )
+          }
+          .padding(4)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#E61E222D')
+          .border({ width: 0.5, color: '#4DFFFFFF' })
+          .transition(Motion.pillFloatTransition())
+        }
+
+        Row({ space: 10 }) {
+          if (this.canSwitchCurBigImgQuality()) {
+            Row({ space: 5 }) {
+              SymbolGlyph($r('sys.symbol.picture_on_square'))
+                .fontSize(15)
+                .fontColor(['#FFFFFF'])
+              Text(this.bigImgQualityLabel(this.bigImgQuality))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+              SymbolGlyph(this.bigImgQualityMenuOpen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+                .fontSize(11)
+                .fontColor(['#B3FFFFFF'])
+            }
+            .height(40)
+            .padding({ left: 15, right: 13 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#E6242936')
+            .border({ width: 1, color: this.bigImgQualityMenuOpen ? Tokens.accent : '#4DFFFFFF' })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              Haptics.tick();
+              this.bigImgQualityMenuOpen = !this.bigImgQualityMenuOpen;
+            })
+          }
+
+          SaveButton({
+            icon: SaveIconStyle.FULL_FILLED,
+            text: SaveDescription.SAVE_IMAGE,
+            buttonType: ButtonType.Capsule
           })
+            .height(40)
+            .iconSize(16)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .iconColor('#FFFFFF')
+            .backgroundColor('#E6242936')
+            .borderWidth(1)
+            .borderStyle(BorderStyle.Solid)
+            .borderColor('#4DFFFFFF')
+            .textIconSpace(6)
+            .padding({ left: 18, right: 20, top: 8, bottom: 8 })
+            .userCancelEvent(true)
+            .enabled(!this.savingBigImg)
+            .onClick((_event: ClickEvent, result: SaveButtonOnClickResult, error?: BusinessError<void>) => {
+              this.bigImgQualityMenuOpen = false;
+              void this.onSaveBigImgClick(result, error);
+            })
+        }
+        .alignItems(VerticalAlign.Center)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .position({ x: 0, bottom: Math.max(24, this.bottomInset + 18) })
-      .opacity(this.bigImgChromeOpacity)
-      .hitTestBehavior(HitTestMode.Transparent)
+      .opacity(this.effectiveBigImgChromeOpacity())
+      .animation({ duration: 160, curve: Motion.std })
+      .hitTestBehavior(this.bigImgChromeHidden ? HitTestMode.None : HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')
     .parallelGesture(
       PanGesture({ direction: PanDirection.Down, distance: 12 })
         .onActionStart((ev: GestureEvent) => {
-          if (this.bigImgClosing || this.savingBigImg || this.bigImgSwiping) {
+          if (this.bigImgClosing || this.savingBigImg || this.bigImgSwiping ||
+            this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2) {
             return;
           }
           if (this.bigImgUrls.length > 1 && Math.abs(ev.offsetX) > Math.abs(ev.offsetY)) {
             return;
           }
+          this.bigImgQualityMenuOpen = false;
           this.bigImgDragging = true;
         })
         .onActionUpdate((ev: GestureEvent) => {
-          if (!this.bigImgDragging || this.bigImgClosing || this.bigImgSwiping) {
+          if (!this.bigImgDragging || this.bigImgClosing || this.bigImgSwiping ||
+            this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2) {
+            if (this.bigImgDragging && (this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2)) {
+              this.resetBigImgDragImmediate();
+            }
             return;
           }
           const dy: number = Math.max(0, ev.offsetY);
@@ -1453,7 +1727,13 @@ struct Index {
               this.bigImgIndex = 0;
               this.bigImgDisplayIndex = 0;
               this.bigImgHeroStage = false;
-              this.bigImgSwiperVisible = false;
+              this.bigImgContentVisible = false;
+              this.bigImgZoomed = false;
+              this.bigImgPinching = false;
+              this.bigImgCurScale = 1;
+              this.bigImgChromeHidden = false;
+              this.bigImgQualityMenuOpen = false;
+              this.bigImgLoadingHd = false;
               this.bigImgSource = null;
               this.bigImgNatSizes.clear();
               SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);

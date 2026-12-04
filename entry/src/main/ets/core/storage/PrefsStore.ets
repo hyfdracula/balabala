@@ -2365,4 +2365,17 @@ export class PrefsStore {
   static saveAiGuardOffensesRaw(raw: string): void {
     PrefsStore.putStr('ai_guard_offense_lru_v1', raw);
   }
+
+  static loadBigImgQuality(): string {
+    const raw: string = PrefsStore.getStr('big_img_quality_v1', 'orig');
+    if (raw === 'orig' || raw === 'hd' || raw === 'std') {
+      return raw;
+    }
+    return 'orig';
+  }
+
+  static saveBigImgQuality(quality: string): void {
+    const safe: string = (quality === 'orig' || quality === 'hd' || quality === 'std') ? quality : 'orig';
+    PrefsStore.putStr('big_img_quality_v1', safe);
+  }
 }
