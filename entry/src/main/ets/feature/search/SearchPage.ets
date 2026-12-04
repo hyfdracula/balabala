@@ -114,6 +114,8 @@ export struct SearchPage {
   private heroPushRunning: boolean = false;
   private heroGuardTimer: number = -1;
   private heroFallbackTimer: number = -1;
+  private backPopTimer: number = -1;
+  private pendingBackPop: boolean = false;
   private pageShown: boolean = false;
   private focusAfterHero: boolean = false;
   private rootBoxW: number = 0;
@@ -145,6 +147,8 @@ export struct SearchPage {
 
   aboutToDisappear(): void {
     this.clearHeroTimers();
+    this.clearBackPopTimer();
+    this.pendingBackPop = false;
     if (this.navDestId !== '') {
       HeroTransition.unregisterSearch(this.navDestId);
       this.navDestId = '';
@@ -165,6 +169,64 @@ export struct SearchPage {
       clearTimeout(this.heroFallbackTimer);
       this.heroFallbackTimer = -1;
     }
+  }
+
+  private clearBackPopTimer(): void {
+    if (this.backPopTimer >= 0) {
+      clearTimeout(this.backPopTimer);
+      this.backPopTimer = -1;
+    }
+  }
+
+  private handleBackTap(): void {
+    if (this.pendingBackPop) {
+      return;
+    }
+    const fullWinH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    const kbOpen: boolean = this.rootBoxH > 100 && (fullWinH - this.rootBoxH) > 80;
+    this.blurSearchInput();
+    if (!kbOpen || !HeroTransition.isEnabled() || this.heroSource === null || this.ownStackIndex !== 0) {
+      this.stack.pop();
+      return;
+    }
+    // 软键盘展开时先收起输入法并等待视口回弹（上限 150ms），避免底栏因 KeyboardAvoidMode.RESIZE 停留在屏幕中部
+    this.pendingBackPop = true;
+    this.clearBackPopTimer();
+    this.backPopTimer = setTimeout(() => {
+      this.backPopTimer = -1;
+      if (this.pendingBackPop) {
+        this.pendingBackPop = false;
+        this.stack.pop();
+      }
+    }, 150);
+  }
+
+  /**
+   * 解析搜索页归位目标矩形：
+   * - KeyboardAvoidMode.RESIZE 会在搜索页弹起输入法时将底层 ShellPage 底栏顶升至屏幕中部，
+   *   若直接无条件使用 measureRectById 会把归位终点拉偏到屏幕中央；
+   * - 底栏布局与握姿未变时直接精确归位至进入搜索前捕获的原位 snap.rect；
+   * - 若期间切换了智感握姿/底栏布局，仅采用有效横坐标并始终以原位纵坐标锚定，杜绝飘向屏幕中间。
+   */
+  private resolvePopTargetRect(snap: HeroSearchSnapshot, winW: number): HeroRectVp {
+    if (HeroTransition.currentSearchDockSig() === snap.dockSig) {
+      return snap.rect;
+    }
+    const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId, true);
+    if (liveRect === null) {
+      return snap.rect;
+    }
+    if (Math.abs(liveRect.width - snap.rect.width) > 8 || Math.abs(liveRect.height - snap.rect.height) > 8) {
+      return snap.rect;
+    }
+    const safeLeft: number = Math.max(0, Math.min(Math.max(0, winW - liveRect.width), liveRect.left));
+    const safeTop: number = Math.abs(liveRect.top - snap.rect.top) <= 12 ? liveRect.top : snap.rect.top;
+    return {
+      left: safeLeft,
+      top: safeTop,
+      width: liveRect.width,
+      height: liveRect.height
+    };
   }
 
   private blurSearchInput(): void {
@@ -332,6 +394,8 @@ export struct SearchPage {
         return true;
       },
       runPop: (proxy: NavigationTransitionProxy): void => {
+        this.pendingBackPop = false;
+        this.clearBackPopTimer();
         this.blurSearchInput();
         this.clearHeroTimers();
         const snap: HeroSearchSnapshot | null = this.heroSource;
@@ -356,8 +420,7 @@ export struct SearchPage {
         const winH: number = (this.rootBoxH > 100 && Math.abs(this.rootBoxH - fullWinH) < 40)
           ? this.rootBoxH
           : fullWinH;
-        const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId);
-        const targetRect: HeroRectVp = liveRect !== null ? liveRect : snap.rect;
+        const targetRect: HeroRectVp = this.resolvePopTargetRect(snap, winW);
         const targetMaxR: number = Math.min(targetRect.width, targetRect.height) * 0.5;
         const targetRadius: number = snap.radiusVp > 0 ? Math.min(snap.radiusVp, targetMaxR) : targetMaxR;
 
@@ -414,7 +477,7 @@ export struct SearchPage {
           this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
             this.heroScrimAlpha = 0;
           });
-          this.getUIContext().animateTo({ duration: 80, delay: 195, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({ duration: 65, delay: 210, curve: Motion.std }, () => {
             this.heroShellOpacity = 0;
           });
         } catch (_e) {
@@ -423,7 +486,8 @@ export struct SearchPage {
       },
       onPopEnded: (): void => {
         this.clearHeroTimers();
-        this.heroActive = false;
+        // 保持 heroActive 与 heroShellOpacity=0 直至 NavDestination 销毁，避免退场末帧闪回全屏
+        this.heroShellOpacity = 0;
       }
     });
   }
@@ -739,8 +803,7 @@ export struct SearchPage {
         btnSize: 40,
         iconSize: 20,
         onTap: () => {
-          this.blurSearchInput();
-          this.stack.pop();
+          this.handleBackTap();
         }
       })
 
@@ -1370,12 +1433,12 @@ export struct SearchPage {
         .borderRadius(this.heroActive ? this.heroRadius : 0)
         .backgroundColor(this.themeBg)
         .clip(this.heroActive)
-        .opacity(this.heroActive ? this.heroShellOpacity : 1)
-        .translate(this.heroActive ? { x: this.heroTx, y: this.heroTy } : { x: 0, y: 0 })
+        .opacity(this.heroShellOpacity)
+        .translate({ x: this.heroTx, y: this.heroTy })
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.heroActive ? Color.Transparent : this.themeBg)
+      .backgroundColor(Color.Transparent)
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
         const h: number = Number(n.height);
@@ -1384,6 +1447,14 @@ export struct SearchPage {
         }
         if (Number.isFinite(h) && h > 100) {
           this.rootBoxH = h;
+          if (this.pendingBackPop) {
+            const fullWinH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+            if ((fullWinH - h) <= 36) {
+              this.pendingBackPop = false;
+              this.clearBackPopTimer();
+              this.stack.pop();
+            }
+          }
         }
       })
     }
@@ -1393,7 +1464,7 @@ export struct SearchPage {
     )
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(this.heroActive ? Color.Transparent : this.themeBg)
+    .backgroundColor(Color.Transparent)
     .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
@@ -1403,8 +1474,17 @@ export struct SearchPage {
         this.registerHeroHandlers(destId);
       }
     })
+    .onWillDisappear(() => {
+      this.pendingBackPop = false;
+      this.clearBackPopTimer();
+    })
     .onShown(() => {
       this.pageShown = true;
+      this.pendingBackPop = false;
+      this.clearBackPopTimer();
+      if (this.heroActive && !this.heroPushRunning && this.heroPushStarted) {
+        this.settleHeroImmediate();
+      }
       if (this.initialKeyword === '' && !this.searched && this.query === '') {
         if (this.heroActive || this.heroPushRunning) {
           this.focusAfterHero = true;

@@ -50,6 +50,7 @@ export interface HeroSearchSnapshot {
   radiusVp: number;
   winW: number;
   winH: number;
+  dockSig: string;
   capturedAt: number;
 }
 
@@ -128,7 +129,7 @@ export class HeroTransition {
   }
 
   /** 精确抓取指定 id 组件相对窗口左上角的实际视觉矩形（单位：vp） */
-  static measureRectById(uiCtx: UIContext | null, nodeId: string): HeroRectVp | null {
+  static measureRectById(uiCtx: UIContext | null, nodeId: string, ignoreScale: boolean = false): HeroRectVp | null {
     if (nodeId === '') {
       return null;
     }
@@ -146,10 +147,10 @@ export class HeroTransition {
       if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 2 || rawH <= 2) {
         return null;
       }
-      const sx: number = (info.scale !== undefined && Number.isFinite(info.scale.x) && info.scale.x > 0.05)
+      const sx: number = (!ignoreScale && info.scale !== undefined && Number.isFinite(info.scale.x) && info.scale.x > 0.05)
         ? info.scale.x
         : 1.0;
-      const sy: number = (info.scale !== undefined && Number.isFinite(info.scale.y) && info.scale.y > 0.05)
+      const sy: number = (!ignoreScale && info.scale !== undefined && Number.isFinite(info.scale.y) && info.scale.y > 0.05)
         ? info.scale.y
         : 1.0;
       const tx: number = info.translate !== undefined && Number.isFinite(info.translate.x) ? info.translate.x : 0;
@@ -299,7 +300,19 @@ export class HeroTransition {
     return HeroTransition.playerHandlers.get(navDestId);
   }
 
-  /** 在点击底部悬浮搜索圆钮打开 SearchPage 前捕获圆钮实时窗口坐标 */
+  /** 生成当前底栏搜索圆钮布局签名，用于判断进出搜索页期间圆钮横坐标是否可能变更 */
+  static currentSearchDockSig(): string {
+    const dockWidth: string = AppStorage.get<string>('dockWidth') ?? 'auto';
+    const dockLayout: string = AppStorage.get<string>('dockLayout') ?? 'center';
+    const storyOn: boolean = AppStorage.get<boolean>('storyEntryOn') === true;
+    const swapBtn: boolean = AppStorage.get<boolean>('swapSearchStoryBtn') === true;
+    const gripOn: boolean = AppStorage.get<boolean>('smartGripOn') === true;
+    const gripSide: string = AppStorage.get<string>('smartGripSide') ?? 'right';
+    return dockWidth + '|' + dockLayout + '|' + (storyOn ? '1' : '0') + '|' +
+      (swapBtn ? '1' : '0') + '|' + (gripOn ? gripSide : 'off');
+  }
+
+  /** 在点击底部悬浮搜索圆钮打开 SearchPage 前捕获圆钮静止态窗口坐标（忽略按压 clickEffect 瞬时微缩） */
   static captureForSearch(
     uiCtx: UIContext | null,
     nodeId: string,
@@ -309,7 +322,7 @@ export class HeroTransition {
     if (!HeroTransition.isEnabled() || nodeId === '') {
       return;
     }
-    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId);
+    const rect: HeroRectVp | null = HeroTransition.measureRectById(uiCtx, nodeId, true);
     if (rect === null) {
       return;
     }
@@ -321,6 +334,7 @@ export class HeroTransition {
       radiusVp: Math.max(0, safeRadius),
       winW: HeroTransition.currentWinW(),
       winH: HeroTransition.currentWinH(),
+      dockSig: HeroTransition.currentSearchDockSig(),
       capturedAt: Date.now()
     };
   }
