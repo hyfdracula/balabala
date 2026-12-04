@@ -7,7 +7,19 @@ import {
   PrefsStore,
   defaultHomeFilterConfig
 } from '../storage/PrefsStore';
-import { AiCommentGuard, AiScoreResult, AvatarBonusResult } from './AiCommentGuard';
+import {
+  AiCommentGuard,
+  AiScoreResult,
+  AvatarBonusResult,
+  CommentFilterStats,
+  CommentHitUser
+} from './AiCommentGuard';
+import { DafeiyuMatchResult, DafeiyuRuleEngine } from './DafeiyuRuleEngine';
+
+export interface CommentFilterOutcome {
+  items: CommentItem[];
+  stats: CommentFilterStats;
+}
 
 export const COMMON_BILI_ZONES: string[] = [
   '科技', '数码', '游戏', '知识', '动画', '番剧', '音乐', '鬼畜',
@@ -477,40 +489,71 @@ export class HomeFilterEngine {
   }
 
   /**
-   * 评论区与楼中楼统一过滤（对齐 PiliNara reply_setting + 大肥鱼 / AI 评论离线净化）：
-   * - 本地黑名单用户、带货评论、低于 replyMinLevel 等级过滤、评论关键词/正则屏蔽；
-   * - 非豁免项执行 AiCommentGuard 离线评分（含楼中楼递归）：hide 模式达阈值直接过滤，fold 模式达阈值写入评分与原因；
+   * 评论区与楼中楼统一过滤（对齐 PiliNara reply_setting + 智能多维评分 + 大肥鱼 Pro 规则引擎）：
+   * - 支持在「智能综合评分」「大肥鱼规则 Pro」「双引擎联合」之间自由选择；
+   * - 大肥鱼规则支持小杯/标准/杀戮/只屏蔽@ 四档、楼中楼三策略（只处理楼中楼/整楼处理/不管楼中楼）与简繁通吃；
    * - 支持豁免 UP 主本人评论、UP 主点赞评论、UP 主回复评论、置顶评论与共享白名单用户。
    */
-  static filterComments(items: CommentItem[], upMid: number = 0): CommentItem[] {
-    return HomeFilterEngine.runCommentFilter(items, upMid, true, false);
+  static filterComments(items: CommentItem[], upMid: number = 0, isSubLevel: boolean = false): CommentItem[] {
+    return HomeFilterEngine.runCommentFilter(items, upMid, true, false, isSubLevel).items;
   }
 
-  /** 设置切换（关闭 / 折叠 / 隐藏 / 灵敏度调整）时对已加载评论列表实时重算（不重复计入前科） */
-  static reapplyCommentFilter(items: CommentItem[], upMid: number = 0): CommentItem[] {
-    return HomeFilterEngine.runCommentFilter(items, upMid, false, true);
+  /** 带净化统计与命中用户明细的评论过滤入口（供 BiliVideoApi 写入评论区净化统计账本） */
+  static filterCommentsWithStats(
+    items: CommentItem[],
+    upMid: number = 0,
+    isSubLevel: boolean = false
+  ): CommentFilterOutcome {
+    return HomeFilterEngine.runCommentFilter(items, upMid, true, false, isSubLevel);
+  }
+
+  /** 设置切换（模式 / 筛选系统 / 档位 / 楼中楼策略 / 灵敏度 / 自定义词）时对已加载评论实时重算 */
+  static reapplyCommentFilter(items: CommentItem[], upMid: number = 0, isSubLevel: boolean = false): CommentItem[] {
+    const outcome: CommentFilterOutcome = HomeFilterEngine.runCommentFilter(items, upMid, false, true, isSubLevel);
+    if (items.length > 0 && items[0].oid !== '') {
+      AiCommentGuard.mergeScopeStats(items[0].oid, items[0].type, outcome.stats, !isSubLevel);
+    }
+    return outcome.items;
+  }
+
+  private static isCommentExempt(
+    c: CommentItem,
+    upMid: number,
+    appCfg: AppSettings,
+    wlMidSet: Set<number>
+  ): boolean {
+    const isAuthor: boolean = c.isUpOwner === true || (upMid > 0 && c.mid === upMid);
+    return (c.mid > 0 && wlMidSet.has(c.mid)) ||
+      (appCfg.exemptTopComment && c.isTop === true) ||
+      (appCfg.exemptUpOwnerComment && isAuthor) ||
+      (appCfg.exemptUpLikedComment && c.upLiked === true) ||
+      (appCfg.exemptUpRepliedComment && c.upReplied === true);
   }
 
   private static runCommentFilter(
     items: CommentItem[],
     upMid: number,
     recordOffense: boolean,
-    cloneOnAiChange: boolean
-  ): CommentItem[] {
+    cloneOnAiChange: boolean,
+    isSubLevel: boolean
+  ): CommentFilterOutcome {
+    const stats: CommentFilterStats = AiCommentGuard.emptyFilterStats();
     if (items.length === 0) {
-      return [];
+      return { items: [], stats: stats };
     }
     const appCfg: AppSettings = PrefsStore.settings();
     const hf: HomeFilterConfig = appCfg.homeFilter;
     const blockedMidSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(hf, PrefsStore.loadBlockedMids());
     const wlMidSet: Set<number> = HomeFilterEngine.buildWhitelistMidSet(hf);
     const aiMode: string = appCfg.aiCommentFilterMode;
-    const midCounts: Map<number, number> = aiMode !== 'off'
+    const useSmart: boolean = aiMode !== 'off' && DafeiyuRuleEngine.usesSmartEngine(appCfg.aiCommentEngine);
+    const midCounts: Map<number, number> = useSmart
       ? AiCommentGuard.buildPageMidCounts(items)
       : new Map<number, number>();
-    return HomeFilterEngine.filterCommentsInternal(
-      items, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange
+    const filtered: CommentItem[] = HomeFilterEngine.filterCommentsInternal(
+      items, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange, isSubLevel, stats
     );
+    return { items: filtered, stats: stats };
   }
 
   private static filterCommentsInternal(
@@ -521,9 +564,14 @@ export class HomeFilterEngine {
     wlMidSet: Set<number>,
     midCounts: Map<number, number>,
     recordOffense: boolean,
-    cloneOnAiChange: boolean
+    cloneOnAiChange: boolean,
+    isSubLevel: boolean,
+    stats: CommentFilterStats
   ): CommentItem[] {
     const aiMode: string = appCfg.aiCommentFilterMode;
+    const useSmart: boolean = aiMode !== 'off' && DafeiyuRuleEngine.usesSmartEngine(appCfg.aiCommentEngine);
+    const useDafeiyu: boolean = aiMode !== 'off' && DafeiyuRuleEngine.usesDafeiyuEngine(appCfg.aiCommentEngine);
+    const dfySubMode: string = DafeiyuRuleEngine.normalizeSubMode(appCfg.dafeiyuSubMode);
     const aiThreshold: number = appCfg.aiCommentThreshold;
     const aiGreyLow: number = Math.max(0, aiThreshold - 22);
     const out: CommentItem[] = [];
@@ -536,16 +584,12 @@ export class HomeFilterEngine {
       if (appCfg.blockGoodsComment && c.isGoods === true) {
         continue;
       }
-      const isAuthor: boolean = c.isUpOwner === true || (upMid > 0 && c.mid === upMid);
-      const isExempt: boolean =
-        (c.mid > 0 && wlMidSet.has(c.mid)) ||
-        (appCfg.exemptTopComment && c.isTop === true) ||
-        (appCfg.exemptUpOwnerComment && isAuthor) ||
-        (appCfg.exemptUpLikedComment && c.upLiked === true) ||
-        (appCfg.exemptUpRepliedComment && c.upReplied === true);
+      const isExempt: boolean = HomeFilterEngine.isCommentExempt(c, upMid, appCfg, wlMidSet);
 
       let nextAiScore: number | undefined = undefined;
       let nextAiReason: string | undefined = undefined;
+      let nextAiRuleHit: boolean | undefined = undefined;
+      let hitCurrent: boolean = false;
 
       if (!isExempt) {
         if (appCfg.replyMinLevel > 0 && c.level > 0 && c.level < appCfg.replyMinLevel) {
@@ -561,7 +605,19 @@ export class HomeFilterEngine {
           continue;
         }
 
-        if (aiMode !== 'off') {
+        // 1. 大肥鱼 Pro 确定性规则引擎（楼中楼策略为 none 时跳过子评论判定）
+        if (useDafeiyu && (!isSubLevel || dfySubMode !== 'none')) {
+          const dfyHit: DafeiyuMatchResult = DafeiyuRuleEngine.match(c, appCfg);
+          if (dfyHit.hit) {
+            hitCurrent = true;
+            nextAiScore = 100;
+            nextAiReason = dfyHit.reason;
+            nextAiRuleHit = true;
+          }
+        }
+
+        // 2. 原版离线多维 AI 综合评分引擎（含 O(1) 已缓存头像鲸鱼蓝同步加分）
+        if (!hitCurrent && useSmart) {
           const res: AiScoreResult = AiCommentGuard.score(c, {
             upMid: upMid,
             midPageCount: c.mid > 0 ? (midCounts.get(c.mid) ?? 1) : 1,
@@ -572,7 +628,6 @@ export class HomeFilterEngine {
             let finalRaw: number = res.rawScore;
             let finalReason: string = res.reason;
 
-            // 灰区命中已缓存的同款头像鲸鱼蓝结果时 O(1) 同步加分，免去二次闪烁
             if (appCfg.aiCommentAvatarScan && finalScore >= aiGreyLow && finalScore < aiThreshold) {
               const cachedAvatar: AvatarBonusResult | null = AiCommentGuard.getCachedAvatarBonus(c.avatar);
               if (cachedAvatar !== null && cachedAvatar.bonus > 0) {
@@ -588,31 +643,124 @@ export class HomeFilterEngine {
             }
 
             if (finalScore >= aiThreshold) {
-              if (aiMode === 'hide') {
-                continue;
-              }
-              if (aiMode === 'fold') {
-                nextAiScore = finalScore;
-                nextAiReason = finalReason;
-              }
+              hitCurrent = true;
+              nextAiScore = finalScore;
+              nextAiReason = finalReason;
+              nextAiRuleHit = undefined;
             }
           }
         }
+
+        if (hitCurrent) {
+          if (c.mid > 0) {
+            const hitU: CommentHitUser = {
+              mid: c.mid,
+              uname: c.uname,
+              reason: nextAiReason ?? '疑似大肥鱼'
+            };
+            stats.hitUsers.push(hitU);
+          }
+          if (isSubLevel) {
+            stats.cleanedSubRpids.push(c.rpid);
+          } else {
+            const previewIds: string[] = [];
+            for (let j = 0; j < c.subReplies.length; j++) {
+              previewIds.push(c.subReplies[j].rpid);
+            }
+            stats.cleanedRootItems.push({
+              rpid: c.rpid,
+              subWeight: Math.max(c.replyCount, c.subReplies.length),
+              previewSubRpids: previewIds
+            });
+          }
+
+          if (aiMode === 'hide') {
+            continue;
+          }
+          // fold 模式：整条主楼/楼中楼折叠为灰条，不重复过滤楼中楼避免重复计数
+          if (cloneOnAiChange) {
+            out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, c.subReplies, nextAiRuleHit));
+          } else {
+            c.aiBotScore = nextAiScore;
+            c.aiBotReason = nextAiReason;
+            c.aiBotRuleHit = nextAiRuleHit;
+            out.push(c);
+          }
+          continue;
+        }
       }
 
-      // 递归过滤楼中楼子评论
-      const nextSubs: CommentItem[] = c.subReplies.length > 0
+      // 3. 大肥鱼「整楼处理（whole）」：非豁免主楼未命中，但楼中楼命中时整楼折叠/隐藏（仅记录命中楼中楼作者）
+      if (!isSubLevel && !isExempt && useDafeiyu && dfySubMode === 'whole' && c.subReplies.length > 0) {
+        let firstSubReason: string = '';
+        for (let j = 0; j < c.subReplies.length; j++) {
+          const sr: CommentItem = c.subReplies[j];
+          if (sr.mid > 0 && blockedMidSet.has(sr.mid)) {
+            continue;
+          }
+          if (appCfg.blockGoodsComment && sr.isGoods === true) {
+            continue;
+          }
+          if (HomeFilterEngine.isCommentExempt(sr, upMid, appCfg, wlMidSet)) {
+            continue;
+          }
+          const srHit: DafeiyuMatchResult = DafeiyuRuleEngine.match(sr, appCfg);
+          if (srHit.hit) {
+            if (firstSubReason === '') {
+              firstSubReason = srHit.reason;
+            }
+            if (sr.mid > 0) {
+              stats.hitUsers.push({ mid: sr.mid, uname: sr.uname, reason: srHit.reason });
+            }
+          }
+        }
+        if (firstSubReason !== '') {
+          const previewIds: string[] = [];
+          for (let j = 0; j < c.subReplies.length; j++) {
+            previewIds.push(c.subReplies[j].rpid);
+          }
+          stats.cleanedRootItems.push({
+            rpid: c.rpid,
+            subWeight: Math.max(c.replyCount, c.subReplies.length),
+            previewSubRpids: previewIds
+          });
+          if (aiMode === 'hide') {
+            continue;
+          }
+          const wholeReason: string = '楼中楼命中·' + firstSubReason;
+          if (cloneOnAiChange) {
+            out.push(AiCommentGuard.cloneCommentWithAi(c, 100, wholeReason, c.subReplies, true));
+          } else {
+            c.aiBotScore = 100;
+            c.aiBotReason = wholeReason;
+            c.aiBotRuleHit = true;
+            out.push(c);
+          }
+          continue;
+        }
+      }
+
+      // 4. 递归过滤楼中楼子评论（only / none / 豁免主楼 / smart 模式）
+      const nextSubs: CommentItem[] = (!isSubLevel && c.subReplies.length > 0)
         ? HomeFilterEngine.filterCommentsInternal(
-          c.subReplies, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange
+          c.subReplies, upMid, appCfg, blockedMidSet, wlMidSet, midCounts, recordOffense, cloneOnAiChange, true, stats
         )
         : c.subReplies;
+      const droppedSubs: number = (!isSubLevel && aiMode === 'hide' && nextSubs.length < c.subReplies.length)
+        ? (c.subReplies.length - nextSubs.length)
+        : 0;
+      const nextReplyCount: number = droppedSubs > 0 && c.replyCount > 0
+        ? Math.max(nextSubs.length, c.replyCount - droppedSubs)
+        : c.replyCount;
 
       if (cloneOnAiChange) {
-        out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, nextSubs));
+        out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, nextSubs, nextAiRuleHit, nextReplyCount));
       } else {
         c.aiBotScore = nextAiScore;
         c.aiBotReason = nextAiReason;
+        c.aiBotRuleHit = nextAiRuleHit;
         c.subReplies = nextSubs;
+        c.replyCount = nextReplyCount;
         out.push(c);
       }
     }

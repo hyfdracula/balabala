@@ -1,0 +1,548 @@
+import { Haptics } from './Haptics';
+import { Mat } from './Mat';
+import { Toast } from './Toast';
+import { Tokens } from './Tokens';
+import { AiCommentGuard, CommentHitUser, ScopeCleanSnapshot } from '../core/filter/AiCommentGuard';
+import { DafeiyuRuleEngine } from '../core/filter/DafeiyuRuleEngine';
+import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
+
+interface QuickChoiceItem {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+const QUICK_MODE_ITEMS: QuickChoiceItem[] = [
+  { id: 'fold', label: '折叠疑似', desc: '' },
+  { id: 'hide', label: '直接隐藏', desc: '' },
+  { id: 'off', label: '关闭', desc: '' }
+];
+
+const QUICK_ENGINE_ITEMS: QuickChoiceItem[] = [
+  { id: 'smart', label: '智能综合评分', desc: '多维特征打分 + 灰区鲸鱼蓝头像检测，偏防误伤' },
+  { id: 'dafeiyu', label: '大肥鱼规则 Pro', desc: '小杯 / 标准 / 杀戮 / 只屏蔽 @ 四档直杀，简繁通吃' },
+  { id: 'both', label: '双引擎联合', desc: '智能评分与大肥鱼规则同时生效，任一命中即拦截' }
+];
+
+const QUICK_TIER_ITEMS: QuickChoiceItem[] = [
+  { id: 'cup', label: '小杯', desc: '' },
+  { id: 'standard', label: '标准', desc: '' },
+  { id: 'kill', label: '杀戮', desc: '' },
+  { id: 'atonly', label: '只屏蔽 @', desc: '' }
+];
+
+const QUICK_SUB_ITEMS: QuickChoiceItem[] = [
+  { id: 'only', label: '只处理楼中楼', desc: '' },
+  { id: 'whole', label: '整楼处理', desc: '' },
+  { id: 'none', label: '不管楼中楼', desc: '' }
+];
+
+const QUICK_TH_ITEMS: QuickChoiceItem[] = [
+  { id: '68', label: '宽松 68', desc: '' },
+  { id: '55', label: '均衡 55', desc: '' },
+  { id: '42', label: '严格 42', desc: '' }
+];
+
+/**
+ * 评论区顶部大肥鱼 Pro 净化统计条与快捷筛选面板：
+ * - 单行低干扰展示当前已净化条数（含一级/楼中楼拆分）与生效引擎/档位；
+ * - 常规页面（播放页/动态详情/专栏）点按弹出响应式半模态（平板/折叠屏居中，手机贴底）；
+ * - 已位于半模态内的评论抽屉（动态 Tab / Story）采用原位折叠展开面板，彻底规避双层 bindSheet 冲突；
+ * - 支持实时切换筛选系统、档位、楼中楼策略、处理方式，以及带二次确认的一键本地拉黑本页命中账号。
+ */
+@Component
+export struct DafeiyuCommentBanner {
+  @Prop oid: string = '';
+  @Prop commentType: number = 1;
+  @Prop inSheet: boolean = false;
+  @Prop compact: boolean = false;
+  onBatchBlock: (mids: number[]) => void = (_mids: number[]) => {};
+  onOpenFullSettings: () => void = () => {};
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentEngine') aiCommentEngine: string = PrefsStore.settings().aiCommentEngine;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('dafeiyuTier') dafeiyuTier: string = PrefsStore.settings().dafeiyuTier;
+  @StorageLink('dafeiyuSubMode') dafeiyuSubMode: string = PrefsStore.settings().dafeiyuSubMode;
+  @StorageLink('dafeiyuShowCount') dafeiyuShowCount: boolean = PrefsStore.settings().dafeiyuShowCount;
+  @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
+
+  @State private quickSheetOpen: boolean = false;
+  @State private inlineExpanded: boolean = false;
+  @State private confirmBatchBlock: boolean = false;
+
+  private updateCfg(mutator: (c: AppSettings) => void): void {
+    const next: AppSettings = PrefsStore.settings();
+    mutator(next);
+    PrefsStore.saveSettings(next);
+  }
+
+  private currentSnapshot(): ScopeCleanSnapshot {
+    // 读取 dafeiyuStatsTick 触发 ArkUI 依赖追踪
+    const _tick: number = this.dafeiyuStatsTick;
+    if (_tick < 0) {
+      return { rootCount: 0, subCount: 0, totalCount: 0, unblockedUsers: [] };
+    }
+    return AiCommentGuard.getScopeSnapshot(this.oid, this.commentType);
+  }
+
+  private shouldShowBanner(): boolean {
+    if (this.aiCommentFilterMode === 'off') {
+      return this.inlineExpanded || this.quickSheetOpen;
+    }
+    if (this.dafeiyuShowCount) {
+      return true;
+    }
+    return this.currentSnapshot().totalCount > 0 || this.inlineExpanded || this.quickSheetOpen;
+  }
+
+  private modeShortLabel(): string {
+    if (this.aiCommentFilterMode === 'off') {
+      return '已关闭';
+    }
+    const modeTag: string = this.aiCommentFilterMode === 'hide' ? '隐藏' : '折叠';
+    const eng: string = DafeiyuRuleEngine.normalizeEngine(this.aiCommentEngine);
+    if (eng === 'dafeiyu') {
+      return '规则·' + DafeiyuRuleEngine.tierLabel(this.dafeiyuTier) + ' · ' + modeTag;
+    }
+    if (eng === 'both') {
+      return '双引擎·' + DafeiyuRuleEngine.tierLabel(this.dafeiyuTier) + ' · ' + modeTag;
+    }
+    return '智能评分 · ' + modeTag;
+  }
+
+  private engineCompactTag(): string {
+    const eng: string = DafeiyuRuleEngine.normalizeEngine(this.aiCommentEngine);
+    if (eng === 'dafeiyu') {
+      return '规则·' + DafeiyuRuleEngine.tierLabel(this.dafeiyuTier);
+    }
+    if (eng === 'both') {
+      return '双引擎·' + DafeiyuRuleEngine.tierLabel(this.dafeiyuTier);
+    }
+    return '智能评分';
+  }
+
+  private bannerSummaryText(): string {
+    const snap: ScopeCleanSnapshot = this.currentSnapshot();
+    if (this.aiCommentFilterMode === 'off') {
+      return '大肥鱼净化已关闭';
+    }
+    const tag: string = this.engineCompactTag();
+    if (snap.totalCount > 0) {
+      const detail: string = snap.subCount > 0
+        ? ('（主 ' + snap.rootCount + ' · 楼 ' + snap.subCount + '）')
+        : '';
+      return '已净化 ' + snap.totalCount + ' 条' + detail + ' · ' + tag;
+    }
+    return '大肥鱼净化 · ' + this.modeShortLabel();
+  }
+
+  private executeBatchBlock(): void {
+    const snap: ScopeCleanSnapshot = this.currentSnapshot();
+    const users: CommentHitUser[] = snap.unblockedUsers;
+    if (users.length === 0) {
+      this.confirmBatchBlock = false;
+      Toast.info('当前页暂无可拉黑的命中账号');
+      return;
+    }
+    const mids: number[] = [];
+    for (let i = 0; i < users.length; i++) {
+      const u: CommentHitUser = users[i];
+      if (u.mid > 0) {
+        PrefsStore.addLocalBlockedUp(u.mid, u.uname);
+        mids.push(u.mid);
+      }
+    }
+    AiCommentGuard.notifyBlockedMidsInScope(this.oid, this.commentType, mids);
+    this.confirmBatchBlock = false;
+    Haptics.success();
+    this.onBatchBlock(mids);
+    Toast.ok('已将 ' + mids.length + ' 位命中账号加入本地黑名单');
+  }
+
+  private quickSheetOpts(): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      this.quickSheetOpen = false;
+      this.confirmBatchBlock = false;
+    }, false, true);
+    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    return opts;
+  }
+
+  @Builder
+  quickPanelContent(inModal: boolean) {
+    Column({ space: 12 }) {
+      if (inModal) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.funnel'))
+            .fontSize(17)
+            .fontColor([Tokens.accent])
+          Text('大肥鱼 Pro 评论筛选')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+          Text(this.modeShortLabel())
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.aiCommentFilterMode === 'off' ? Tokens.surface2 : Tokens.accentSoft)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+
+      // 1. 处理方式
+      Column({ space: 6 }) {
+        Text('处理方式')
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.dim2)
+          .width('100%')
+        Row({ space: 6 }) {
+          ForEach(QUICK_MODE_ITEMS, (it: QuickChoiceItem) => {
+            Text(it.label)
+              .fontSize(12)
+              .fontWeight(this.aiCommentFilterMode === it.id ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.aiCommentFilterMode === it.id ? Tokens.accentInk : Tokens.fg)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+              .padding({ top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.aiCommentFilterMode === it.id ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .onClick(() => {
+                Haptics.tick();
+                this.confirmBatchBlock = false;
+                this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = it.id; });
+              })
+          }, (it: QuickChoiceItem) => 'qm_' + it.id + '_' + (this.aiCommentFilterMode === it.id ? '1' : '0'))
+        }
+        .width('100%')
+      }
+      .width('100%')
+
+      // 2. 筛选系统选择
+      if (this.aiCommentFilterMode !== 'off') {
+        Column({ space: 6 }) {
+          Text('筛选系统（可自由切换）')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.dim2)
+            .width('100%')
+
+          Column({ space: 6 }) {
+            ForEach(QUICK_ENGINE_ITEMS, (eng: QuickChoiceItem) => {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(eng.label)
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(this.aiCommentEngine === eng.id ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.aiCommentEngine === eng.id ? Tokens.accent : Tokens.fg)
+                  Text(eng.desc)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .lineHeight(15)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (this.aiCommentEngine === eng.id) {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(15)
+                    .fontColor([Tokens.accent])
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(this.aiCommentEngine === eng.id ? Tokens.accentSoft : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .onClick(() => {
+                Haptics.tick();
+                this.confirmBatchBlock = false;
+                this.updateCfg((c: AppSettings) => { c.aiCommentEngine = eng.id; });
+              })
+            }, (eng: QuickChoiceItem) => 'qe_' + eng.id + '_' + (this.aiCommentEngine === eng.id ? '1' : '0'))
+          }
+          .width('100%')
+        }
+        .width('100%')
+
+        // 3. 大肥鱼规则 Pro 参数（档位 + 楼中楼）
+        if (DafeiyuRuleEngine.usesDafeiyuEngine(this.aiCommentEngine)) {
+          Column({ space: 6 }) {
+            Text('大肥鱼屏蔽强度')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+            Row({ space: 6 }) {
+              ForEach(QUICK_TIER_ITEMS, (t: QuickChoiceItem) => {
+                Text(t.label)
+                  .fontSize(12)
+                  .fontWeight(this.dafeiyuTier === t.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.dafeiyuTier === t.id
+                    ? (t.id === 'kill' ? '#FFFFFF' : Tokens.accentInk)
+                    : (t.id === 'kill' ? Tokens.err : Tokens.fg))
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.dafeiyuTier === t.id
+                    ? (t.id === 'kill' ? Tokens.err : Tokens.accent)
+                    : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.confirmBatchBlock = false;
+                    this.updateCfg((c: AppSettings) => { c.dafeiyuTier = t.id; });
+                  })
+              }, (t: QuickChoiceItem) => 'qt_' + t.id + '_' + (this.dafeiyuTier === t.id ? '1' : '0'))
+            }
+            .width('100%')
+
+            Text(DafeiyuRuleEngine.tierDesc(this.dafeiyuTier))
+              .fontSize(11)
+              .fontColor(this.dafeiyuTier === 'kill' ? Tokens.err : Tokens.dim2)
+              .lineHeight(15)
+              .width('100%')
+          }
+          .width('100%')
+
+          Column({ space: 6 }) {
+            Text('楼中楼策略')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+            Row({ space: 6 }) {
+              ForEach(QUICK_SUB_ITEMS, (s: QuickChoiceItem) => {
+                Text(s.label)
+                  .fontSize(11.5)
+                  .fontWeight(this.dafeiyuSubMode === s.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.dafeiyuSubMode === s.id ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.dafeiyuSubMode === s.id ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.confirmBatchBlock = false;
+                    this.updateCfg((c: AppSettings) => { c.dafeiyuSubMode = s.id; });
+                  })
+              }, (s: QuickChoiceItem) => 'qs_' + s.id + '_' + (this.dafeiyuSubMode === s.id ? '1' : '0'))
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+
+        // 4. 智能综合评分灵敏度
+        if (DafeiyuRuleEngine.usesSmartEngine(this.aiCommentEngine)) {
+          Column({ space: 6 }) {
+            Text('智能评分灵敏度')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+            Row({ space: 6 }) {
+              ForEach(QUICK_TH_ITEMS, (th: QuickChoiceItem) => {
+                Text(th.label)
+                  .fontSize(12)
+                  .fontWeight(String(this.aiCommentThreshold) === th.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(String(this.aiCommentThreshold) === th.id ? Tokens.accent : Tokens.fg)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(String(this.aiCommentThreshold) === th.id ? Tokens.accentSoft : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.updateCfg((c: AppSettings) => { c.aiCommentThreshold = Number(th.id); });
+                  })
+              }, (th: QuickChoiceItem) => 'qth_' + th.id + '_' + (String(this.aiCommentThreshold) === th.id ? '1' : '0'))
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+
+        // 5. 本页命中账号快捷本地拉黑（含二次确认防误触）
+        if (this.currentSnapshot().unblockedUsers.length > 0) {
+          Column({ space: 6 }) {
+            if (!this.confirmBatchBlock) {
+              Text('一键本地拉黑本页命中账号（' + this.currentSnapshot().unblockedUsers.length + ' 人）')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.err)
+                .textAlign(TextAlign.Center)
+                .width('100%')
+                .padding({ top: 8, bottom: 8 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .onClick(() => {
+                  Haptics.warn();
+                  this.confirmBatchBlock = true;
+                })
+            } else {
+              Text('规则过滤可能存在误判，确认将这 ' + this.currentSnapshot().unblockedUsers.length + ' 位账号加入本地黑名单？（可在「设置 → 黑白名单」随时解除）')
+                .fontSize(11)
+                .fontColor(Tokens.err)
+                .lineHeight(16)
+                .width('100%')
+              Row({ space: 8 }) {
+                Text('取消')
+                  .fontSize(12)
+                  .fontColor(Tokens.dim)
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.confirmBatchBlock = false;
+                  })
+                Text('确认拉黑 ' + this.currentSnapshot().unblockedUsers.length + ' 人')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .textAlign(TextAlign.Center)
+                  .layoutWeight(1)
+                  .padding({ top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.err)
+                  .onClick(() => {
+                    this.executeBatchBlock();
+                  })
+              }
+              .width('100%')
+            }
+          }
+          .width('100%')
+        }
+      }
+
+      // 6. 跳转完整设置页（自定义词、自定义用户名、豁免项）
+      Row({ space: 4 }) {
+        Text('自定义屏蔽词 / 用户名与全部设置')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Tokens.accent])
+      }
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor(Tokens.accentSoft)
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .onClick(() => {
+        Haptics.tap();
+        this.quickSheetOpen = false;
+        this.inlineExpanded = false;
+        this.confirmBatchBlock = false;
+        this.onOpenFullSettings();
+      })
+    }
+    .width('100%')
+    .padding(inModal
+      ? { left: 18, right: 18, top: 8, bottom: 26 }
+      : { left: 12, right: 12, top: 10, bottom: 10 })
+  }
+
+  @Builder
+  quickSheetBuilder() {
+    Scroll() {
+      this.quickPanelContent(true)
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: 560 })
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  build() {
+    if (this.shouldShowBanner()) {
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.funnel'))
+            .fontSize(13)
+            .fontColor([this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent])
+            .flexShrink(0)
+
+          Text(this.bannerSummaryText())
+            .fontSize(this.compact ? 11.5 : 12)
+            .fontColor(Tokens.dim)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          Text(this.inSheet && this.inlineExpanded ? '收起' : '筛选')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .flexShrink(0)
+        }
+        .width('100%')
+        .padding({
+          left: this.compact ? 10 : 12,
+          right: this.compact ? 8 : 10,
+          top: this.compact ? 6 : 7,
+          bottom: this.compact ? 6 : 7
+        })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .border({ width: 0.5, color: Tokens.lineSoft })
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          Haptics.tick();
+          this.confirmBatchBlock = false;
+          if (this.inSheet) {
+            this.inlineExpanded = !this.inlineExpanded;
+          } else {
+            this.quickSheetOpen = true;
+          }
+        })
+
+        if (this.inSheet && this.inlineExpanded) {
+          Column() {
+            this.quickPanelContent(false)
+          }
+          .width('100%')
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Mat.cardBg(this.hdsOn))
+          .border(Mat.cardBorder(this.hdsOn))
+          .clip(true)
+        }
+
+        // 仅在非半模态宿主页挂载独立 0x0 bindSheet 锚点，杜绝嵌套半模态冲突
+        if (!this.inSheet) {
+          Row()
+            .width(0)
+            .height(0)
+            .bindSheet($$this.quickSheetOpen, this.quickSheetBuilder(), this.quickSheetOpts())
+        }
+      }
+      .width('100%')
+    }
+  }
+}

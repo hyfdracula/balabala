@@ -241,8 +241,14 @@ export interface AppSettings {
   swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
   subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
   aiCommentFilterMode: string; // 'off' | 'fold' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
+  aiCommentEngine: string; // 'smart' (智能综合评分) | 'dafeiyu' (大肥鱼规则 Pro) | 'both' (双引擎联合)
   aiCommentThreshold: number; // 离线评分阈值：宽松 68 | 均衡 55 | 严格 42
   aiCommentAvatarScan: boolean; // 灰区评论后台异步头像鲸鱼蓝检测（默认开启）
+  dafeiyuTier: string; // 'cup' (小杯) | 'standard' (标准) | 'kill' (杀戮) | 'atonly' (只屏蔽 @)
+  dafeiyuSubMode: string; // 'only' (只处理楼中楼) | 'whole' (整楼处理) | 'none' (不管楼中楼)
+  dafeiyuWords: string[]; // 自定义大肥鱼屏蔽词（含鱼/鲸简繁通吃，全档位生效）
+  dafeiyuNames: string[]; // 自定义大肥鱼屏蔽用户名（仅看昵称，全档位生效）
+  dafeiyuShowCount: boolean; // 评论区顶部显示大肥鱼净化统计与快捷切换条
 
   // UP 本地备注（对齐 PiliNara UpRemarks）
   upRemarks: Record<string, string>;
@@ -480,8 +486,14 @@ export function defaultAppSettings(): AppSettings {
     swapCommentLikeDislike: false,
     subReplySortMode: 0,
     aiCommentFilterMode: 'fold',
+    aiCommentEngine: 'smart',
     aiCommentThreshold: 55,
     aiCommentAvatarScan: true,
+    dafeiyuTier: 'standard',
+    dafeiyuSubMode: 'only',
+    dafeiyuWords: [],
+    dafeiyuNames: [],
+    dafeiyuShowCount: true,
 
     upRemarks: {},
     remarkReplaceName: false,
@@ -1218,8 +1230,49 @@ export class PrefsStore {
         out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'hide')
           ? rawAiCmtMode
           : def.aiCommentFilterMode;
+        const rawAiEngine: string = mergeStr('aiCommentEngine', def.aiCommentEngine);
+        out.aiCommentEngine = (rawAiEngine === 'smart' || rawAiEngine === 'dafeiyu' || rawAiEngine === 'both')
+          ? rawAiEngine
+          : def.aiCommentEngine;
         out.aiCommentThreshold = Math.max(20, Math.min(95, Math.round(mergeNum('aiCommentThreshold', def.aiCommentThreshold))));
         out.aiCommentAvatarScan = mergeBool('aiCommentAvatarScan', def.aiCommentAvatarScan);
+        const rawDfyTier: string = mergeStr('dafeiyuTier', def.dafeiyuTier);
+        out.dafeiyuTier = (rawDfyTier === 'cup' || rawDfyTier === 'standard' || rawDfyTier === 'kill' || rawDfyTier === 'atonly')
+          ? rawDfyTier
+          : def.dafeiyuTier;
+        const rawDfySub: string = mergeStr('dafeiyuSubMode', def.dafeiyuSubMode);
+        out.dafeiyuSubMode = (rawDfySub === 'only' || rawDfySub === 'whole' || rawDfySub === 'none')
+          ? rawDfySub
+          : def.dafeiyuSubMode;
+        const rawDfyWords = parsed['dafeiyuWords'];
+        if (Array.isArray(rawDfyWords)) {
+          const cleanDfyWords: string[] = [];
+          const seenW: Set<string> = new Set<string>();
+          for (let i = 0; i < rawDfyWords.length && cleanDfyWords.length < 1000; i++) {
+            const w: string = String(rawDfyWords[i] ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+            const lw: string = w.toLowerCase();
+            if (w !== '' && !seenW.has(lw)) {
+              seenW.add(lw);
+              cleanDfyWords.push(w);
+            }
+          }
+          out.dafeiyuWords = cleanDfyWords;
+        }
+        const rawDfyNames = parsed['dafeiyuNames'];
+        if (Array.isArray(rawDfyNames)) {
+          const cleanDfyNames: string[] = [];
+          const seenN: Set<string> = new Set<string>();
+          for (let i = 0; i < rawDfyNames.length && cleanDfyNames.length < 1000; i++) {
+            const n: string = String(rawDfyNames[i] ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+            const ln: string = n.toLowerCase();
+            if (n !== '' && !seenN.has(ln)) {
+              seenN.add(ln);
+              cleanDfyNames.push(n);
+            }
+          }
+          out.dafeiyuNames = cleanDfyNames;
+        }
+        out.dafeiyuShowCount = mergeBool('dafeiyuShowCount', def.dafeiyuShowCount);
 
         const rawRemarks = parsed['upRemarks'];
         if (rawRemarks !== undefined && rawRemarks !== null && typeof rawRemarks === 'object' && !Array.isArray(rawRemarks)) {
@@ -1432,8 +1485,12 @@ export class PrefsStore {
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
+    AppStorage.setOrCreate('aiCommentEngine', cfg.aiCommentEngine);
     AppStorage.setOrCreate('aiCommentThreshold', cfg.aiCommentThreshold);
     AppStorage.setOrCreate('aiCommentAvatarScan', cfg.aiCommentAvatarScan);
+    AppStorage.setOrCreate('dafeiyuTier', cfg.dafeiyuTier);
+    AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
+    AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
     AppStorage.setOrCreate('upRemarkRev', Date.now());
     AppStorage.setOrCreate('settingsRev', Date.now());
   }
@@ -1882,8 +1939,14 @@ export class PrefsStore {
     bundle['blockDynVideo'] = cfg.blockDynVideo as Object;
     bundle['blockGoodsComment'] = cfg.blockGoodsComment as Object;
     bundle['aiCommentFilterMode'] = cfg.aiCommentFilterMode as Object;
+    bundle['aiCommentEngine'] = cfg.aiCommentEngine as Object;
     bundle['aiCommentThreshold'] = cfg.aiCommentThreshold as Object;
     bundle['aiCommentAvatarScan'] = cfg.aiCommentAvatarScan as Object;
+    bundle['dafeiyuTier'] = cfg.dafeiyuTier as Object;
+    bundle['dafeiyuSubMode'] = cfg.dafeiyuSubMode as Object;
+    bundle['dafeiyuWords'] = cfg.dafeiyuWords as Object;
+    bundle['dafeiyuNames'] = cfg.dafeiyuNames as Object;
+    bundle['dafeiyuShowCount'] = cfg.dafeiyuShowCount as Object;
     bundle['danmakuBlockedWords'] = cfg.danmakuBlockedWords as Object;
     bundle['blockedMids'] = PrefsStore.loadBlockedMids() as Object;
     bundle['upRemarks'] = cfg.upRemarks as Object;
@@ -1952,11 +2015,60 @@ export class PrefsStore {
           cfg.aiCommentFilterMode = aiMode;
         }
       }
+      if (typeof obj['aiCommentEngine'] === 'string') {
+        const aiEng: string = obj['aiCommentEngine'] as string;
+        if (aiEng === 'smart' || aiEng === 'dafeiyu' || aiEng === 'both') {
+          cfg.aiCommentEngine = aiEng;
+        }
+      }
       if (typeof obj['aiCommentThreshold'] === 'number' && Number.isFinite(obj['aiCommentThreshold'] as number)) {
         cfg.aiCommentThreshold = Math.max(20, Math.min(95, Math.round(obj['aiCommentThreshold'] as number)));
       }
       if (typeof obj['aiCommentAvatarScan'] === 'boolean') {
         cfg.aiCommentAvatarScan = obj['aiCommentAvatarScan'] as boolean;
+      }
+      if (typeof obj['dafeiyuTier'] === 'string') {
+        const dt: string = obj['dafeiyuTier'] as string;
+        if (dt === 'cup' || dt === 'standard' || dt === 'kill' || dt === 'atonly') {
+          cfg.dafeiyuTier = dt;
+        }
+      }
+      if (typeof obj['dafeiyuSubMode'] === 'string') {
+        const ds: string = obj['dafeiyuSubMode'] as string;
+        if (ds === 'only' || ds === 'whole' || ds === 'none') {
+          cfg.dafeiyuSubMode = ds;
+        }
+      }
+      if (Array.isArray(obj['dafeiyuWords'])) {
+        const rawW = obj['dafeiyuWords'] as Object[];
+        const cleanW: string[] = [];
+        const seenW: Set<string> = new Set<string>();
+        for (let i = 0; i < rawW.length && cleanW.length < 1000; i++) {
+          const w: string = String(rawW[i] ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+          const lw: string = w.toLowerCase();
+          if (w !== '' && !seenW.has(lw)) {
+            seenW.add(lw);
+            cleanW.push(w);
+          }
+        }
+        cfg.dafeiyuWords = cleanW;
+      }
+      if (Array.isArray(obj['dafeiyuNames'])) {
+        const rawN = obj['dafeiyuNames'] as Object[];
+        const cleanN: string[] = [];
+        const seenN: Set<string> = new Set<string>();
+        for (let i = 0; i < rawN.length && cleanN.length < 1000; i++) {
+          const n: string = String(rawN[i] ?? '').trim().replace(/\s+/g, ' ').slice(0, 24);
+          const ln: string = n.toLowerCase();
+          if (n !== '' && !seenN.has(ln)) {
+            seenN.add(ln);
+            cleanN.push(n);
+          }
+        }
+        cfg.dafeiyuNames = cleanN;
+      }
+      if (typeof obj['dafeiyuShowCount'] === 'boolean') {
+        cfg.dafeiyuShowCount = obj['dafeiyuShowCount'] as boolean;
       }
       if (Array.isArray(obj['danmakuBlockedWords'])) {
         cfg.danmakuBlockedWords = obj['danmakuBlockedWords'] as string[];

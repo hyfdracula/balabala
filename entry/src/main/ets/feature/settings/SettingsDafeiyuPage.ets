@@ -1,0 +1,601 @@
+import { FloatingBarSpec } from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import {
+  DAFEIYU_MAX_ENTRY_LEN,
+  DAFEIYU_MAX_NAMES,
+  DAFEIYU_MAX_WORDS,
+  DafeiyuRuleEngine,
+  DafeiyuValidateResult
+} from '../../core/filter/DafeiyuRuleEngine';
+import { AppSettings, PrefsStore, defaultAppSettings } from '../../core/storage/PrefsStore';
+import {
+  OptionSheetContent,
+  PickOption,
+  SettingsDivider,
+  SettingsGroupTitle,
+  SettingsHeader,
+  SettingsLinkRow,
+  SettingsToggleRow
+} from './SettingsWidgets';
+
+const DFY_MODE_OPTS: PickOption[] = [
+  { id: 'fold', label: '折叠疑似（推荐）', desc: '将命中评论折叠为单行灰条，可点击展开或一键拉黑' },
+  { id: 'hide', label: '直接隐藏', desc: '命中后直接从评论区移除（置顶/UP主/白名单自动豁免）' },
+  { id: 'off', label: '关闭', desc: '关闭全部大肥鱼与 AI 评论净化' }
+];
+
+const DFY_ENGINE_OPTS: PickOption[] = [
+  {
+    id: 'smart',
+    label: '智能综合评分（原有系统）',
+    desc: '离线多维加权打分（昵称/签名/AI话术/前科）+ 灰区头像鲸鱼蓝采样，低误伤'
+  },
+  {
+    id: 'dafeiyu',
+    label: '大肥鱼规则 Pro（新增筛选系统）',
+    desc: '对标 bilibili-dafeiyu-blocker 四档规则（小杯/标准/杀戮/只屏蔽@），简繁通吃直杀'
+  },
+  {
+    id: 'both',
+    label: '双引擎联合（智能 + 规则）',
+    desc: '同时启用两套筛选系统，任意一方命中即按当前方式折叠或隐藏'
+  }
+];
+
+const DFY_TIER_OPTS: PickOption[] = [
+  {
+    id: 'cup',
+    label: '小杯（低误伤）',
+    desc: '账号名含「肥鱼」，或正文含 大肥鱼 / 肥鱼 / 鲸鱼 / 大肥鲸 / 鲸鱼娘 / 本鲸 / 本鱼 / 本肥鱼 / 主人（简繁通吃）'
+  },
+  {
+    id: 'standard',
+    label: '标准（默认推荐）',
+    desc: '小杯全部规则 + 所有正文真实 @某人（自动剥离「回复 @xxx :」与邮箱裸 @）'
+  },
+  {
+    id: 'kill',
+    label: '杀戮（强力清理）',
+    desc: '标准全部规则 + 单字「鱼/鲸」+ 全角「：；」+ 破折号「——/--」+ 直角引号「」'
+  },
+  {
+    id: 'atonly',
+    label: '只屏蔽 @',
+    desc: '仅按正文真实 @某人 拦截（自定义屏蔽词、自定义用户名与内置「肥鱼」账号名仍生效）'
+  }
+];
+
+const DFY_SUB_OPTS: PickOption[] = [
+  {
+    id: 'only',
+    label: '只处理楼中楼（默认）',
+    desc: '主楼命中整楼处理；主楼未命中时仅处理命中的楼中楼，并同步修正回复计数'
+  },
+  {
+    id: 'whole',
+    label: '整楼处理',
+    desc: '主楼或任意楼中楼命中即整楼折叠/隐藏（避免点开空楼；置顶/豁免主楼仍保留）'
+  },
+  {
+    id: 'none',
+    label: '不管楼中楼',
+    desc: '大肥鱼规则仅检测一级主楼，楼中楼回复原样保留'
+  }
+];
+
+const DFY_SMART_TH_OPTS: PickOption[] = [
+  { id: '68', label: '宽松（68 分）', desc: '仅拦截明显大肥鱼/自曝 AI 评论，极低误伤' },
+  { id: '55', label: '均衡（55 分·默认）', desc: '兼顾识别率与真人防误伤，推荐默认档位' },
+  { id: '42', label: '严格（42 分）', desc: '更积极拦截疑似 AI 总结腔与低等级刷评' }
+];
+
+function findPickLabel(opts: PickOption[], id: string, fallback: string): string {
+  for (let i = 0; i < opts.length; i++) {
+    if (opts[i].id === id) {
+      return opts[i].label;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * 打击大肥鱼 Pro 独立筛选系统设置页：
+ * - 支持在「智能综合评分」「大肥鱼规则 Pro」「双引擎联合」之间自由切换；
+ * - 完整提供四档屏蔽强度（小杯 / 标准 / 杀戮 / 只屏蔽 @）、三档楼中楼策略、简繁通吃自定义屏蔽词与自定义屏蔽用户名；
+ * - 支持评论区顶部净化统计条开关、各项豁免控制与一键恢复默认。
+ */
+@Component
+export struct SettingsDafeiyuPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private sheetOpen: boolean = false;
+  @State private sheetKind: string = ''; // 'mode' | 'tier' | 'sub' | 'th' | 'words' | 'names'
+  @State private draftText: string = '';
+
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    PrefsStore.saveSettings(s);
+    this.cfg = PrefsStore.settings();
+  }
+
+  private openSheet(kind: string): void {
+    this.sheetKind = kind;
+    this.draftText = '';
+    this.sheetOpen = true;
+  }
+
+  private currentEntries(): string[] {
+    return this.sheetKind === 'names' ? this.cfg.dafeiyuNames : this.cfg.dafeiyuWords;
+  }
+
+  private addCustomEntry(): void {
+    const isName: boolean = this.sheetKind === 'names';
+    const existing: string[] = isName ? this.cfg.dafeiyuNames : this.cfg.dafeiyuWords;
+    const cap: number = isName ? DAFEIYU_MAX_NAMES : DAFEIYU_MAX_WORDS;
+    const unit: string = isName ? '用户名' : '屏蔽词';
+    const check: DafeiyuValidateResult = DafeiyuRuleEngine.validateEntry(this.draftText, existing, cap, unit);
+    if (!check.ok) {
+      Toast.info(check.msg);
+      return;
+    }
+    this.save((c: AppSettings) => {
+      if (isName) {
+        c.dafeiyuNames = c.dafeiyuNames.concat([check.word]);
+      } else {
+        c.dafeiyuWords = c.dafeiyuWords.concat([check.word]);
+      }
+    });
+    this.draftText = '';
+    Haptics.tick();
+  }
+
+  private removeCustomEntryAt(idx: number): void {
+    const isName: boolean = this.sheetKind === 'names';
+    this.save((c: AppSettings) => {
+      if (isName) {
+        const next: string[] = c.dafeiyuNames.slice();
+        next.splice(idx, 1);
+        c.dafeiyuNames = next;
+      } else {
+        const next: string[] = c.dafeiyuWords.slice();
+        next.splice(idx, 1);
+        c.dafeiyuWords = next;
+      }
+    });
+    Haptics.soft();
+  }
+
+  private clearCustomEntries(): void {
+    const isName: boolean = this.sheetKind === 'names';
+    this.save((c: AppSettings) => {
+      if (isName) {
+        c.dafeiyuNames = [];
+      } else {
+        c.dafeiyuWords = [];
+      }
+    });
+    Haptics.soft();
+    Toast.ok(isName ? '已清空自定义屏蔽用户名' : '已清空自定义大肥鱼屏蔽词');
+  }
+
+  private isFilterOn(): boolean {
+    return this.cfg.aiCommentFilterMode !== 'off';
+  }
+
+  private usesDafeiyu(): boolean {
+    return this.isFilterOn() && DafeiyuRuleEngine.usesDafeiyuEngine(this.cfg.aiCommentEngine);
+  }
+
+  private usesSmart(): boolean {
+    return this.isFilterOn() && DafeiyuRuleEngine.usesSmartEngine(this.cfg.aiCommentEngine);
+  }
+
+  private sheetOpts(): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      this.sheetOpen = false;
+    });
+    opts.preferType = this.winWidthVp >= 600 ? SheetType.CENTER : SheetType.BOTTOM;
+    return opts;
+  }
+
+  @Builder
+  configSheet() {
+    if (this.sheetKind === 'mode') {
+      OptionSheetContent({
+        title: '命中处理方式',
+        options: DFY_MODE_OPTS,
+        selectedId: this.cfg.aiCommentFilterMode,
+        onPick: (id: string) => {
+          const mode: string = (id === 'off' || id === 'hide') ? id : 'fold';
+          this.save((c: AppSettings) => { c.aiCommentFilterMode = mode; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'tier') {
+      OptionSheetContent({
+        title: '大肥鱼屏蔽强度档位',
+        options: DFY_TIER_OPTS,
+        selectedId: DafeiyuRuleEngine.normalizeTier(this.cfg.dafeiyuTier),
+        onPick: (id: string) => {
+          const tier: string = DafeiyuRuleEngine.normalizeTier(id);
+          this.save((c: AppSettings) => { c.dafeiyuTier = tier; });
+          this.sheetOpen = false;
+          if (tier === 'kill') {
+            Toast.info('已切换至「杀戮」档，如误伤正常评论可随时切回「标准」或折叠模式');
+          }
+        }
+      })
+    } else if (this.sheetKind === 'sub') {
+      OptionSheetContent({
+        title: '楼中楼处理策略',
+        options: DFY_SUB_OPTS,
+        selectedId: DafeiyuRuleEngine.normalizeSubMode(this.cfg.dafeiyuSubMode),
+        onPick: (id: string) => {
+          const sub: string = DafeiyuRuleEngine.normalizeSubMode(id);
+          this.save((c: AppSettings) => { c.dafeiyuSubMode = sub; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'th') {
+      OptionSheetContent({
+        title: '智能评分识别灵敏度',
+        options: DFY_SMART_TH_OPTS,
+        selectedId: String(this.cfg.aiCommentThreshold),
+        onPick: (id: string) => {
+          const th: number = Number(id);
+          this.save((c: AppSettings) => {
+            c.aiCommentThreshold = Number.isFinite(th) && th >= 20 && th <= 95 ? Math.round(th) : 55;
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else {
+      // 自定义大肥鱼屏蔽词 / 自定义屏蔽用户名编辑
+      Column({ space: 12 }) {
+        Row() {
+          Text(this.sheetKind === 'names' ? '自定义大肥鱼屏蔽用户名' : '自定义大肥鱼屏蔽词')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+          if (this.currentEntries().length > 0) {
+            Text('清空')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.err)
+              .padding({ left: 8, right: 4, top: 4, bottom: 4 })
+              .onClick(() => { this.clearCustomEntries(); })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Text(this.sheetKind === 'names'
+          ? ('发评人昵称包含任意条目即整条拦截（不分大小写，全档位生效，「鱼/鲸」简繁通吃，最多 ' + DAFEIYU_MAX_NAMES + ' 条、单条 ' + DAFEIYU_MAX_ENTRY_LEN + ' 字）。内置「肥鱼」账号名规则始终生效。')
+          : ('评论正文包含任意条目即拦截（不分大小写，全档位生效，「鱼/鲸」简繁通吃，最多 ' + DAFEIYU_MAX_WORDS + ' 条、单条 ' + DAFEIYU_MAX_ENTRY_LEN + ' 字）。'))
+          .fontSize(11.5)
+          .fontColor(Tokens.dim2)
+          .lineHeight(17)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({
+            text: this.draftText,
+            placeholder: this.sheetKind === 'names' ? '输入用户名关键词，如 水军...' : '输入大肥鱼屏蔽词，回车添加...'
+          })
+            .layoutWeight(1)
+            .height(40)
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => { this.draftText = v; })
+            .onSubmit(() => { this.addCustomEntry(); })
+
+          Text('添加')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => { this.addCustomEntry(); })
+        }
+        .width('100%')
+
+        if (this.currentEntries().length === 0) {
+          Text(this.sheetKind === 'names' ? '暂未添加自定义屏蔽用户名' : '暂未添加自定义大肥鱼屏蔽词')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .padding({ top: 10, bottom: 10 })
+        } else {
+          Scroll() {
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(this.currentEntries(), (entry: string, idx: number) => {
+                Row({ space: 6 }) {
+                  Text(entry).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                  SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
+                }
+                .padding({ left: 11, right: 9, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .margin({ right: 8, bottom: 8 })
+                .onClick(() => { this.removeCustomEntryAt(idx); })
+              }, (entry: string, idx: number) => this.sheetKind + '_' + entry + '_' + idx)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 280 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    }
+  }
+
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '打击大肥鱼 Pro',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
+
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 10 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            // 1. 命中处理方式
+            SettingsGroupTitle({ label: '工作模式' })
+            Column() {
+              SettingsLinkRow({
+                title: '命中处理方式',
+                subtitle: '推荐「折叠疑似」防误伤，也可切换为「直接隐藏」一键清空',
+                valueText: findPickLabel(DFY_MODE_OPTS, this.cfg.aiCommentFilterMode, '折叠疑似（推荐）'),
+                onTap: () => { this.openSheet('mode'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 2. 筛选系统选择（直选三选一）
+            SettingsGroupTitle({ label: '筛选系统选择（可自由切换）' })
+            Column() {
+              ForEach(DFY_ENGINE_OPTS, (opt: PickOption, idx: number) => {
+                if (idx > 0) {
+                  SettingsDivider()
+                }
+                Row({ space: 10 }) {
+                  Column({ space: 3 }) {
+                    Text(opt.label)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(this.cfg.aiCommentEngine === opt.id ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.cfg.aiCommentEngine === opt.id ? Tokens.accent : Tokens.fg)
+                    if (opt.desc !== undefined && opt.desc !== '') {
+                      Text(opt.desc)
+                        .fontSize(11.5)
+                        .fontColor(Tokens.dim2)
+                        .lineHeight(16)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  if (this.cfg.aiCommentEngine === opt.id) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(16)
+                      .fontColor([Tokens.accent])
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .backgroundColor(this.cfg.aiCommentEngine === opt.id ? Tokens.accentSoft : Color.Transparent)
+                .opacity(this.isFilterOn() ? 1.0 : 0.42)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                .onClick(() => {
+                  if (!this.isFilterOn()) {
+                    Toast.info('请先将「命中处理方式」切换为折叠或隐藏');
+                    return;
+                  }
+                  Haptics.tick();
+                  this.save((c: AppSettings) => { c.aiCommentEngine = opt.id; });
+                  Toast.ok('已切换至「' + DafeiyuRuleEngine.engineLabel(opt.id) + '」');
+                })
+              }, (opt: PickOption) => opt.id + '_' + (this.cfg.aiCommentEngine === opt.id ? '1' : '0') + '_' + (this.isFilterOn() ? 'on' : 'off'))
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 3. 大肥鱼规则筛选 Pro 参数
+            SettingsGroupTitle({ label: '大肥鱼规则筛选（Pro · 简繁通吃）' })
+            Column() {
+              SettingsLinkRow({
+                title: '屏蔽强度档位',
+                subtitle: DafeiyuRuleEngine.tierDesc(this.cfg.dafeiyuTier),
+                valueText: DafeiyuRuleEngine.tierLabel(this.cfg.dafeiyuTier),
+                disabled: !this.usesDafeiyu(),
+                onTap: () => { this.openSheet('tier'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '楼中楼处理策略',
+                subtitle: DafeiyuRuleEngine.subModeDesc(this.cfg.dafeiyuSubMode),
+                valueText: DafeiyuRuleEngine.subModeLabel(this.cfg.dafeiyuSubMode),
+                disabled: !this.usesDafeiyu(),
+                onTap: () => { this.openSheet('sub'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '自定义大肥鱼屏蔽词',
+                subtitle: '匹配评论正文，所有档位生效，「鱼/鲸」简繁通吃',
+                valueText: this.cfg.dafeiyuWords.length > 0 ? (this.cfg.dafeiyuWords.length + ' 条') : '',
+                disabled: !this.usesDafeiyu(),
+                onTap: () => { this.openSheet('words'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '自定义大肥鱼屏蔽用户名',
+                subtitle: '匹配发评人昵称，额外叠加在内置「肥鱼」账号名规则上',
+                valueText: this.cfg.dafeiyuNames.length > 0 ? (this.cfg.dafeiyuNames.length + ' 条') : '',
+                disabled: !this.usesDafeiyu(),
+                onTap: () => { this.openSheet('names'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 4. 智能综合评分参数（原有系统）
+            SettingsGroupTitle({ label: '智能综合评分（原有系统）' })
+            Column() {
+              SettingsLinkRow({
+                title: 'AI 识别灵敏度',
+                subtitle: '宽松 68 / 均衡 55 / 严格 42，调节离线多维评分阈值',
+                valueText: findPickLabel(DFY_SMART_TH_OPTS, String(this.cfg.aiCommentThreshold), '均衡（55 分·默认）'),
+                disabled: !this.usesSmart(),
+                onTap: () => { this.openSheet('th'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '灰区头像鲸鱼蓝检测',
+                subtitle: '仅对灰区疑似评论后台轻量采样头像蓝色占比，首屏零阻塞',
+                isOn: this.cfg.aiCommentAvatarScan,
+                disabled: !this.usesSmart(),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiCommentAvatarScan = v; }); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            // 5. 评论区提示与豁免
+            SettingsGroupTitle({ label: '评论区提示与豁免' })
+            Column() {
+              SettingsToggleRow({
+                title: '评论区顶部显示净化统计与快捷筛选',
+                subtitle: '在视频/动态/专栏评论区顶部显示已净化条数，并支持原位切换筛选系统与一键拉黑',
+                isOn: this.cfg.dafeiyuShowCount,
+                disabled: !this.isFilterOn(),
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dafeiyuShowCount = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '保留 UP 主置顶评论',
+                subtitle: '置顶评论免受规则与评分拦截',
+                isOn: this.cfg.exemptTopComment,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptTopComment = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '豁免 UP 主本人评论',
+                isOn: this.cfg.exemptUpOwnerComment,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpOwnerComment = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '豁免 UP 主点赞的评论',
+                isOn: this.cfg.exemptUpLikedComment,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpLikedComment = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '豁免 UP 主回复的评论',
+                isOn: this.cfg.exemptUpRepliedComment,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '恢复大肥鱼 Pro 默认参数',
+                subtitle: '重置处理方式、筛选系统、档位与楼中楼策略（保留自定义词表）',
+                onTap: () => {
+                  const def: AppSettings = defaultAppSettings();
+                  this.save((c: AppSettings) => {
+                    c.aiCommentFilterMode = def.aiCommentFilterMode;
+                    c.aiCommentEngine = def.aiCommentEngine;
+                    c.aiCommentThreshold = def.aiCommentThreshold;
+                    c.aiCommentAvatarScan = def.aiCommentAvatarScan;
+                    c.dafeiyuTier = def.dafeiyuTier;
+                    c.dafeiyuSubMode = def.dafeiyuSubMode;
+                    c.dafeiyuShowCount = def.dafeiyuShowCount;
+                  });
+                  Haptics.success();
+                  Toast.ok('已恢复大肥鱼 Pro 默认参数');
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            Text('规则筛选参考开源项目 bilibili-dafeiyu-blocker，全流程本机离线运行，共享 UP 白名单自动豁免。杀戮档会拦截含单字鱼/鲸及常见标点的正常评论，若误伤偏多可随时切回「标准」或「折叠疑似」模式。')
+              .fontSize(12)
+              .fontColor(Tokens.dim2)
+              .lineHeight(18)
+              .width('100%')
+              .padding({ left: 6, right: 6, top: 2 })
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.sheetOpen, this.configSheet(), this.sheetOpts())
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+  }
+}

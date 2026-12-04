@@ -23,7 +23,8 @@ import {
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 import { bvToAv } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
-import { HomeFilterEngine } from '../filter/HomeFilterEngine';
+import { AiCommentGuard } from '../filter/AiCommentGuard';
+import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 
@@ -1318,7 +1319,9 @@ export class BiliVideoApi {
         }
       }
     }
-    return HomeFilterEngine.filterComments(out, detectedUpMid);
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, false);
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, page === 1);
+    return outcome.items;
   }
 
   static async fetchSubComments(
@@ -1375,7 +1378,9 @@ export class BiliVideoApi {
     } else if (subSort === 2 && out.length > 1) {
       out.sort((a: CommentItem, b: CommentItem) => b.ctime - a.ctime);
     }
-    return HomeFilterEngine.filterComments(out, detectedUpMid);
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+    return outcome.items;
   }
 
   static async likeComment(oid: string, type: number, rpid: string, like: boolean): Promise<boolean> {

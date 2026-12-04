@@ -1,4 +1,5 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -87,8 +88,7 @@ export struct DynamicDetailPage {
   private subPage: number = 1;
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiMainScopeKey: string = 'dynd_main_' + String(Date.now());
   private readonly aiSubScopeKey: string = 'dynd_sub_' + String(Date.now());
 
@@ -136,16 +136,14 @@ export struct DynamicDetailPage {
   private onGlobalSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
-    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
-    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
-    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiThreshold = cfg.aiCommentThreshold;
-    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
-    if (!modeChanged && !thChanged && !scanChanged) {
+    const nextSig: string = AiCommentGuard.configSignature(cfg);
+    if (nextSig === this.lastAiConfigSig) {
       return;
     }
-    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide') {
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiConfigSig = nextSig;
+    this.unfoldedAiCommentIds = [];
+    if (prevMode === 'hide') {
       void this.loadComments();
       if (this.subSheetOpen && this.subTarget !== null) {
         this.openSubReplies(this.subTarget);
@@ -153,11 +151,11 @@ export struct DynamicDetailPage {
       return;
     }
     if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.dyn.authorMid);
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.dyn.authorMid, false);
       this.scheduleMainAvatarScan(this.comments, true);
     }
     if (this.subReplies.length > 0) {
-      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, this.dyn.authorMid);
+      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, this.dyn.authorMid, true);
       this.scheduleSubAvatarScan(this.subReplies, true);
     }
   }
@@ -181,9 +179,20 @@ export struct DynamicDetailPage {
       return;
     }
     PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    const oid: string = this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id;
+    const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
+    AiCommentGuard.notifyBlockedMidsInScope(oid, ctype, [c.mid]);
     this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
     this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
     Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private batchBlockDynAiMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    this.comments = AiCommentGuard.removeMidsFromList(this.comments, mids);
+    this.subReplies = AiCommentGuard.removeMidsFromList(this.subReplies, mids);
   }
 
   private scheduleMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
@@ -222,7 +231,8 @@ export struct DynamicDetailPage {
           this.subReplies = next;
         }
       },
-      resetScope
+      resetScope,
+      true
     );
   }
 
@@ -496,7 +506,7 @@ export struct DynamicDetailPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.comments = cloned;
         }
@@ -557,7 +567,7 @@ export struct DynamicDetailPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.subReplies = cloned;
         }
@@ -779,6 +789,7 @@ export struct DynamicDetailPage {
                   AiCommentFoldBar({
                     reason: c.aiBotReason ?? '',
                     score: c.aiBotScore ?? 0,
+                    isRuleHit: c.aiBotRuleHit === true,
                     canBlock: c.mid > 0,
                     compact: true,
                     onExpand: () => { this.unfoldAiComment('dsub_' + c.rpid); },
@@ -903,7 +914,7 @@ export struct DynamicDetailPage {
               .alignItems(VerticalAlign.Top)
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
 
           ListItem() {
             Row() {
@@ -1525,6 +1536,14 @@ export struct DynamicDetailPage {
               .width('100%')
               .padding({ top: 4 })
 
+              DafeiyuCommentBanner({
+                oid: this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id,
+                commentType: this.dyn.commentType > 0 ? this.dyn.commentType : 17,
+                inSheet: false,
+                onBatchBlock: (mids: number[]) => { this.batchBlockDynAiMids(mids); },
+                onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+              })
+
               if (this.commentsLoading) {
                 Column() {
                   LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -1545,6 +1564,7 @@ export struct DynamicDetailPage {
                       AiCommentFoldBar({
                         reason: c.aiBotReason ?? '',
                         score: c.aiBotScore ?? 0,
+                        isRuleHit: c.aiBotRuleHit === true,
                         canBlock: c.mid > 0,
                         onExpand: () => { this.unfoldAiComment(c.rpid); },
                         onBlock: () => { this.blockDynAiCommentUser(c); }
@@ -1701,7 +1721,7 @@ export struct DynamicDetailPage {
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                 }
                 .width('100%')
               }

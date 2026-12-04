@@ -1,4 +1,5 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -264,8 +265,7 @@ export struct StoryPage {
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiMainScopeKey: string = 'story_main_' + String(Date.now());
   private readonly aiSubScopeKey: string = 'story_sub_' + String(Date.now());
   @State private subRoot: CommentItem | null = null;
@@ -1378,16 +1378,14 @@ export struct StoryPage {
   private syncAiCommentGuardFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
-    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
-    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
-    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiThreshold = cfg.aiCommentThreshold;
-    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
-    if (!modeChanged && !thChanged && !scanChanged) {
+    const nextSig: string = AiCommentGuard.configSignature(cfg);
+    if (nextSig === this.lastAiConfigSig) {
       return;
     }
-    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentOid !== '') {
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiConfigSig = nextSig;
+    this.unfoldedAiCommentIds = [];
+    if (prevMode === 'hide' && this.commentOid !== '') {
       void this.loadStoryComments(true);
       if (this.subRoot !== null) {
         this.openStorySubReplies(this.subRoot);
@@ -1396,11 +1394,11 @@ export struct StoryPage {
     }
     const upMid: number = this.resolveStoryOwnerMid();
     if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid);
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid, false);
       this.scheduleStoryMainAvatarScan(this.comments, true);
     }
     if (this.subReplies.length > 0) {
-      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, upMid);
+      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, upMid, true);
       this.scheduleStorySubAvatarScan(this.subReplies, true);
     }
   }
@@ -1424,9 +1422,18 @@ export struct StoryPage {
       return;
     }
     PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    AiCommentGuard.notifyBlockedMidsInScope(c.oid !== '' ? c.oid : this.commentOid, c.type > 0 ? c.type : 1, [c.mid]);
     this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
     this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
     Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private batchBlockStoryAiMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    this.comments = AiCommentGuard.removeMidsFromList(this.comments, mids);
+    this.subReplies = AiCommentGuard.removeMidsFromList(this.subReplies, mids);
   }
 
   private scheduleStoryMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
@@ -1465,7 +1472,8 @@ export struct StoryPage {
           this.subReplies = next;
         }
       },
-      resetScope
+      resetScope,
+      true
     );
   }
 
@@ -1966,7 +1974,8 @@ export struct StoryPage {
       if (reset) {
         this.comments = list;
         this.commentPage = 1;
-        this.commentsHasMore = list.length >= 10;
+        const cleanedRoots: number = AiCommentGuard.getScopeSnapshot(oid, 1).rootCount;
+        this.commentsHasMore = (list.length + cleanedRoots) >= 10;
         this.commentsLoading = false;
         this.scheduleStoryMainAvatarScan(list, true);
       } else {
@@ -2035,7 +2044,7 @@ export struct StoryPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.comments = arr;
         }
@@ -2127,7 +2136,7 @@ export struct StoryPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.subReplies = arr;
         }
@@ -2666,6 +2675,7 @@ export struct StoryPage {
                     AiCommentFoldBar({
                       reason: sc.aiBotReason ?? '',
                       score: sc.aiBotScore ?? 0,
+                      isRuleHit: sc.aiBotRuleHit === true,
                       canBlock: sc.mid > 0,
                       compact: true,
                       onExpand: () => { this.unfoldAiComment('ssub_' + sc.rpid); },
@@ -2805,7 +2815,7 @@ export struct StoryPage {
                 .alignItems(VerticalAlign.Top)
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotScore ?? 0)) : 'an'))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : 'an'))
 
             ListItem() {
               Row() {
@@ -2969,6 +2979,24 @@ export struct StoryPage {
         .padding({ left: 16, right: 16, top: 18, bottom: 10 })
         .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
+        if (this.commentOid !== '') {
+          Row() {
+            DafeiyuCommentBanner({
+              oid: this.commentOid,
+              commentType: 1,
+              inSheet: true,
+              compact: true,
+              onBatchBlock: (mids: number[]) => { this.batchBlockStoryAiMids(mids); },
+              onOpenFullSettings: () => {
+                this.commentSheetOpen = false;
+                this.stack.pushPathByName('settings_dafeiyu', null);
+              }
+            })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 6, bottom: 2 })
+        }
+
         if (this.commentsLoading) {
           Column() {
             LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -2992,6 +3020,7 @@ export struct StoryPage {
                     AiCommentFoldBar({
                       reason: c.aiBotReason ?? '',
                       score: c.aiBotScore ?? 0,
+                      isRuleHit: c.aiBotRuleHit === true,
                       canBlock: c.mid > 0,
                       onExpand: () => { this.unfoldAiComment('sm_' + c.rpid); },
                       onBlock: () => { this.blockStoryAiCommentUser(c); }
@@ -3139,7 +3168,9 @@ export struct StoryPage {
                       Column({ space: 4 }) {
                         ForEach(c.subReplies.slice(0, 2), (sr: CommentItem) => {
                           if (this.isAiFolded(sr, 'sprv_' + sr.rpid)) {
-                            Text('已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + Math.round(sr.aiBotScore ?? 0) + '%）')
+                            Text(sr.aiBotRuleHit === true
+                              ? ('已折叠大肥鱼回复（' + (sr.aiBotReason ?? '命中大肥鱼规则') + '）')
+                              : ('已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + Math.round(sr.aiBotScore ?? 0) + '%）'))
                               .fontSize(11.5)
                               .fontColor(Tokens.dim2)
                               .maxLines(1)
@@ -3173,7 +3204,7 @@ export struct StoryPage {
                           .width('100%')
                           .alignItems(VerticalAlign.Top)
                           }
-                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : '') + '_' + (this.isAiFolded(sr, 'sprv_' + sr.rpid) ? ('af' + (sr.aiBotScore ?? 0)) : 'an'))
+                        }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : '') + '_' + (this.isAiFolded(sr, 'sprv_' + sr.rpid) ? ('af' + (sr.aiBotRuleHit === true ? 'r' : '') + (sr.aiBotScore ?? 0) + (sr.aiBotReason ?? '')) : 'an'))
 
                         Row({ space: 2 }) {
                           Text('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
@@ -3203,7 +3234,7 @@ export struct StoryPage {
                 .alignItems(VerticalAlign.Top)
                 }
               }
-            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
 
             ListItem() {
               Row() {

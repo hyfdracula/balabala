@@ -3,6 +3,7 @@ import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -344,8 +345,7 @@ export struct PlayerPage {
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiMainScopeKey: string = 'player_main_' + String(Date.now());
   private readonly aiSubScopeKey: string = 'player_sub_' + String(Date.now());
   @State private commentDraft: string = '';
@@ -1979,16 +1979,14 @@ export struct PlayerPage {
   private syncAiCommentGuardFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
-    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
-    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
-    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiThreshold = cfg.aiCommentThreshold;
-    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
-    if (!modeChanged && !thChanged && !scanChanged) {
+    const nextSig: string = AiCommentGuard.configSignature(cfg);
+    if (nextSig === this.lastAiConfigSig) {
       return;
     }
-    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.loadedCommentOid !== '') {
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiConfigSig = nextSig;
+    this.unfoldedAiCommentIds = [];
+    if (prevMode === 'hide' && this.loadedCommentOid !== '') {
       void this.loadVideoComments(this.loadedCommentOid, this.commentSortMode, this.videoSessionSeq);
       if (this.subSheetOpen && this.subRoot !== null) {
         this.openSubReplies(this.subRoot);
@@ -1997,11 +1995,11 @@ export struct PlayerPage {
     }
     const upMid: number = this.resolveCurrentOwnerMid();
     if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid);
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid, false);
       this.scheduleMainAvatarScan(this.comments, true);
     }
     if (this.subReplies.length > 0) {
-      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, upMid);
+      this.subReplies = HomeFilterEngine.reapplyCommentFilter(this.subReplies, upMid, true);
       this.scheduleSubAvatarScan(this.subReplies, true);
     }
   }
@@ -2025,9 +2023,18 @@ export struct PlayerPage {
       return;
     }
     PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    AiCommentGuard.notifyBlockedMidsInScope(c.oid !== '' ? c.oid : this.loadedCommentOid, c.type > 0 ? c.type : 1, [c.mid]);
     this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
     this.subReplies = AiCommentGuard.removeMidFromList(this.subReplies, c.mid);
     Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private batchBlockAiCommentMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    this.comments = AiCommentGuard.removeMidsFromList(this.comments, mids);
+    this.subReplies = AiCommentGuard.removeMidsFromList(this.subReplies, mids);
   }
 
   private scheduleMainAvatarScan(list: CommentItem[], resetScope: boolean): void {
@@ -2066,7 +2073,8 @@ export struct PlayerPage {
           this.subReplies = next;
         }
       },
-      resetScope
+      resetScope,
+      true
     );
   }
 
@@ -2557,7 +2565,8 @@ export struct PlayerPage {
       upLiked: c.upLiked, upReplied: c.upReplied,
       sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
       aiBotScore: nextIsUp ? undefined : c.aiBotScore,
-      aiBotReason: nextIsUp ? undefined : c.aiBotReason
+      aiBotReason: nextIsUp ? undefined : c.aiBotReason,
+      aiBotRuleHit: nextIsUp ? undefined : c.aiBotRuleHit
     };
   }
 
@@ -2626,7 +2635,8 @@ export struct PlayerPage {
         return;
       }
       this.comments = list;
-      this.commentHasMore = list.length >= 15;
+      const cleanedRoots: number = AiCommentGuard.getScopeSnapshot(cleanOid, 1).rootCount;
+      this.commentHasMore = (list.length + cleanedRoots) >= 15;
       this.loadedCommentOid = cleanOid;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
@@ -5126,7 +5136,7 @@ export struct PlayerPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.subReplies = arr;
         }
@@ -5158,7 +5168,7 @@ export struct PlayerPage {
             subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
           };
           this.subReplies = arr;
         }
@@ -5966,6 +5976,7 @@ export struct PlayerPage {
                   AiCommentFoldBar({
                     reason: c.aiBotReason ?? '',
                     score: c.aiBotScore ?? 0,
+                    isRuleHit: c.aiBotRuleHit === true,
                     canBlock: c.mid > 0,
                     compact: true,
                     onExpand: () => { this.unfoldAiComment('sub_' + c.rpid); },
@@ -6143,7 +6154,7 @@ export struct PlayerPage {
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
 
           ListItem() {
             Row() {
@@ -9770,6 +9781,19 @@ export struct PlayerPage {
                 .width('100%')
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
 
+                // 大肥鱼 Pro 净化统计与快捷筛选切换条
+                Row() {
+                  DafeiyuCommentBanner({
+                    oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
+                    commentType: 1,
+                    inSheet: false,
+                    onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
+                    onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                  })
+                }
+                .width('100%')
+                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 4 })
+
                 if (this.commentsLoading) {
                   Column() {
                     LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -9794,6 +9818,7 @@ export struct PlayerPage {
                           AiCommentFoldBar({
                             reason: c.aiBotReason ?? '',
                             score: c.aiBotScore ?? 0,
+                            isRuleHit: c.aiBotRuleHit === true,
                             canBlock: c.mid > 0,
                             onExpand: () => { this.unfoldAiComment(c.rpid); },
                             onBlock: () => { this.blockAiCommentUser(c); }
@@ -9974,7 +9999,7 @@ export struct PlayerPage {
                                           subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
                                           upLiked: c.upLiked, upReplied: c.upReplied,
                                           sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason
+                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
                                         };
                                         this.comments = arr;
                                       }
@@ -10015,7 +10040,7 @@ export struct PlayerPage {
                                         subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
                                         upLiked: c.upLiked, upReplied: c.upReplied,
                                         sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                        aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason
+                                        aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
                                       };
                                       this.comments = arr;
                                     }
@@ -10053,7 +10078,7 @@ export struct PlayerPage {
                                           subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
                                           upLiked: c.upLiked, upReplied: c.upReplied,
                                           sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason
+                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
                                         };
                                         this.comments = arr;
                                       }
@@ -10105,7 +10130,7 @@ export struct PlayerPage {
                         )
                         }
                       }
-                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                     ListItem() {
                       Column({ space: 6 }) {
                         if (this.commentLoadingMore) {

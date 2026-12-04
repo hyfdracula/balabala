@@ -10,6 +10,7 @@ import {
   AiProviderPreset,
   AiTestResult
 } from '../../core/api/AiClientApi';
+import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { COMMON_BILI_ZONES, HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import {
   AppSettings,
@@ -842,11 +843,16 @@ export struct SettingsDynCommentPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'dynKws' | 'replyKws' | 'minLevel' | 'subSort'
   @State private kwDraft: string = '';
+
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
@@ -1144,6 +1150,13 @@ export struct SettingsDynCommentPage {
               SettingsGroupTitle({ label: '评论区过滤与豁免' })
               Column() {
                 SettingsLinkRow({
+                  title: '打击大肥鱼 Pro（筛选系统选择）',
+                  subtitle: '可选智能评分 / 大肥鱼规则 Pro（小杯·标准·杀戮·只屏蔽@）/ 双引擎',
+                  valueText: DafeiyuRuleEngine.shortStatusLabel(this.cfg),
+                  onTap: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
                   title: '大肥鱼 / AI 评论净化',
                   subtitle: '离线多维识别 AI 拟态/水军评论，默认折叠为灰条防误伤',
                   valueText: findOpt(AI_COMMENT_MODE_OPTS, this.cfg.aiCommentFilterMode),
@@ -1154,7 +1167,7 @@ export struct SettingsDynCommentPage {
                   title: 'AI 识别灵敏度',
                   subtitle: '宽松 68 / 均衡 55 / 严格 42，调节离线评分阈值',
                   valueText: findOpt(AI_COMMENT_THRESHOLD_OPTS, String(this.cfg.aiCommentThreshold)),
-                  disabled: this.cfg.aiCommentFilterMode === 'off',
+                  disabled: this.cfg.aiCommentFilterMode === 'off' || !DafeiyuRuleEngine.usesSmartEngine(this.cfg.aiCommentEngine),
                   onTap: () => { this.openSheet('aiThreshold'); }
                 })
                 SettingsDivider()
@@ -1162,7 +1175,7 @@ export struct SettingsDynCommentPage {
                   title: '灰区头像鲸鱼蓝检测',
                   subtitle: '仅对灰区疑似评论后台轻量采样头像蓝色占比，首屏零阻塞',
                   isOn: this.cfg.aiCommentAvatarScan,
-                  disabled: this.cfg.aiCommentFilterMode === 'off',
+                  disabled: this.cfg.aiCommentFilterMode === 'off' || !DafeiyuRuleEngine.usesSmartEngine(this.cfg.aiCommentEngine),
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiCommentAvatarScan = v; }); }
                 })
                 SettingsDivider()

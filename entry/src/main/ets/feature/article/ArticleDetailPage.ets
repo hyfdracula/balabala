@@ -1,4 +1,5 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -106,8 +107,7 @@ export struct ArticleDetailPage {
   @State private unfoldedAiCommentIds: string[] = [];
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiScopeKey: string = 'article_cmt_' + String(Date.now());
 
   aboutToAppear(): void {
@@ -126,16 +126,14 @@ export struct ArticleDetailPage {
   private onGlobalSettingsRev(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
-    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
-    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
-    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiThreshold = cfg.aiCommentThreshold;
-    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
-    if (!modeChanged && !thChanged && !scanChanged) {
+    const nextSig: string = AiCommentGuard.configSignature(cfg);
+    if (nextSig === this.lastAiConfigSig) {
       return;
     }
-    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentOid !== '') {
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiConfigSig = nextSig;
+    this.unfoldedAiCommentIds = [];
+    if (prevMode === 'hide' && this.commentOid !== '') {
       void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid).then((list: CommentItem[]) => {
         if (!this.pageDisposed) {
           this.comments = list;
@@ -145,7 +143,7 @@ export struct ArticleDetailPage {
       return;
     }
     if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.authorMid);
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.authorMid, false);
       this.scheduleArticleAvatarScan(this.comments, true);
     }
   }
@@ -169,8 +167,16 @@ export struct ArticleDetailPage {
       return;
     }
     PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    AiCommentGuard.notifyBlockedMidsInScope(this.commentOid, this.commentType, [c.mid]);
     this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
     Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private batchBlockArticleAiMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    this.comments = AiCommentGuard.removeMidsFromList(this.comments, mids);
   }
 
   private scheduleArticleAvatarScan(list: CommentItem[], resetScope: boolean): void {
@@ -614,11 +620,20 @@ export struct ArticleDetailPage {
                     .width('100%')
                     .padding({ top: 8 })
 
+                  DafeiyuCommentBanner({
+                    oid: this.commentOid,
+                    commentType: this.commentType,
+                    inSheet: false,
+                    onBatchBlock: (mids: number[]) => { this.batchBlockArticleAiMids(mids); },
+                    onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                  })
+
                   ForEach(this.comments, (c: CommentItem) => {
                     if (this.isAiFolded(c)) {
                       AiCommentFoldBar({
                         reason: c.aiBotReason ?? '',
                         score: c.aiBotScore ?? 0,
+                        isRuleHit: c.aiBotRuleHit === true,
                         canBlock: c.mid > 0,
                         onExpand: () => { this.unfoldAiComment(c.rpid); },
                         onBlock: () => { this.blockArticleAiCommentUser(c); }
@@ -717,7 +732,7 @@ export struct ArticleDetailPage {
                     .border(Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                 }
                 .width('100%')
               }

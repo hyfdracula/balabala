@@ -6,6 +6,7 @@ import {
   resolveEffectiveDynLayout
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -101,8 +102,7 @@ export struct DynamicTabPage {
   @State private unfoldedAiCommentIds: string[] = [];
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
-  private lastAiThreshold: number = PrefsStore.settings().aiCommentThreshold;
-  private lastAiAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private lastDynFilterSig: string = '';
   private readonly aiCmtScopeKey: string = 'dyntab_cmt_' + String(Date.now());
 
@@ -669,22 +669,20 @@ export struct DynamicTabPage {
       }
     }
     const prevMode: string = this.lastAiFilterMode;
-    const modeChanged: boolean = cfg.aiCommentFilterMode !== this.lastAiFilterMode;
-    const thChanged: boolean = cfg.aiCommentThreshold !== this.lastAiThreshold;
-    const scanChanged: boolean = cfg.aiCommentAvatarScan !== this.lastAiAvatarScan;
-    this.lastAiFilterMode = cfg.aiCommentFilterMode;
-    this.lastAiThreshold = cfg.aiCommentThreshold;
-    this.lastAiAvatarScan = cfg.aiCommentAvatarScan;
-    if (!modeChanged && !thChanged && !scanChanged) {
+    const nextSig: string = AiCommentGuard.configSignature(cfg);
+    if (nextSig === this.lastAiConfigSig) {
       return;
     }
-    if (prevMode === 'hide' && cfg.aiCommentFilterMode !== 'hide' && this.commentTarget !== null) {
+    this.lastAiFilterMode = cfg.aiCommentFilterMode;
+    this.lastAiConfigSig = nextSig;
+    this.unfoldedAiCommentIds = [];
+    if (prevMode === 'hide' && this.commentTarget !== null) {
       this.reloadDynComments(this.commentTarget);
       return;
     }
     if (this.comments.length > 0) {
       const upMid: number = this.commentTarget !== null ? this.commentTarget.authorMid : 0;
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid);
+      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid, false);
       this.scheduleDynTabAvatarScan(this.comments, upMid, true);
     }
   }
@@ -708,8 +706,20 @@ export struct DynamicTabPage {
       return;
     }
     PrefsStore.addLocalBlockedUp(c.mid, c.uname);
+    if (this.commentTarget !== null) {
+      const oid: string = this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id;
+      const ctype: number = this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17;
+      AiCommentGuard.notifyBlockedMidsInScope(oid, ctype, [c.mid]);
+    }
     this.comments = AiCommentGuard.removeMidFromList(this.comments, c.mid);
     Toast.ok('已拉黑该用户并移除评论');
+  }
+
+  private batchBlockDynTabAiMids(mids: number[]): void {
+    if (mids.length === 0) {
+      return;
+    }
+    this.comments = AiCommentGuard.removeMidsFromList(this.comments, mids);
   }
 
   private scheduleDynTabAvatarScan(list: CommentItem[], upMid: number, resetScope: boolean): void {
@@ -1059,6 +1069,24 @@ export struct DynamicTabPage {
       .width('100%')
       .padding({ left: 16, right: 16, top: 6 })
 
+      if (this.commentTarget !== null) {
+        Row() {
+          DafeiyuCommentBanner({
+            oid: this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id,
+            commentType: this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17,
+            inSheet: true,
+            compact: true,
+            onBatchBlock: (mids: number[]) => { this.batchBlockDynTabAiMids(mids); },
+            onOpenFullSettings: () => {
+              this.commentSheetOpen = false;
+              this.stack.pushPathByName('settings_dafeiyu', null);
+            }
+          })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 4, bottom: 2 })
+      }
+
       if (this.commentsLoading) {
         Column() {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -1082,6 +1110,7 @@ export struct DynamicTabPage {
                   AiCommentFoldBar({
                     reason: c.aiBotReason ?? '',
                     score: c.aiBotScore ?? 0,
+                    isRuleHit: c.aiBotRuleHit === true,
                     canBlock: c.mid > 0,
                     onExpand: () => { this.unfoldAiComment(c.rpid); },
                     onBlock: () => { this.blockDynTabAiCommentUser(c); }
@@ -1181,7 +1210,7 @@ export struct DynamicTabPage {
               .padding({ left: 16, right: 16, top: 4, bottom: 4 })
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotScore ?? 0)) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (this.isDynTabUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
         }
         .layoutWeight(1)
         .width('100%')

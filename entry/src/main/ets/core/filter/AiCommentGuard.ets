@@ -3,6 +3,7 @@ import { Format } from '../../common/Format';
 import { CommentItem } from '../../common/Types';
 import { BiliHttp } from '../net/BiliHttp';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
+import { DafeiyuRuleEngine } from './DafeiyuRuleEngine';
 
 // ===================== 模块级预编译正则（严禁在循环内动态 new RegExp） =====================
 
@@ -84,11 +85,51 @@ export interface AvatarBonusResult {
 
 export type AiAvatarHitCallback = (rpid: string, newScore: number, newReason: string, mode: string) => void;
 
+export interface CommentHitUser {
+  mid: number;
+  uname: string;
+  reason: string;
+}
+
+export interface CleanedRootEntry {
+  rpid: string;
+  subWeight: number;
+  previewSubRpids: string[];
+}
+
+export interface CommentFilterStats {
+  cleanedRootItems: CleanedRootEntry[];
+  cleanedSubRpids: string[];
+  hitUsers: CommentHitUser[];
+}
+
+export interface ScopeCleanSnapshot {
+  rootCount: number;
+  subCount: number;
+  totalCount: number;
+  unblockedUsers: CommentHitUser[];
+}
+
+interface ScopeCleanLedger {
+  rootRpids: Set<string>;
+  subRpids: Set<string>;
+  rootCount: number;
+  subCount: number;
+  hitUsers: Map<number, CommentHitUser>;
+}
+
+const SCOPE_LEDGER_LRU_LIMIT: number = 40;
+
 interface AvatarScanTask {
   scopeKey: string;
   generation: number;
+  oid: string;
+  commentType: number;
+  isSubLevel: boolean;
   rpid: string;
   mid: number;
+  uname: string;
+  subWeight: number;
   avatarKey: string;
   thumbUrl: string;
   offlineScore: number;
@@ -115,6 +156,193 @@ export class AiCommentGuard {
   private static pendingQueue: AvatarScanTask[] = [];
   private static activeWorkers: number = 0;
   private static scopeGenerations: Map<string, number> = new Map<string, number>();
+
+  // 评论区净化统计与命中用户账本 LRU（按 type_oid 隔离，rpid 去重，避免重复累加）
+  private static scopeLedgers: Map<string, ScopeCleanLedger> = new Map<string, ScopeCleanLedger>();
+  private static statsSeq: number = 1;
+
+  static emptyFilterStats(): CommentFilterStats {
+    return {
+      cleanedRootItems: [],
+      cleanedSubRpids: [],
+      hitUsers: []
+    };
+  }
+
+  /** 生成当前 AI / 大肥鱼过滤配置的完整签名，便于所有评论页统一感知配置变化 */
+  static configSignature(cfg: AppSettings): string {
+    return cfg.aiCommentFilterMode + '|' +
+      cfg.aiCommentEngine + '|' +
+      cfg.aiCommentThreshold + '|' +
+      (cfg.aiCommentAvatarScan ? '1' : '0') + '|' +
+      cfg.dafeiyuTier + '|' +
+      cfg.dafeiyuSubMode + '|' +
+      cfg.dafeiyuWords.join('\u0002') + '|' +
+      cfg.dafeiyuNames.join('\u0002');
+  }
+
+  private static ledgerKeyOf(oid: string, type: number): string {
+    const cleanOid: string = oid.trim();
+    if (cleanOid === '') {
+      return '';
+    }
+    return String(type) + '_' + cleanOid;
+  }
+
+  private static bumpStatsTick(): void {
+    AiCommentGuard.statsSeq += 1;
+    AppStorage.setOrCreate('dafeiyuStatsTick', AiCommentGuard.statsSeq);
+  }
+
+  private static getOrCreateLedger(key: string): ScopeCleanLedger {
+    const existing: ScopeCleanLedger | undefined = AiCommentGuard.scopeLedgers.get(key);
+    if (existing !== undefined) {
+      AiCommentGuard.scopeLedgers.delete(key);
+      AiCommentGuard.scopeLedgers.set(key, existing);
+      return existing;
+    }
+    const fresh: ScopeCleanLedger = {
+      rootRpids: new Set<string>(),
+      subRpids: new Set<string>(),
+      rootCount: 0,
+      subCount: 0,
+      hitUsers: new Map<number, CommentHitUser>()
+    };
+    AiCommentGuard.scopeLedgers.set(key, fresh);
+    while (AiCommentGuard.scopeLedgers.size > SCOPE_LEDGER_LRU_LIMIT) {
+      const first: IteratorResult<string> = AiCommentGuard.scopeLedgers.keys().next();
+      if (first.done) {
+        break;
+      }
+      AiCommentGuard.scopeLedgers.delete(first.value);
+    }
+    return fresh;
+  }
+
+  static resetScopeStats(oid: string, type: number): void {
+    const key: string = AiCommentGuard.ledgerKeyOf(oid, type);
+    if (key === '') {
+      return;
+    }
+    AiCommentGuard.scopeLedgers.delete(key);
+    AiCommentGuard.bumpStatsTick();
+  }
+
+  static mergeScopeStats(oid: string, type: number, stats: CommentFilterStats, reset: boolean = false): void {
+    const key: string = AiCommentGuard.ledgerKeyOf(oid, type);
+    if (key === '') {
+      return;
+    }
+    if (reset) {
+      AiCommentGuard.scopeLedgers.delete(key);
+    }
+    if (stats.cleanedRootItems.length === 0 && stats.cleanedSubRpids.length === 0 && stats.hitUsers.length === 0) {
+      if (reset) {
+        AiCommentGuard.bumpStatsTick();
+      }
+      return;
+    }
+    const ledger: ScopeCleanLedger = AiCommentGuard.getOrCreateLedger(key);
+    for (let i = 0; i < stats.cleanedRootItems.length; i++) {
+      const entry: CleanedRootEntry = stats.cleanedRootItems[i];
+      if (entry.rpid === '' || !ledger.rootRpids.has(entry.rpid)) {
+        if (entry.rpid !== '') {
+          ledger.rootRpids.add(entry.rpid);
+        }
+        ledger.rootCount += 1;
+        if (entry.subWeight > 0) {
+          ledger.subCount += entry.subWeight;
+        }
+        for (let j = 0; j < entry.previewSubRpids.length; j++) {
+          const srId: string = entry.previewSubRpids[j];
+          if (srId !== '') {
+            ledger.subRpids.add(srId);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < stats.cleanedSubRpids.length; i++) {
+      const srId: string = stats.cleanedSubRpids[i];
+      if (srId === '' || !ledger.subRpids.has(srId)) {
+        if (srId !== '') {
+          ledger.subRpids.add(srId);
+        }
+        ledger.subCount += 1;
+      }
+    }
+    for (let i = 0; i < stats.hitUsers.length; i++) {
+      const u: CommentHitUser = stats.hitUsers[i];
+      if (u.mid > 0 && !ledger.hitUsers.has(u.mid)) {
+        ledger.hitUsers.set(u.mid, u);
+      }
+    }
+    AiCommentGuard.bumpStatsTick();
+  }
+
+  static recordAvatarHitInScope(
+    oid: string,
+    type: number,
+    rpid: string,
+    mid: number,
+    uname: string,
+    reason: string,
+    isSubLevel: boolean,
+    subWeight: number = 0
+  ): void {
+    const stats: CommentFilterStats = AiCommentGuard.emptyFilterStats();
+    if (isSubLevel) {
+      stats.cleanedSubRpids.push(rpid);
+    } else {
+      stats.cleanedRootItems.push({ rpid: rpid, subWeight: subWeight, previewSubRpids: [] });
+    }
+    if (mid > 0) {
+      stats.hitUsers.push({ mid: mid, uname: uname, reason: reason });
+    }
+    AiCommentGuard.mergeScopeStats(oid, type, stats, false);
+  }
+
+  static notifyBlockedMidsInScope(oid: string, type: number, mids: number[]): void {
+    const key: string = AiCommentGuard.ledgerKeyOf(oid, type);
+    if (key === '' || mids.length === 0) {
+      return;
+    }
+    const ledger: ScopeCleanLedger | undefined = AiCommentGuard.scopeLedgers.get(key);
+    if (ledger === undefined) {
+      return;
+    }
+    let changed: boolean = false;
+    for (let i = 0; i < mids.length; i++) {
+      if (ledger.hitUsers.delete(mids[i])) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      AiCommentGuard.bumpStatsTick();
+    }
+  }
+
+  static getScopeSnapshot(oid: string, type: number): ScopeCleanSnapshot {
+    const key: string = AiCommentGuard.ledgerKeyOf(oid, type);
+    if (key === '') {
+      return { rootCount: 0, subCount: 0, totalCount: 0, unblockedUsers: [] };
+    }
+    const ledger: ScopeCleanLedger | undefined = AiCommentGuard.scopeLedgers.get(key);
+    if (ledger === undefined) {
+      return { rootCount: 0, subCount: 0, totalCount: 0, unblockedUsers: [] };
+    }
+    const unblocked: CommentHitUser[] = [];
+    ledger.hitUsers.forEach((u: CommentHitUser) => {
+      if (u.mid > 0 && !PrefsStore.isBlockedUp(u.mid)) {
+        unblocked.push(u);
+      }
+    });
+    return {
+      rootCount: ledger.rootCount,
+      subCount: ledger.subCount,
+      totalCount: ledger.rootCount + ledger.subCount,
+      unblockedUsers: unblocked
+    };
+  }
 
   // ===================== 本地前科 LRU（上限 300 条） =====================
 
@@ -598,10 +826,16 @@ export class AiCommentGuard {
     comments: CommentItem[],
     upMid: number,
     onHit: AiAvatarHitCallback,
-    resetScope: boolean = false
+    resetScope: boolean = false,
+    isSubLevel: boolean = false
   ): void {
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.aiCommentFilterMode === 'off' || !cfg.aiCommentAvatarScan || comments.length === 0) {
+    if (
+      cfg.aiCommentFilterMode === 'off' ||
+      !DafeiyuRuleEngine.usesSmartEngine(cfg.aiCommentEngine) ||
+      !cfg.aiCommentAvatarScan ||
+      comments.length === 0
+    ) {
       return;
     }
     const gen: number = resetScope
@@ -619,14 +853,14 @@ export class AiCommentGuard {
     }
     const midCounts: Map<number, number> = AiCommentGuard.buildPageMidCounts(comments);
 
-    const inspectList = (list: CommentItem[]): void => {
+    const inspectList = (list: CommentItem[], subFlag: boolean): void => {
       for (let i = 0; i < list.length; i++) {
         const c: CommentItem = list[i];
         if (c.subReplies.length > 0) {
-          inspectList(c.subReplies);
+          inspectList(c.subReplies, true);
         }
-        // 已达到阈值触发的无需重复采样
-        if (c.aiBotScore !== undefined && c.aiBotScore >= threshold) {
+        // 规则命中或已达到阈值触发的无需重复采样
+        if (c.aiBotRuleHit === true || (c.aiBotScore !== undefined && c.aiBotScore >= threshold)) {
           continue;
         }
         // 豁免项跳过
@@ -657,12 +891,14 @@ export class AiCommentGuard {
         if (avatarKey === '') {
           continue;
         }
+        const subWeight: number = subFlag ? 0 : Math.max(c.replyCount, c.subReplies.length);
 
         // 先尝试 O(1) 内存 LRU 瞬时命中
         const cachedRatio: number = AiCommentGuard.getCachedAvatarRatio(avatarKey);
         if (cachedRatio >= 0) {
           AiCommentGuard.deliverAvatarOutcome(
-            scopeKey, gen, c.rpid, c.mid, res.score, res.rawScore, res.reason, res.topWeight, cachedRatio, onHit
+            scopeKey, gen, c.oid, c.type, subFlag, c.rpid, c.mid, c.uname, subWeight,
+            res.score, res.rawScore, res.reason, res.topWeight, cachedRatio, onHit
           );
           continue;
         }
@@ -674,8 +910,13 @@ export class AiCommentGuard {
         AiCommentGuard.enqueueAvatarTask({
           scopeKey: scopeKey,
           generation: gen,
+          oid: c.oid,
+          commentType: c.type,
+          isSubLevel: subFlag,
           rpid: c.rpid,
           mid: c.mid,
+          uname: c.uname,
+          subWeight: subWeight,
           avatarKey: avatarKey,
           thumbUrl: thumbUrl,
           offlineScore: res.score,
@@ -687,7 +928,7 @@ export class AiCommentGuard {
       }
     };
 
-    inspectList(comments);
+    inspectList(comments, isSubLevel);
     AiCommentGuard.drainAvatarQueue();
   }
 
@@ -757,8 +998,13 @@ export class AiCommentGuard {
         AiCommentGuard.deliverAvatarOutcome(
           task.scopeKey,
           task.generation,
+          task.oid,
+          task.commentType,
+          task.isSubLevel,
           task.rpid,
           task.mid,
+          task.uname,
+          task.subWeight,
           task.offlineScore,
           task.offlineRaw,
           task.offlineReason,
@@ -777,8 +1023,13 @@ export class AiCommentGuard {
   private static deliverAvatarOutcome(
     scopeKey: string,
     generation: number,
+    oid: string,
+    commentType: number,
+    isSubLevel: boolean,
     rpid: string,
     mid: number,
+    uname: string,
+    subWeight: number,
     offlineScore: number,
     offlineRaw: number,
     offlineReason: string,
@@ -790,7 +1041,11 @@ export class AiCommentGuard {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.aiCommentFilterMode === 'off' || !cfg.aiCommentAvatarScan) {
+    if (
+      cfg.aiCommentFilterMode === 'off' ||
+      !DafeiyuRuleEngine.usesSmartEngine(cfg.aiCommentEngine) ||
+      !cfg.aiCommentAvatarScan
+    ) {
       return;
     }
     const bonusInfo: AvatarBonusResult = AiCommentGuard.avatarBonusFromRatio(blueRatio);
@@ -807,6 +1062,7 @@ export class AiCommentGuard {
     const finalReason: string = bonusInfo.bonus >= offlineTopWeight
       ? bonusInfo.reason
       : (offlineReason !== '' ? offlineReason : bonusInfo.reason);
+    AiCommentGuard.recordAvatarHitInScope(oid, commentType, rpid, mid, uname, finalReason, isSubLevel, subWeight);
     try {
       onHit(rpid, combinedScore, finalReason, cfg.aiCommentFilterMode);
     } catch (_e) {
@@ -856,6 +1112,9 @@ export class AiCommentGuard {
     if (mode !== 'fold' || isUnfolded) {
       return false;
     }
+    if (c.aiBotRuleHit === true) {
+      return true;
+    }
     return c.aiBotScore !== undefined && c.aiBotScore >= threshold;
   }
 
@@ -863,7 +1122,9 @@ export class AiCommentGuard {
     c: CommentItem,
     aiBotScore: number | undefined,
     aiBotReason: string | undefined,
-    subReplies?: CommentItem[]
+    subReplies?: CommentItem[],
+    aiBotRuleHit?: boolean,
+    replyCountOverride?: number
   ): CommentItem {
     return {
       rpid: c.rpid,
@@ -875,7 +1136,7 @@ export class AiCommentGuard {
       level: c.level,
       content: c.content,
       likeCount: c.likeCount,
-      replyCount: c.replyCount,
+      replyCount: replyCountOverride !== undefined ? replyCountOverride : c.replyCount,
       isLiked: c.isLiked,
       isDisliked: c.isDisliked,
       ctime: c.ctime,
@@ -891,7 +1152,8 @@ export class AiCommentGuard {
       vipStatus: c.vipStatus,
       officialVerify: c.officialVerify,
       aiBotScore: aiBotScore,
-      aiBotReason: aiBotReason
+      aiBotReason: aiBotReason,
+      aiBotRuleHit: aiBotRuleHit
     };
   }
 
@@ -915,7 +1177,7 @@ export class AiCommentGuard {
         if (mode === 'hide') {
           continue;
         }
-        out.push(AiCommentGuard.cloneCommentWithAi(c, newScore, newReason));
+        out.push(AiCommentGuard.cloneCommentWithAi(c, newScore, newReason, undefined, c.aiBotRuleHit));
         continue;
       }
       if (c.subReplies.length > 0) {
@@ -924,7 +1186,10 @@ export class AiCommentGuard {
         );
         if (nextSubs !== null) {
           changed = true;
-          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs));
+          const adjCount: number | undefined = mode === 'hide' && nextSubs.length < c.subReplies.length && c.replyCount > 0
+            ? Math.max(nextSubs.length, c.replyCount - (c.subReplies.length - nextSubs.length))
+            : undefined;
+          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit, adjCount));
           continue;
         }
       }
@@ -947,13 +1212,40 @@ export class AiCommentGuard {
       if (c.subReplies.length > 0) {
         const nextSubs: CommentItem[] = AiCommentGuard.removeMidFromList(c.subReplies, mid);
         if (nextSubs.length !== c.subReplies.length) {
-          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs));
+          out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit));
           continue;
         }
       }
       out.push(c);
     }
     return out;
+  }
+
+  /** 批量拉黑多个 mid 后，立即从评论列表（含楼中楼预览）中移除这些用户的全部评论 */
+  static removeMidsFromList(list: CommentItem[], mids: number[]): CommentItem[] {
+    if (mids.length === 0 || list.length === 0) {
+      return list;
+    }
+    const set: Set<number> = new Set<number>(mids);
+    const filterRec = (arr: CommentItem[]): CommentItem[] => {
+      const out: CommentItem[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const c: CommentItem = arr[i];
+        if (c.mid > 0 && set.has(c.mid)) {
+          continue;
+        }
+        if (c.subReplies.length > 0) {
+          const nextSubs: CommentItem[] = filterRec(c.subReplies);
+          if (nextSubs.length !== c.subReplies.length) {
+            out.push(AiCommentGuard.cloneCommentWithAi(c, c.aiBotScore, c.aiBotReason, nextSubs, c.aiBotRuleHit));
+            continue;
+          }
+        }
+        out.push(c);
+      }
+      return out;
+    };
+    return filterRec(list);
   }
 
   /** 清除所有评论上的 AI 折叠标记（切换为「关闭」模式时即时展开） */
@@ -970,9 +1262,9 @@ export class AiCommentGuard {
           changed = true;
         }
       }
-      if (c.aiBotScore !== undefined || c.aiBotReason !== undefined || nextSubs !== c.subReplies) {
+      if (c.aiBotScore !== undefined || c.aiBotReason !== undefined || c.aiBotRuleHit !== undefined || nextSubs !== c.subReplies) {
         changed = true;
-        out.push(AiCommentGuard.cloneCommentWithAi(c, undefined, undefined, nextSubs));
+        out.push(AiCommentGuard.cloneCommentWithAi(c, undefined, undefined, nextSubs, undefined));
       } else {
         out.push(c);
       }

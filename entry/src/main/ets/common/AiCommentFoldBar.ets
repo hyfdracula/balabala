@@ -11,6 +11,7 @@ import { Tokens } from './Tokens';
 export struct AiCommentFoldBar {
   @Prop reason: string = '';
   @Prop score: number = 0;
+  @Prop isRuleHit: boolean = false;
   @Prop canBlock: boolean = true;
   @Prop compact: boolean = false;
   onExpand: () => void = () => {};
@@ -20,7 +21,10 @@ export struct AiCommentFoldBar {
   @StorageLink('accentRev') accentRev: number = 0;
 
   private labelText(): string {
-    const r: string = this.reason !== '' ? this.reason : '疑似AI特征';
+    const r: string = this.reason !== '' ? this.reason : (this.isRuleHit ? '命中大肥鱼规则' : '疑似AI特征');
+    if (this.isRuleHit) {
+      return '已折叠大肥鱼评论（' + r + '）';
+    }
     const pct: number = Math.max(0, Math.min(100, Math.round(this.score)));
     return '已折叠疑似 AI 评论（' + r + ' · ' + pct + '%）';
   }

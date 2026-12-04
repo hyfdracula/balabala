@@ -45,6 +45,7 @@ import { WhisperChatPage } from '../feature/mine/WhisperChatPage';
 import { PlayerPage } from '../feature/player/PlayerPage';
 import { SearchPage } from '../feature/search/SearchPage';
 import { SettingsAppIconPage, SettingsAppearancePage } from '../feature/settings/SettingsAppearancePages';
+import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
 import {
   SettingsAiSummaryPage,
   SettingsAsrPage,
@@ -1226,6 +1227,8 @@ struct Index {
       SettingsHomeFilterPage()
     } else if (name === 'settings_dyn_comment') {
       SettingsDynCommentPage()
+    } else if (name === 'settings_dafeiyu') {
+      SettingsDafeiyuPage()
     } else if (name === 'settings_ai') {
       SettingsAiSummaryPage()
     } else if (name === 'settings_asr') {

@@ -201,6 +201,7 @@ export interface CommentItem {
   officialVerify?: number;
   aiBotScore?: number;
   aiBotReason?: string;
+  aiBotRuleHit?: boolean;
 }
 
 export interface VideoPagePart {
