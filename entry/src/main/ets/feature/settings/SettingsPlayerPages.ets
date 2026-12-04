@@ -15,6 +15,7 @@ import {
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
 import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil } from '../../core/net/NetUtil';
+import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import {
   OptionSheetContent,
@@ -660,7 +661,10 @@ export struct SettingsPlayerPage {
               SettingsToggleRow({
                 title: '后台播放',
                 isOn: this.cfg.bgPlay,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.bgPlay = v; }); }
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.bgPlay = v; });
+                  AvPlayerController.syncBackgroundPlaySetting();
+                }
               })
               SettingsDivider()
               SettingsToggleRow({

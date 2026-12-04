@@ -297,7 +297,17 @@ export struct StoryPage {
   private pageActive: boolean = true;
   private appBackgrounded: boolean = false;
   private willHideNavPending: boolean = false;
+  private willDisappearPending: boolean = false;
+  private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
+
+  private isStillTopDestination(): boolean {
+    if (this.ownStackIndex < 0) {
+      return false;
+    }
+    const names: string[] = this.stack.getAllPathName();
+    return names.length === this.ownStackIndex + 1 && names[this.ownStackIndex] === 'story';
+  }
   private lastTouchX: number = 195;
   private lastTouchY: number = 420;
   private longPressStartX: number = 0;
@@ -3669,11 +3679,27 @@ export struct StoryPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor('#000000')
+    .onReady((_ctx: NavDestinationContext) => {
+      const sz: number = this.stack.size();
+      this.ownStackIndex = sz > 0 ? sz - 1 : -1;
+      this.willDisappearPending = false;
+    })
+    .onWillShow(() => {
+      this.willHideNavPending = false;
+      this.willDisappearPending = false;
+    })
     .onWillHide(() => {
       this.willHideNavPending = true;
     })
+    .onActive(() => {
+      this.willHideNavPending = false;
+    })
+    .onWillDisappear(() => {
+      this.willDisappearPending = true;
+    })
     .onShown((_reason?: VisibilityChangeReason) => {
       this.willHideNavPending = false;
+      this.willDisappearPending = false;
       this.appBackgrounded = false;
       this.pageActive = true;
       if (InAppPipManager.isActive()) {
@@ -3698,8 +3724,11 @@ export struct StoryPage {
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
         return;
       }
+      const isNavTransition: boolean = reason === VisibilityChangeReason.TRANSITION;
       const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
-        (reason === undefined && !navWillHide);
+        (!isNavTransition && AvPlayerController.isAppInBackground()) ||
+        (!isNavTransition && !this.willDisappearPending && this.isStillTopDestination()) ||
+        (reason === undefined && !navWillHide && !this.willDisappearPending);
       if (isAppBackground) {
         this.appBackgrounded = true;
         this.clearSingleTapTimer();

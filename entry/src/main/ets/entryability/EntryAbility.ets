@@ -19,6 +19,20 @@ import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 const TAG: string = 'BalaBala';
 
 export default class EntryAbility extends UIAbility {
+  private windowStageRef: window.WindowStage | null = null;
+  private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
+
+  private detachWindowStageEvents(): void {
+    if (this.windowStageRef !== null && this.windowStageEventCb !== null) {
+      try {
+        this.windowStageRef.off('windowStageEvent', this.windowStageEventCb);
+      } catch (_oe) {
+      }
+    }
+    this.windowStageRef = null;
+    this.windowStageEventCb = null;
+  }
+
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'EntryAbility onCreate');
     AppCtx.bindAbility(this.context);
@@ -59,9 +73,19 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  onWillBackground(): void {
+    DiagLog.record('APP', 'onWillBackground');
+    AvPlayerController.notifyAppBackground(true);
+  }
+
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
     AvPlayerController.notifyAppBackground(true);
+  }
+
+  onBackPressed(): boolean {
+    // 根页返回桌面时保持 UIAbility 退入后台而非销毁，确保开启后台播放或应用内小窗时持续发声
+    return true;
   }
 
   /** 鸿蒙原生分布式应用接续（手机/平板跨设备流转断点续播） */
@@ -129,7 +153,31 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     AppCtx.bindAbility(this.context);
+    this.detachWindowStageEvents();
+    this.windowStageRef = windowStage;
+    const stageCb = (ev: window.WindowStageEventType): void => {
+      if (ev === window.WindowStageEventType.INACTIVE || ev === window.WindowStageEventType.PAUSED) {
+        // 失焦/上滑多任务瞬间提前就绪 AVSession 后台模式与 AUDIO_PLAYBACK 长时任务，抢在系统后台管控前完成报备
+        AvPlayerController.prewarmBackgroundIfAllowed();
+      } else if (ev === window.WindowStageEventType.HIDDEN) {
+        DiagLog.record('APP', 'windowStage HIDDEN');
+        AvPlayerController.notifyAppBackground(true);
+      } else if (ev === window.WindowStageEventType.SHOWN ||
+        ev === window.WindowStageEventType.ACTIVE ||
+        ev === window.WindowStageEventType.RESUMED) {
+        AvPlayerController.notifyAppBackground(false);
+      }
+    };
+    this.windowStageEventCb = stageCb;
+    try {
+      windowStage.on('windowStageEvent', stageCb);
+    } catch (_we) {
+    }
     void this.setupWindowAndLoad(windowStage);
+  }
+
+  onWindowStageDestroy(): void {
+    this.detachWindowStageEvents();
   }
 
   private async setupWindowAndLoad(windowStage: window.WindowStage): Promise<void> {
@@ -181,6 +229,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     DiagLog.record('APP', 'onDestroy');
+    this.detachWindowStageEvents();
     AvPlayerController.teardownBackgroundTasks();
     Adaptive.detach();
     SafeArea.detach();

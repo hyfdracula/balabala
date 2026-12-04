@@ -8,6 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { BiliAuthApi } from '../../core/api/BiliAuthApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
+import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, gesturePresetDisplayName, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   AnchorPopupOptions,
@@ -343,7 +344,7 @@ export struct SettingsPage {
         .fontColor(Tokens.fg)
         .width('100%')
 
-      Text('BalaBala v1.3.18')
+      Text('BalaBala v1.3.19')
         .fontSize(Tokens.fsBody)
         .fontWeight(FontWeight.Medium)
         .fontColor(Tokens.fg)
@@ -620,6 +621,7 @@ export struct SettingsPage {
                     cardDelay: this.cardDelayOf('sc_play', 240),
                     onChanged: (v: boolean) => {
                       this.save((c: AppSettings) => { c.bgPlay = v; });
+                      AvPlayerController.syncBackgroundPlaySetting();
                     }
                   })
                   SettingsDivider()
@@ -1060,7 +1062,7 @@ export struct SettingsPage {
                   SettingsLinkRow({
                     icon: $r('sys.symbol.info_circle'),
                     title: '关于项目',
-                    valueText: 'v1.3.18',
+                    valueText: 'v1.3.19',
                     onTap: () => {
                       this.aboutSheetOpen = true;
                     }
