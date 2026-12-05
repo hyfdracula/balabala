@@ -3,8 +3,8 @@
     "bundleName": "com.balabala.harmony",
     "bundleType": "app",
     "vendor": "balabala",
-    "versionCode": 1040600,
-    "versionName": "1.4.6",
+    "versionCode": 1040700,
+    "versionName": "1.4.7",
     "icon": "$media:layered_image",
     "label": "$string:app_name",
     "alternateIcons": [

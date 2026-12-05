@@ -35,8 +35,6 @@ export struct SettingsHeader {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
-  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = true;
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private hdrEntered: boolean = true;
@@ -72,29 +70,7 @@ export struct SettingsHeader {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
-        Stack({ alignContent: Alignment.Top }) {
-          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
-            Row()
-              .width('100%')
-              .height(this.topInset + 14)
-              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
-          }
-          Row()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
-            })
-        }
-        .width('100%')
-        .height(this.topInset + FloatingBarSpec.SINGLE_H + 6)
-        .hitTestBehavior(HitTestMode.None)
-      }
-
-      Row({ space: 10 }) {
+    Row({ space: 10 }) {
       // 返回圆钮（-64vp, 160ms）
       Row() {
         GlassSymbolButton({
@@ -200,12 +176,14 @@ export struct SettingsHeader {
       top: FloatingBarSpec.titleTopPad(this.topInset),
       bottom: 8
     })
-    .backgroundColor(Color.Transparent)
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: this.themeDark
+        ? [['#EB0B0D12', 0.0], ['#BD0B0D12', 0.45], ['#000B0D12', 1.0]]
+        : [['#F0F4F6F9', 0.0], ['#C4F4F6F9', 0.45], ['#00F4F6F9', 1.0]]
+    })
     .hitTestBehavior(HitTestMode.Transparent)
     .alignItems(VerticalAlign.Center)
-    }
-    .width('100%')
-    .hitTestBehavior(HitTestMode.Transparent)
   }
 }
 
