@@ -3145,7 +3145,7 @@ export struct PlayerPage {
       const list: CommentItem[] = await BiliVideoApi.fetchComments(
         cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
       );
-      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq) {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || mode !== this.commentSortMode) {
         return;
       }
       const meta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(cleanOid, 1);

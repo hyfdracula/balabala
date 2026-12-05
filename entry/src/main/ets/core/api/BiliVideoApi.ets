@@ -1493,10 +1493,17 @@ export class BiliVideoApi {
       if (includeSeek) {
         params['seek_rpid'] = '';
       }
-      const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      let res: HttpJsonResult = await BiliHttp.getWbiJson(
         BILI_API_BASE + '/x/v2/reply/wbi/main',
         params
       );
+      if (!res.ok && res.code === -403) {
+        await BiliHttp.getWbiMixinKey(true);
+        res = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/v2/reply/wbi/main',
+          params
+        );
+      }
       if (!res.ok) {
         if (BiliVideoApi.isCommentClosedCode(res.code)) {
           closedCode = res.code;

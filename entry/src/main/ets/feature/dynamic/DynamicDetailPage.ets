@@ -90,6 +90,7 @@ export struct DynamicDetailPage {
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   private subPage: number = 1;
+  private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
@@ -302,11 +303,13 @@ export struct DynamicDetailPage {
       this.commentsLoading = false;
       return;
     }
+    const reqSeq: number = ++this.commentReqSeq;
+    const reqSort: number = this.commentSortMode;
     this.commentsLoading = true;
     this.unfoldedAiCommentIds = [];
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
-    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, this.commentSortMode, this.dyn.authorMid);
-    if (this.pageDisposed) {
+    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, reqSort, this.dyn.authorMid);
+    if (this.pageDisposed || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
       return;
     }
     this.comments = list;

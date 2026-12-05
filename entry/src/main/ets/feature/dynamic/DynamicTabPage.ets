@@ -104,6 +104,7 @@ export struct DynamicTabPage {
   @State private commentPics: UploadedDynPic[] = [];
   @State private commentUploading: boolean = false;
   @State private unfoldedAiCommentIds: string[] = [];
+  private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
@@ -956,11 +957,13 @@ export struct DynamicTabPage {
   }
 
   private reloadDynComments(item: DynamicFeedItem): void {
+    const reqSeq: number = ++this.commentReqSeq;
+    const reqSort: number = this.commentSortMode;
     this.commentsLoading = true;
     this.unfoldedAiCommentIds = [];
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
-    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, this.commentSortMode, item.authorMid).then((list: CommentItem[]) => {
-      if (this.pageDisposed) {
+    void BiliVideoApi.fetchComments(item.commentOid, item.commentType, 1, reqSort, item.authorMid).then((list: CommentItem[]) => {
+      if (this.pageDisposed || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
         return;
       }
       this.comments = list;
