@@ -83,6 +83,7 @@ export struct ArticleDetailPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
@@ -101,6 +102,8 @@ export struct ArticleDetailPage {
   @State private errorMsg: string = '';
   @State private commentOid: string = '';
   @State private commentType: number = 12; // 12=专栏 11=图文 17=动态
+  @State private commentSortMode: number = 3; // 3=按热度 2=按时间
+  @State private commentsLoading: boolean = false;
   @State private comments: CommentItem[] = [];
   @State private commentDraft: string = '';
   @State private commentPics: UploadedDynPic[] = [];
@@ -108,6 +111,7 @@ export struct ArticleDetailPage {
   @State private emoteOpen: boolean = false;
   @State private unfoldedAiCommentIds: string[] = [];
   private pageDisposed: boolean = false;
+  private commentReqSeq: number = 0;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiScopeKey: string = 'article_cmt_' + String(Date.now());
@@ -117,6 +121,7 @@ export struct ArticleDetailPage {
     this.cover = this.param.cover ?? '';
     this.authorName = this.param.authorName ?? '';
     this.authorMid = this.param.authorMid ?? 0;
+    this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     void this.loadArticle();
   }
 
@@ -136,18 +141,57 @@ export struct ArticleDetailPage {
     this.lastAiConfigSig = nextSig;
     this.unfoldedAiCommentIds = [];
     if (prevMode === 'hide' && this.commentOid !== '') {
-      void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid).then((list: CommentItem[]) => {
-        if (!this.pageDisposed) {
-          this.comments = list;
-          this.scheduleArticleAvatarScan(list, true);
-        }
-      });
+      void this.loadArticleComments(this.commentSortMode);
       return;
     }
     if (this.comments.length > 0) {
       this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, this.authorMid, false);
       this.scheduleArticleAvatarScan(this.comments, true);
     }
+  }
+
+  private async loadArticleComments(mode?: number): Promise<void> {
+    const targetOid: string = this.commentOid.trim();
+    const targetType: number = this.commentType;
+    const targetSort: number = mode !== undefined ? (mode === 2 ? 2 : 3) : this.commentSortMode;
+    const reqSeq: number = ++this.commentReqSeq;
+    this.unfoldedAiCommentIds = [];
+    AiCommentGuard.invalidateScope(this.aiScopeKey);
+    if (targetOid === '' || targetOid === '0') {
+      this.comments = [];
+      this.commentsLoading = false;
+      return;
+    }
+    this.commentsLoading = true;
+    try {
+      const list: CommentItem[] = await BiliVideoApi.fetchComments(
+        targetOid,
+        targetType,
+        1,
+        targetSort,
+        this.authorMid
+      );
+      if (this.pageDisposed || reqSeq !== this.commentReqSeq || this.commentOid.trim() !== targetOid) {
+        return;
+      }
+      this.comments = list;
+      this.commentsLoading = false;
+      this.scheduleArticleAvatarScan(list, true);
+    } catch (_e) {
+      if (!this.pageDisposed && reqSeq === this.commentReqSeq) {
+        this.commentsLoading = false;
+      }
+    }
+  }
+
+  private switchCommentSort(mode: number): void {
+    const nextMode: number = mode === 2 ? 2 : 3;
+    if (this.commentSortMode === nextMode) {
+      return;
+    }
+    Haptics.tick();
+    this.commentSortMode = nextMode;
+    void this.loadArticleComments(nextMode);
   }
 
   private isAiUnfolded(rpid: string): boolean {
@@ -224,12 +268,7 @@ export struct ArticleDetailPage {
     this.loading = false;
 
     if (this.commentOid !== '') {
-      this.unfoldedAiCommentIds = [];
-      const list: CommentItem[] = await BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 3, this.authorMid);
-      if (!this.pageDisposed) {
-        this.comments = list;
-        this.scheduleArticleAvatarScan(list, true);
-      }
+      await this.loadArticleComments(this.commentSortMode);
     }
   }
 
@@ -449,18 +488,17 @@ export struct ArticleDetailPage {
     const pics: UploadedDynPic[] = this.commentPics.slice();
     Haptics.confirm();
     void BiliVideoApi.postComment(this.commentOid, this.commentType, txt, '', '', pics).then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
       if (ok) {
         this.commentDraft = '';
         this.commentPics = [];
         this.emoteOpen = false;
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图评论已发表' : '评论已发表');
-        void BiliVideoApi.fetchComments(this.commentOid, this.commentType, 1, 2, this.authorMid).then((list: CommentItem[]) => {
-          if (!this.pageDisposed) {
-            this.comments = list;
-            this.scheduleArticleAvatarScan(list, true);
-          }
-        });
+        this.commentSortMode = 2;
+        void this.loadArticleComments(2);
       } else {
         Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发表评论失败');
       }
@@ -615,12 +653,55 @@ export struct ArticleDetailPage {
               // 评论区
               if (this.commentOid !== '') {
                 Column({ space: 10 }) {
-                  Text('评论 (' + this.comments.length + ')')
-                    .fontSize(Tokens.fsSub)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                    .width('100%')
-                    .padding({ top: 8 })
+                  Row({ space: 8 }) {
+                    Row({ space: 6 }) {
+                      Text(this.commentsLoading && this.comments.length === 0
+                        ? '评论'
+                        : ('评论 (' + this.comments.length + ')'))
+                        .fontSize(Tokens.fsSub)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                      if (this.commentsLoading && this.comments.length > 0) {
+                        LoadingProgress()
+                          .width(14)
+                          .height(14)
+                          .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                      }
+                    }
+                    .alignItems(VerticalAlign.Center)
+                    Blank()
+                    Row({ space: 6 }) {
+                      Text('按热度')
+                        .fontSize(11.5)
+                        .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.commentSortMode === 3
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : Tokens.dim2)
+                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.commentSortMode === 3
+                          ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                          : Tokens.surface2)
+                        .onClick(() => { this.switchCommentSort(3); })
+                      Text('按时间')
+                        .fontSize(11.5)
+                        .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.commentSortMode === 2
+                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                          : Tokens.dim2)
+                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.commentSortMode === 2
+                          ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                          : Tokens.surface2)
+                        .onClick(() => { this.switchCommentSort(2); })
+                    }
+                    .flexShrink(0)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  .padding({ top: 8 })
 
                   DafeiyuCommentBanner({
                     oid: this.commentOid,
@@ -630,6 +711,21 @@ export struct ArticleDetailPage {
                     onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
                   })
 
+                  if (this.commentsLoading && this.comments.length === 0) {
+                    Column() {
+                      LoadingProgress().width(28).height(28).color(Tokens.accent)
+                    }
+                    .width('100%')
+                    .padding({ top: 32, bottom: 32 })
+                    .alignItems(HorizontalAlign.Center)
+                  } else if (this.comments.length === 0) {
+                    EmptyStateView({
+                      symbol: $r('sys.symbol.message'),
+                      title: '暂无评论',
+                      desc: '发一条友善的评论吧'
+                    })
+                  } else {
+                  Column({ space: 10 }) {
                   ForEach(this.comments, (c: CommentItem) => {
                     if (this.isAiFolded(c)) {
                       AiCommentFoldBar({
@@ -735,6 +831,10 @@ export struct ArticleDetailPage {
                     .alignItems(VerticalAlign.Top)
                     }
                   }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                  }
+                  .width('100%')
+                  .opacity(this.commentsLoading ? 0.45 : 1)
+                  }
                 }
                 .width('100%')
               }

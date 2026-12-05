@@ -42,6 +42,11 @@ interface ReplyPicturePayload {
   img_size: number;
 }
 
+interface ReplyMainCursor {
+  next: number;
+  isEnd: boolean;
+}
+
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
     return v as Record<string, Object>;
@@ -492,6 +497,8 @@ function normalizeReplyOid(oid: string): string {
  * 评论区与楼中楼、以及 B 站官方 AI 视频总结接口。
  */
 export class BiliVideoApi {
+  private static replyMainCursors: Map<string, ReplyMainCursor> = new Map<string, ReplyMainCursor>();
+
   static async fetchDetail(bvidOrAid: string): Promise<VideoDetailModel | null> {
     const clean: string = bvidOrAid.trim();
     const params: Record<string, string> = {};
@@ -1280,20 +1287,78 @@ export class BiliVideoApi {
     if (effectiveOid === '' || effectiveOid === '0') {
       return [];
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_API_BASE + '/x/v2/reply',
-      {
-        'type': String(type),
-        'oid': effectiveOid,
-        'sort': String(sort),
-        'pn': String(page),
-        'ps': '20'
+    // 统一映射排序模式：2=按时间最新，3=按热度（旧 /x/v2/reply 的 sort=2 实为按回复数而非时间，
+    // 优先使用 /x/v2/reply/main 的 mode=2/3 并维护游标分页，异常时再回退 /x/v2/reply 并映射 sort=0/2）
+    const mode: number = (sort === 2 || sort === 0) ? 2 : 3;
+    const cursorKey: string = String(type) + '_' + effectiveOid + '_' + String(mode);
+    let data: Record<string, Object> | null = null;
+    let shouldFallback: boolean = false;
+    let prevCursor: ReplyMainCursor | undefined = undefined;
+
+    if (page <= 1) {
+      BiliVideoApi.replyMainCursors.delete(cursorKey);
+    } else {
+      prevCursor = BiliVideoApi.replyMainCursors.get(cursorKey);
+      if (prevCursor !== undefined && prevCursor.isEnd) {
+        return [];
       }
-    );
-    if (!res.ok || res.raw === null) {
-      return [];
     }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
+
+    if (page <= 1 || prevCursor !== undefined || mode === 3) {
+      const nextParam: string = page <= 1
+        ? '0'
+        : (prevCursor !== undefined ? String(prevCursor.next) : String(page));
+      const mainRes: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/main',
+        {
+          'type': String(type),
+          'oid': effectiveOid,
+          'mode': String(mode),
+          'next': nextParam,
+          'ps': '20'
+        }
+      );
+      if (mainRes.ok && mainRes.raw !== null) {
+        data = asObj(mainRes.raw['data']);
+        if (data !== null) {
+          const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+          if (cursorObj !== null) {
+            const nextVal: number = asNum(cursorObj['next'], 0);
+            const isEndFlag: boolean = cursorObj['is_end'] === true ||
+              nextVal <= 0 ||
+              (page > 1 && prevCursor !== undefined && nextVal === prevCursor.next);
+            if (BiliVideoApi.replyMainCursors.size > 64) {
+              BiliVideoApi.replyMainCursors.clear();
+            }
+            BiliVideoApi.replyMainCursors.set(cursorKey, { next: nextVal, isEnd: isEndFlag });
+          }
+        }
+      } else if (mainRes.code === 12002 || mainRes.code === 12061) {
+        return [];
+      } else {
+        shouldFallback = true;
+      }
+    } else {
+      shouldFallback = true;
+    }
+
+    if (data === null && shouldFallback) {
+      const legacySort: string = mode === 2 ? '0' : '2';
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply',
+        {
+          'type': String(type),
+          'oid': effectiveOid,
+          'sort': legacySort,
+          'pn': String(page),
+          'ps': '20'
+        }
+      );
+      if (!res.ok || res.raw === null) {
+        return [];
+      }
+      data = asObj(res.raw['data']);
+    }
     if (data === null) {
       return [];
     }
