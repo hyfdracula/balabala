@@ -788,6 +788,7 @@ export struct SearchPage {
     this.loading = true;
     this.errorMsg = '';
     if (reset) {
+      this.blurSearchInput();
       this.pageNum = 1;
       if (PrefsStore.settings().recordSearchHistory) {
         this.history = PrefsStore.addSearchHistory(clean);
@@ -887,6 +888,33 @@ export struct SearchPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .padding({ top: 10, bottom: this.bottomInset + 20 })
+  }
+
+  private isWordFilterActive(): boolean {
+    return this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '';
+  }
+
+  /**
+   * 按当前实际展示行数动态匹配 NavDestination.title 高度：
+   * - 未搜索态仅保留单行高度，避免标题栏容器遮挡下方搜索历史 / 搜索发现点击热区；
+   * - 搜索后按「分类胶囊 / 视频筛选条 / 词过滤展开态」精确扩展，确保所有悬浮液态玻璃胶囊完整落在原生材质与交互热区内。
+   */
+  private searchTitleH(): number {
+    if (!this.searched) {
+      return FloatingBarSpec.titleH(this.topInset, false);
+    }
+    if (this.activeTab === 'video') {
+      return this.topInset + (this.filterBarOpen ? 190 : 146);
+    }
+    return this.topInset + 104;
+  }
+
+  /** 搜索结果列表顶部起始留白（静止时贴合悬浮液态玻璃栏下方，上滑时无缝穿透全部标签与状态栏） */
+  private resultTopPad(): number {
+    if (this.activeTab === 'video') {
+      return this.topInset + (this.filterBarOpen ? 188 : 144);
+    }
+    return this.topInset + 102;
   }
 
   @Builder
@@ -990,93 +1018,304 @@ export struct SearchPage {
         .hitTestBehavior(HitTestMode.None)
       }
 
+      Column({ space: 8 }) {
       Row({ space: 8 }) {
-      GlassSymbolButton({
-        symbol: $r('sys.symbol.chevron_left'),
-        label: '返回',
-        btnSize: 40,
-        iconSize: 20,
-        onTap: () => {
-          this.handleBackTap();
-        }
-      })
+        GlassSymbolButton({
+          symbol: $r('sys.symbol.chevron_left'),
+          label: '返回',
+          btnSize: 40,
+          iconSize: 20,
+          onTap: () => {
+            this.handleBackTap();
+          }
+        })
 
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(16)
-          .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-
-        TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
-          .id('balabala_search_input')
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(Tokens.fsBody)
-          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundColor(Color.Transparent)
-          .enterKeyType(EnterKeyType.Search)
-          .defaultFocus(this.autoFocusInput)
-          .onChange((v: string) => {
-            this.query = v;
-            if (v.trim() === '') {
-              this.searched = false;
-              this.suggestions = [];
-            } else if (!this.searched) {
-              this.scheduleSuggest(v);
-            }
-          })
-          .onSubmit(() => {
-            Haptics.tap();
-            void this.doSearch(this.query, true);
-          })
-
-        if (this.query !== '') {
-          SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(16)
             .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-            .onClick(() => {
-              Haptics.tap();
-              this.query = '';
-              this.searched = false;
-              this.suggestions = [];
+
+          TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
+            .id('balabala_search_input')
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundColor(Color.Transparent)
+            .enterKeyType(EnterKeyType.Search)
+            .defaultFocus(this.autoFocusInput)
+            .onChange((v: string) => {
+              this.query = v;
+              if (v.trim() === '') {
+                this.searched = false;
+                this.suggestions = [];
+              } else if (!this.searched) {
+                this.scheduleSuggest(v);
+              }
             })
+            .onSubmit(() => {
+              Haptics.tap();
+              void this.doSearch(this.query, true);
+            })
+
+          if (this.query !== '') {
+            SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+              .fontSize(16)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .onClick(() => {
+                Haptics.tap();
+                this.query = '';
+                this.searched = false;
+                this.suggestions = [];
+              })
+          }
         }
+        .layoutWeight(1)
+        .height(40)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .alignItems(VerticalAlign.Center)
+
+        FloatingTextPill({
+          label: '搜索',
+          accentText: true,
+          onTap: () => {
+            void this.doSearch(this.query, true);
+          }
+        })
       }
-      .layoutWeight(1)
-      .height(40)
-      .padding({ left: 12, right: 12 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .width('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
       .alignItems(VerticalAlign.Center)
 
-      FloatingTextPill({
-        label: '搜索',
-        accentText: true,
-        onTap: () => {
-          void this.doSearch(this.query, true);
+      // 搜索后一级结果分类胶囊（视频 / 番剧 / 直播 / UP 主）：对齐首页一级界面完全悬浮通透液态玻璃
+      if (this.searched) {
+        Row() {
+          SlidingSegment({
+            options: SEARCH_TABS,
+            selected: this.activeTab,
+            compact: true,
+            floatingGlass: true,
+            onSelect: (id: string) => {
+              this.activeTab = id;
+            }
+          })
         }
-      })
-    }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+      }
+
+      // 视频排序 / 时长 / 词过滤悬浮液态玻璃条（对齐首页子分区横向液态玻璃胶囊）
+      if (this.searched && this.activeTab === 'video') {
+        Row() {
+          Scroll() {
+            Row({ space: 2 }) {
+              ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
+                Text(o.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.videoOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.videoOrder === o.id
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.videoOrder === o.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    if (this.videoOrder !== o.id) {
+                      Haptics.tick();
+                      this.videoOrder = o.id;
+                      void this.doSearch(this.query, true);
+                    }
+                  })
+              }, (o: SegmentOption) => 'ord_' + o.id + '_' + (this.videoOrder === o.id ? '1' : '0'))
+
+              Row()
+                .width(1)
+                .height(14)
+                .margin({ left: 4, right: 4 })
+                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .opacity(0.28)
+
+              ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
+                Text(d.label)
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(String(this.videoDuration) === d.id
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(String(this.videoDuration) === d.id
+                    ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                    : Color.Transparent)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    const dv: number = Number(d.id);
+                    if (this.videoDuration !== dv) {
+                      Haptics.tick();
+                      this.videoDuration = dv;
+                      void this.doSearch(this.query, true);
+                    }
+                  })
+              }, (d: SegmentOption) => 'dur_' + d.id + '_' + (String(this.videoDuration) === d.id ? '1' : '0'))
+
+              Row()
+                .width(1)
+                .height(14)
+                .margin({ left: 4, right: 4 })
+                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .opacity(0.28)
+
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.funnel'))
+                  .fontSize(11.5)
+                  .fontColor([this.isWordFilterActive()
+                    ? Tokens.accentInk
+                    : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.isWordFilterActive() ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.isWordFilterActive()
+                    ? Tokens.accentInk
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              }
+              .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.isWordFilterActive()
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Color.Transparent)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tick();
+                this.filterBarOpen = !this.filterBarOpen;
+              })
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .constraintSize({ maxWidth: '100%' })
+          .padding(3)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+      }
+
+      // 词过滤展开态悬浮液态玻璃输入胶囊
+      if (this.searched && this.activeTab === 'video' && this.filterBarOpen) {
+        Row({ space: 8 }) {
+          Row() {
+            TextInput({ text: this.includeKw, placeholder: '+ 必须含词' })
+              .width('100%')
+              .height(34)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 2, right: 2 })
+              .onChange((v: string) => { this.includeKw = v; })
+          }
+          .layoutWeight(1)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+
+          Row() {
+            TextInput({ text: this.excludeKw, placeholder: '- 排除词' })
+              .width('100%')
+              .height(34)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 2, right: 2 })
+              .onChange((v: string) => { this.excludeKw = v; })
+          }
+          .layoutWeight(1)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+
+          if (this.includeKw !== '' || this.excludeKw !== '') {
+            Row() {
+              Text('清空')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            }
+            .height(36)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.soft();
+              this.includeKw = '';
+              this.excludeKw = '';
+            })
+          }
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+      }
+      }
       .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
       .padding({
-        left: Tokens.pagePad,
-        right: Tokens.pagePad,
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
         top: FloatingBarSpec.titleTopPad(this.topInset),
         bottom: 8
       })
       .backgroundColor(Color.Transparent)
       .zIndex(1)
       .hitTestBehavior(HitTestMode.Transparent)
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
+    .height('100%')
     .hitTestBehavior(HitTestMode.Transparent)
     .opacity(this.heroTopBarOpacity)
-    .scale({ x: this.heroTopBarScale, y: this.heroTopBarScale })
+    .scale(this.heroActive
+      ? { x: this.heroTopBarScale, y: this.heroTopBarScale, centerX: '50%', centerY: FloatingBarSpec.titleTopPad(this.topInset) + 20 }
+      : { x: 1, y: 1 })
     .translate({ y: this.heroTopBarTy })
   }
 
@@ -1318,139 +1557,26 @@ export struct SearchPage {
             .scrollBar(BarState.Off)
           }
         } else {
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-          Row() {
-            SlidingSegment({
-              options: SEARCH_TABS,
-              selected: this.activeTab,
-              compact: true,
-              onSelect: (id: string) => {
-                this.activeTab = id;
-              }
-            })
-          }
-          .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
-
-          if (this.activeTab === 'video') {
-            // PiliPlus 排序 + 时长双行快捷筛选
-            Scroll() {
-              Row({ space: 6 }) {
-                ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
-                  Text(o.label)
-                    .fontSize(11.5)
-                    .fontWeight(this.videoOrder === o.id ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.videoOrder === o.id ? Tokens.accent : Tokens.dim)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.videoOrder === o.id ? Tokens.accentSoft : Tokens.surface2)
-                    .onClick(() => {
-                      if (this.videoOrder !== o.id) {
-                        Haptics.tick();
-                        this.videoOrder = o.id;
-                        void this.doSearch(this.query, true);
-                      }
-                    })
-                }, (o: SegmentOption) => o.id)
-
-                Row().width(1).height(14).backgroundColor(Tokens.line)
-
-                ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
-                  Text(d.label)
-                    .fontSize(11.5)
-                    .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(String(this.videoDuration) === d.id ? Tokens.accent : Tokens.dim)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(String(this.videoDuration) === d.id ? Tokens.accentSoft : Tokens.surface2)
-                    .onClick(() => {
-                      const dv: number = Number(d.id);
-                      if (this.videoDuration !== dv) {
-                        Haptics.tick();
-                        this.videoDuration = dv;
-                        void this.doSearch(this.query, true);
-                      }
-                    })
-                }, (d: SegmentOption) => 'dur_' + d.id)
-
-                Row().width(1).height(14).backgroundColor(Tokens.line)
-
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.funnel'))
-                    .fontSize(11)
-                    .fontColor([this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim])
-                  Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
-                    .fontSize(11.5)
-                    .fontWeight(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim)
-                }
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accentSoft : Tokens.surface2)
-                .onClick(() => {
-                  Haptics.tick();
-                  this.filterBarOpen = !this.filterBarOpen;
-                })
-              }
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .align(Alignment.Start)
-            .scrollBar(BarState.Off)
-            .width('100%')
-            .margin({ bottom: 8 })
-
-            if (this.filterBarOpen) {
-              Row({ space: 8 }) {
-                TextInput({ text: this.includeKw, placeholder: '+ 必须含词' })
-                  .layoutWeight(1)
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 11, right: 11 })
-                  .onChange((v: string) => { this.includeKw = v; })
-                TextInput({ text: this.excludeKw, placeholder: '- 排除词' })
-                  .layoutWeight(1)
-                  .height(32)
-                  .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rPill)
-                  .padding({ left: 11, right: 11 })
-                  .onChange((v: string) => { this.excludeKw = v; })
-                if (this.includeKw !== '' || this.excludeKw !== '') {
-                  Text('清空')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.accent)
-                    .onClick(() => {
-                      this.includeKw = '';
-                      this.excludeKw = '';
-                    })
-                }
-              }
-              .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
-              .alignItems(VerticalAlign.Center)
-            }
-          }
-
           if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
             Column() {
               LoadingProgress().width(32).height(32).color(Tokens.accent)
             }
+            .width('100%')
             .layoutWeight(1)
+            .padding({ top: this.resultTopPad() })
             .justifyContent(FlexAlign.Center)
           } else if (this.activeTab === 'video') {
             if (this.filteredResultVideos().length === 0) {
-              EmptyStateView({
-                symbol: $r('sys.symbol.magnifyingglass'),
-                title: '没有找到相关视频',
-                desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或调整结果筛选条件试试'
-              })
+              Column() {
+                Blank().height(this.resultTopPad())
+                EmptyStateView({
+                  symbol: $r('sys.symbol.magnifyingglass'),
+                  title: '没有找到相关视频',
+                  desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或调整结果筛选条件试试'
+                })
+              }
+              .width('100%')
+              .layoutWeight(1)
             } else {
               List({ space: 10 }) {
                 ListItemGroup({ space: 10, footer: () => { this.videoLoadMoreFooter(); } }) {
@@ -1473,6 +1599,7 @@ export struct SearchPage {
                 }
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
+              .contentStartOffset(this.resultTopPad())
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
@@ -1480,7 +1607,12 @@ export struct SearchPage {
             }
           } else if (this.activeTab === 'bangumi') {
             if (this.bangumis.length === 0) {
-              EmptyStateView({ symbol: $r('sys.symbol.film'), title: '未找到相关番剧或影视' })
+              Column() {
+                Blank().height(this.resultTopPad())
+                EmptyStateView({ symbol: $r('sys.symbol.film'), title: '未找到相关番剧或影视' })
+              }
+              .width('100%')
+              .layoutWeight(1)
             } else {
               List({ space: 10 }) {
                 ForEach(this.bangumis, (b: BangumiCardItem) => {
@@ -1545,14 +1677,21 @@ export struct SearchPage {
                 }, (b: BangumiCardItem) => String(b.seasonId))
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
+              .contentStartOffset(this.resultTopPad())
+              .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
             }
           } else if (this.activeTab === 'live') {
             if (this.lives.length === 0) {
-              EmptyStateView({ symbol: $r('sys.symbol.play_video'), title: '暂无相关开播直播间' })
+              Column() {
+                Blank().height(this.resultTopPad())
+                EmptyStateView({ symbol: $r('sys.symbol.play_video'), title: '暂无相关开播直播间' })
+              }
+              .width('100%')
+              .layoutWeight(1)
             } else {
               List({ space: 10 }) {
                 ForEach(this.lives, (lv: VideoCardItem) => {
@@ -1570,18 +1709,25 @@ export struct SearchPage {
                 }, (lv: VideoCardItem) => lv.id)
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
+              .contentStartOffset(this.resultTopPad())
+              .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
             }
           } else {
             if (this.ups.length === 0) {
-              EmptyStateView({
-                symbol: $r('sys.symbol.person'),
-                title: '没有找到相关 UP 主',
-                desc: '试试完整昵称'
-              })
+              Column() {
+                Blank().height(this.resultTopPad())
+                EmptyStateView({
+                  symbol: $r('sys.symbol.person'),
+                  title: '没有找到相关 UP 主',
+                  desc: '试试完整昵称'
+                })
+              }
+              .width('100%')
+              .layoutWeight(1)
             } else {
               List({ space: 10 }) {
                 ForEach(this.ups, (up: SearchUpItem) => {
@@ -1630,9 +1776,11 @@ export struct SearchPage {
                 }, (up: SearchUpItem) => String(up.mid))
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
+              .contentStartOffset(this.resultTopPad())
+              .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
             }
           }
@@ -1707,7 +1855,7 @@ export struct SearchPage {
       })
     }
     .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      { builder: () => { this.pageTopBar(); }, height: this.searchTitleH() },
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
