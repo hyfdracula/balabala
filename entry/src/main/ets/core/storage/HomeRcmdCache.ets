@@ -26,16 +26,17 @@ interface PoolIndexDisk {
 const CACHE_SUBDIR: string = 'rcmd_covers';
 const INDEX_FILE_NAME: string = 'pool_index.json';
 const INDEX_VERSION: number = 2;
-const MAX_POOL_SETS_WIFI: number = 3;
+const MAX_POOL_SETS_WIFI: number = 4;
 const MAX_POOL_SETS_CELL: number = 2;
 const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
 const TARGET_ITEMS_PER_SET: number = 20;
 const MAX_ITEMS_PER_SET: number = 24;
 const MIN_ITEMS_PER_SET: number = 6;
-const DOWNLOAD_CONCURRENCY: number = 3;
+const DOWNLOAD_CONCURRENCY: number = 4;
 const MIN_COVER_BYTES: number = 256;
 const MAX_COVER_BYTES: number = 4 * 1024 * 1024;
-const REFILL_DELAY_MS: number = 650;
+const REFILL_DELAY_MS: number = 550;
+const REFILL_IMMEDIATE_DELAY_MS: number = 80;
 
 function itemDedupKey(item: VideoCardItem): string {
   if (item.bvid !== '') {
@@ -915,8 +916,8 @@ export class HomeRcmdCache {
     }
   }
 
-  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 3 套 / 蜂窝 2 套） */
-  static scheduleRefill(pageSize: number = 20, currentItems?: VideoCardItem[]): void {
+  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 4 套 / 蜂窝 2 套）；immediate=true 时 80ms 内快速补池 */
+  static scheduleRefill(pageSize: number = 20, currentItems?: VideoCardItem[], immediate: boolean = false): void {
     if (!HomeRcmdCache.ensureInitialized()) {
       return;
     }
@@ -939,13 +940,14 @@ export class HomeRcmdCache {
       clearTimeout(HomeRcmdCache.refillTimer);
     }
     const gen: number = HomeRcmdCache.generation;
+    const delay: number = immediate ? REFILL_IMMEDIATE_DELAY_MS : REFILL_DELAY_MS;
     HomeRcmdCache.refillTimer = setTimeout(() => {
       HomeRcmdCache.refillTimer = -1;
       if (gen !== HomeRcmdCache.generation) {
         return;
       }
       void HomeRcmdCache.runRefillLoop();
-    }, REFILL_DELAY_MS);
+    }, delay);
   }
 
   /** 前台恢复时轻量检查：若当前缓存套数不足则补齐 */

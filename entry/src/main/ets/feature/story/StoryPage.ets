@@ -314,6 +314,7 @@ export struct StoryPage {
   private vrPinching: boolean = false;
   private vrFovHudTimer: number = -1;
   private vrAutoToastIds: Set<string> = new Set<string>();
+  @State private pureImmersiveMode: boolean = false;
 
   // 竖屏长按倍速 / 上滑锁定 / 左右调速
   @State private playbackSpeed: number = 1.0;
@@ -1497,8 +1498,26 @@ export struct StoryPage {
    * - 严格限制上移后画面顶部不侵入状态栏安全区（topInset），并受舞台高度 11% 上限约束，兼顾平板、折叠屏与分屏小窗；
    * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
    */
+  private setPureImmersiveMode(on: boolean): void {
+    if (this.pureImmersiveMode === on) {
+      return;
+    }
+    Haptics.tick();
+    this.pureImmersiveMode = on;
+    if (on) {
+      this.commentSheetOpen = false;
+      this.favSheetOpen = false;
+      this.dmComposeOpen = false;
+      this.dmSettingsSheetOpen = false;
+      this.qualitySheetOpen = false;
+      Toast.info('纯净沉浸模式：暂停或按返回键退出');
+    } else {
+      Toast.info('已退出纯净沉浸模式');
+    }
+  }
+
   private slideShiftUp(item: VideoCardItem, rev: number): number {
-    if (this.storyFillMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+    if (this.storyFillMode || this.pureImmersiveMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
       return 0;
     }
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
@@ -1512,10 +1531,10 @@ export struct StoryPage {
     if (maxShiftUp <= 0) {
       return 0;
     }
-    // 顶部返回键底边约 topInset + 38，底部信息区 + 进度条 + 弹幕输入栏约 bottomInset + 204
+    // 顶部返回键底边约 topInset + 38，底部信息区 + 进度条 + 精简弹幕栏约 bottomInset + 194
     const topReserve: number = topSafeMin + 40;
     const bottomSafe: number = Math.max(0, Number.isFinite(this.bottomInset) ? this.bottomInset : 0);
-    const bottomReserve: number = bottomSafe + 204;
+    const bottomReserve: number = bottomSafe + 194;
     const rawShiftUp: number = (bottomReserve - topReserve) * 0.5;
     if (rawShiftUp <= 0) {
       return 0;
@@ -5243,7 +5262,8 @@ export struct StoryPage {
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
 
-                // 底部渐变信息 + 可拖动进度条 + 官方风格底栏（弹幕输入 + 弹幕开关）
+                // 底部渐变信息 + 可拖动进度条 + 精简底栏（发弹幕 / 弹幕开关 / 样式设置 / 纯净沉浸切换）
+                if (!this.pureImmersiveMode) {
                 Column({ space: 6 }) {
                   Row({ space: 12 }) {
                     if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
@@ -5355,20 +5375,20 @@ export struct StoryPage {
                     .alignItems(VerticalAlign.Center)
                   }
 
-                  // 官方同款底部弹幕输入与开关栏（集成弹幕开关 + 样式调节图标，一键微调字号/位置/描边）
-                  Row({ space: 8 }) {
+                  // 精简底部弹幕栏与设置控件 + 纯净沉浸模式入口（缩短宽度，视觉更克制）
+                  Row({ space: 6 }) {
                     Row({ space: 4 }) {
-                      Text('发个友善的弹幕见证当下')
-                        .fontSize(12)
-                        .fontColor('#99FFFFFF')
+                      Text('发弹幕')
+                        .fontSize(11.5)
+                        .fontColor('#B8FFFFFF')
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .layoutWeight(1)
-                      Text(this.storyDanmakuOn ? '弹' : '弹关')
-                        .fontSize(11.5)
+                      Text(this.storyDanmakuOn ? '弹' : '关')
+                        .fontSize(10.5)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(this.storyDanmakuOn ? Tokens.accent : '#99FFFFFF')
-                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .fontColor(this.storyDanmakuOn ? Tokens.accent : '#A6FFFFFF')
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(this.storyDanmakuOn ? '#33FB7299' : '#26FFFFFF')
                         .onClick(() => {
@@ -5383,30 +5403,53 @@ export struct StoryPage {
                         )
                       Stack({ alignContent: Alignment.Center }) {
                         SymbolGlyph($r('sys.symbol.gearshape'))
-                          .fontSize(13.5)
+                          .fontSize(12)
                           .fontColor(['#CCFFFFFF'])
                       }
-                      .width(26)
-                      .height(26)
-                      .borderRadius(13)
+                      .width(22)
+                      .height(22)
+                      .borderRadius(11)
                       .backgroundColor('#26FFFFFF')
                       .onClick(() => {
                         Haptics.tap();
                         this.dmSettingsSheetOpen = true;
                       })
                     }
-                    .layoutWeight(1)
-                    .height(34)
-                    .padding({ left: 13, right: 5 })
-                    .borderRadius(17)
-                    .backgroundColor('#2BFFFFFF')
+                    .width(136)
+                    .height(30)
+                    .padding({ left: 10, right: 4 })
+                    .borderRadius(15)
+                    .backgroundColor('#2EFFFFFF')
+                    .border({ width: 0.5, color: '#26FFFFFF' })
                     .alignItems(VerticalAlign.Center)
                     .onClick(() => {
                       Haptics.tap();
                       this.dmComposeOpen = true;
                     })
+
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.eye_slash'))
+                        .fontSize(12)
+                        .fontColor(['#E6FFFFFF'])
+                      Text('纯净')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#E6FFFFFF')
+                        .maxLines(1)
+                    }
+                    .height(30)
+                    .padding({ left: 9, right: 10 })
+                    .borderRadius(15)
+                    .backgroundColor('#2EFFFFFF')
+                    .border({ width: 0.5, color: '#26FFFFFF' })
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      this.setPureImmersiveMode(true);
+                    })
                   }
                   .width('100%')
+                  .justifyContent(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide) ? FlexAlign.End : FlexAlign.Start)
                   .padding({ top: 2 })
                 }
                 .width('100%')
@@ -5416,6 +5459,7 @@ export struct StoryPage {
                   colors: [['#00000000', 0.0], ['#CC000000', 1.0]]
                 })
                 .hitTestBehavior(HitTestMode.Transparent)
+                }
               }
               .width('100%')
               .height('100%')
@@ -5452,8 +5496,8 @@ export struct StoryPage {
           LoadingProgress().width(36).height(36).color('#FFFFFF')
         }
 
-        // 竖屏 60/120Hz 原生弹幕叠加层（紧接返回键下方起飘，完整响应全部字号/区域/描边/密度自定义）
-        if (this.storyDanmakuOn && this.danmakus.length > 0) {
+        // 竖屏 60/120Hz 原生弹幕叠加层（纯净沉浸模式下隐藏，确保零元素遮挡画面）
+        if (this.storyDanmakuOn && !this.pureImmersiveMode && this.danmakus.length > 0) {
           DanmakuOverlay({
             items: this.danmakus,
             isPlaying: this.isPlaying,
@@ -5577,7 +5621,7 @@ export struct StoryPage {
           .alignItems(HorizontalAlign.Center)
           .position({ x: 0, y: 0 })
           .hitTestBehavior(HitTestMode.None)
-        } else if (this.speedLockedBySlide) {
+        } else if (this.speedLockedBySlide && (!this.pureImmersiveMode || !this.isPlaying)) {
           Column() {
             Row({ space: 6 }) {
               SymbolGlyph($r('sys.symbol.lock_fill'))
@@ -5632,7 +5676,8 @@ export struct StoryPage {
           .hitTestBehavior(HitTestMode.None)
         }
 
-        // 顶部返回按钮与右上角清晰度/全景切换胶囊（紧贴状态栏安全区下方）
+        // 顶部返回按钮与右上角清晰度/全景/纯净切换胶囊（纯净沉浸播放态完全隐藏，暂停/错误态显示返回与退出纯净入口）
+        if (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '') {
         Column({ space: 6 }) {
           Row({ space: 8 }) {
             Stack({ alignContent: Alignment.Center }) {
@@ -5674,49 +5719,70 @@ export struct StoryPage {
 
             Blank()
 
-            if (this.activeSlideIsVr || this.activeSlideVrOn) {
-              Text('360°')
-                .fontSize(11.5)
-                .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .height(30)
-                .padding({ left: 10, right: 10 })
-                .borderRadius(15)
-                .backgroundColor(this.activeSlideVrOn ? '#CCFB7299' : '#59000000')
-                .border({ width: 0.5, color: this.activeSlideVrOn ? '#E6FB7299' : '#33FFFFFF' })
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  this.toggleCurrentVrMode();
-                })
-            }
+            if (this.pureImmersiveMode) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
+                  .fontSize(12)
+                  .fontColor(['#FFFFFF'])
+                Text('退出纯净')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+              }
+              .height(30)
+              .padding({ left: 11, right: 11 })
+              .borderRadius(15)
+              .backgroundColor('#73000000')
+              .border({ width: 0.5, color: '#4DFFFFFF' })
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                this.setPureImmersiveMode(false);
+              })
+            } else {
+              if (this.activeSlideIsVr || this.activeSlideVrOn) {
+                Text('360°')
+                  .fontSize(11.5)
+                  .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .height(30)
+                  .padding({ left: 10, right: 10 })
+                  .borderRadius(15)
+                  .backgroundColor(this.activeSlideVrOn ? '#CCFB7299' : '#59000000')
+                  .border({ width: 0.5, color: this.activeSlideVrOn ? '#E6FB7299' : '#33FFFFFF' })
+                  .textAlign(TextAlign.Center)
+                  .onClick(() => {
+                    this.toggleCurrentVrMode();
+                  })
+              }
 
-            Row({ space: 4 }) {
-              Text(this.activeQuality > 0
-                ? storyQualityLabel(this.activeQuality)
-                : storyQualityLabel(this.resolveStoryQuality()))
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(10.5)
-                .fontColor(['#CCFFFFFF'])
+              Row({ space: 4 }) {
+                Text(this.activeQuality > 0
+                  ? storyQualityLabel(this.activeQuality)
+                  : storyQualityLabel(this.resolveStoryQuality()))
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                SymbolGlyph($r('sys.symbol.chevron_down'))
+                  .fontSize(10.5)
+                  .fontColor(['#CCFFFFFF'])
+              }
+              .height(30)
+              .padding({ left: 11, right: 9 })
+              .borderRadius(15)
+              .backgroundColor('#59000000')
+              .border({ width: 0.5, color: '#33FFFFFF' })
+              .onClick(() => {
+                Haptics.tap();
+                this.qualitySheetOpen = true;
+              })
             }
-            .height(30)
-            .padding({ left: 11, right: 9 })
-            .borderRadius(15)
-            .backgroundColor('#59000000')
-            .border({ width: 0.5, color: '#33FFFFFF' })
-            .onClick(() => {
-              Haptics.tap();
-              this.qualitySheetOpen = true;
-            })
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.Transparent)
 
           // 360° 全景快捷操控胶囊栏（仅全景模式生效，靠右收拢避免遮挡画面主体与弹幕）
-          if (this.activeSlideVrOn) {
+          if (this.activeSlideVrOn && !this.pureImmersiveMode) {
             Row({ space: 6 }) {
               Text(this.vrDragLocked ? '切视频' : '自由拖')
                 .fontSize(11)
@@ -5783,6 +5849,7 @@ export struct StoryPage {
         .padding({ left: 14, right: 14 })
         .position({ x: 0, y: this.topInset + 4 })
         .hitTestBehavior(HitTestMode.Transparent)
+        }
 
         // 独立 0x0 锚点挂载 Story 评论、收藏、清晰度、发弹幕与弹幕样式抽屉
         Row().width(0).height(0)
@@ -6002,6 +6069,10 @@ export struct StoryPage {
       }
       if (this.dmSettingsSheetOpen) {
         this.dmSettingsSheetOpen = false;
+        return true;
+      }
+      if (this.pureImmersiveMode) {
+        this.setPureImmersiveMode(false);
         return true;
       }
       if (this.vrDragLocked) {

@@ -73,6 +73,7 @@ export struct SearchPage {
   @StorageLink('hideSearchDiscover') @Watch('onSearchDisplayPrefChange') hideDiscover: boolean = false;
   @StorageLink('hideSearchHot') @Watch('onSearchDisplayPrefChange') hideHot: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
+  @StorageLink('searchResultImmersive') searchResultImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
@@ -97,6 +98,7 @@ export struct SearchPage {
   @State private filterBarOpen: boolean = false;
   @State private includeKw: string = '';
   @State private excludeKw: string = '';
+  @State private immersiveHeaderH: number = 0;
   // 底部搜索圆钮一镜到底弹出扩充转场态（仅在 PUSH/POP 约 300ms 转场期间激活，驻留期零额外开销）
   @State private heroActive: boolean = false;
   @State private heroScrimAlpha: number = 0;
@@ -898,6 +900,419 @@ export struct SearchPage {
     this.stack.pushPathByName('up_space', p);
   }
 
+  private isResultImmersiveActive(): boolean {
+    return this.searched && this.searchResultImmersive;
+  }
+
+  private immersiveTopOffset(): number {
+    if (this.immersiveHeaderH > 40) {
+      return this.immersiveHeaderH + 6;
+    }
+    const baseTop: number = FloatingBarSpec.contentTopPad(this.topInset, false);
+    const segH: number = 46;
+    const filterH: number = this.activeTab === 'video' ? (this.filterBarOpen ? 76 : 36) : 0;
+    return baseTop + segH + filterH + 8;
+  }
+
+  private immersiveChipBg(selected: boolean): ResourceColor {
+    if (selected) {
+      return Tokens.accentSoft;
+    }
+    if (this.isResultImmersiveActive()) {
+      return this.themeDark ? '#2EFFFFFF' : '#99FFFFFF';
+    }
+    return Tokens.surface2;
+  }
+
+  private immersiveHeaderEffect(): BackgroundEffectOptions {
+    return {
+      radius: 32,
+      saturation: this.themeDark ? 1.48 : 1.38,
+      brightness: this.themeDark ? 0.92 : 1.03,
+      color: this.themeDark
+        ? (this.pureBlackDark ? '#8C000000' : '#8210141E')
+        : '#99F4F6F9',
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+  }
+
+  @Builder
+  searchResultHeaderContent() {
+    Column({ space: 0 }) {
+      Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+      Row() {
+        SlidingSegment({
+          options: SEARCH_TABS,
+          selected: this.activeTab,
+          compact: true,
+          onSelect: (id: string) => {
+            this.activeTab = id;
+          }
+        })
+      }
+      .width('100%')
+      .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+
+      if (this.activeTab === 'video') {
+        // PiliPlus 排序 + 时长双行快捷筛选
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
+              Text(o.label)
+                .fontSize(11.5)
+                .fontWeight(this.videoOrder === o.id ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.videoOrder === o.id ? Tokens.accent : Tokens.dim)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.immersiveChipBg(this.videoOrder === o.id))
+                .border(this.isResultImmersiveActive() && this.videoOrder !== o.id
+                  ? { width: 0.5, color: this.themeDark ? '#26FFFFFF' : '#1A000000' }
+                  : { width: 0, color: Color.Transparent })
+                .onClick(() => {
+                  if (this.videoOrder !== o.id) {
+                    Haptics.tick();
+                    this.videoOrder = o.id;
+                    void this.doSearch(this.query, true);
+                  }
+                })
+            }, (o: SegmentOption) => o.id + '_' + (this.videoOrder === o.id ? '1' : '0') + '_' + (this.searchResultImmersive ? 'i' : 'n'))
+
+            Row().width(1).height(14).backgroundColor(Tokens.line)
+
+            ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
+              Text(d.label)
+                .fontSize(11.5)
+                .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(String(this.videoDuration) === d.id ? Tokens.accent : Tokens.dim)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.immersiveChipBg(String(this.videoDuration) === d.id))
+                .border(this.isResultImmersiveActive() && String(this.videoDuration) !== d.id
+                  ? { width: 0.5, color: this.themeDark ? '#26FFFFFF' : '#1A000000' }
+                  : { width: 0, color: Color.Transparent })
+                .onClick(() => {
+                  const dv: number = Number(d.id);
+                  if (this.videoDuration !== dv) {
+                    Haptics.tick();
+                    this.videoDuration = dv;
+                    void this.doSearch(this.query, true);
+                  }
+                })
+            }, (d: SegmentOption) => 'dur_' + d.id + '_' + (String(this.videoDuration) === d.id ? '1' : '0') + '_' + (this.searchResultImmersive ? 'i' : 'n'))
+
+            Row().width(1).height(14).backgroundColor(Tokens.line)
+
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.funnel'))
+                .fontSize(11)
+                .fontColor([this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim])
+              Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
+                .fontSize(11.5)
+                .fontWeight(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '' ? Tokens.accent : Tokens.dim)
+            }
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.immersiveChipBg(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== ''))
+            .border(this.isResultImmersiveActive() && !(this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '')
+              ? { width: 0.5, color: this.themeDark ? '#26FFFFFF' : '#1A000000' }
+              : { width: 0, color: Color.Transparent })
+            .onClick(() => {
+              Haptics.tick();
+              this.filterBarOpen = !this.filterBarOpen;
+            })
+          }
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .align(Alignment.Start)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .margin({ bottom: 8 })
+
+        if (this.filterBarOpen) {
+          Row({ space: 8 }) {
+            TextInput({ text: this.includeKw, placeholder: '+ 必须含词' })
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(this.immersiveChipBg(false))
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 11, right: 11 })
+              .onChange((v: string) => { this.includeKw = v; })
+            TextInput({ text: this.excludeKw, placeholder: '- 排除词' })
+              .layoutWeight(1)
+              .height(32)
+              .fontSize(12)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(this.immersiveChipBg(false))
+              .borderRadius(Tokens.rPill)
+              .padding({ left: 11, right: 11 })
+              .onChange((v: string) => { this.excludeKw = v; })
+            if (this.includeKw !== '' || this.excludeKw !== '') {
+              Text('清空')
+                .fontSize(11.5)
+                .fontColor(Tokens.accent)
+                .onClick(() => {
+                  this.includeKw = '';
+                  this.excludeKw = '';
+                })
+            }
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 8 })
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  searchResultBody(immersive: boolean) {
+    if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
+      Column() {
+        LoadingProgress().width(32).height(32).color(Tokens.accent)
+      }
+      .layoutWeight(immersive ? 0 : 1)
+      .width('100%')
+      .height(immersive ? '100%' : undefined)
+      .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+      .justifyContent(FlexAlign.Center)
+    } else if (this.activeTab === 'video') {
+      if (this.filteredResultVideos().length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.magnifyingglass'),
+            title: '没有找到相关视频',
+            desc: this.errorMsg !== '' ? this.errorMsg : '换个关键词或调整结果筛选条件试试'
+          })
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({ space: 10, footer: () => { this.videoLoadMoreFooter(); } }) {
+            ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
+              ListItem() {
+                VideoCardView({
+                  item: item,
+                  columns: 1,
+                  compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                  entered: true,
+                  onOpen: (v: VideoCardItem, gid: string) => {
+                    this.openVideo(v, gid);
+                  },
+                  onOpenUp: (v: VideoCardItem) => {
+                    this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
+                  }
+                })
+              }
+            }, (item: VideoCardItem) => item.id)
+          }
+        }
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+      }
+    } else if (this.activeTab === 'bangumi') {
+      if (this.bangumis.length === 0) {
+        Column() {
+          EmptyStateView({ symbol: $r('sys.symbol.film'), title: '未找到相关番剧或影视' })
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.bangumis, (b: BangumiCardItem) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Image(b.cover)
+                  .id('hl_sbgm_' + b.seasonId)
+                  .width(78)
+                  .height(104)
+                  .borderRadius(Tokens.rMd)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                Column({ space: 5 }) {
+                  Text(b.title)
+                    .fontSize(Tokens.fsSub)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Row({ space: 6 }) {
+                    if (b.badge !== '') {
+                      Text(b.badge)
+                        .fontSize(10.5)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accentSoft)
+                    }
+                    if (b.score !== '') {
+                      Text(b.score + ' 分')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#F59E0B')
+                    }
+                    if (b.indexShow !== '') {
+                      Text(b.indexShow)
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  if (b.desc !== '') {
+                    Text(b.desc)
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding(12)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+              .onClick(() => {
+                this.openBangumi(b, 'hl_sbgm_' + b.seasonId);
+              })
+            }
+          }, (b: BangumiCardItem) => String(b.seasonId))
+        }
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .scrollBar(BarState.Off)
+      }
+    } else if (this.activeTab === 'live') {
+      if (this.lives.length === 0) {
+        Column() {
+          EmptyStateView({ symbol: $r('sys.symbol.play_video'), title: '暂无相关开播直播间' })
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.lives, (lv: VideoCardItem) => {
+            ListItem() {
+              VideoCardView({
+                item: lv,
+                columns: 1,
+                compactList: this.winWidthVp >= 640 && this.winWidthVp < 760,
+                entered: true,
+                onOpen: (v: VideoCardItem, gid: string) => {
+                  this.openVideo(v, gid);
+                }
+              })
+            }
+          }, (lv: VideoCardItem) => lv.id)
+        }
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .scrollBar(BarState.Off)
+      }
+    } else {
+      if (this.ups.length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.person'),
+            title: '没有找到相关 UP 主',
+            desc: '试试完整昵称'
+          })
+        }
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.ups, (up: SearchUpItem) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Image(up.face)
+                  .width(48)
+                  .height(48)
+                  .borderRadius(24)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                Column({ space: 4 }) {
+                  Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(up.mid, up.uname) : up.uname)
+                    .fontSize(Tokens.fsSub)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Text('粉丝 ' + Format.count(up.fans) + ' · 投稿 ' + up.videos)
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                  if (up.sign !== '') {
+                    Text(up.sign)
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(16)
+                  .fontColor([Tokens.dim2])
+              }
+              .width('100%')
+              .padding(14)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .onClick(() => {
+                Haptics.tap();
+                this.openUp(up.mid, up.uname, up.face);
+              })
+            }
+          }, (up: SearchUpItem) => String(up.mid))
+        }
+        .lanes(resolveListColumns(this.winWidthVp), 10)
+        .contentStartOffset(immersive ? this.immersiveTopOffset() : 0)
+        .layoutWeight(immersive ? 0 : 1)
+        .width('100%')
+        .height(immersive ? '100%' : undefined)
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .scrollBar(BarState.Off)
+      }
+    }
+  }
+
   @Builder
   videoLoadMoreFooter() {
     Row() {
@@ -1024,7 +1439,24 @@ export struct SearchPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.isResultImmersiveActive()) {
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundEffect(this.immersiveHeaderEffect())
+          .border({
+            width: { bottom: 0.5 },
+            color: this.themeDark ? '#26FFFFFF' : '#18000000'
+          })
+          .shadow({
+            radius: 16,
+            color: this.themeDark ? '#42000000' : '#14000000',
+            offsetX: 0,
+            offsetY: 4
+          })
+          .zIndex(0)
+          .hitTestBehavior(HitTestMode.None)
+      } else if (this.topBarGlassMask) {
         Stack({ alignContent: Alignment.Top }) {
           if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
             Row()

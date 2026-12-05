@@ -564,12 +564,14 @@ export class AvPlayerController {
   private boundNativeSurfaceId: string = '';
   private currentState: string = 'idle';
   private prepareStarted: boolean = false;
+  private prepareStartedTs: number = 0;
   private hadFatalError: boolean = false;
   private audioOnlyActive: boolean = false;
   private pureAudioStream: boolean = false;
   private pausedByAudioInterrupt: boolean = false;
   private userPausedIntent: boolean = false;
   private lastAudioInterruptTs: number = 0;
+  private sessionRebuildingUntil: number = 0;
   private bgAutoRecoverCount: number = 0;
   private bgRecovering: boolean = false;
   private lastBgPrepareTs: number = 0;
@@ -581,6 +583,8 @@ export class AvPlayerController {
   private needsRebuildOnPlay: boolean = false;
   private bgEnteredAtTs: number = 0;
   private fgHealthTimer: number = -1;
+  private resumeVerifyTimer: number = -1;
+  private recoverStartedTs: number = 0;
   private metadataAssetId: string = 'balabala_0';
   private metadataDirty: boolean = true;
   private sessionEnsuredForGen: number = 0;
@@ -881,6 +885,57 @@ export class AvPlayerController {
     }
   }
 
+  private clearResumeVerifyWatchdog(): void {
+    if (this.resumeVerifyTimer >= 0) {
+      clearTimeout(this.resumeVerifyTimer);
+      this.resumeVerifyTimer = -1;
+    }
+  }
+
+  /** 用户点击继续播放后 1.8s 活性校验：若未能切入 playing 或时间轴冻结，自动原位重建续播，彻底消除“点继续播放无效” */
+  private armResumeVerifyWatchdog(gen: number, attempt: number, basePosMs: number): void {
+    this.clearResumeVerifyWatchdog();
+    if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen ||
+      this.player === null || !this.hasRecoverableSource()) {
+      return;
+    }
+    const baseAdvTs: number = this.lastProgressAdvanceTs;
+    this.resumeVerifyTimer = setTimeout(() => {
+      this.resumeVerifyTimer = -1;
+      if (this.disposed || this.userPausedIntent || gen !== this.loadGen || attempt !== this.attemptGen ||
+        this.player === null || this.recoveringMidPlayback) {
+        return;
+      }
+      const av: media.AVPlayer = this.player;
+      const curSt: string = this.getNativeState(av);
+      if (curSt === 'completed') {
+        return;
+      }
+      if (curSt !== 'playing') {
+        DiagLog.record('PLAYER', 'resume-verify stuck state=' + curSt + ' -> recover');
+        void this.recoverPlaybackAt(this.liveStreamMode ? 0 : this.getBestResumePosMs(), 'resume-stuck-' + curSt, true, true);
+        return;
+      }
+      if (this.isBufferingNow) {
+        return;
+      }
+      let nativeCur: number = -1;
+      try {
+        const raw: number = av.currentTime;
+        if (Number.isFinite(raw) && raw >= 0) {
+          nativeCur = Math.floor(raw);
+        }
+      } catch (_ce) {
+      }
+      const advanced: boolean = (nativeCur >= 0 && Math.abs(nativeCur - basePosMs) >= 120) ||
+        (this.lastProgressAdvanceTs > baseAdvTs);
+      if (!advanced && (this.currentDurationMs <= 0 || basePosMs < this.currentDurationMs - 2000)) {
+        DiagLog.record('PLAYER', 'resume-verify frozen pos=' + String(basePosMs) + ' -> recover');
+        void this.recoverPlaybackAt(this.liveStreamMode ? 0 : this.getBestResumePosMs(), 'resume-frozen', true, true);
+      }
+    }, 1800);
+  }
+
   private clearMidRecoveryWatchdogs(): void {
     if (this.midStallWatchdogTimer >= 0) {
       clearTimeout(this.midStallWatchdogTimer);
@@ -1027,6 +1082,7 @@ export class AvPlayerController {
     this.awaitingInitialSeekPlay = false;
     this.clearInitialSeekTimer();
     this.clearFgHealthTimer();
+    this.clearResumeVerifyWatchdog();
     this.clearMidRecoveryWatchdogs();
     this.clearProgressStallWatchdog();
   }
@@ -1240,19 +1296,25 @@ export class AvPlayerController {
       this.callbacks.onError('当前线路加载超时，请点击重试或切换播放线路');
       return;
     }
-    if (userTriggered && (now - this.lastMidRecoveryTs) < 1500 && this.midRecoveryCount >= 4) {
-      return;
+    if (userTriggered) {
+      if ((now - this.lastMidRecoveryTs) < 800) {
+        return;
+      }
+      // 用户主动点击继续播放/拖拽自愈始终重置自动重试配额，杜绝配额耗尽后无法恢复
+      this.midRecoveryCount = 0;
     }
     const gen: number = this.loadGen;
     if (gen <= 0) {
       return;
     }
     this.recoveringMidPlayback = true;
+    this.recoverStartedTs = now;
     this.midRecoveryCount += 1;
     this.lastMidRecoveryTs = now;
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.clearFgHealthTimer();
+    this.clearResumeVerifyWatchdog();
     this.clearMidRecoveryWatchdogs();
     this.clearProgressStallWatchdog();
     this.pendingUpgradeTarget = null;
@@ -1376,6 +1438,7 @@ export class AvPlayerController {
       }
     } finally {
       this.recoveringMidPlayback = false;
+      this.recoverStartedTs = 0;
     }
   }
 
@@ -1648,21 +1711,26 @@ export class AvPlayerController {
     }
   }
 
-  /** 关闭后台播放开关时退后台优雅暂停（保留音量不置 0，同步 AVSession 模式并取消长时任务） */
+  /** 关闭后台播放开关时退后台优雅暂停（保留音量不置 0，不污染 userPausedIntent，同步 AVSession 模式并取消长时任务） */
   pauseForBackgroundDisabled(): void {
     if (this.disposed) {
       return;
     }
+    this.clearFgHealthTimer();
+    this.clearResumeVerifyWatchdog();
     this.pausedByAudioInterrupt = false;
-    this.userPausedIntent = true;
+    this.wasPlayingBeforeBg = false;
+    this.needsForegroundRecover = false;
     if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
       void this.syncAvSessionBackgroundMode();
     }
-    const st: string = this.getState();
-    if (st === 'playing') {
-      this.pause();
-    } else if (st === 'initialized' || st === 'prepared') {
-      this.autoPlayNextPrepare = false;
+    if (this.player !== null) {
+      const st: string = this.getNativeState(this.player);
+      if (st === 'playing') {
+        void this.player.pause().catch(() => {});
+      } else if (st === 'initialized' || st === 'prepared') {
+        this.autoPlayNextPrepare = false;
+      }
     }
     AvPlayerController.releaseBackgroundTask(true);
   }
@@ -2140,10 +2208,37 @@ export class AvPlayerController {
       let needRebuild: boolean = forceRebuild || this.hadFatalError || realState === 'error' || realState === 'released';
       if (!needRebuild && realState !== 'idle') {
         try {
-          await oldAv.reset();
-          const afterState: string = this.getNativeState(oldAv);
-          if (afterState !== 'idle') {
-            needRebuild = true;
+          // 限时 1.2s 等待 reset()，防止原生 AVPlayer 卡死在异常态永久锁死 opChain
+          let resetDone: boolean = false;
+          await new Promise<void>((resolve: () => void) => {
+            const t: number = setTimeout(() => {
+              if (!resetDone) {
+                resetDone = true;
+                needRebuild = true;
+                DiagLog.record('PLAYER', 'oldAv.reset() timeout >1.2s -> force rebuild');
+                resolve();
+              }
+            }, 1200);
+            oldAv.reset().then(() => {
+              if (!resetDone) {
+                resetDone = true;
+                clearTimeout(t);
+                resolve();
+              }
+            }).catch(() => {
+              if (!resetDone) {
+                resetDone = true;
+                clearTimeout(t);
+                needRebuild = true;
+                resolve();
+              }
+            });
+          });
+          if (!needRebuild) {
+            const afterState: string = this.getNativeState(oldAv);
+            if (afterState !== 'idle') {
+              needRebuild = true;
+            }
           }
         } catch (_re) {
           needRebuild = true;
@@ -2307,6 +2402,7 @@ export class AvPlayerController {
     }
     if (this.pendingOldRelease !== null) {
       this.prepareStarted = true;
+    this.prepareStartedTs = Date.now();
       const waitTask: Promise<void> = this.pendingOldRelease;
       const bounded: Promise<void> = new Promise<void>((resolve: () => void) => {
         let done: boolean = false;
@@ -2330,6 +2426,7 @@ export class AvPlayerController {
       return;
     }
     this.prepareStarted = true;
+    this.prepareStartedTs = Date.now();
     // 在 initialized 态显式声明音频流类型（纯音频用 MUSIC，常规视频/直播用 MOVIE），确保后台播控与投播策略绝不落入 STREAM_USAGE_UNKNOWN
     try {
       av.audioRendererInfo = {
@@ -2540,7 +2637,7 @@ export class AvPlayerController {
       }
       await AvPlayerController.acquireBackgroundTask(true);
       if (this.disposed || this.userPausedIntent || this.pausedByAudioInterrupt || this.bgInterruptedByAudioFocus ||
-        !this.canPlayInBackground() || AvPlayerController.activeOwner !== this ||
+        (AvPlayerController.appInBackground && !this.canPlayInBackground()) || AvPlayerController.activeOwner !== this ||
         this.player !== av || gen !== this.loadGen || attempt !== this.attemptGen) {
         return;
       }
@@ -2615,6 +2712,29 @@ export class AvPlayerController {
         }
         return;
       }
+      if (state === 'playing') {
+        if (this.disposed) {
+          try {
+            av.setVolume(0);
+            void av.pause().catch(() => {});
+          } catch (_ge) {
+          }
+          return;
+        }
+        if (AvPlayerController.activeOwner !== this) {
+          if (AvPlayerController.activeOwner === null && !this.userPausedIntent && !AvPlayerController.appInBackground) {
+            // 前台播放期若 activeOwner 被瞬态生命周期误清，主动补认领避免无故自暂停
+            AvPlayerController.activeOwner = this;
+          } else {
+            try {
+              av.setVolume(0);
+              void av.pause().catch(() => {});
+            } catch (_ge2) {
+            }
+            return;
+          }
+        }
+      }
       this.callbacks.onStateChange(state);
       if (state === 'initialized') {
         this.triggerPrepareIfReady(av, boundGen, boundAttempt);
@@ -2679,14 +2799,6 @@ export class AvPlayerController {
           this.flushDeferredAvSession(boundGen);
         }
       } else if (state === 'playing') {
-        if (this.disposed || AvPlayerController.activeOwner !== this) {
-          try {
-            av.setVolume(0);
-            void av.pause().catch(() => {});
-          } catch (_ge) {
-          }
-          return;
-        }
         this.hadFatalError = false;
         this.pausedByAudioInterrupt = false;
         this.userPausedIntent = false;
@@ -2752,6 +2864,31 @@ export class AvPlayerController {
         this.callbacks.onBuffering(false);
         DiagLog.record('PLAYER', 'paused reason=' + String(reason) + ' bg=' + (AvPlayerController.appInBackground ? '1' : '0') +
           ' user=' + (this.userPausedIntent ? '1' : '0'));
+        const inSessionRebuild: boolean = Date.now() < this.sessionRebuildingUntil;
+        const isForegroundFalsePause: boolean = !AvPlayerController.appInBackground &&
+          (reason === media.StateChangeReason.BACKGROUND || inSessionRebuild) &&
+          AvPlayerController.activeOwner === this &&
+          !this.userPausedIntent &&
+          !this.pausedByAudioInterrupt &&
+          (Date.now() - this.lastAudioInterruptTs) > 1200 &&
+          !this.bgRecovering &&
+          this.bgAutoRecoverCount < 3;
+        if (isForegroundFalsePause) {
+          this.bgAutoRecoverCount += 1;
+          DiagLog.record('PLAYER', 'fg false-pause auto-resume reason=' + String(reason) + ' #' + String(this.bgAutoRecoverCount));
+          try {
+            av.setVolume(this.currentVolume);
+          } catch (_fve) {
+          }
+          const basePos: number = this.getBestResumePosMs();
+          this.armResumeVerifyWatchdog(boundGen, boundAttempt, basePos);
+          void av.play().catch(() => {
+            if (!this.disposed && !this.userPausedIntent && this.hasRecoverableSource()) {
+              void this.recoverPlaybackAt(this.getBestResumePosMs(), 'fg-false-pause-err', true, false);
+            }
+          });
+          return;
+        }
         const isUnintendedBgPause: boolean = reason === media.StateChangeReason.BACKGROUND &&
           AvPlayerController.activeOwner === this &&
           this.avSessionEnabled &&
@@ -2847,6 +2984,10 @@ export class AvPlayerController {
       } else if ((timeMs - this.lastAdvancePosMs) >= 120) {
         this.lastAdvancePosMs = timeMs;
         this.lastProgressAdvanceTs = now;
+        this.clearResumeVerifyWatchdog();
+        if (this.bgAutoRecoverCount > 0 && !AvPlayerController.appInBackground) {
+          this.bgAutoRecoverCount = 0;
+        }
         if (this.midRecoveryCount > 0 && this.lastMidRecoveryTs > 0 && (now - this.lastMidRecoveryTs) >= 25000) {
           this.midRecoveryCount = 0;
         }
@@ -3045,6 +3186,17 @@ export class AvPlayerController {
       if (ev.forceType === audio.InterruptForceType.INTERRUPT_FORCE) {
         if (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
           ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+          // AVSession 切换重建期间系统可能下发瞬态音频焦点打断，前台非用户暂停态自动恢复，避免播中无故停住
+          if (!AvPlayerController.appInBackground && !this.userPausedIntent &&
+            Date.now() < this.sessionRebuildingUntil && AvPlayerController.activeOwner === this) {
+            DiagLog.record('AUDIO', 'ignore transient interrupt during AVSession rebuild');
+            setTimeout(() => {
+              if (!this.disposed && !this.userPausedIntent && !AvPlayerController.appInBackground && this.player === av) {
+                this.play();
+              }
+            }, 140);
+            return;
+          }
           this.lastAudioInterruptTs = Date.now();
           const realSt: string = this.getNativeState(av);
           const wasPlaying: boolean = this.currentState === 'playing' || realSt === 'playing' ||
@@ -3053,16 +3205,19 @@ export class AvPlayerController {
           if (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP && AvPlayerController.appInBackground) {
             this.bgInterruptedByAudioFocus = true;
           }
-          // 遵循鸿蒙音频焦点规范：收到 INTERRUPT_FORCE 强打断时 AVPlayer 状态可能仍停在 playing，必须主动 pause 避免假播放僵死
+          // 遵循鸿蒙音频焦点规范：收到 INTERRUPT_FORCE 强打断时 AVPlayer 状态可能仍停在 playing，必须主动 pause 并同步内部态避免 UI/原生脱节
+          const targetSt: string = realSt === 'stopped' ? 'stopped' : 'paused';
+          this.currentState = targetSt;
           if (realSt === 'playing') {
             try {
               void av.pause().catch(() => {});
             } catch (_pe) {
             }
           }
+          this.clearResumeVerifyWatchdog();
           this.clearProgressStallWatchdog();
           this.callbacks.onBuffering(false);
-          this.callbacks.onStateChange(realSt === 'stopped' ? 'stopped' : 'paused');
+          this.callbacks.onStateChange(targetSt);
           void this.syncAvSessionState(false, this.getBestResumePosMs());
           if (!this.remoteCastActive) {
             AvPlayerController.scheduleReleaseBackgroundTask(2000);
@@ -4213,6 +4368,7 @@ export class AvPlayerController {
 
   pause(): void {
     this.clearFgHealthTimer();
+    this.clearResumeVerifyWatchdog();
     this.pausedByAudioInterrupt = false;
     this.needsForegroundRecover = false;
     this.userPausedIntent = true;
@@ -4233,7 +4389,7 @@ export class AvPlayerController {
   }
 
   play(): boolean {
-    if (this.disposed || this.player === null) {
+    if (this.disposed) {
       return false;
     }
     this.pausedByAudioInterrupt = false;
@@ -4241,6 +4397,22 @@ export class AvPlayerController {
     this.needsForegroundRecover = false;
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
+    this.awaitingInitialSeekPlay = false;
+    this.clearInitialSeekTimer();
+    // 若上一轮后台自愈卡死超过 6 秒，用户手动点播放时强制解卡并允许立即重建续播
+    if (this.recoveringMidPlayback && this.recoverStartedTs > 0 && (Date.now() - this.recoverStartedTs) >= 6000) {
+      DiagLog.record('PLAYER', 'play() broke stale mid-recovery >6s');
+      this.recoveringMidPlayback = false;
+      this.recoverStartedTs = 0;
+      this.attemptGen += 1;
+    }
+    if (this.player === null) {
+      if (this.hasRecoverableSource()) {
+        void this.recoverPlaybackAt(this.liveStreamMode ? 0 : this.getBestResumePosMs(), 'play-no-player', true, true);
+        return true;
+      }
+      return false;
+    }
     const av: media.AVPlayer = this.player;
     const st: string = this.getNativeState(av);
     if (this.avSessionEnabled && (this.canPlayInBackground() || this.remoteCastActive)) {
@@ -4270,7 +4442,7 @@ export class AvPlayerController {
       if (!this.isBufferingNow) {
         this.callbacks.onBuffering(false);
         if (!this.liveStreamMode && this.lastProgressAdvanceTs > 0 &&
-          (Date.now() - this.lastProgressAdvanceTs) >= 3500 && this.hasRecoverableSource()) {
+          (Date.now() - this.lastProgressAdvanceTs) >= 3000 && this.hasRecoverableSource()) {
           let nativeStuck: boolean = true;
           try {
             const curNative: number = av.currentTime;
@@ -4286,11 +4458,12 @@ export class AvPlayerController {
             return true;
           }
         }
-      } else if (this.bufferingStartTs > 0 && (Date.now() - this.bufferingStartTs) >= 4000 && this.hasRecoverableSource()) {
+      } else if (this.bufferingStartTs > 0 && (Date.now() - this.bufferingStartTs) >= 3500 && this.hasRecoverableSource()) {
         void this.recoverPlaybackAt(this.getBestResumePosMs(), 'play-while-stalled', true, true);
         return true;
       }
       this.callbacks.onStateChange('playing');
+      this.armResumeVerifyWatchdog(this.loadGen, this.attemptGen, this.getBestResumePosMs());
       return true;
     }
     if (st === 'paused' || st === 'prepared' || st === 'completed') {
@@ -4310,10 +4483,12 @@ export class AvPlayerController {
         av.setVolume(this.currentVolume);
       } catch (_ve) {
       }
+      const basePosBeforePlay: number = st === 'completed' ? 0 : this.getBestResumePosMs();
       if (st === 'prepared' && !this.firstFrameEmitted &&
         this.sourceGen === this.loadGen && this.activeAttemptGen === this.attemptGen) {
         this.armPostPrepareWatchdog(this.loadGen, this.attemptGen);
       }
+      this.armResumeVerifyWatchdog(this.loadGen, this.attemptGen, basePosBeforePlay);
       void av.play().catch((err: BusinessError) => {
         if (this.disposed || this.player !== av) {
           return;
@@ -4371,6 +4546,7 @@ export class AvPlayerController {
         } catch (_sbe) {
         }
       }
+      this.armResumeVerifyWatchdog(this.loadGen, this.attemptGen, resumePos);
       void av.prepare().catch((err: BusinessError) => {
         if (this.disposed || this.player !== av) {
           return;
@@ -4388,6 +4564,12 @@ export class AvPlayerController {
     if (st === 'initialized') {
       this.autoPlayNextPrepare = true;
       this.claimAudioFocus();
+      if (this.prepareStarted && this.prepareStartedTs > 0 && (Date.now() - this.prepareStartedTs) >= 2500 &&
+        this.hasRecoverableSource()) {
+        DiagLog.record('PLAYER', 'play() detected stalled prepare >2.5s -> recover');
+        void this.recoverPlaybackAt(this.liveStreamMode ? 0 : this.getBestResumePosMs(), 'play-stuck-initialized', true, true);
+        return true;
+      }
       if (!this.prepareStarted &&
         this.sourceGen > 0 &&
         this.sourceGen === this.loadGen &&
@@ -4719,6 +4901,7 @@ export class AvPlayerController {
       return;
     }
     AvPlayerController.bgPlayModeUnsupported = true;
+    this.sessionRebuildingUntil = Date.now() + 1800;
     DiagLog.record('AVS', 'fallback video -> audio session for background play');
     const oldSess: avSession.AVSession | null = AvPlayerController.sharedSession;
     AvPlayerController.sharedSession = null;

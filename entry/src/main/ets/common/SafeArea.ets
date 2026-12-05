@@ -448,6 +448,24 @@ export class SafeArea {
     return SafeArea.isMultiWindowMode(SafeArea.mainWin);
   }
 
+  /** 判断从横屏全屏手动退出时是否会触发系统旋转回竖屏（供播放页延迟展开竖屏详情区，避免横屏态先闪现详情页再旋转） */
+  static willRestorePortraitOnExitFullscreen(): boolean {
+    if (SafeArea.mainWin === null) {
+      return false;
+    }
+    const win: window.Window = SafeArea.mainWin;
+    if (SafeArea.isMultiWindowMode(win)) {
+      return false;
+    }
+    if (!SafeArea.isWindowLandscape(win)) {
+      return false;
+    }
+    if (SafeArea.isLargeScreenFormFactor()) {
+      return SafeArea.forcedLandscapeFromLargePortrait && SafeArea.isSystemRotationLocked();
+    }
+    return true;
+  }
+
   private static isWindowLandscape(win: window.Window): boolean {
     try {
       const rect: window.Rect = win.getWindowProperties().windowRect;

@@ -44,7 +44,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
   'story_entry', 'swap_search_story', 'auto_story_portrait',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
-  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest',
+  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive',
   'incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
   'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge',
   'about', 'feedback', 'qq_group'
@@ -343,6 +343,7 @@ export interface AppSettings {
   searchBtnDirect: boolean;
   recordSearchHistory: boolean; // 记录搜索历史
   showSearchSuggest: boolean; // 显示搜索建议
+  searchResultImmersive: boolean; // 搜索结果二级界面沉浸玻璃视觉效果（默认关闭，开启可能增加一定功耗）
   quickFavDefault: boolean; // 点按收藏直接快速收藏至默认收藏夹
   hideMessageEntry: boolean; // 隐藏我的页消息中心入口（降低社交干扰）
 
@@ -595,6 +596,7 @@ export function defaultAppSettings(): AppSettings {
     searchBtnDirect: false,
     recordSearchHistory: true,
     showSearchSuggest: true,
+    searchResultImmersive: false,
     quickFavDefault: false,
     hideMessageEntry: false,
 
@@ -1588,6 +1590,7 @@ export class PrefsStore {
         out.searchBtnDirect = mergeBool('searchBtnDirect', def.searchBtnDirect);
         out.recordSearchHistory = mergeBool('recordSearchHistory', def.recordSearchHistory);
         out.showSearchSuggest = mergeBool('showSearchSuggest', def.showSearchSuggest);
+        out.searchResultImmersive = mergeBool('searchResultImmersive', def.searchResultImmersive);
         out.quickFavDefault = mergeBool('quickFavDefault', def.quickFavDefault);
         out.hideMessageEntry = mergeBool('hideMessageEntry', def.hideMessageEntry);
 
@@ -1783,6 +1786,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.autoStoryForPortraitVideo);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
+    AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
     AppStorage.setOrCreate('aiCommentEngine', cfg.aiCommentEngine);
     AppStorage.setOrCreate('aiCommentThreshold', cfg.aiCommentThreshold);
@@ -2227,13 +2231,24 @@ export class PrefsStore {
 
   // ===================== 本地断点续播 =====================
 
-  static loadProgressSec(bvid: string): number {
+  static loadProgressSec(bvid: string, cid: number = 0): number {
     const raw: string = PrefsStore.getStr('watch_progress', '');
     if (raw === '' || bvid === '') {
       return 0;
     }
     try {
       const map = JSON.parse(raw) as Record<string, number>;
+      if (cid > 0) {
+        const partVal: number | undefined = map[bvid + ':' + String(cid)];
+        if (partVal !== undefined && Number.isFinite(partVal)) {
+          return partVal;
+        }
+        // 多分 P 视频：若上次记录的是其他分 P，严禁将其进度串用到当前分 P
+        const lastCidVal: number | undefined = map['__cid_' + bvid];
+        if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== cid) {
+          return 0;
+        }
+      }
       const v: number | undefined = map[bvid];
       return v !== undefined && Number.isFinite(v) ? v : 0;
     } catch (_e) {
@@ -2241,7 +2256,7 @@ export class PrefsStore {
     }
   }
 
-  static saveProgressSec(bvid: string, sec: number): void {
+  static saveProgressSec(bvid: string, sec: number, cid: number = 0): void {
     if (bvid === '' || !Number.isFinite(sec)) {
       return;
     }
@@ -2256,10 +2271,14 @@ export class PrefsStore {
     }
     const cleanSec: number = Math.max(0, Math.floor(sec));
     map[bvid] = cleanSec;
+    if (cid > 0) {
+      map[bvid + ':' + String(cid)] = cleanSec;
+      map['__cid_' + bvid] = Math.floor(cid);
+    }
     const keys: string[] = Object.keys(map);
-    if (keys.length > 200) {
+    if (keys.length > 360) {
       const trimmed: Record<string, number> = {};
-      for (let i = keys.length - 150; i < keys.length; i++) {
+      for (let i = keys.length - 260; i < keys.length; i++) {
         trimmed[keys[i]] = map[keys[i]];
       }
       map = trimmed;
@@ -2272,6 +2291,9 @@ export class PrefsStore {
     for (let i = 0; i < hist.length; i++) {
       if (hist[i].bvid === bvid) {
         hist[i].progressSec = cleanSec;
+        if (cid > 0) {
+          hist[i].cid = Math.floor(cid);
+        }
         histChanged = true;
         break;
       }

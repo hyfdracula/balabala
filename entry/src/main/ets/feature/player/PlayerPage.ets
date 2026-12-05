@@ -432,6 +432,9 @@ export struct PlayerPage {
   private lastWinLandscape: boolean = false;
   private autoRotateSuppressUntil: number = 0;
   private pendingManualOrient: string = ''; // '' | 'landscape' | 'portrait'
+  private pendingExitFsToPortrait: boolean = false;
+  private pendingExitFsTimer: number = -1;
+  private suppressCloudResume: boolean = false;
   private lastLargeScreen: boolean = false;
   private lastFoldDisplayMode: number = 0;
   private lastFoldState: string = 'folded';
@@ -604,6 +607,7 @@ export struct PlayerPage {
   @State private subReplyPics: UploadedDynPic[] = [];
   @State private subReplyUploading: boolean = false;
   @State private episodeSheetOpen: boolean = false;
+  @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
   @State private danmakuLineHeight: number = 1.28;
   private commentPage: number = 1;
   private subPage: number = 1;
@@ -1278,6 +1282,7 @@ export struct PlayerPage {
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
+    this.clearPendingExitFullscreen();
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
@@ -1371,6 +1376,7 @@ export struct PlayerPage {
 
   private resetHeroExitState(): void {
     this.clearHeroTimers();
+    this.clearPendingExitFullscreen();
     this.releaseHeroPopSnap();
     this.exitingToMiniWindow = false;
     this.heroPopTargetPip = false;
@@ -1406,9 +1412,38 @@ export struct PlayerPage {
     const livePos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : 0;
     const bestMs: number = Math.max(this.currentMs, livePos);
     if (bestMs > 2000) {
-      PrefsStore.saveProgressSec(this.currentBvid, bestMs / 1000);
+      PrefsStore.saveProgressSec(this.currentBvid, bestMs / 1000, this.currentCid);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, bestMs / 1000);
+    }
+  }
+
+  /**
+   * 用户主动播放/暂停统一入口：
+   * - 以 UI 当前所见态（或强制播放意图）驱动显式 play() / pause()，杜绝音频打断/恢复竞态导致的 UI 与原生状态反相（点播放反被暂停）；
+   * - 当底层播放器无源或已失效导致 play() 返回 false 时，自动重载当前视频/番剧/直播会话恢复播放。
+   */
+  private handleUserPlayPause(forcePlay: boolean = false): void {
+    if (this.avCtrl === null) {
+      return;
+    }
+    const wantPlay: boolean = forcePlay || !this.isPlaying;
+    if (wantPlay) {
+      this.pageActive = true;
+      this.appBackgrounded = false;
+      this.playError = '';
+      const ok: boolean = this.avCtrl.play();
+      if (!ok) {
+        if (this.param.isLive === true && this.param.roomId !== undefined) {
+          void this.startLivePlayback(this.param.roomId, true, false);
+        } else if (this.detail !== null && this.detail.isBangumi === true) {
+          void this.loadBangumiSession(this.detail.seasonId ?? (this.param.seasonId ?? 0), this.currentEpId, this.currentAid);
+        } else if (this.currentBvid !== '') {
+          void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+        }
+      }
+    } else {
+      this.avCtrl.pause();
     }
   }
 
@@ -2937,12 +2972,155 @@ export struct PlayerPage {
     return false;
   }
 
+  private hasMultiParts(): boolean {
+    return this.param.isLive !== true &&
+      this.detail !== null &&
+      this.detail.isBangumi !== true &&
+      this.detail.pages.length > 1;
+  }
+
+  private currentPartIndex(): number {
+    if (!this.hasMultiParts() || this.detail === null) {
+      return -1;
+    }
+    for (let i = 0; i < this.detail.pages.length; i++) {
+      if (this.detail.pages[i].cid === this.currentCid) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private hasSeasonEpisodes(): boolean {
+    return this.param.isLive !== true &&
+      this.detail !== null &&
+      this.detail.seasonEpisodes !== undefined &&
+      this.detail.seasonEpisodes.length > 1;
+  }
+
+  private canSwitchEpisodeList(): boolean {
+    return this.hasMultiParts() || this.hasSeasonEpisodes();
+  }
+
+  private resolveActiveEpisodeSheetKind(): string {
+    if (this.episodeSheetKind === 'parts' && this.hasMultiParts()) {
+      return 'parts';
+    }
+    if (this.episodeSheetKind === 'season' && this.hasSeasonEpisodes()) {
+      return 'season';
+    }
+    if (this.hasMultiParts()) {
+      return 'parts';
+    }
+    return 'season';
+  }
+
+  private openEpisodePicker(preferKind: string = 'auto'): void {
+    if (!this.canSwitchEpisodeList()) {
+      return;
+    }
+    Haptics.tap();
+    this.episodeSheetKind = preferKind;
+    this.episodeSheetOpen = true;
+    this.scheduleAutoHideControls();
+  }
+
+  private hasPrevPartOrEp(): boolean {
+    if (this.hasMultiParts()) {
+      return this.currentPartIndex() > 0;
+    }
+    if (this.hasSeasonEpisodes()) {
+      return this.currentSeasonEpisodeIndex() > 0;
+    }
+    return false;
+  }
+
+  private hasNextPartOrEp(): boolean {
+    if (this.hasMultiParts() && this.detail !== null) {
+      const idx: number = this.currentPartIndex();
+      return idx >= 0 && idx < this.detail.pages.length - 1;
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      const idx: number = this.currentSeasonEpisodeIndex();
+      return idx >= 0 && idx < this.detail.seasonEpisodes.length - 1;
+    }
+    return false;
+  }
+
+  private episodePickerBadgeText(): string {
+    if (this.hasMultiParts() && this.detail !== null) {
+      const idx: number = this.currentPartIndex();
+      return '选集 P' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(this.detail.pages.length);
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      const idx: number = this.currentSeasonEpisodeIndex();
+      return '选集 ' + String(idx >= 0 ? idx + 1 : 1) + '/' + String(this.detail.seasonEpisodes.length);
+    }
+    return '选集';
+  }
+
+  private switchPrevPartOrEp(): void {
+    if (this.hasMultiParts() && this.detail !== null) {
+      const idx: number = this.currentPartIndex();
+      if (idx > 0) {
+        const pt: VideoPagePart = this.detail.pages[idx - 1];
+        Toast.info('上一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        this.switchPart(pt);
+        this.scheduleAutoHideControls();
+      } else {
+        Toast.info('已经是第 1 P 了');
+      }
+      return;
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      const idx: number = this.currentSeasonEpisodeIndex();
+      if (idx > 0) {
+        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[idx - 1];
+        Toast.info('上一集：' + ep.title);
+        this.switchSeasonEpisode(ep);
+        this.scheduleAutoHideControls();
+      } else {
+        Toast.info('已经是第 1 集了');
+      }
+    }
+  }
+
+  private switchNextPartOrEp(): void {
+    if (this.hasMultiParts() && this.detail !== null) {
+      const idx: number = this.currentPartIndex();
+      if (idx >= 0 && idx < this.detail.pages.length - 1) {
+        const pt: VideoPagePart = this.detail.pages[idx + 1];
+        Toast.info('下一P：P' + pt.page + (pt.part !== '' ? (' ' + pt.part) : ''));
+        this.switchPart(pt);
+        this.scheduleAutoHideControls();
+      } else {
+        Toast.info('已经是最后一 P 了');
+      }
+      return;
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      const idx: number = this.currentSeasonEpisodeIndex();
+      if (idx >= 0 && idx < this.detail.seasonEpisodes.length - 1) {
+        const ep: VideoSeasonEpisode = this.detail.seasonEpisodes[idx + 1];
+        Toast.info('下一集：' + ep.title);
+        this.switchSeasonEpisode(ep);
+        this.scheduleAutoHideControls();
+      } else {
+        Toast.info('已经是最后一集了');
+      }
+    }
+  }
+
   private switchSeasonEpisode(ep: VideoSeasonEpisode): void {
+    this.persistCurrentProgressNow();
     Haptics.tick();
     this.switchedInPlace = true;
     HeroTransition.clearPendingPlayerSource();
     this.currentEpId = ep.epId !== undefined ? ep.epId : 0;
     this.hasPlayerDuration = false;
+    this.currentMs = 0;
+    this.lastHeartbeatSec = 0;
+    this.danmakuSeekRev += 1;
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
     if (this.detail !== null && this.detail.isBangumi === true) {
       void this.loadBangumiSession(this.detail.seasonId ?? 0, this.currentEpId, ep.aid);
@@ -2951,7 +3129,7 @@ export struct PlayerPage {
     this.liked = false;
     this.coined = false;
     this.faved = false;
-    void this.loadVideoSession(ep.bvid, ep.cid, ep.aid);
+    void this.loadVideoSession(ep.bvid, ep.cid, ep.aid, true);
   }
 
   private isLongCommentText(text: string): boolean {
@@ -4042,7 +4220,7 @@ export struct PlayerPage {
         if (stream !== null) {
           const bCfg: AppSettings = PrefsStore.settings();
           const allowAutoPlay: boolean = bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()) && this.isPlaybackPermitted();
-          const bgmSavedSec: number = detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid) : 0;
+          const bgmSavedSec: number = detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid, detail.cid) : 0;
           const bgmDurSec: number = detail.duration > 0 ? detail.duration : this.param.duration;
           const startPosMs: number = (this.param.startMs !== undefined && this.param.startMs > 0)
             ? this.param.startMs
@@ -4106,12 +4284,16 @@ export struct PlayerPage {
       if (meta.is360 === true) {
         this.notifyDetectedVrVideo(bvid);
       }
-      // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效断点则自动同步续播
+      // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效断点则自动同步续播；
+      // 主动切换分 P 时禁止云端旧分 P 进度回拉，且多分 P 视频严格要求 cloudCid === cid
       const cloudPosMs: number = meta.lastPlayTimeMs ?? 0;
       const cloudCid: number = meta.lastPlayCid ?? 0;
-      if (this.sessionAppliedResumeMs === 0 &&
+      const isMultiPartVideo: boolean = this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true;
+      const cloudCidMatched: boolean = isMultiPartVideo ? (cloudCid > 0 && cloudCid === cid) : (cloudCid <= 0 || cloudCid === cid);
+      if (!this.suppressCloudResume &&
+        this.sessionAppliedResumeMs === 0 &&
         cloudPosMs > 3000 &&
-        (cloudCid <= 0 || cloudCid === cid) &&
+        cloudCidMatched &&
         this.currentMs < 4000 &&
         (this.durationMs <= 0 || cloudPosMs < (this.durationMs - 5000)) &&
         this.avCtrl !== null &&
@@ -4636,11 +4818,17 @@ export struct PlayerPage {
     }
   }
 
-  private async loadVideoSession(bvid: string, preferredCid: number, preferredAid: number = 0): Promise<void> {
+  private async loadVideoSession(
+    bvid: string,
+    preferredCid: number,
+    preferredAid: number = 0,
+    forceStartZero: boolean = false
+  ): Promise<void> {
     const prevBvid: string = this.currentBvid;
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
     const adoptingLive: boolean = this.adoptedFromInAppPip && !isVideoChanged;
     this.adoptedFromInAppPip = false;
+    this.suppressCloudResume = forceStartZero;
     const sessionSeq: number = ++this.videoSessionSeq;
     this.clearPendingSecondaryLoads();
     this.currentBvid = bvid;
@@ -4784,20 +4972,32 @@ export struct PlayerPage {
     }
 
     const activeCid: number = this.currentCid;
-    const savedSec: number = PrefsStore.loadProgressSec(bvid);
-    const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
-    const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
-      ? this.param.startMs
-      : 0;
-    const durSecEst: number = this.durationMs > 0 ? (this.durationMs / 1000) : this.param.duration;
-    const resumeMs: number = paramStart > 0
-      ? paramStart
-      : (savedSec >= 3 && (durSecEst <= 0 || savedSec < (durSecEst - 5)) ? savedSec * 1000 : 0);
-    this.sessionAppliedResumeMs = resumeMs;
-    if (resumeMs > 0 && !adoptingLive) {
-      this.currentMs = resumeMs;
-      if (paramStart > 0 && matchesInitialParam) {
-        Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+    let resumeMs: number = 0;
+    if (forceStartZero) {
+      // 分 P / 选集主动切换：严格从 00:00 从头起播，绝不继承上一 P 的退出时间戳
+      resumeMs = 0;
+      this.sessionAppliedResumeMs = -1;
+      if (!adoptingLive) {
+        this.currentMs = 0;
+        this.lastHeartbeatSec = 0;
+        this.danmakuSeekRev += 1;
+      }
+    } else {
+      const savedSec: number = PrefsStore.loadProgressSec(bvid, activeCid);
+      const matchesInitialParam: boolean = !isVideoChanged && (this.param.bvid === '' || this.param.bvid === bvid);
+      const paramStart: number = matchesInitialParam && this.param.startMs !== undefined && this.param.startMs > 0
+        ? this.param.startMs
+        : 0;
+      const durSecEst: number = this.durationMs > 0 ? (this.durationMs / 1000) : this.param.duration;
+      resumeMs = paramStart > 0
+        ? paramStart
+        : (savedSec >= 3 && (durSecEst <= 0 || savedSec < (durSecEst - 5)) ? savedSec * 1000 : 0);
+      this.sessionAppliedResumeMs = resumeMs;
+      if (resumeMs > 0 && !adoptingLive) {
+        this.currentMs = resumeMs;
+        if (paramStart > 0 && matchesInitialParam) {
+          Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
+        }
       }
     }
 
@@ -5176,7 +5376,7 @@ export struct PlayerPage {
     if (Math.abs(sec - this.lastHeartbeatSec) >= 12) {
       this.lastHeartbeatSec = sec;
       if (this.currentBvid !== '' && !PrefsStore.settings().incognitoMode) {
-        PrefsStore.saveProgressSec(this.currentBvid, sec);
+        PrefsStore.saveProgressSec(this.currentBvid, sec, this.currentCid);
         void BiliVideoApi.reportHeartbeat(this.currentBvid, this.currentCid, sec);
       }
     }
@@ -5287,10 +5487,15 @@ export struct PlayerPage {
     if (part.cid === this.currentCid) {
       return;
     }
+    // 切换分 P 前先按当前 cid 持久化上一 P 进度，新分 P 强制从 00:00 从头起播
+    this.persistCurrentProgressNow();
     Haptics.tick();
     this.hasPlayerDuration = false;
+    this.currentMs = 0;
+    this.lastHeartbeatSec = 0;
+    this.danmakuSeekRev += 1;
     this.durationMs = part.duration > 0 ? part.duration * 1000 : 0;
-    void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid);
+    void this.loadVideoSession(this.currentBvid, part.cid, this.currentAid, true);
   }
 
   private async switchQuality(qn: number): Promise<void> {
@@ -5467,8 +5672,53 @@ export struct PlayerPage {
     );
   }
 
+  private clearPendingExitFullscreen(): void {
+    this.pendingExitFsToPortrait = false;
+    if (this.pendingExitFsTimer >= 0) {
+      clearTimeout(this.pendingExitFsTimer);
+      this.pendingExitFsTimer = -1;
+    }
+  }
+
+  private commitExitFullscreenUi(): void {
+    this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.isFullscreen = false;
+    this.screenLocked = false;
+    this.resetVideoZoom(false);
+    if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+      const restoreQn: number = this.portraitQualityBeforeFs;
+      this.portraitQualityBeforeFs = 0;
+      void this.switchQuality(restoreQn);
+    } else {
+      this.portraitQualityBeforeFs = 0;
+    }
+    this.controlsVisible = true;
+    this.scheduleAutoHideControls();
+  }
+
+  private finishPendingExitFullscreen(): void {
+    if (!this.pendingExitFsToPortrait) {
+      return;
+    }
+    this.clearPendingExitFullscreen();
+    if (this.pageDisposed || !this.isFullscreen) {
+      return;
+    }
+    this.pendingManualOrient = '';
+    this.autoRotateSuppressUntil = 0;
+    if (this.winWidthVp > 0 && this.winHeightVp > 0) {
+      this.lastWinLandscape = this.winWidthVp > this.winHeightVp;
+    }
+    this.commitExitFullscreenUi();
+  }
+
   private onWindowMetricsChange(): void {
     if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+      return;
+    }
+    // 从横屏全屏切回竖屏时，待窗口真正完成旋转至竖态后再展开详情面板，彻底消除横屏先闪出详情页再旋转的割裂感
+    if (this.pendingExitFsToPortrait && this.winWidthVp > 0 && this.winHeightVp > 0 && this.winWidthVp <= this.winHeightVp) {
+      this.finishPendingExitFullscreen();
       return;
     }
     // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），优先对齐折叠态旋转策略
@@ -5538,6 +5788,9 @@ export struct PlayerPage {
   }
 
   private applyFullscreenState(targetFullscreen: boolean, fromRotation: boolean): void {
+    if (targetFullscreen) {
+      this.clearPendingExitFullscreen();
+    }
     if (this.isFullscreen === targetFullscreen) {
       return;
     }
@@ -5555,8 +5808,29 @@ export struct PlayerPage {
         this.settleHeroImmediate();
       }
     }
-    this.isFullscreen = targetFullscreen;
     const cfg: AppSettings = PrefsStore.settings();
+    const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
+      ? true
+      : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
+
+    // 手动从横屏全屏退出回竖屏：先下发窗口旋回竖屏，待窗口尺寸完成竖屏切换后再展示下方详情面板，避免先弹详情页再旋转闪烁
+    if (!targetFullscreen && !fromRotation && this.winWidthVp > this.winHeightVp && SafeArea.willRestorePortraitOnExitFullscreen()) {
+      Haptics.soft();
+      this.clearPendingExitFullscreen();
+      this.pendingExitFsToPortrait = true;
+      this.pendingManualOrient = 'portrait';
+      this.autoRotateSuppressUntil = Date.now() + 900;
+      this.screenLocked = false;
+      this.controlsVisible = false;
+      void SafeArea.setFullscreenPlayer(false, isPortFs, false, cfg.autoRotatePlayer);
+      this.pendingExitFsTimer = setTimeout(() => {
+        this.pendingExitFsTimer = -1;
+        this.finishPendingExitFullscreen();
+      }, 460);
+      return;
+    }
+
+    this.isFullscreen = targetFullscreen;
     if (this.isFullscreen) {
       if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         this.portraitQualityBeforeFs = this.currentQuality;
@@ -5576,9 +5850,6 @@ export struct PlayerPage {
         this.portraitQualityBeforeFs = 0;
       }
     }
-    const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
-      ? true
-      : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
     if (!fromRotation) {
       Haptics.soft();
       const willForceOrient: boolean = !SafeArea.isCurrentMultiWindow() && (
@@ -5602,7 +5873,7 @@ export struct PlayerPage {
   }
 
   private handleBackAction(): void {
-    if (this.openingInAppPip || this.popCommitted) {
+    if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait) {
       return;
     }
     Haptics.soft();
@@ -6946,14 +7217,18 @@ export struct PlayerPage {
       Row({ space: 8 }) {
         Column({ space: 2 }) {
           Row({ space: 6 }) {
-            Text(this.detail !== null && this.detail.isBangumi === true ? '正片' : '合集')
+            Text(this.resolveActiveEpisodeSheetKind() === 'parts'
+              ? '分P'
+              : (this.detail !== null && this.detail.isBangumi === true ? '正片' : '合集'))
               .fontSize(10)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.accentInk)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(5)
               .backgroundColor(Tokens.accent)
-            Text(this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集')
+            Text(this.resolveActiveEpisodeSheetKind() === 'parts'
+              ? (this.detail !== null ? this.detail.title : '分 P 选集')
+              : (this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集'))
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
@@ -6962,7 +7237,11 @@ export struct PlayerPage {
               .layoutWeight(1)
           }
           .width('100%')
-          if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+          if (this.resolveActiveEpisodeSheetKind() === 'parts' && this.detail !== null) {
+            Text('当前播放 P' + (this.currentPartIndex() + 1) + ' / ' + this.detail.pages.length + ' · 切 P 从头起播')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+          } else if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
             Text('当前播放第 ' + (this.currentSeasonEpisodeIndex() + 1) + ' / ' + this.detail.seasonEpisodes.length + ' 集')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
@@ -6988,7 +7267,108 @@ export struct PlayerPage {
       .padding({ left: 16, right: 16, top: 20, bottom: 6 })
       .alignItems(VerticalAlign.Center)
 
-      if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      if (this.hasMultiParts() && this.hasSeasonEpisodes()) {
+        Row({ space: 8 }) {
+          Text('视频分P (' + (this.detail !== null ? this.detail.pages.length : 0) + ')')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(this.resolveActiveEpisodeSheetKind() === 'parts' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.resolveActiveEpisodeSheetKind() === 'parts' ? Tokens.accent : Tokens.dim)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.resolveActiveEpisodeSheetKind() === 'parts' ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.episodeSheetKind = 'parts';
+            })
+          Text('所属合集 (' + (this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes.length : 0) + ')')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(this.resolveActiveEpisodeSheetKind() === 'season' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.resolveActiveEpisodeSheetKind() === 'season' ? Tokens.accent : Tokens.dim)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.resolveActiveEpisodeSheetKind() === 'season' ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.episodeSheetKind = 'season';
+            })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 })
+      }
+
+      if (this.resolveActiveEpisodeSheetKind() === 'parts' && this.detail !== null && this.detail.pages.length > 0) {
+        List({ space: 8 }) {
+          ForEach(this.detail.pages, (pt: VideoPagePart, ptIdx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Text('P' + String(pt.page > 0 ? pt.page : (ptIdx + 1)))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(pt.cid === this.currentCid ? Tokens.accentInk : Tokens.dim)
+                  .textAlign(TextAlign.Center)
+                  .constraintSize({ minWidth: 32 })
+                  .height(26)
+                  .padding({ left: 6, right: 6 })
+                  .borderRadius(13)
+                  .backgroundColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.surface2)
+
+                Column({ space: 3 }) {
+                  Text(pt.part !== '' ? pt.part : ('第 ' + String(pt.page > 0 ? pt.page : (ptIdx + 1)) + ' P'))
+                    .fontSize(Tokens.fsBody)
+                    .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (pt.duration > 0) {
+                    Text(Format.duration(pt.duration))
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                if (pt.cid === this.currentCid) {
+                  Text('播放中')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(pt.cid === this.currentCid ? Tokens.accentTintCard : Tokens.surface2)
+              .border({ width: pt.cid === this.currentCid ? 1 : 0, color: Tokens.accentTintBorder })
+              .onTouch((ev: TouchEvent) => {
+                if (pt.cid !== this.currentCid && this.currentBvid !== '') {
+                  if (ev.type === TouchType.Down) {
+                    PlayPreloadCache.warmOnTouch(this.currentBvid, pt.cid, this.currentQuality);
+                  } else if (ev.type === TouchType.Cancel) {
+                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, pt.cid);
+                  }
+                }
+              })
+              .onClick(() => {
+                this.episodeSheetOpen = false;
+                this.switchPart(pt);
+              })
+            }
+          }, (pt: VideoPagePart, ptIdx: number) => 'psheet_' + ptIdx + '_' + pt.cid + '_' + (pt.cid === this.currentCid ? '1' : '0'))
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 20 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+      } else if (this.detail !== null && this.detail.seasonEpisodes !== undefined) {
         List({ space: 8 }) {
           ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
             ListItem() {
@@ -8577,7 +8957,8 @@ export struct PlayerPage {
                       Haptics.tap();
                       if (cfg.doubleTapAction === 'seek_10' && this.durationMs > 0) {
                         const seekSec: number = Math.max(5, cfg.doubleTapSeekSec);
-                        const tapX: number = e.fingerList.length > 0 ? e.fingerList[0].localX : (this.stageW * 0.5);
+                        const tapFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
+                        const tapX: number = tapFinger !== undefined ? tapFinger.localX : (this.stageW * 0.5);
                         if (tapX < this.stageW * 0.33) {
                           this.seekAndSync(this.currentMs - seekSec * 1000, true);
                           if (cfg.doubleTapStackSeek) {
@@ -8596,9 +8977,7 @@ export struct PlayerPage {
                           return;
                         }
                       }
-                      if (this.avCtrl !== null) {
-                        this.avCtrl.togglePlayPause();
-                      }
+                      this.handleUserPlayPause(false);
                       this.controlsVisible = true;
                       this.scheduleAutoHideControls();
                     }),
@@ -8607,9 +8986,10 @@ export struct PlayerPage {
                       if (this.isPinching) {
                         return;
                       }
-                      if (!this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode && e.fingerList.length > 0) {
-                        const tx: number = e.fingerList[0].localX;
-                        const ty: number = e.fingerList[0].localY - this.topOverlaySafePad();
+                      const singleFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
+                      if (!this.screenLocked && PrefsStore.settings().danmakuClickEnabled && this.danmakuOn && !this.audioOnlyMode && singleFinger !== undefined) {
+                        const tx: number = singleFinger.localX;
+                        const ty: number = singleFinger.localY - this.topOverlaySafePad();
                         const hitDm: DanmakuItem | null = this.dmHitBridge.hitTest(tx, ty);
                         if (hitDm !== null) {
                           Haptics.tick();
@@ -8689,8 +9069,9 @@ export struct PlayerPage {
                         return;
                       }
                       const cfg: AppSettings = PrefsStore.settings();
-                      const startX: number = e.fingerList.length > 0 ? e.fingerList[0].localX : (this.stageW * 0.5);
-                      const startY: number = e.fingerList.length > 0 ? e.fingerList[0].localY : (this.stageH * 0.5);
+                      const panFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
+                      const startX: number = panFinger !== undefined ? panFinger.localX : (this.stageW * 0.5);
+                      const startY: number = panFinger !== undefined ? panFinger.localY : (this.stageH * 0.5);
                       // 360° 全景模式下，单指全向拖曳直接旋转全景镜头（仅保留 12vp 系统返回侧边防误触）
                       if (this.vrModeActive && !this.audioOnlyMode && !this.dataSaverHold && !this.cellularConfirmHold) {
                         if (Date.now() - this.lastPinchEndMs < 160 || startX < 12 || startX > this.stageW - 12) {
@@ -9147,9 +9528,7 @@ export struct PlayerPage {
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
             .onClick(() => {
               Haptics.tap();
-              if (this.avCtrl !== null) {
-                this.avCtrl.togglePlayPause();
-              }
+              this.handleUserPlayPause(true);
             })
           }
 
@@ -9931,92 +10310,11 @@ export struct PlayerPage {
                 colors: [['#A6000000', 0.0], ['#00000000', 1.0]]
               })
 
-              // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐，并通过 SpaceBetween 严格锚定画幅底部）
-              Column() {
-                Row({ space: 8 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                      .fontSize(19)
-                      .fontColor(['#FFFFFF'])
-                  }
-                  .width(32)
-                  .height(32)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    Haptics.tap();
-                    if (this.avCtrl !== null) {
-                      this.avCtrl.togglePlayPause();
-                    }
-                    this.scheduleAutoHideControls();
-                  })
-
-                  if (this.param.isLive === true) {
-                    Text('直播中')
-                      .fontSize(11.5)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accent)
-                      .flexShrink(0)
-                    Text('刷新')
-                      .fontSize(11)
-                      .fontColor('#E6FFFFFF')
-                      .maxLines(1)
-                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#55000000')
-                      .flexShrink(0)
-                      .onClick(() => {
-                        const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
-                        if (rid > 0) {
-                          Haptics.tap();
-                          Toast.info('正在刷新直播流...');
-                          void this.startLivePlayback(rid, true, true);
-                        }
-                      })
-                    if (this.isFullscreen) {
-                      Row({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(12)
-                          .fontColor(['#E6FFFFFF'])
-                        Text('发弹幕')
-                          .fontSize(11)
-                          .fontColor('#E6FFFFFF')
-                          .maxLines(1)
-                      }
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#55000000')
-                      .flexShrink(0)
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.dmSheetOpen = true;
-                      })
-                    }
-                    Blank()
-                  } else {
-                    if (this.isFullscreen) {
-                      Row({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(12)
-                          .fontColor(['#E6FFFFFF'])
-                        if (this.stageW >= 520) {
-                          Text('发弹幕')
-                            .fontSize(11)
-                            .fontColor('#E6FFFFFF')
-                            .maxLines(1)
-                        }
-                      }
-                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#55000000')
-                      .flexShrink(0)
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.dmSheetOpen = true;
-                      })
-                    }
+              // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐；多分 P / 合集剧集自动升级为双行控条，提供上一 P / 下一 P 与直达选集入口）
+              Column({ space: 0 }) {
+                if (this.canSwitchEpisodeList()) {
+                  // Row 1：全宽进度条与时间轴（含高能波形）
+                  Row({ space: 8 }) {
                     Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
                       .fontSize(11)
                       .fontColor('#FFFFFF')
@@ -10024,7 +10322,6 @@ export struct PlayerPage {
                       .flexShrink(0)
 
                     Stack({ alignContent: Alignment.Center }) {
-                      // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿（y=18.5vp），左右 6vp 缩进与滑轨严格同宽
                       if (this.shouldShowHighEnergyBar()) {
                         Row() {
                           HighEnergyWaveView({
@@ -10068,7 +10365,7 @@ export struct PlayerPage {
                         })
                     }
                     .layoutWeight(1)
-                    .height(40)
+                    .height(this.shouldShowHighEnergyBar() ? 34 : 26)
                     .clip(false)
 
                     Text(Format.durationMs(this.durationMs))
@@ -10077,36 +10374,290 @@ export struct PlayerPage {
                       .maxLines(1)
                       .flexShrink(0)
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
 
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph(this.isFullscreen
-                      ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
-                      : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                      .fontSize(18)
-                      .fontColor(['#FFFFFF'])
+                  // Row 2：播放/暂停 + 上一P + 下一P + 全屏发弹幕 + 选集胶囊 + 全屏切换
+                  Row({ space: 6 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                        .fontSize(19)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(32)
+                    .height(32)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.handleUserPlayPause(false);
+                      this.scheduleAutoHideControls();
+                    })
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.backward_end_fill'))
+                        .fontSize(16)
+                        .fontColor([this.hasPrevPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
+                    }
+                    .width(30)
+                    .height(30)
+                    .borderRadius(15)
+                    .backgroundColor('#38000000')
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                    .onClick(() => {
+                      this.switchPrevPartOrEp();
+                    })
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.forward_end_fill'))
+                        .fontSize(16)
+                        .fontColor([this.hasNextPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
+                    }
+                    .width(30)
+                    .height(30)
+                    .borderRadius(15)
+                    .backgroundColor('#38000000')
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                    .onClick(() => {
+                      this.switchNextPartOrEp();
+                    })
+
+                    if (this.isFullscreen) {
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(12)
+                          .fontColor(['#E6FFFFFF'])
+                        if (this.stageW >= 520) {
+                          Text('发弹幕')
+                            .fontSize(11)
+                            .fontColor('#E6FFFFFF')
+                            .maxLines(1)
+                        }
+                      }
+                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#55000000')
+                      .flexShrink(0)
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.dmSheetOpen = true;
+                      })
+                    }
+
+                    Blank()
+
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                        .fontSize(12)
+                        .fontColor(['#FFFFFF'])
+                      Text(this.episodePickerBadgeText())
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                    }
+                    .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#66000000')
+                    .border({ width: 0.5, color: '#33FFFFFF' })
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+                    .onClick(() => {
+                      this.openEpisodePicker(this.hasMultiParts() ? 'parts' : 'season');
+                    })
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.isFullscreen
+                        ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+                        : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                        .fontSize(18)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(36)
+                    .height(34)
+                    .borderRadius(17)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      this.toggleFullscreen();
+                    })
                   }
-                  .width(40)
-                  .height(40)
-                  .borderRadius(20)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    this.toggleFullscreen();
-                  })
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                } else {
+                  Row({ space: 8 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                        .fontSize(19)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(32)
+                    .height(32)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.handleUserPlayPause(false);
+                      this.scheduleAutoHideControls();
+                    })
+
+                    if (this.param.isLive === true) {
+                      Text('直播中')
+                        .fontSize(11.5)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accent)
+                        .flexShrink(0)
+                      Text('刷新')
+                        .fontSize(11)
+                        .fontColor('#E6FFFFFF')
+                        .maxLines(1)
+                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#55000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+                          if (rid > 0) {
+                            Haptics.tap();
+                            Toast.info('正在刷新直播流...');
+                            void this.startLivePlayback(rid, true, true);
+                          }
+                        })
+                      if (this.isFullscreen) {
+                        Row({ space: 4 }) {
+                          SymbolGlyph($r('sys.symbol.message'))
+                            .fontSize(12)
+                            .fontColor(['#E6FFFFFF'])
+                          Text('发弹幕')
+                            .fontSize(11)
+                            .fontColor('#E6FFFFFF')
+                            .maxLines(1)
+                        }
+                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#55000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.dmSheetOpen = true;
+                        })
+                      }
+                      Blank()
+                    } else {
+                      if (this.isFullscreen) {
+                        Row({ space: 4 }) {
+                          SymbolGlyph($r('sys.symbol.message'))
+                            .fontSize(12)
+                            .fontColor(['#E6FFFFFF'])
+                          if (this.stageW >= 520) {
+                            Text('发弹幕')
+                              .fontSize(11)
+                              .fontColor('#E6FFFFFF')
+                              .maxLines(1)
+                          }
+                        }
+                        .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#55000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.dmSheetOpen = true;
+                        })
+                      }
+                      Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
+                        .fontSize(11)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
+
+                      Stack({ alignContent: Alignment.Center }) {
+                        // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿（y=18.5vp），左右 6vp 缩进与滑轨严格同宽
+                        if (this.shouldShowHighEnergyBar()) {
+                          Row() {
+                            HighEnergyWaveView({
+                              samples: this.highEnergyBars,
+                              progressRatio: this.currentProgressRatio(),
+                              accentColor: Tokens.accent
+                            })
+                          }
+                          .width('100%')
+                          .height(19)
+                          .padding({ left: 6, right: 6 })
+                          .position({ x: 0, y: 0 })
+                          .hitTestBehavior(HitTestMode.None)
+                        }
+
+                        Slider({
+                          value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
+                          min: 0,
+                          max: Math.max(1000, this.durationMs),
+                          style: SliderStyle.OutSet
+                        })
+                          .width('100%')
+                          .trackColor('#59FFFFFF')
+                          .selectedColor(Tokens.accent)
+                          .blockColor('#FFFFFF')
+                          .trackThickness(3)
+                          .blockSize({ width: 12, height: 12 })
+                          .onChange((val: number, mode: SliderChangeMode) => {
+                            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                              if (mode === SliderChangeMode.Begin) {
+                                this.seekCancelArmed = false;
+                              }
+                              this.isDraggingSlider = true;
+                              this.dragPreviewMs = val;
+                              this.syncDragPreviewFrame(val);
+                            } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                              this.isDraggingSlider = false;
+                              this.seekAndSync(val, true);
+                              this.scheduleAutoHideControls();
+                            }
+                          })
+                      }
+                      .layoutWeight(1)
+                      .height(40)
+                      .clip(false)
+
+                      Text(Format.durationMs(this.durationMs))
+                        .fontSize(11)
+                        .fontColor('#CCFFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
+                    }
+
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph(this.isFullscreen
+                        ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+                        : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                        .fontSize(18)
+                        .fontColor(['#FFFFFF'])
+                    }
+                    .width(40)
+                    .height(40)
+                    .borderRadius(20)
+                    .flexShrink(0)
+                    .onClick(() => {
+                      this.toggleFullscreen();
+                    })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
-                .width('100%')
-                .padding({
-                  left: this.isLandscapeFullscreen() ? 18 : 10,
-                  right: this.isLandscapeFullscreen() ? 18 : 10,
-                  top: 14,
-                  bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 8) : 8
-                })
-                .linearGradient({
-                  angle: 180,
-                  colors: [['#00000000', 0.0], ['#B8000000', 1.0]]
-                })
-                .alignItems(VerticalAlign.Center)
               }
               .width('100%')
+              .padding({
+                left: this.isLandscapeFullscreen() ? 18 : 10,
+                right: this.isLandscapeFullscreen() ? 18 : 10,
+                top: this.canSwitchEpisodeList() ? 10 : 14,
+                bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 8) : 8
+              })
+              .linearGradient({
+                angle: 180,
+                colors: [['#00000000', 0.0], ['#B8000000', 1.0]]
+              })
               .hitTestBehavior(HitTestMode.Transparent)
             }
             .width('100%')
@@ -11041,10 +11592,30 @@ export struct PlayerPage {
                   // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集）
                   if (this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true) {
                     Column({ space: 8 }) {
-                      Text('选集（共 ' + this.detail.pages.length + ' P）')
-                        .fontSize(Tokens.fsFoot)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
+                      Row({ space: 6 }) {
+                        Text('选集（共 ' + this.detail.pages.length + ' P）')
+                          .fontSize(Tokens.fsFoot)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.fg)
+                        Blank()
+                        Row({ space: 2 }) {
+                          Text('P' + (this.currentPartIndex() + 1) + '/' + this.detail.pages.length + ' 全部')
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                          SymbolGlyph($r('sys.symbol.chevron_right'))
+                            .fontSize(12.5)
+                            .fontColor([Tokens.accent])
+                        }
+                        .padding({ left: 8, right: 6, top: 3, bottom: 3 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          this.openEpisodePicker('parts');
+                        })
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
                       Scroll() {
                         Row({ space: 8 }) {
                           ForEach(this.detail.pages, (pt: VideoPagePart) => {
@@ -11166,8 +11737,7 @@ export struct PlayerPage {
                       .width('100%')
                       .alignItems(VerticalAlign.Center)
                       .onClick(() => {
-                        Haptics.tap();
-                        this.episodeSheetOpen = true;
+                        this.openEpisodePicker('season');
                       })
 
                       // 卡片内剧集快选条（带序号编号与播放中高亮边框）
@@ -12370,7 +12940,7 @@ export struct PlayerPage {
       }
     })
     .onBackPressed(() => {
-      if (this.openingInAppPip || this.popCommitted) {
+      if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait) {
         return true;
       }
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

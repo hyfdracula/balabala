@@ -7,7 +7,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
@@ -505,6 +505,7 @@ export struct MorphVideoCard {
   @Prop hideWatchLater: boolean = false;
   lookupIndex: (id: string) => number = () => 0;
   lookupDistanceVp: (id: string, fallback: number) => number = (_id: string, fb: number) => fb;
+  lookupAppendOrder: (id: string) => number = () => -1;
   onReportArea: (id: string, index: number, area: Area) => void = () => {};
   onOpen: (item: VideoCardItem, geoId: string) => void = () => {};
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
@@ -538,10 +539,38 @@ export struct MorphVideoCard {
   @State private dislikeMenuOpen: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
+  @State private appendRevealed: boolean = true;
+  private appendRevealTimer: number = -1;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
+
+  aboutToAppear(): void {
+    const order: number = this.lookupAppendOrder(this.item.id);
+    if (order >= 0) {
+      this.appendRevealed = false;
+      const delayMs: number = this.motionMode === MOTION_CLASSIC
+        ? Math.min(order, 5) * 18
+        : Math.min(order, 7) * 32;
+      this.appendRevealTimer = setTimeout(() => {
+        this.appendRevealTimer = -1;
+        this.getUIContext().animateTo({
+          duration: this.motionMode === MOTION_CLASSIC ? 220 : 320,
+          curve: Curve.FastOutSlowIn
+        }, () => {
+          this.appendRevealed = true;
+        });
+      }, 16 + delayMs);
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.appendRevealTimer >= 0) {
+      clearTimeout(this.appendRevealTimer);
+      this.appendRevealTimer = -1;
+    }
+  }
 
   private handleCardTouch(ev: TouchEvent): void {
     if (this.item.isLive || this.item.bvid === '') {
@@ -1161,13 +1190,13 @@ export struct MorphVideoCard {
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
-      .opacity(this.enableBloom() ? (this.listEntered ? 1 : 0) : 1)
+      .opacity(this.enableBloom() ? (this.listEntered ? 1 : 0) : (this.appendRevealed ? 1 : 0))
       .animation(this.enableBloom() && this.listEntered ? Motion.bloomOpacityAnimByDist(this.bloomDistVp(), this.motionMode) : null)
       .scale({
-        x: this.enableBloom() && !this.listEntered ? this.enterStartScale() : 1,
-        y: this.enableBloom() && !this.listEntered ? this.enterStartScale() : 1
+        x: this.enableBloom() && !this.listEntered ? this.enterStartScale() : (this.appendRevealed ? 1 : 0.95),
+        y: this.enableBloom() && !this.listEntered ? this.enterStartScale() : (this.appendRevealed ? 1 : 0.95)
       })
-      .translate({ y: this.enableBloom() && !this.listEntered ? this.enterStartLift() : 0 })
+      .translate({ y: this.enableBloom() && !this.listEntered ? this.enterStartLift() : (this.appendRevealed ? 0 : 24) })
       .animation(this.enableBloom() && this.listEntered ? Motion.bloomTransformAnimByDist(this.bloomDistVp(), this.motionMode) : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(

@@ -49,9 +49,9 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr', basic: false, simpleId: 'asr_model' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist', basic: false, simpleId: 'blacklist' },
   { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav', basic: false, simpleId: 'webdav' },
+  { title: '搜索结果页沉浸效果（顶部栏玻璃模糊沉浸层，默认关闭）', keywords: '搜索 二级 界面 沉浸 观感 玻璃 模糊 磨砂 功耗 搜索结果 筛选', group: '搜索与过滤', route: '__search_immersive__', basic: true, simpleId: 'search_result_immersive' },
   { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', simpleTitle: '问题反馈与建议（提交问题或功能建议）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback', basic: true, simpleId: 'feedback' },
-  { title: '简洁模式显示项（自定义设置页与「我的」页展示项目）', simpleTitle: '简洁模式显示项（自定义设置页与「我的」页展示项目）', keywords: '简洁 自定义 显示项 菜单 我的 设置 勾选 隐藏 纯净', group: '显示模式', route: 'settings_simple_mode', basic: true },
-  { title: '简洁模式（隐藏未勾选界面项，不影响已配置参数）', simpleTitle: '简洁模式（隐藏未勾选界面项，不影响已配置参数）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 隐藏 进阶 折腾 设置', group: '显示模式', route: '__simple_mode__', basic: true }
+  { title: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', simpleTitle: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 自定义 显示项 菜单 我的 设置 勾选 隐藏 进阶 折腾', group: '显示模式', route: 'settings_simple_mode', basic: true }
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
@@ -558,14 +558,10 @@ export struct SettingsPage {
                       onTap: () => {
                         this.searchOpen = false;
                         this.searchQuery = '';
-                        if (it.route === '__simple_mode__') {
-                          if (this.scrollBottomTimer >= 0) {
-                            clearTimeout(this.scrollBottomTimer);
-                          }
-                          this.scrollBottomTimer = setTimeout(() => {
-                            this.scrollBottomTimer = -1;
-                            this.scroller.scrollEdge(Edge.Bottom);
-                          }, 60);
+                        if (it.route === '__search_immersive__') {
+                          const nextVal: boolean = !this.cfg.searchResultImmersive;
+                          this.save((c: AppSettings) => { c.searchResultImmersive = nextVal; });
+                          Toast.info(nextVal ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
                         } else if (it.route === '__search_display__') {
                           if (this.scrollBottomTimer >= 0) {
                             clearTimeout(this.scrollBottomTimer);
@@ -576,6 +572,14 @@ export struct SettingsPage {
                               ? Math.max(0, this.searchFilterGroupY - FloatingBarSpec.contentTopPad(this.topInset, false))
                               : 900;
                             this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+                          }, 60);
+                        } else if (it.route === '__simple_mode__') {
+                          if (this.scrollBottomTimer >= 0) {
+                            clearTimeout(this.scrollBottomTimer);
+                          }
+                          this.scrollBottomTimer = setTimeout(() => {
+                            this.scrollBottomTimer = -1;
+                            this.scroller.scrollEdge(Edge.Bottom);
                           }, 60);
                         } else {
                           this.stack.pushPathByName(it.route, null);
@@ -1141,7 +1145,7 @@ export struct SettingsPage {
               // 4. 搜索与过滤
               if (this.anyRowVis([
                 'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
-                'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest'
+                'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive'
               ])) {
                 SettingsGroupTitle({ label: '搜索与过滤' })
                 Column() {
@@ -1270,6 +1274,21 @@ export struct SettingsPage {
                       isOn: this.cfg.showSearchSuggest,
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.showSearchSuggest = v; });
+                      }
+                    })
+                  }
+                  if (this.isRowVis('search_result_immersive')) {
+                    if (this.anyRowVis(['dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model', 'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.wand_and_stars'),
+                      title: '搜索结果页沉浸效果',
+                      subtitle: '在搜索后的二级结果页顶部栏目叠加实时玻璃模糊沉浸层（默认关闭，开启可能增加一定功耗）',
+                      isOn: this.cfg.searchResultImmersive,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.searchResultImmersive = v; });
+                        Toast.info(v ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
                       }
                     })
                   }
@@ -1498,26 +1517,18 @@ export struct SettingsPage {
                 .clip(true)
               }
 
-              // 7. 显示模式（底部固定入口：开启后按自定义菜单隐藏未勾选项，且绝不影响已配置参数）
+              // 7. 显示模式（底部固定入口：合并开关与自定义显示项至统一「简洁模式」入口）
               SettingsGroupTitle({ label: '显示模式' })
               Column() {
-                SettingsToggleRow({
-                  icon: $r('sys.symbol.gearshape'),
-                  title: '简洁模式',
-                  subtitle: this.simpleSettingsMode
-                    ? '已按自定义清单隐藏界面项，原有功能参数继续生效'
-                    : '开启后按自定义清单精简设置与「我的」页，不影响已配置参数',
-                  isOn: this.simpleSettingsMode,
-                  onChanged: (v: boolean) => {
-                    this.setSimpleSettingsMode(v, true);
-                  }
-                })
-                SettingsDivider()
                 SettingsLinkRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
-                  title: '简洁模式显示项',
-                  subtitle: '自定义简洁模式下设置页与「我的」页展示的项目',
-                  valueText: '设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' · 我的 ' + this.cfg.simpleMineVisibleIds.length,
+                  title: '简洁模式',
+                  subtitle: this.simpleSettingsMode
+                    ? '已开启并隐藏未勾选界面项，点击管理开关或调整显示项'
+                    : '精简设置页与「我的」页展示项，不影响已配置好的功能参数',
+                  valueText: this.simpleSettingsMode
+                    ? ('已开启 · 设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' · 我的 ' + this.cfg.simpleMineVisibleIds.length)
+                    : '已关闭',
                   onTap: () => {
                     this.stack.pushPathByName('settings_simple_mode', null);
                   }

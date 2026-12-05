@@ -3,6 +3,7 @@ import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -110,6 +111,9 @@ struct HomeChannelPane {
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private indexMap: Map<string, number> = new Map<string, number>();
+  private appendOrderMap: Map<string, number> = new Map<string, number>();
+  private scrollViewportH: number = 720;
+  private lastPrefetchLoadMoreAt: number = 0;
   private hasLoadedOnce: boolean = false;
   private firstRcmdLoaded: boolean = false;
   private pageNum: number = 1;
@@ -125,7 +129,6 @@ struct HomeChannelPane {
   private deferredPushTimer: number = -1;
   private viewportFillTimer: number = -1;
   private lastOpenPushAt: number = 0;
-  private scrollViewportH: number = 0;
   private scrollContentH: number = 0;
   private autoFillKey: string = '';
   private lastScrollY: number = 0;
@@ -662,6 +665,54 @@ struct HomeChannelPane {
     return idx >= off ? (idx - off) : 0;
   }
 
+  private markAppendedCards(added: VideoCardItem[]): void {
+    this.appendOrderMap.clear();
+    for (let i = 0; i < added.length; i++) {
+      this.appendOrderMap.set(added[i].id, i);
+    }
+  }
+
+  private lookupAppendOrder(id: string): number {
+    const ord: number | undefined = this.appendOrderMap.get(id);
+    if (ord !== undefined) {
+      this.appendOrderMap.delete(id);
+      return ord;
+    }
+    return -1;
+  }
+
+  private maybePrefetchLoadMore(y: number, dy: number): void {
+    if (!this.isActive || dy <= 0 || this.loadingMore || this.loading || this.refreshing || !this.supportsLoadMore()) {
+      return;
+    }
+    const now: number = Date.now();
+    if ((now - this.lastPrefetchLoadMoreAt) < 420) {
+      return;
+    }
+    let contentH: number = 0;
+    if (this.tabId === 'bangumi') {
+      if (this.bangumis.length === 0) {
+        return;
+      }
+      const cols: number = Math.max(2, resolveBangumiColumns(this.winWidthVp));
+      const rows: number = Math.ceil(this.bangumis.length / cols);
+      contentH = FloatingBarSpec.contentTopPad(this.topInset, true) + rows * 218;
+    } else {
+      if (this.items.length === 0) {
+        return;
+      }
+      contentH = FloatingBarSpec.contentTopPad(this.topInset, true) +
+        this.heroOffsetVp() +
+        HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+    }
+    const remainVp: number = contentH - (y + this.scrollViewportH);
+    // 距底部约 2~3 屏卡片（<= 720vp）时提前静默预拉取，消除撞底等待卡顿感
+    if (remainVp <= 720) {
+      this.lastPrefetchLoadMoreAt = now;
+      void this.loadChannel(false, false);
+    }
+  }
+
   private armMorphWindow(): void {
     this.morphActive = true;
     if (this.morphTimer >= 0) {
@@ -890,18 +941,20 @@ struct HomeChannelPane {
           return;
         }
       } else {
-        const pooledMore: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 1);
+        // 上滑加载更多优先直接消费本地预缓存池（含已落地封面，0ms 瞬时出卡），随即 80ms 内后台补池
+        const pooledMore: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 0);
         if (pooledMore !== null && pooledMore.length > 0) {
           const merged: VideoCardItem[] = this.items.slice();
           for (let i = 0; i < pooledMore.length; i++) {
             merged.push(pooledMore[i]);
           }
+          this.markAppendedCards(pooledMore);
           this.setFeedItems(merged, false);
           HomeRcmdCache.setSessionItems(merged);
           this.pageNum += 1;
           this.loadingMore = false;
           this.errorMsg = '';
-          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), merged);
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), merged, true);
           return;
         }
       }
@@ -963,13 +1016,27 @@ struct HomeChannelPane {
         this.scheduleViewportFillCheck();
       } else {
         const merged: VideoCardItem[] = this.items.slice();
+        const existingKeys: Set<string> = this.buildDedupKeySet(merged);
+        const added: VideoCardItem[] = [];
         for (let i = 0; i < res.items.length; i++) {
-          merged.push(res.items[i]);
+          const it: VideoCardItem = res.items[i];
+          const dk: string = it.bvid !== '' ? it.bvid : (it.aid > 0 ? ('aid_' + String(it.aid)) : it.id);
+          if (!existingKeys.has(dk)) {
+            existingKeys.add(dk);
+            merged.push(it);
+            added.push(it);
+          }
         }
-        this.setFeedItems(merged, false);
+        if (added.length > 0) {
+          this.markAppendedCards(added);
+          this.setFeedItems(merged, false);
+        }
         if (this.tabId === 'rcmd') {
           HomeRcmdCache.setSessionItems(this.items);
-          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+          if (added.length > 0) {
+            HomeRcmdCache.cacheItemsCoversInBackground(added);
+          }
+          HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items, true);
         } else {
           this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
         }
@@ -1402,6 +1469,7 @@ struct HomeChannelPane {
                       item: item,
                       lookupIndex: (id: string) => this.lookupCardIndex(id),
                       lookupDistanceVp: (id: string, fb: number) => this.wave.distanceOf(id, fb),
+                      lookupAppendOrder: (id: string) => this.lookupAppendOrder(id),
                       onReportArea: (id: string, idx: number, area: Area) => {
                         if (idx < Motion.BLOOM_MAX_ITEMS) {
                           this.wave.record(id, area);
@@ -1439,10 +1507,20 @@ struct HomeChannelPane {
             }
 
             if (this.supportsLoadMore() && this.items.length > 0) {
-              Row({ space: 8 }) {
+              Row() {
                 if (this.loadingMore) {
-                  LoadingProgress().width(18).height(18).color(Tokens.accent)
-                  Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                  Row({ space: 8 }) {
+                    LoadingProgress().width(16).height(16).color(Tokens.accent)
+                    Text('正在加载更多内容...')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.dim)
+                  }
+                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Mat.cardBg(this.hdsOn))
+                  .border(Mat.cardBorder(this.hdsOn))
+                  .transition(Motion.pillFloatTransition())
                 } else {
                   Text('上滑触底自动加载更多')
                     .fontSize(Tokens.fsCaption)
@@ -1506,7 +1584,7 @@ struct HomeChannelPane {
       .edgeEffect(EdgeEffect.Spring)
       .onAreaChange((_o: Area, n: Area) => {
         const h: number = Number(n.height);
-        if (Number.isFinite(h) && h > 0) {
+        if (Number.isFinite(h) && h > 160) {
           this.scrollViewportH = h;
         }
       })
@@ -1523,8 +1601,8 @@ struct HomeChannelPane {
       })
       .onDidScroll(() => {
         const y: number = this.scroller.currentOffset().yOffset;
+        const dy: number = y - this.lastScrollY;
         if (this.isActive && this.dockAutoHide) {
-          const dy: number = y - this.lastScrollY;
           if (dy > 14 && y > 60) {
             AppStorage.setOrCreate('dockHidden', true);
           } else if (dy < -10 || y <= 16) {
@@ -1535,6 +1613,7 @@ struct HomeChannelPane {
           this.maybeTriggerBottomLoadMore(y, false);
         }
         this.lastScrollY = y;
+        this.maybePrefetchLoadMore(y, dy);
       })
       .onScrollStop(() => {
         const y: number = this.scroller.currentOffset().yOffset;
@@ -1978,7 +2057,7 @@ export struct HomeTabPage {
           if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 350) {
             return GestureJudgeResult.REJECT;
           }
-          if (event.fingerList !== undefined && event.fingerList.length > 0) {
+          if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
             const startX: number = event.fingerList[0].globalX;
             if (startX < 24 || startX > (this.winWidthVp - 24)) {
               return GestureJudgeResult.REJECT;

@@ -88,7 +88,8 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'hide_search_hot', title: '隐藏搜索「热搜」' },
       { id: 'search_direct', title: '搜索按钮直达搜索页' },
       { id: 'record_search_hist', title: '记录搜索历史' },
-      { id: 'show_search_suggest', title: '显示搜索建议' }
+      { id: 'show_search_suggest', title: '显示搜索建议' },
+      { id: 'search_result_immersive', title: '搜索结果页沉浸效果', subtitle: '默认关闭，开启可能增加一定功耗' }
     ]
   },
   {
@@ -228,7 +229,7 @@ export struct SettingsSimpleModePage {
   @Builder
   pageTopBar() {
     SettingsHeader({
-      title: '简洁模式显示项',
+      title: '简洁模式',
       onBack: () => {
         this.stack.pop();
       }
