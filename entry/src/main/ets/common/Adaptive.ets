@@ -209,6 +209,24 @@ export function resolveHomeLargeMaxWidth(widthVp: number): number {
   return widthVp >= BREAKPOINT_SM_END ? 540 : 0;
 }
 
+/**
+ * 判定当前视口是否为方屏或阔屏形态（仅覆盖手机/折叠屏方屏与阔屏，排除常规直板屏及平板/2in1 设备）：
+ * - 方屏：Pura X / 小折叠 1:1 外屏（约 326×326vp）、Mate X 双折叠近方内屏（约 710×780vp）；
+ * - 阔屏：Pura X 16:10 内屏（440×707vp / 707×440vp）、Pura X View（440×744vp）、Pura X Max 内屏（664×939vp）。
+ * 采用短长边比 >= 0.57（与 wideAspect 阈值对齐），同时避免普通 16:9 / 19.5:9 / 20:9 直板机横屏误判。
+ */
+export function isSquareOrWideScreen(widthVp: number, heightVp: number): boolean {
+  if (!Number.isFinite(widthVp) || !Number.isFinite(heightVp) || widthVp <= 100 || heightVp <= 100) {
+    return false;
+  }
+  if (SafeArea.isTabletOrDesktopDevice()) {
+    return false;
+  }
+  const shortEdge: number = Math.min(widthVp, heightVp);
+  const longEdge: number = Math.max(widthVp, heightVp);
+  return longEdge > 0 && (shortEdge / longEdge) >= 0.57;
+}
+
 /** 生成 ArkUI Grid 的 `1fr 1fr ...` 等分列模板字符串 */
 export function columnsTemplateOf(cols: number): string {
   const safe: number = cols < 1 ? 1 : (cols > 6 ? 6 : Math.floor(cols));

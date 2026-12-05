@@ -349,6 +349,16 @@ export class SafeArea {
       orient !== window.Orientation.FOLLOW_DESKTOP;
   }
 
+  /** 判定当前设备是否为平板 / 2in1 桌面形态（不含手机与各类折叠屏） */
+  static isTabletOrDesktopDevice(): boolean {
+    try {
+      const devType: string = deviceInfo.deviceType;
+      return devType === 'tablet' || devType === '2in1';
+    } catch (_e) {
+      return false;
+    }
+  }
+
   /** 判定当前是否为平板 / 2in1 / 展开态大屏折叠机等自由横竖屏形态 */
   static isLargeScreenFormFactor(): boolean {
     let devType: string = '';

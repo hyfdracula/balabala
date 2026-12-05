@@ -1,4 +1,5 @@
 import { image } from '@kit.ImageKit';
+import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -253,6 +254,7 @@ export struct StoryPage {
   @State private favLoading: boolean = false;
   @State private stageW: number = 390;
   @State private stageH: number = 844;
+  @State private stageMeasured: boolean = false;
   @State private videoW: number = 9;
   @State private videoH: number = 16;
   @State private storyFillMode: boolean = false;
@@ -295,8 +297,9 @@ export struct StoryPage {
   @State private heartBursts: StoryHeartBurst[] = [];
   private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
 
-  // Story 评论抽屉（支持无限分页、热度/时间切换、点赞与楼中楼全部回复）& 底部弹幕输入抽屉
+  // Story 评论抽屉（支持无限分页、热度/时间切换、点赞、楼中楼全部回复及方屏/阔屏铺满展开）& 底部弹幕输入抽屉
   @State private commentSheetOpen: boolean = false;
+  @State private commentSheetExpanded: boolean = false;
   @State private comments: CommentItem[] = [];
   @State private commentsLoading: boolean = false;
   @State private commentsLoadingMore: boolean = false;
@@ -1694,14 +1697,48 @@ export struct StoryPage {
     return opts;
   }
 
+  private storyViewportWidth(): number {
+    if (this.stageMeasured && this.stageW > 100) {
+      return Math.round(this.stageW);
+    }
+    return this.winWidthVp > 100 ? this.winWidthVp : 390;
+  }
+
+  private storyViewportHeight(): number {
+    if (this.stageMeasured && this.stageH > 100) {
+      return Math.round(this.stageH);
+    }
+    return this.winHeightVp > 100 ? this.winHeightVp : 844;
+  }
+
+  private isSquareOrWideCommentMode(): boolean {
+    return isSquareOrWideScreen(this.storyViewportWidth(), this.storyViewportHeight());
+  }
+
+  private isCompactStoryCommentSheet(): boolean {
+    return this.isSquareOrWideCommentMode() && this.storyViewportHeight() <= 460;
+  }
+
   private storyCommentSheetOpts(): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, '74%', () => {
+    const canFullExpand: boolean = this.isSquareOrWideCommentMode();
+    const expandedFull: boolean = canFullExpand && this.commentSheetExpanded;
+    const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : '74%';
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetHeight, () => {
       this.commentSheetOpen = false;
       this.subRoot = null;
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.commentEmoteOpen = false;
-    });
+    }, false, !expandedFull);
+    if (expandedFull) {
+      const vpW: number = this.storyViewportWidth();
+      if (vpW >= BREAKPOINT_SM_END) {
+        opts.width = vpW;
+      }
+      const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
+      opts.radius = { topLeft: r, topRight: r, bottomLeft: r, bottomRight: r };
+      opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
+    }
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
       if (isBackGesture && this.subRoot !== null) {
@@ -2498,6 +2535,7 @@ export struct StoryPage {
     this.subReplyPics = [];
     this.subEmoteOpen = false;
     this.commentsLoading = true;
+    this.commentSheetExpanded = this.isSquareOrWideCommentMode();
     this.commentSheetOpen = true;
     void this.loadStoryComments(true);
   }
@@ -3191,6 +3229,24 @@ export struct StoryPage {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
+          if (this.isSquareOrWideCommentMode()) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph(this.commentSheetExpanded
+                ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+                : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize(14.5)
+                .fontColor([this.commentSheetExpanded ? Tokens.accent : Tokens.dim])
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.commentSheetExpanded = !this.commentSheetExpanded;
+            })
+          }
+
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(15)
@@ -3206,7 +3262,12 @@ export struct StoryPage {
           })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 18, bottom: 10 })
+        .padding({
+          left: this.isCompactStoryCommentSheet() ? 14 : 16,
+          right: this.isCompactStoryCommentSheet() ? 14 : 16,
+          top: this.isCompactStoryCommentSheet() ? 10 : 18,
+          bottom: this.isCompactStoryCommentSheet() ? 8 : 10
+        })
         .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
         if (this.subLoading && this.subReplies.length === 0) {
@@ -3441,7 +3502,10 @@ export struct StoryPage {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ top: 10, bottom: 6 })
+          .padding({
+            top: this.isCompactStoryCommentSheet() ? 6 : 10,
+            bottom: this.isCompactStoryCommentSheet() ? 4 : 6
+          })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .nestedScroll({
@@ -3539,7 +3603,12 @@ export struct StoryPage {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 6, bottom: 18 })
+        .padding({
+          left: this.isCompactStoryCommentSheet() ? 12 : 14,
+          right: this.isCompactStoryCommentSheet() ? 12 : 14,
+          top: 6,
+          bottom: this.isCompactStoryCommentSheet() ? 10 : 18
+        })
         .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
       } else {
         // 主评论列表（支持无限分页上滑加载、按热度/按时间排序、点赞、内联热评预览与点击进入楼中楼）
@@ -3571,6 +3640,23 @@ export struct StoryPage {
           }
 
           Blank()
+          if (this.isSquareOrWideCommentMode()) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph(this.commentSheetExpanded
+                ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+                : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize(14.5)
+                .fontColor([this.commentSheetExpanded ? Tokens.accent : Tokens.dim])
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.commentSheetExpanded = !this.commentSheetExpanded;
+            })
+          }
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(15)
@@ -3585,7 +3671,12 @@ export struct StoryPage {
           })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 18, bottom: 10 })
+        .padding({
+          left: this.isCompactStoryCommentSheet() ? 14 : 16,
+          right: this.isCompactStoryCommentSheet() ? 14 : 16,
+          top: this.isCompactStoryCommentSheet() ? 10 : 18,
+          bottom: this.isCompactStoryCommentSheet() ? 8 : 10
+        })
         .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
         if (this.commentOid !== '') {
@@ -3603,7 +3694,12 @@ export struct StoryPage {
             })
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 6, bottom: 2 })
+          .padding({
+            left: this.isCompactStoryCommentSheet() ? 14 : 16,
+            right: this.isCompactStoryCommentSheet() ? 14 : 16,
+            top: this.isCompactStoryCommentSheet() ? 4 : 6,
+            bottom: 2
+          })
         }
 
         if (this.commentsLoading) {
@@ -3934,7 +4030,10 @@ export struct StoryPage {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ top: 10, bottom: 6 })
+          .padding({
+            top: this.isCompactStoryCommentSheet() ? 6 : 10,
+            bottom: this.isCompactStoryCommentSheet() ? 4 : 6
+          })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .nestedScroll({
@@ -4018,7 +4117,12 @@ export struct StoryPage {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 6, bottom: 18 })
+        .padding({
+          left: this.isCompactStoryCommentSheet() ? 12 : 14,
+          right: this.isCompactStoryCommentSheet() ? 12 : 14,
+          top: 6,
+          bottom: this.isCompactStoryCommentSheet() ? 10 : 18
+        })
         .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
       }
     }
@@ -4818,6 +4922,7 @@ export struct StoryPage {
         if (Number.isFinite(w) && w > 100 && Number.isFinite(h) && h > 100) {
           this.stageW = w;
           this.stageH = h;
+          this.stageMeasured = true;
         }
       })
 
