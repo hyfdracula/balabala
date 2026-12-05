@@ -210,6 +210,20 @@ const BUFFER_DUR_OPTS: PickOption[] = [
   { id: '15', label: '15 秒（超长缓冲）' }
 ];
 
+const BTR_THREAD_OPTS: PickOption[] = [
+  { id: '0', label: '自动（推荐）', desc: 'Wi-Fi 默认 4 线程（高码率 6 线程），移动网络自动收敛至 2 线程' },
+  { id: '2', label: '2 线程（轻载省流）', desc: '双连接并行，低功耗低流量冗余' },
+  { id: '4', label: '4 线程（均衡加速）', desc: '4 路并发分片，主流 1080P / 4K 流畅加速' },
+  { id: '6', label: '6 线程（高速抢带）', desc: '适合海外、高码率 4K / 8K 或单节点限速网络' },
+  { id: '8', label: '8 线程（满速并发）', desc: '极限多路并发拉流，建议在高速 Wi-Fi 下开启' }
+];
+
+const BTR_CHUNK_OPTS: PickOption[] = [
+  { id: '512', label: '512 KB（极速响应）', desc: '分片更细、首包与拖进度响应更快，适合弱网高丢包环境' },
+  { id: '1024', label: '1 MB（均衡推荐）', desc: '兼顾首帧响应与并发吞吐效率，适合大多数网络环境' },
+  { id: '2048', label: '2 MB（高带宽吞吐）', desc: '减少请求频次，适合高带宽 Wi-Fi 播放 4K / 8K 长视频' }
+];
+
 const LONG_DELAY_OPTS: PickOption[] = [
   { id: '300', label: '0.3 秒（极速）' },
   { id: '350', label: '0.35 秒（跟手）' },
@@ -557,6 +571,28 @@ export struct SettingsPlayerPage {
         onPick: (id: string) => {
           const sec: number = Number(id);
           this.save((c: AppSettings) => { c.bufferDurationSec = Number.isFinite(sec) ? sec : 5; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'btrThreads') {
+      OptionSheetContent({
+        title: 'BTR 并发线程数',
+        options: BTR_THREAD_OPTS,
+        selectedId: String(this.cfg.btrThreads),
+        onPick: (id: string) => {
+          const n: number = Number(id);
+          this.save((c: AppSettings) => { c.btrThreads = Number.isFinite(n) ? n : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'btrChunk') {
+      OptionSheetContent({
+        title: 'BTR 分片大小',
+        options: BTR_CHUNK_OPTS,
+        selectedId: String(this.cfg.btrChunkSizeKb),
+        onPick: (id: string) => {
+          const kb: number = Number(id);
+          this.save((c: AppSettings) => { c.btrChunkSizeKb = Number.isFinite(kb) ? kb : 1024; });
           this.sheetOpen = false;
         }
       })
@@ -1076,6 +1112,43 @@ export struct SettingsPlayerPage {
                   showArrow: false,
                   onTap: () => { this.openSheet('cdn'); }
                 })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: 'BTR 视频加载加速（多线程分片）',
+                  subtitle: '参考 BTR 原理，多连接并行分段预取并按序回传视频流，有效突破单节点限速、提升高画质与拖进度加载速度',
+                  isOn: this.cfg.btrEnabled,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.btrEnabled = v; });
+                    if (v && this.cfg.playerEngine === 'direct_mp4') {
+                      Toast.info('当前为直链兼容引擎，切回「自动」或「DASH」后 BTR 加速将生效');
+                    }
+                  }
+                })
+                if (this.cfg.btrEnabled) {
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: 'BTR 并发线程数',
+                    subtitle: '控制同时并发拉取视频分片的连接数量（移动网络自动收敛防耗流）',
+                    valueText: optLabel(BTR_THREAD_OPTS, String(this.cfg.btrThreads)),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('btrThreads'); }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
+                    title: 'BTR 分片大小',
+                    subtitle: '单路并发请求的分块字节长度，越小响应越快、越大吞吐越高',
+                    valueText: optLabel(BTR_CHUNK_OPTS, String(this.cfg.btrChunkSizeKb)),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('btrChunk'); }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    title: 'BTR 多节点并发调度',
+                    subtitle: '将并发分片轮转分发至多个健康 CDN 镜像节点，规避单节点拥塞与限速',
+                    isOn: this.cfg.btrMultiCdn,
+                    onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.btrMultiCdn = v; }); }
+                  })
+                }
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '音频不跟随 CDN 设置',

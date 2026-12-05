@@ -213,6 +213,7 @@ export class DiagLog {
         '/wifi=' + String(s.wifiQuality) + '/cell=' + String(s.cellularQuality) +
         '/hdr=' + (s.hdrPlayEnabled ? '1' : '0') +
         '/cdn=' + cdnTag + '/fast=' + (s.smartFastStart ? '1' : '0') +
+        '/btr=' + (s.btrEnabled ? (String(s.btrThreads) + 'x' + String(s.btrChunkSizeKb) + 'k') : '0') +
         '/buf=' + String(s.bufferDurationSec) + 's' +
         '/bg=' + (s.bgPlay ? '1' : '0') + '/pip=' + (s.autoPip ? '1' : '0') +
         ' | danmaku=' + (s.danmakuOn ? '1' : '0') +

@@ -387,6 +387,79 @@ export class NetUtil {
   }
 
   /**
+   * 为 BTR 多节点并发分片调度扩展健康 CDN 节点池：
+   * - 优先保留原始候选中不同域名的健康官方/直连节点；
+   * - 在 auto 且非免流模式下，若健康独立域名不足 4 个且存在标准 os=upos /upgcxcode/ 模板，
+   *   安全补充官方国内 upos 镜像节点供并发分片轮转分发，并保留全部原链作为最终兜底。
+   */
+  static expandBtrCdnUrls(urls: string[]): string[] {
+    if (urls.length === 0) {
+      return [];
+    }
+    const cfg = PrefsStore.settings();
+    const out: string[] = [];
+    const seenHosts: Set<string> = new Set<string>();
+    let uposSource: string = '';
+
+    for (let i = 0; i < urls.length; i++) {
+      const u: string = urls[i];
+      if (u === '') {
+        continue;
+      }
+      const low: string = u.toLowerCase();
+      if (uposSource === '' && low.indexOf('/upgcxcode/') >= 0 &&
+        (low.indexOf('os=upos') >= 0 || NetUtil.isOfficialUposHost(u))) {
+        uposSource = u;
+      }
+      const host: string = NetUtil.extractHost(u);
+      if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) &&
+        !NetUtil.isPcdnOrSlowHost(u) && !NetUtil.isOverseasOrSlowMirror(u) &&
+        host !== '' && !seenHosts.has(host)) {
+        seenHosts.add(host);
+        NetUtil.pushUniqueUrl(out, u);
+      }
+    }
+
+    const allowMirrorExpand: boolean = cfg.cdnNode === 'auto' &&
+      !(cfg.biliDirectTraffic && NetUtil.isCellular()) &&
+      uposSource !== '';
+    if (allowMirrorExpand && out.length < 4) {
+      const mirrors: string[] = [
+        'upos-sz-mirrorcos.bilivideo.com',
+        'upos-sz-mirrorhw.bilivideo.com',
+        'upos-sz-mirrorali.bilivideo.com',
+        'upos-sz-mirrorbd.bilivideo.com'
+      ];
+      const fastHost: string = NetUtil.getPreferredFastHost();
+      if (fastHost !== '' && (fastHost.indexOf('upos-') >= 0 || fastHost.indexOf('mirror') >= 0)) {
+        const fi: number = mirrors.indexOf(fastHost);
+        if (fi > 0) {
+          mirrors.splice(fi, 1);
+          mirrors.unshift(fastHost);
+        } else if (fi < 0) {
+          mirrors.unshift(fastHost);
+        }
+      }
+      for (let i = 0; i < mirrors.length && out.length < 4; i++) {
+        const mh: string = mirrors[i];
+        if (seenHosts.has(mh)) {
+          continue;
+        }
+        const rewritten: string = uposSource.replace(/https?:\/\/[^\/]+/, 'https://' + mh);
+        if (!NetUtil.isHostBlacklisted(rewritten) && !NetUtil.isHostSlow(rewritten)) {
+          seenHosts.add(mh);
+          NetUtil.pushUniqueUrl(out, rewritten);
+        }
+      }
+    }
+
+    for (let i = 0; i < urls.length && out.length < 8; i++) {
+      NetUtil.pushUniqueUrl(out, urls[i]);
+    }
+    return out;
+  }
+
+  /**
    * 按用户选择的播放线路（auto / mcdn / ali / tx / hw / bd / akamai / custom）与 B 站定向流量设置，
    * 在 baseUrl 与 backupUrls 中智能挑选或重写最佳 CDN 节点。
    */

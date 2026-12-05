@@ -237,6 +237,10 @@ export interface AppSettings {
   customCdnHost: string; // 自定义 CDN 域名（PiliNara cdn_node_store）
   audioIgnoreCdn: boolean;
   biliDirectTraffic: boolean;
+  btrEnabled: boolean; // BTR 多线程多节点并发分片加速（参考 Bilibili-Thread-Ripper）
+  btrThreads: number; // 0 自动 | 2 | 4 | 6 | 8
+  btrChunkSizeKb: number; // 512 | 1024 | 2048
+  btrMultiCdn: boolean; // 并发分片跨多健康 CDN 节点轮转调度
   speedResetPerVideo: boolean; // 切视频重置为 1.0x
   fullscreenRightLock: boolean; // 全屏右侧也显示锁屏钮
   longPressSlideUpLock: boolean; // 长按倍速上滑锁定（PiliNara speed_lock_arrows）
@@ -492,6 +496,10 @@ export function defaultAppSettings(): AppSettings {
     customCdnHost: '',
     audioIgnoreCdn: false,
     biliDirectTraffic: false,
+    btrEnabled: false,
+    btrThreads: 0,
+    btrChunkSizeKb: 1024,
+    btrMultiCdn: true,
     speedResetPerVideo: true,
     fullscreenRightLock: false,
     longPressSlideUpLock: true,
@@ -1337,6 +1345,12 @@ export class PrefsStore {
         out.customCdnHost = mergeStr('customCdnHost', def.customCdnHost);
         out.audioIgnoreCdn = mergeBool('audioIgnoreCdn', def.audioIgnoreCdn);
         out.biliDirectTraffic = mergeBool('biliDirectTraffic', def.biliDirectTraffic);
+        out.btrEnabled = mergeBool('btrEnabled', def.btrEnabled);
+        const rawBtrThreads: number = Math.floor(mergeNum('btrThreads', def.btrThreads));
+        out.btrThreads = rawBtrThreads === 0 ? 0 : Math.max(2, Math.min(8, rawBtrThreads));
+        const rawBtrChunk: number = Math.floor(mergeNum('btrChunkSizeKb', def.btrChunkSizeKb));
+        out.btrChunkSizeKb = rawBtrChunk <= 512 ? 512 : (rawBtrChunk >= 2048 ? 2048 : 1024);
+        out.btrMultiCdn = mergeBool('btrMultiCdn', def.btrMultiCdn);
         out.speedResetPerVideo = mergeBool('speedResetPerVideo', def.speedResetPerVideo);
         out.fullscreenRightLock = mergeBool('fullscreenRightLock', def.fullscreenRightLock);
         out.longPressSlideUpLock = mergeBool('longPressSlideUpLock', def.longPressSlideUpLock);

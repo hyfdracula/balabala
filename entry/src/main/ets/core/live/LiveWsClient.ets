@@ -452,6 +452,7 @@ export class LiveWsClient {
   private cb: LiveWsCallbacks;
   private decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
   private encoder: util.TextEncoder = new util.TextEncoder();
+  private nativeZip: zlib.Zip | null = null;
   private seqCounter: number = 0;
 
   constructor(cb: LiveWsCallbacks) {
@@ -861,10 +862,13 @@ export class LiveWsClient {
   }
 
   private async zlibInflate(src: ArrayBuffer): Promise<ArrayBuffer | null> {
-    // 1. 优先使用鸿蒙原生 zlib.uncompress 并严格校验 ReturnStatus.OK
+    // 1. 优先复用鸿蒙原生 zlib.Zip 实例执行 uncompress，避免高频直播弹幕帧反复创建底层对象并严格校验 ReturnStatus.OK
     try {
-      const zipInst: zlib.Zip = zlib.createZipSync();
-      const capacities: number[] = [Math.max(32768, src.byteLength * 12), 262144, 1048576];
+      if (this.nativeZip === null) {
+        this.nativeZip = zlib.createZipSync();
+      }
+      const zipInst: zlib.Zip = this.nativeZip;
+      const capacities: number[] = [Math.max(16384, src.byteLength * 10), 131072, 524288];
       for (let i = 0; i < capacities.length; i++) {
         try {
           const dest: ArrayBuffer = new ArrayBuffer(capacities[i]);
@@ -876,6 +880,7 @@ export class LiveWsClient {
         }
       }
     } catch (_e) {
+      this.nativeZip = null;
     }
 
     // 2. 兜底：原生流式 inflateInit / inflate

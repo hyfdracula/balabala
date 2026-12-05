@@ -244,6 +244,7 @@ export struct DanmakuOverlay {
   private lastVideoMs: number = 0;
   private liveClockMs: number = 0;
   private pendingLive: DanmakuItem[] = [];
+  private canvasDirty: boolean = false;
   private mounted: boolean = false;
 
   aboutToAppear(): void {
@@ -524,8 +525,9 @@ export struct DanmakuOverlay {
   }
 
   private clearCanvas(): void {
-    if (this.canvasW > 0 && this.canvasH > 0) {
+    if (this.canvasW > 0 && this.canvasH > 0 && this.canvasDirty) {
       this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+      this.canvasDirty = false;
     }
   }
 
@@ -584,6 +586,9 @@ export struct DanmakuOverlay {
 
     if (this.isLive) {
       this.liveClockMs += dtSec * 1000;
+      if (this.pendingLive.length === 0 && this.active.length === 0 && !this.canvasDirty) {
+        return;
+      }
       this.spawnPendingLive(this.liveClockMs);
       this.stepAndRender(dtSec, this.liveClockMs);
       return;
@@ -810,10 +815,15 @@ export struct DanmakuOverlay {
     if (this.canvasW <= 0 || this.canvasH <= 0) {
       return;
     }
-    this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
     if (!this.dmEnabled || this.active.length === 0) {
+      if (this.canvasDirty) {
+        this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+        this.canvasDirty = false;
+      }
       return;
     }
+    this.ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+    this.canvasDirty = true;
     this.ctx.globalAlpha = Math.max(0.15, Math.min(1.0, Number.isFinite(this.opacityLevel) ? this.opacityLevel : 0.85));
     for (let i = 0; i < this.active.length; i++) {
       const a: ActiveDanmaku = this.active[i];

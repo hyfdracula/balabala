@@ -148,6 +148,12 @@ export function computeVideoPrewarmEnd(track: VideoStreamTrack): number {
   const sidxEnd: number = Math.max(parseRangeEnd(track.initRange), parseRangeEnd(track.indexRange));
   const baseOffset: number = sidxEnd > 0 ? sidxEnd : 0;
   const isCell: boolean = NetUtil.isCellular();
+  const cfg: AppSettings = PrefsStore.settings();
+  // 开启 BTR 多线程加速时，单连接首段预热收敛至首 GOP（Wi-Fi 512KB / 蜂窝 256KB），避免慢单连接拖慢后续多节点并发接管
+  if (cfg.btrEnabled && cfg.smoothPriority !== 'on' && !(isCell && cfg.dataSaverReadMode)) {
+    const btrHeadBudget: number = isCell ? BTR_PREWARM_CELL_BYTES : BTR_PREWARM_WIFI_BYTES;
+    return Math.min(MAX_PREWARM_END, Math.max(DEFAULT_SIDX_PREFETCH_END, baseOffset + btrHeadBudget - 1));
+  }
   // Wi-Fi 积极缓存整段首分片：480P=1.5MB, 720P/1080P=2.5MB, 1080P60/4K/HDR=4MB；蜂窝适度收敛防耗流
   const gopBudget: number = isCell
     ? (track.id <= 32 ? 524288 : (track.id <= 80 ? 1048576 : 1572864))
@@ -301,6 +307,33 @@ interface BoundedChunkResult {
   upstreamStatus: number;
   elapsedMs: number;
 }
+
+interface BtrPlan {
+  enabled: boolean;
+  workers: number;
+  sliceBytes: number;
+  maxWindowSlots: number;
+  multiCdn: boolean;
+}
+
+interface BtrChunkJob {
+  idx: number;
+  start: number;
+  end: number;
+  totalLen: number;
+  writtenToDownstream: number;
+  bufChunks: Uint8Array[];
+  bufferedBytes: number;
+  done: boolean;
+  failed: boolean;
+  cancelCurrent: (() => void) | null;
+}
+
+const BTR_MAX_INFLIGHT_RAM_BYTES: number = 10 * 1024 * 1024; // BTR 乱序预读窗口内存硬上限 10MB，杜绝高并发 OOM
+const BTR_MIN_TAIL_BYTES: number = 384 * 1024;               // 剩余尾段 >=384KB 才拉起 BTR 并发管线
+const BTR_FIRST_CHUNK_CAP: number = 384 * 1024;              // 开启 BTR 时首探测块收敛至 384KB，极速出头并切换多路并发
+const BTR_PREWARM_WIFI_BYTES: number = 512 * 1024;           // BTR 模式下 Wi-Fi 单连接预热首 GOP 512KB
+const BTR_PREWARM_CELL_BYTES: number = 256 * 1024;           // BTR 模式下蜂窝单连接预热首 GOP 256KB
 
 const VIDEO_TCP_SEND_SLICE: number = 65536;           // 64KB 视频回环发送片：兼顾低 IPC 与避免 256KB 单次写超时
 const AUDIO_TCP_SEND_SLICE: number = 32768;           // 32KB 音频回环发送片：防低码率音频满缓冲触发 netstack 20s 写超时
@@ -589,7 +622,7 @@ export class LocalMpdServer {
         session: rcp.createSession({
           connectionConfiguration: {
             maxConnectionsPerHost: 16,
-            maxTotalConnections: 32
+            maxTotalConnections: 48
           },
           requestConfiguration: {
             transfer: {
@@ -1276,7 +1309,7 @@ export class LocalMpdServer {
         session: rcp.createSession({
           connectionConfiguration: {
             maxConnectionsPerHost: 16,
-            maxTotalConnections: 32
+            maxTotalConnections: 48
           },
           requestConfiguration: {
             transfer: {
@@ -1823,7 +1856,8 @@ export class LocalMpdServer {
             break;
           }
           const prevBytes: number = slot.receivedBytes;
-          await this.waitForSlotProgress(slot, cursor + 1, false, 2500, isConnDead);
+          const btrFastBreak: boolean = !target.isAudio && PrefsStore.settings().btrEnabled;
+          await this.waitForSlotProgress(slot, cursor + 1, false, btrFastBreak ? 900 : 2500, isConnDead);
           if (!slot.done && slot.receivedBytes === prevBytes) {
             break;
           }
@@ -1864,8 +1898,504 @@ export class LocalMpdServer {
     }
   }
 
+  private resolveBtrPlan(target: ProxyTrackTarget, remainingBytes: number): BtrPlan {
+    const off: BtrPlan = {
+      enabled: false,
+      workers: 1,
+      sliceBytes: UPSTREAM_VIDEO_CHUNK_BYTES,
+      maxWindowSlots: 1,
+      multiCdn: false
+    };
+    if (target.isAudio || remainingBytes < BTR_MIN_TAIL_BYTES) {
+      return off;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.btrEnabled || cfg.smoothPriority === 'on') {
+      return off;
+    }
+    const isCell: boolean = NetUtil.isCellular();
+    if (isCell && cfg.dataSaverReadMode) {
+      return off;
+    }
+    const sliceKb: number = cfg.btrChunkSizeKb <= 512 ? 512 : (cfg.btrChunkSizeKb >= 2048 ? 2048 : 1024);
+    const sliceBytes: number = sliceKb * 1024;
+    let workers: number = cfg.btrThreads;
+    if (workers <= 0) {
+      workers = isCell ? 2 : (remainingBytes >= 24 * 1024 * 1024 ? 6 : 4);
+    } else {
+      workers = Math.max(2, Math.min(8, Math.floor(workers)));
+      if (isCell) {
+        workers = Math.min(4, workers);
+      }
+    }
+    const totalSlices: number = Math.ceil(remainingBytes / sliceBytes);
+    if (totalSlices <= 1) {
+      return off;
+    }
+    workers = Math.min(workers, totalSlices);
+    const maxWindowSlots: number = Math.max(
+      2,
+      Math.min(workers + 1, Math.floor(BTR_MAX_INFLIGHT_RAM_BYTES / sliceBytes))
+    );
+    workers = Math.min(workers, maxWindowSlots);
+    if (workers < 2) {
+      return off;
+    }
+    return {
+      enabled: true,
+      workers: workers,
+      sliceBytes: sliceBytes,
+      maxWindowSlots: maxWindowSlots,
+      multiCdn: cfg.btrMultiCdn
+    };
+  }
+
+  private buildBtrChunkCandidates(pool: string[], chunkIdx: number, multiCdn: boolean): string[] {
+    const healthy: string[] = [];
+    const slow: string[] = [];
+    const degraded: string[] = [];
+    for (let i = 0; i < pool.length; i++) {
+      const u: string = pool[i];
+      if (NetUtil.isHostBlacklisted(u)) {
+        degraded.push(u);
+      } else if (NetUtil.isHostSlow(u)) {
+        slow.push(u);
+      } else {
+        healthy.push(u);
+      }
+    }
+    if (multiCdn && healthy.length > 1) {
+      const shift: number = chunkIdx % healthy.length;
+      if (shift > 0) {
+        const rotated: string[] = healthy.slice(shift).concat(healthy.slice(0, shift));
+        return rotated.concat(slow).concat(degraded);
+      }
+    }
+    return healthy.concat(slow).concat(degraded);
+  }
+
   /**
-   * 有界分段拉流续传（核心防卡顿引擎）：
+   * BTR 多线程多节点并发滑动窗口拉流引擎（参考 Bilibili-Thread-Ripper）：
+   * - 将 [tailStart..tailEnd] 切分为固定大小的顺序 Range 分片，由 N 路并发 worker 轮转跨多健康 CDN 节点并行拉取；
+   * - 队头分片（idx === nextCommitIdx）边收边直推下游 writer 实现零组装延迟，后续分片并行预读到有界 RAM 窗口；
+   * - 严格按序提交并支持断点精确续传（单路失败/截断自动切换健康节点从精确字节偏移补齐），背压暂停派发防 OOM 与浪费流量；
+   * - 播放器关闭或拖动进度时瞬时取消全部在途 worker 并释放所有预读缓冲。
+   */
+  private async streamBtrParallelTail(
+    writer: CoalescedTcpWriter,
+    sess: DashProxySession | undefined,
+    target: ProxyTrackTarget,
+    urls: string[],
+    tailStart: number,
+    tailEnd: number,
+    plan: BtrPlan,
+    isConnDead: () => boolean,
+    setActiveCancel: (fn: (() => void) | null) => void
+  ): Promise<boolean> {
+    const rawPool: string[] = plan.multiCdn ? NetUtil.expandBtrCdnUrls(urls) : urls.slice();
+    const pool: string[] = rawPool.length > 0 ? rawPool : urls.slice();
+    if (pool.length === 0 || tailEnd < tailStart) {
+      return tailEnd < tailStart;
+    }
+
+    const totalBytes: number = tailEnd - tailStart + 1;
+    const totalChunks: number = Math.ceil(totalBytes / plan.sliceBytes);
+    let nextCommitIdx: number = 0;
+    let nextScheduleIdx: number = 0;
+    let activeWorkers: number = 0;
+    let fatalFailed: boolean = false;
+    let abortedAll: boolean = false;
+    let totalBytesDelivered: number = 0;
+    const btrStartMs: number = Date.now();
+    const jobs: Map<number, BtrChunkJob> = new Map<number, BtrChunkJob>();
+    let wakeupResolve: (() => void) | null = null;
+
+    const wakeScheduler = (): void => {
+      if (wakeupResolve !== null) {
+        const fn: () => void = wakeupResolve;
+        wakeupResolve = null;
+        fn();
+      }
+    };
+
+    const cancelAllWorkers = (): void => {
+      if (abortedAll) {
+        return;
+      }
+      abortedAll = true;
+      writer.abort();
+      jobs.forEach((job: BtrChunkJob) => {
+        job.bufChunks = [];
+        job.bufferedBytes = 0;
+        if (job.cancelCurrent !== null) {
+          const fn: () => void = job.cancelCurrent;
+          job.cancelCurrent = null;
+          try {
+            fn();
+          } catch (_ce) {
+          }
+        }
+      });
+      wakeScheduler();
+    };
+
+    const flushJobBufferToWriter = (job: BtrChunkJob): void => {
+      if (abortedAll || isConnDead() || writer.hasError() || job.bufChunks.length === 0) {
+        return;
+      }
+      for (let i = 0; i < job.bufChunks.length; i++) {
+        const c: Uint8Array = job.bufChunks[i];
+        writer.enqueue(c);
+        job.writtenToDownstream += c.byteLength;
+        totalBytesDelivered += c.byteLength;
+      }
+      job.bufChunks = [];
+      job.bufferedBytes = 0;
+    };
+
+    const drainCommittedJobs = (): void => {
+      while (!abortedAll && !isConnDead() && !writer.hasError() && nextCommitIdx < totalChunks) {
+        const head: BtrChunkJob | undefined = jobs.get(nextCommitIdx);
+        if (head === undefined) {
+          break;
+        }
+        flushJobBufferToWriter(head);
+        if (head.done) {
+          jobs.delete(nextCommitIdx);
+          nextCommitIdx += 1;
+        } else {
+          break;
+        }
+      }
+    };
+
+    const waitShortAbortable = (ms: number): Promise<void> => {
+      if (ms <= 0 || abortedAll || isConnDead() || writer.hasError()) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve: () => void) => {
+        setTimeout(() => {
+          resolve();
+        }, ms);
+      });
+    };
+
+    const runChunkWorker = async (job: BtrChunkJob): Promise<void> => {
+      let zeroRounds: number = 0;
+      try {
+        while (
+          (job.writtenToDownstream + job.bufferedBytes) < job.totalLen &&
+          !fatalFailed && !abortedAll && !isConnDead() && !writer.hasError()
+        ) {
+          const orderedUrls: string[] = this.buildBtrChunkCandidates(pool, job.idx, plan.multiCdn);
+          let progressedRound: boolean = false;
+
+          for (let ui = 0; ui < orderedUrls.length; ui++) {
+            const receivedSoFar: number = job.writtenToDownstream + job.bufferedBytes;
+            if (receivedSoFar >= job.totalLen || fatalFailed || abortedAll || isConnDead() || writer.hasError()) {
+              break;
+            }
+            const holder: RefCountedRcpSession = this.acquireMediaSession();
+            const rcpSess: rcp.Session = holder.session;
+            const targetUrl: string = orderedUrls[ui];
+            const expectedStart: number = job.start + receivedSoFar;
+            const chunkRange: string = 'bytes=' + String(expectedStart) + '-' + String(job.end);
+            const attemptStartMs: number = Date.now();
+            let reqAborted: boolean = false;
+            let upstreamStatus: number = 0;
+            let inRedirectResponse: boolean = false;
+            let rangeVerified: boolean = false;
+            let attemptReceived: number = 0;
+            let mergedHeaders: Record<string, string> = {};
+            let cachedContentRange: string = '';
+            let sawRemoteError: boolean = false;
+
+            const req: rcp.Request = new rcp.Request(targetUrl, 'GET', this.buildUpstreamHeaders(chunkRange));
+            const cancelReqOnly = (): void => {
+              if (reqAborted) {
+                return;
+              }
+              reqAborted = true;
+              try {
+                rcpSess.cancel(req);
+              } catch (_ce) {
+              }
+            };
+            job.cancelCurrent = cancelReqOnly;
+
+            const events: rcp.HttpEventsHandler = {
+              onStatusCodeReceive: (code: number) => {
+                upstreamStatus = code;
+                if (code >= 300 && code < 400) {
+                  inRedirectResponse = true;
+                  mergedHeaders = {};
+                  cachedContentRange = '';
+                  return;
+                }
+                if (code === 206) {
+                  inRedirectResponse = false;
+                  return;
+                }
+                if (code >= 400 || (code >= 200 && code < 300 && code !== 206)) {
+                  sawRemoteError = true;
+                  cancelReqOnly();
+                }
+              },
+              onHeaderReceive: (rawHdr: rcp.ResponseHeaders) => {
+                if (reqAborted || abortedAll || isConnDead() || writer.hasError() || rangeVerified) {
+                  return;
+                }
+                if (upstreamStatus >= 400 || (upstreamStatus >= 200 && upstreamStatus < 300 && upstreamStatus !== 206)) {
+                  sawRemoteError = true;
+                  cancelReqOnly();
+                  return;
+                }
+                const hm: Record<string, string> = this.normalizeHeaderMap(rawHdr);
+                const hasLocation: boolean = (hm['location'] ?? '') !== '';
+                const hasCr: boolean = (hm['content-range'] ?? '') !== '';
+                if (hasCr) {
+                  inRedirectResponse = false;
+                  cachedContentRange = hm['content-range'];
+                }
+                if ((inRedirectResponse && !hasCr) || (hasLocation && !hasCr)) {
+                  mergedHeaders = {};
+                  return;
+                }
+                this.mergeNormalizedHeaders(mergedHeaders, hm);
+              },
+              onDataReceive: (incomingData: ArrayBuffer): number => {
+                const len: number = incomingData.byteLength;
+                if (reqAborted || abortedAll || upstreamStatus >= 400 || isConnDead() || writer.hasError() || len === 0) {
+                  return len;
+                }
+                if (!rangeVerified) {
+                  if (this.isRejectedErrorHeader(mergedHeaders, chunkRange)) {
+                    sawRemoteError = true;
+                    cancelReqOnly();
+                    return len;
+                  }
+                  const crStr: string = (mergedHeaders['content-range'] ?? '') !== ''
+                    ? mergedHeaders['content-range']
+                    : cachedContentRange;
+                  const crBounds: ParsedByteRange | null = crStr !== '' ? parseContentRangeBounds(crStr) : null;
+                  if (crBounds === null || crBounds.start !== expectedStart) {
+                    sawRemoteError = true;
+                    cancelReqOnly();
+                    return len;
+                  }
+                  rangeVerified = true;
+                  this.consecutiveUpstreamFailures = 0;
+                  if (sess !== undefined) {
+                    sess.upstreamErrors = 0;
+                  }
+                  NetUtil.reportHostSuccess(targetUrl, false);
+                }
+                const curRemain: number = job.totalLen - (job.writtenToDownstream + job.bufferedBytes);
+                if (curRemain <= 0) {
+                  return len;
+                }
+                const take: number = Math.min(len, curRemain);
+                const copy: Uint8Array = new Uint8Array(incomingData.slice(0, take));
+                attemptReceived += take;
+                if (job.idx === nextCommitIdx) {
+                  flushJobBufferToWriter(job);
+                  writer.enqueue(copy);
+                  job.writtenToDownstream += take;
+                  totalBytesDelivered += take;
+                } else {
+                  job.bufChunks.push(copy);
+                  job.bufferedBytes += take;
+                }
+                return len;
+              }
+            };
+
+            req.configuration = {
+              transfer: {
+                autoRedirect: true,
+                timeout: {
+                  connectMs: 3200,
+                  transferMs: 22000,
+                  inactivityMs: 9000
+                }
+              },
+              tracing: {
+                httpEventsHandler: events
+              }
+            };
+
+            try {
+              await rcpSess.fetch(req);
+            } catch (_re) {
+              if (!abortedAll && !isConnDead() && !writer.hasError() && !reqAborted) {
+                sawRemoteError = true;
+              }
+            } finally {
+              if (job.cancelCurrent === cancelReqOnly) {
+                job.cancelCurrent = null;
+              }
+              this.releaseMediaSession(holder);
+            }
+
+            if (abortedAll || isConnDead() || writer.hasError()) {
+              return;
+            }
+            const elapsedMs: number = Date.now() - attemptStartMs;
+            const nowReceived: number = job.writtenToDownstream + job.bufferedBytes;
+            if (nowReceived >= job.totalLen) {
+              progressedRound = true;
+              if (attemptReceived >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+                const isSlow: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptReceived, elapsedMs);
+                if (isSlow) {
+                  this.clearStaleResolvedUrl(target, targetUrl);
+                }
+              }
+              if (sess !== undefined) {
+                sess.upstreamErrors = 0;
+                if (targetUrl === target.primaryUrl) {
+                  sess.primaryHit = true;
+                } else {
+                  sess.backupHit = true;
+                }
+              }
+              if (target.head !== null && target.head.resolvedUrl === '' && !NetUtil.isHostSlow(targetUrl)) {
+                target.head.resolvedUrl = targetUrl;
+              }
+              job.done = true;
+              drainCommittedJobs();
+              return;
+            }
+            if (attemptReceived > 0) {
+              progressedRound = true;
+              zeroRounds = 0;
+              NetUtil.reportHostFailure(targetUrl);
+              this.clearStaleResolvedUrl(target, targetUrl);
+              break;
+            }
+            if (sawRemoteError || upstreamStatus >= 400) {
+              NetUtil.reportHostFailure(targetUrl);
+            }
+            this.clearStaleResolvedUrl(target, targetUrl);
+          }
+
+          if (!progressedRound && !abortedAll && !isConnDead() && !writer.hasError()) {
+            zeroRounds += 1;
+            DiagLog.record('BTR', 'chunk zero idx=' + String(job.idx) + ' round=' + String(zeroRounds));
+            if (zeroRounds >= MAX_CONSECUTIVE_CHUNK_FAILS) {
+              job.failed = true;
+              fatalFailed = true;
+              cancelAllWorkers();
+              return;
+            }
+            this.recycleMediaSession();
+            await waitShortAbortable(250 * zeroRounds);
+          }
+        }
+        if ((job.writtenToDownstream + job.bufferedBytes) >= job.totalLen) {
+          job.done = true;
+          drainCommittedJobs();
+        }
+      } finally {
+        activeWorkers = Math.max(0, activeWorkers - 1);
+        job.cancelCurrent = null;
+        drainCommittedJobs();
+        wakeScheduler();
+      }
+    };
+
+    writer.setOnWriteError(cancelAllWorkers);
+    setActiveCancel(cancelAllWorkers);
+    DiagLog.record(
+      'BTR',
+      'start workers=' + String(plan.workers) + ' slice=' + String(Math.round(plan.sliceBytes / 1024)) +
+        'KB hosts=' + String(pool.length) + ' multiCdn=' + (plan.multiCdn ? '1' : '0') + ' bytes=' + String(totalBytes)
+    );
+
+    try {
+      while (nextCommitIdx < totalChunks && !fatalFailed && !abortedAll && !isConnDead() && !writer.hasError()) {
+        drainCommittedJobs();
+        if (nextCommitIdx >= totalChunks || fatalFailed || abortedAll || isConnDead() || writer.hasError()) {
+          break;
+        }
+        if (writer.isBackpressured()) {
+          await writer.waitForDrain();
+          continue;
+        }
+        let launched: boolean = false;
+        while (
+          nextScheduleIdx < totalChunks &&
+          activeWorkers < plan.workers &&
+          (nextScheduleIdx - nextCommitIdx) < plan.maxWindowSlots &&
+          !writer.isBackpressured() &&
+          !fatalFailed && !abortedAll && !isConnDead() && !writer.hasError()
+        ) {
+          const idx: number = nextScheduleIdx;
+          nextScheduleIdx += 1;
+          const cStart: number = tailStart + idx * plan.sliceBytes;
+          const cEnd: number = Math.min(tailEnd, cStart + plan.sliceBytes - 1);
+          const job: BtrChunkJob = {
+            idx: idx,
+            start: cStart,
+            end: cEnd,
+            totalLen: cEnd - cStart + 1,
+            writtenToDownstream: 0,
+            bufChunks: [],
+            bufferedBytes: 0,
+            done: false,
+            failed: false,
+            cancelCurrent: null
+          };
+          jobs.set(idx, job);
+          activeWorkers += 1;
+          launched = true;
+          void runChunkWorker(job);
+        }
+        if (launched) {
+          continue;
+        }
+        if (writer.isBackpressured()) {
+          await writer.waitForDrain();
+          continue;
+        }
+        if (activeWorkers === 0) {
+          break;
+        }
+        await new Promise<void>((resolve: () => void) => {
+          wakeupResolve = resolve;
+        });
+      }
+    } finally {
+      if (fatalFailed || isConnDead() || writer.hasError()) {
+        cancelAllWorkers();
+      }
+      writer.setOnWriteError(() => {});
+      setActiveCancel(() => {
+        writer.abort();
+      });
+      jobs.forEach((job: BtrChunkJob) => {
+        job.bufChunks = [];
+        job.bufferedBytes = 0;
+      });
+      jobs.clear();
+    }
+
+    if (fatalFailed) {
+      if (sess !== undefined) {
+        sess.upstreamErrors += 1;
+      }
+      this.recordUpstreamFailure();
+      return false;
+    }
+    const elapsedTotalMs: number = Math.max(1, Date.now() - btrStartMs);
+    if (totalBytesDelivered >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+      const kbps: number = Math.round((totalBytesDelivered / 1024) / (elapsedTotalMs / 1000));
+      DiagLog.record('BTR', 'done bytes=' + String(totalBytesDelivered) + ' ms=' + String(elapsedTotalMs) + ' kbps=' + String(kbps));
+    }
+    return nextCommitIdx >= totalChunks;
+  }
+
+  /**
+   * 有界分段拉流续传（核心防卡顿引擎，开启 BTR 时自动切换多线程多节点并发引擎）：
    * - 将剩余 [tailStart..tailEnd] 拆分为有界短分片（视频 2MB / 音频 512KB）顺序拉取并写入共享 writer；
    * - onDataReceive 永远同步返回 len，绝不挂起上游 rcp；下游满缓冲时在两个短分片之间无上游连接状态下等待 writer.waitForDrain()，
    *   彻底消除 12s inactivityMs 误杀、CDN 空闲断链与长视频 16 次续传上限；
@@ -1883,6 +2413,20 @@ export class LocalMpdServer {
   ): Promise<boolean> {
     if (tailEnd < tailStart || urls.length === 0) {
       return tailEnd < tailStart;
+    }
+    const btrPlan: BtrPlan = this.resolveBtrPlan(target, tailEnd - tailStart + 1);
+    if (btrPlan.enabled) {
+      return this.streamBtrParallelTail(
+        writer,
+        sess,
+        target,
+        urls,
+        tailStart,
+        tailEnd,
+        btrPlan,
+        isConnDead,
+        setActiveCancel
+      );
     }
     const chunkBytes: number = target.isAudio ? UPSTREAM_AUDIO_CHUNK_BYTES : UPSTREAM_VIDEO_CHUNK_BYTES;
     let curStart: number = tailStart;
@@ -2159,7 +2703,12 @@ export class LocalMpdServer {
     }
     const reqStart: number = parsed !== null ? parsed.start : 0;
     const reqEnd: number = parsed !== null ? parsed.end : -1;
-    const chunkWindowBytes: number = target.isAudio ? UPSTREAM_AUDIO_CHUNK_BYTES : UPSTREAM_VIDEO_CHUNK_BYTES;
+    const cfgBtr: AppSettings = PrefsStore.settings();
+    const useCompactBtrFirst: boolean = !target.isAudio && cfgBtr.btrEnabled && cfgBtr.smoothPriority !== 'on' &&
+      !(NetUtil.isCellular() && cfgBtr.dataSaverReadMode);
+    const chunkWindowBytes: number = target.isAudio
+      ? UPSTREAM_AUDIO_CHUNK_BYTES
+      : (useCompactBtrFirst ? BTR_FIRST_CHUNK_CAP : UPSTREAM_VIDEO_CHUNK_BYTES);
     const resolved: string = target.head !== null ? target.head.resolvedUrl : '';
     const urls: string[] = this.buildCandidateUrls(target.primaryUrl, target.backupUrls, resolved);
     const writer: CoalescedTcpWriter = this.createWriterForTarget(conn, target, isConnDead, () => {});

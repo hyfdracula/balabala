@@ -283,14 +283,32 @@ function isLivePcdnHost(url: string): boolean {
   if (/^https?:\/\/xy\d+x\d+/i.test(low)) {
     return true;
   }
+  if (/^https?:\/\/[^\/]*\.bilivideo\.(?:cn|com):\d+/i.test(low)) {
+    return true;
+  }
   return false;
+}
+
+function isLiveOverseasOrSlowHost(url: string): boolean {
+  if (NetUtil.isHostSlow(url)) {
+    return true;
+  }
+  const host: string = NetUtil.extractHost(url);
+  if (host === '') {
+    return false;
+  }
+  return host.indexOf('akamaized.net') >= 0 || host.indexOf('mirrorakam') >= 0 ||
+    host.indexOf('ov-gotcha') >= 0 || host.indexOf('-ov.') >= 0;
 }
 
 function liveHostRank(url: string): number {
   if (NetUtil.isHostBlacklisted(url)) {
-    return 2;
+    return 3;
   }
   if (isLivePcdnHost(url)) {
+    return 2;
+  }
+  if (isLiveOverseasOrSlowHost(url)) {
     return 1;
   }
   return 0;
@@ -298,6 +316,7 @@ function liveHostRank(url: string): number {
 
 function sortLiveBucket(list: LiveStreamCandidate[]): LiveStreamCandidate[] {
   const clean: LiveStreamCandidate[] = [];
+  const slow: LiveStreamCandidate[] = [];
   const pcdn: LiveStreamCandidate[] = [];
   const bad: LiveStreamCandidate[] = [];
   for (let i = 0; i < list.length; i++) {
@@ -305,12 +324,14 @@ function sortLiveBucket(list: LiveStreamCandidate[]): LiveStreamCandidate[] {
     if (rank === 0) {
       clean.push(list[i]);
     } else if (rank === 1) {
+      slow.push(list[i]);
+    } else if (rank === 2) {
       pcdn.push(list[i]);
     } else {
       bad.push(list[i]);
     }
   }
-  return clean.concat(pcdn).concat(bad);
+  return clean.concat(slow).concat(pcdn).concat(bad);
 }
 
 export function isHdrCodec(codecs: string): boolean {
@@ -805,7 +826,9 @@ export class BiliVideoApi {
    * 直播间多协议/多 CDN 候选流信息：
    * - 携带 live.bilibili.com Referer/Origin 与 buvid，避免风控空流与 403；
    * - 校验 live_status，精准区分未开播 / 轮播 / 流不可用；
-   * - 优先 AVC (H.264) 并按「HTTP-FLV -> HLS fMP4 -> HLS TS」跨协议交错排序备用主机（规避 gotcha105 TS 挂死并支持秒级故障转移）。
+   * - 优先 AVC (H.264) 并按「HLS fMP4 -> HTTP-FLV -> HLS TS」跨协议交错排序备用主机：
+   *   HLS fMP4 与点播 DASH 同属 ISOBMFF 分片硬解管线，在鸿蒙 HiStreamer 上无 HTTP-FLV 的高频解封装停顿抖动且支持按片重试，
+   *   同时保留 HTTP-FLV 与 HLS TS 作为秒级跨协议故障转移备选。
    */
   static async fetchLivePlayInfo(roomId: number, qn: number = 150): Promise<LivePlayInfo> {
     const emptyInfo: LivePlayInfo = {
@@ -1023,8 +1046,8 @@ export class BiliVideoApi {
       }
     };
 
-    // 第一轮跨协议交错：主 FLV -> 主 HLS-fMP4 -> 主 HLS-TS，任意协议异常 1 跳即切换协议
-    const primaryBuckets: LiveStreamCandidate[][] = [sFlvAvc, sFmp4Avc, sTsAvc];
+    // 第一轮跨协议交错：主 HLS-fMP4 -> 主 HTTP-FLV -> 主 HLS-TS；优先走与点播同源的 fMP4 分片硬解管线规避 FLV 解封装抖动，异常 1 跳即切换协议
+    const primaryBuckets: LiveStreamCandidate[][] = [sFmp4Avc, sFlvAvc, sTsAvc];
     for (let slot = 0; slot < 2; slot++) {
       for (let b = 0; b < primaryBuckets.length; b++) {
         if (slot < primaryBuckets[b].length) {

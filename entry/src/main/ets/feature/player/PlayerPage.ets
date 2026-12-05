@@ -678,6 +678,9 @@ export struct PlayerPage {
   private liveClockStartMs: number = 0;
   private liveEosReconnectCount: number = 0;
   private liveChatScroller: Scroller = new Scroller();
+  private liveDanmakuBatch: LiveDanmakuMsg[] = [];
+  private liveDanmakuFlushTimer: number = -1;
+  private lastLivePopUpdateTs: number = 0;
   private pageActive: boolean = true;
   private appBackgrounded: boolean = false;
   private willHideNavPending: boolean = false;
@@ -876,6 +879,9 @@ export struct PlayerPage {
         void CastManager.shared().handleSystemOutputDeviceChange(sess, state, device, this.buildCastRequest());
       },
       onTimeUpdate: (ms: number) => {
+        if (this.param.isLive === true) {
+          return;
+        }
         if (!this.isDraggingSlider) {
           this.currentMs = ms;
         }
@@ -1261,6 +1267,7 @@ export struct PlayerPage {
       this.liveWs.disconnect();
       this.liveWs = null;
     }
+    this.clearLiveDanmakuBatch();
     if (this.pickedDmHideTimer >= 0) {
       clearTimeout(this.pickedDmHideTimer);
       this.pickedDmHideTimer = -1;
@@ -4048,6 +4055,8 @@ export struct PlayerPage {
     }
     if (!keepWs || this.liveWs === null) {
       this.liveRealRoomId = roomId;
+      this.clearLiveDanmakuBatch();
+      this.lastLivePopUpdateTs = 0;
       this.liveDanmakus = [];
       this.liveSuperChats = [];
       this.danmakus = [];
@@ -4138,6 +4147,47 @@ export struct PlayerPage {
     }
   }
 
+  private clearLiveDanmakuBatch(): void {
+    this.liveDanmakuBatch = [];
+    if (this.liveDanmakuFlushTimer >= 0) {
+      clearTimeout(this.liveDanmakuFlushTimer);
+      this.liveDanmakuFlushTimer = -1;
+    }
+  }
+
+  private scheduleLiveDanmakuFlush(): void {
+    if (this.liveDanmakuFlushTimer >= 0 || this.pageDisposed || this.isFullscreen) {
+      return;
+    }
+    // 180ms 合并批量上屏，避免高人气直播间每秒数十次全量数组拷贝与平滑滚动抢占视频解码/渲染帧
+    this.liveDanmakuFlushTimer = setTimeout(() => {
+      this.liveDanmakuFlushTimer = -1;
+      this.flushLiveDanmakuBatch();
+    }, 180);
+  }
+
+  private flushLiveDanmakuBatch(): void {
+    if (this.pageDisposed || this.isFullscreen || this.liveDanmakuBatch.length === 0) {
+      return;
+    }
+    const incoming: LiveDanmakuMsg[] = this.liveDanmakuBatch;
+    this.liveDanmakuBatch = [];
+    const nextList: LiveDanmakuMsg[] = this.liveDanmakus.concat(incoming);
+    if (nextList.length > 120) {
+      nextList.splice(0, nextList.length - 120);
+    }
+    this.liveDanmakus = nextList;
+    if (this.liveChatAutoScroll) {
+      try {
+        // 多条并发刷屏时直接定位至底部（smooth=false）避免动画堆积掉帧，单条低频消息保留轻滑
+        this.liveChatScroller.scrollToIndex(nextList.length - 1, incoming.length === 1, ScrollAlign.END);
+      } catch (_se) {
+      }
+    } else {
+      this.liveChatUnread += incoming.length;
+    }
+  }
+
   private connectLiveWs(roomId: number): void {
     if (this.liveWs !== null) {
       this.liveWs.disconnect();
@@ -4166,12 +4216,6 @@ export struct PlayerPage {
         if (isEchoSelf) {
           msg.isSelf = true;
         }
-        const nextList: LiveDanmakuMsg[] = this.liveDanmakus.slice();
-        nextList.push(msg);
-        if (nextList.length > 150) {
-          nextList.splice(0, nextList.length - 150);
-        }
-        this.liveDanmakus = nextList;
         if (!isEchoSelf) {
           const overlayItem: DanmakuItem = {
             id: msg.id,
@@ -4186,13 +4230,12 @@ export struct PlayerPage {
           };
           this.dmHitBridge.pushLive(overlayItem);
         }
-        if (this.liveChatAutoScroll) {
-          try {
-            this.liveChatScroller.scrollToIndex(nextList.length - 1, true, ScrollAlign.END);
-          } catch (_se) {
-          }
-        } else {
-          this.liveChatUnread += 1;
+        this.liveDanmakuBatch.push(msg);
+        if (this.liveDanmakuBatch.length > 120) {
+          this.liveDanmakuBatch.splice(0, this.liveDanmakuBatch.length - 120);
+        }
+        if (!this.isFullscreen) {
+          this.scheduleLiveDanmakuFlush();
         }
       },
       onSuperChat: (sc: LiveSuperChatMsg) => {
@@ -4207,7 +4250,11 @@ export struct PlayerPage {
       },
       onPopularity: (pop: number) => {
         if (pop > 0) {
-          this.livePopularity = pop;
+          const now: number = Date.now();
+          if (this.livePopularity === 0 || (now - this.lastLivePopUpdateTs) >= 1500) {
+            this.lastLivePopUpdateTs = now;
+            this.livePopularity = pop;
+          }
         }
       },
       onStatus: (connected: boolean, info: string) => {
@@ -5269,6 +5316,9 @@ export struct PlayerPage {
     } else {
       this.screenLocked = false;
       this.resetVideoZoom(false);
+      if (this.param.isLive === true && this.liveDanmakuBatch.length > 0) {
+        this.flushLiveDanmakuBatch();
+      }
       if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         const restoreQn: number = this.portraitQualityBeforeFs;
         this.portraitQualityBeforeFs = 0;
@@ -9956,12 +10006,20 @@ export struct PlayerPage {
                           .fontColor(dm.isSelf === true ? Tokens.accent : Tokens.dim)
                           .flexShrink(0)
                         Column() {
-                          RichEmoteText({
-                            content: dm.content,
-                            fontSizeVal: this.danmakuLiveChatFontSize,
-                            fontColorVal: Tokens.fg,
-                            lineHeightVal: Math.round(this.danmakuLiveChatFontSize * 1.42)
-                          })
+                          if (dm.content.indexOf('[') >= 0) {
+                            RichEmoteText({
+                              content: dm.content,
+                              fontSizeVal: this.danmakuLiveChatFontSize,
+                              fontColorVal: Tokens.fg,
+                              lineHeightVal: Math.round(this.danmakuLiveChatFontSize * 1.42)
+                            })
+                          } else {
+                            Text(dm.content)
+                              .fontSize(this.danmakuLiveChatFontSize)
+                              .fontColor(Tokens.fg)
+                              .lineHeight(Math.round(this.danmakuLiveChatFontSize * 1.42))
+                              .width('100%')
+                          }
                         }
                         .layoutWeight(1)
                       }
@@ -9980,6 +10038,7 @@ export struct PlayerPage {
                 }
                 .width('100%')
                 .height('100%')
+                .cachedCount(6)
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 8 })
                 .scrollBar(BarState.Off)
                 .onScrollIndex((_start: number, end: number) => {
