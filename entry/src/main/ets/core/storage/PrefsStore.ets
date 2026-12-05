@@ -168,6 +168,7 @@ export interface AppSettings {
   itemEnterAnim: string; // 'scale' | 'glow' | 'float'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
+  topBarWidth: string; // 'fill' | 'standard' | 'compact' | 'mini'
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
@@ -429,6 +430,7 @@ export function defaultAppSettings(): AppSettings {
     itemEnterAnim: 'scale',
     homeLayout: 'grid2',
     homeColumns: 2,
+    topBarWidth: 'standard',
     dockWidth: 'auto',
     dockLayout: 'center',
     dockAutoHide: false,
@@ -1255,6 +1257,10 @@ export class PrefsStore {
         out.itemEnterAnim = mergeStr('itemEnterAnim', def.itemEnterAnim);
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
         out.homeColumns = out.homeLayout === 'grid3' ? 3 : (out.homeLayout === 'grid2' ? 2 : 1);
+        const rawTopBarW: string = mergeStr('topBarWidth', def.topBarWidth);
+        out.topBarWidth = (rawTopBarW === 'fill' || rawTopBarW === 'standard' || rawTopBarW === 'compact' || rawTopBarW === 'mini')
+          ? rawTopBarW
+          : def.topBarWidth;
         out.dockWidth = mergeStr('dockWidth', def.dockWidth);
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
@@ -1755,6 +1761,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
     AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);
+    AppStorage.setOrCreate('topBarWidth', cfg.topBarWidth);
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);

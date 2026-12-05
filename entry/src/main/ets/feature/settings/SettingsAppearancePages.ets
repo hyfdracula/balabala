@@ -62,6 +62,13 @@ const MATERIAL_OPTIONS: PickOption[] = [
   { id: 'smooth', label: '流畅', desc: '关闭实时 GPU 模糊，切换至经典实色皮肤' }
 ];
 
+const TOP_BAR_WIDTH_OPTIONS: PickOption[] = [
+  { id: 'fill', label: '铺满', desc: '延伸至右侧按钮，频道标签均匀分布' },
+  { id: 'standard', label: '标准', desc: '默认舒适触控胶囊（248vp）' },
+  { id: 'compact', label: '紧凑', desc: '精炼小巧胶囊，释放更多顶栏留白（212vp）' },
+  { id: 'mini', label: '迷你', desc: '极致轻巧窄幅顶栏，保留更多画面（182vp）' }
+];
+
 const DOCK_WIDTH_OPTIONS: PickOption[] = [
   { id: 'auto', label: '自适应', desc: '根据屏幕宽度自动匹配最佳比例' },
   { id: 'standard', label: '标准', desc: '宽裕舒适触控胶囊（248vp）' },
@@ -118,7 +125,7 @@ export struct SettingsAppearancePage {
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'layout' | 'anim' | 'material' | 'dockW' | 'dockL'
+  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'layout' | 'anim' | 'material' | 'topBarW' | 'dockW' | 'dockL'
   @State private sheetOpen: boolean = false;
   @State private motionPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
@@ -336,6 +343,16 @@ export struct SettingsAppearancePage {
             c.materialQuality = id;
             c.hdsOn = id !== 'smooth';
           });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.activeSheet === 'topBarW') {
+      OptionSheetContent({
+        title: '顶部导航栏宽度',
+        options: TOP_BAR_WIDTH_OPTIONS,
+        selectedId: this.cfg.topBarWidth,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.topBarWidth = id; });
           this.sheetOpen = false;
         }
       })
@@ -675,13 +692,21 @@ export struct SettingsAppearancePage {
 
               if (!this.simpleSettingsMode) {
                 SettingsGroupTitle({
-                  label: '底栏',
+                  label: '顶栏与底栏',
                   entered: this.entered,
                   distanceVp: this.cardDist('g_dock', 500)
                 })
                   .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_dock', n); })
 
                 Column() {
+                  SettingsLinkRow({
+                    title: '顶部导航栏宽度',
+                    subtitle: '铺满 / 标准 / 紧凑 / 迷你',
+                    valueText: this.optionLabel(TOP_BAR_WIDTH_OPTIONS, this.cfg.topBarWidth),
+                    showArrow: false,
+                    onTap: () => { this.openSheet('topBarW'); }
+                  })
+                  SettingsDivider()
                   SettingsLinkRow({
                     title: '底部导航栏宽度',
                     subtitle: '自适应 / 标准 / 紧凑 / 迷你',
@@ -828,7 +853,7 @@ export struct SettingsAppearancePage {
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_hap', n); })
 
               if (this.simpleSettingsMode) {
-                Text('当前处于简洁模式，已隐藏进阶外观与底栏自定义项；可在设置底部关闭「简洁模式」查看全部。')
+                Text('当前处于简洁模式，已隐藏进阶外观与顶栏/底栏自定义项；可在设置底部关闭「简洁模式」查看全部。')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim2)
                   .lineHeight(17)

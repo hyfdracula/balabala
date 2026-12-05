@@ -29,6 +29,9 @@ export struct SlidingSegment {
   @Prop floatingGlass: boolean = false;
   @Prop scrollable: boolean = false;
   @Prop inMaterialScope: boolean = true;
+  @Prop capsuleWidth: number = 0;
+  @Prop equalWidth: boolean = false;
+  @Prop sizePreset: string = '';
   onSelect: (id: string) => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -138,15 +141,85 @@ export struct SlidingSegment {
     return this.selected;
   }
 
+  private resolvedFontSize(): number {
+    if (this.sizePreset === 'fill') {
+      return Tokens.fsFoot;
+    }
+    if (this.sizePreset === 'standard') {
+      return Tokens.fsCaption;
+    }
+    if (this.sizePreset === 'compact') {
+      return 11.5;
+    }
+    if (this.sizePreset === 'mini') {
+      return 11;
+    }
+    return this.compact ? Tokens.fsCaption : Tokens.fsFoot;
+  }
+
   private hPad(): number {
+    if (this.equalWidth) {
+      return this.sizePreset === 'mini' ? 1 : 2;
+    }
+    if (this.sizePreset === 'fill') {
+      return 13;
+    }
+    if (this.sizePreset === 'standard') {
+      return 11;
+    }
+    if (this.sizePreset === 'compact') {
+      return 8.5;
+    }
+    if (this.sizePreset === 'mini') {
+      return 6;
+    }
     return this.compact ? 11 : 14;
   }
 
   private vPad(): number {
+    if (this.sizePreset === 'fill') {
+      return 7;
+    }
+    if (this.sizePreset === 'standard') {
+      return 6.5;
+    }
+    if (this.sizePreset === 'compact') {
+      return 5.5;
+    }
+    if (this.sizePreset === 'mini') {
+      return 4.5;
+    }
     if (this.floatingGlass) {
       return this.compact ? 6.5 : 7.5;
     }
     return this.compact ? 5.5 : 6.5;
+  }
+
+  private trackPad(): number {
+    if (this.sizePreset === 'mini') {
+      return 3;
+    }
+    if (this.sizePreset === 'compact') {
+      return 3.5;
+    }
+    return 4;
+  }
+
+  private itemGap(): number {
+    if (this.sizePreset === 'mini') {
+      return 1;
+    }
+    if (this.sizePreset === 'compact') {
+      return 1.5;
+    }
+    return 2;
+  }
+
+  private resolvedTrackWidth(): Length | undefined {
+    if (this.capsuleWidth > 0) {
+      return this.capsuleWidth;
+    }
+    return this.equalWidth ? '100%' : undefined;
   }
 
   private trackBg(): ResourceColor {
@@ -187,10 +260,16 @@ export struct SlidingSegment {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      Row({ space: 2 }) {
+      Row({ space: this.itemGap() }) {
         ForEach(this.options, (opt: SegmentOption) => {
           Text(opt.label)
-            .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
+            .fontSize(this.resolvedFontSize())
+            .minFontSize(this.equalWidth && !this.scrollable ? 9 : this.resolvedFontSize())
+            .maxFontSize(this.resolvedFontSize())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Clip })
+            .textAlign(TextAlign.Center)
+            .layoutWeight(this.equalWidth && !this.scrollable ? 1 : 0)
             .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(this.visualSelectedId() === opt.id
               ? Tokens.accentInk
@@ -252,8 +331,10 @@ export struct SlidingSegment {
             })
         }, (opt: SegmentOption) => opt.id)
       }
+      .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
       .alignItems(VerticalAlign.Center)
     }
+    .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
   }
 
   build() {
@@ -264,7 +345,7 @@ export struct SlidingSegment {
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
       .constraintSize({ maxWidth: '100%' })
-      .padding(3)
+      .padding(this.trackPad())
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
       .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality) : undefined)
@@ -286,7 +367,8 @@ export struct SlidingSegment {
       Stack({ alignContent: Alignment.Start }) {
         this.segmentContent()
       }
-      .padding(4)
+      .width(this.resolvedTrackWidth())
+      .padding(this.trackPad())
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
       .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality) : undefined)

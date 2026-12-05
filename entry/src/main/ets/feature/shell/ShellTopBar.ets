@@ -1,4 +1,4 @@
-import { resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
+import { BREAKPOINT_MD_END, resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -75,6 +75,7 @@ export struct ShellTopBar {
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('topBarWidth') topBarWidth: string = 'standard';
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
@@ -169,12 +170,86 @@ export struct ShellTopBar {
     return $r('sys.symbol.rectangle_split_2x1');
   }
 
+  private normalizedTopBarWidth(): string {
+    if (this.topBarWidth === 'fill' || this.topBarWidth === 'compact' || this.topBarWidth === 'mini') {
+      return this.topBarWidth;
+    }
+    return 'standard';
+  }
+
+  private subBarSizePreset(): string {
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'compact' || mode === 'mini') {
+      return mode;
+    }
+    return '';
+  }
+
+  private homeTopBtnSize(): number {
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'mini') {
+      return 36;
+    }
+    if (mode === 'compact') {
+      return 38;
+    }
+    return 40;
+  }
+
+  private homeTopIconSize(): number {
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'mini') {
+      return 16;
+    }
+    if (mode === 'compact') {
+      return 17;
+    }
+    return 18;
+  }
+
+  private homeTopCapsuleWidth(): number {
+    const pad: number = resolvePagePad(this.winWidthVp);
+    const btnSize: number = this.homeTopBtnSize();
+    const avail: number = Math.max(160, Math.floor(this.winWidthVp - pad * 2 - btnSize - 10));
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'fill') {
+      return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
+    }
+    if (mode === 'compact') {
+      return Math.min(avail, 212);
+    }
+    if (mode === 'mini') {
+      return Math.min(avail, 182);
+    }
+    return Math.min(avail, 248);
+  }
+
   private dynTopBtnSize(): number {
-    return this.winWidthVp < 360 ? 36 : 40;
+    if (this.winWidthVp < 360) {
+      return 36;
+    }
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'mini') {
+      return 36;
+    }
+    if (mode === 'compact') {
+      return 38;
+    }
+    return 40;
   }
 
   private dynTopIconSize(): number {
-    return this.winWidthVp < 360 ? 16 : 18;
+    if (this.winWidthVp < 360) {
+      return 16;
+    }
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'mini') {
+      return 16;
+    }
+    if (mode === 'compact') {
+      return 17;
+    }
+    return 18;
   }
 
   private dynTopGap(): number {
@@ -192,20 +267,23 @@ export struct ShellTopBar {
   @Builder
   homeTopBar() {
     Column({ space: 8 }) {
-      Row({ space: 10 }) {
-        // 左侧悬浮液态玻璃频道分段胶囊（支持跟随横滑实时联动滑块与点击弹性跳转）
+      Row() {
+        // 左侧悬浮液态玻璃频道分段胶囊（支持铺满/标准/紧凑/迷你四档宽度，及跟手横滑实时联动滑块）
         SlidingSegment({
           options: HOME_TABS,
           selected: this.homeActiveTab,
           dragProgress: this.homeTabDragProgress,
           compact: true,
           floatingGlass: true,
+          capsuleWidth: this.homeTopCapsuleWidth(),
+          equalWidth: true,
+          sizePreset: this.normalizedTopBarWidth(),
           onSelect: (id: string) => {
             this.homeActiveTab = id;
           }
         })
 
-        Blank()
+        Blank(0)
           .hitTestBehavior(HitTestMode.None)
 
         // 右上角独立悬浮圆形切列按钮（定宽占位，切入番剧页时平滑淡出不引起顶栏高度跳动）
@@ -214,8 +292,8 @@ export struct ShellTopBar {
             GlassSymbolButton({
               symbol: this.colIconRes(),
               label: '切换列数',
-              btnSize: 40,
-              iconSize: 18,
+              btnSize: this.homeTopBtnSize(),
+              iconSize: this.homeTopIconSize(),
               spinAngle: this.layoutSpinAngle,
               replaceTrigger: this.layoutIconTick,
               onTap: () => {
@@ -232,8 +310,9 @@ export struct ShellTopBar {
               )
           }
         }
-        .width(40)
-        .height(40)
+        .width(this.homeTopBtnSize())
+        .height(this.homeTopBtnSize())
+        .margin({ left: 10 })
         .hitTestBehavior(HitTestMode.Transparent)
       }
       .width('100%')
@@ -249,6 +328,7 @@ export struct ShellTopBar {
               selected: this.homeHotSub,
               compact: true,
               floatingGlass: true,
+              sizePreset: this.subBarSizePreset(),
               onSelect: (id: string) => {
                 this.homeHotSub = id;
               }
@@ -362,6 +442,7 @@ export struct ShellTopBar {
             selected: this.dynFilterType,
             compact: true,
             floatingGlass: true,
+            sizePreset: this.subBarSizePreset(),
             onSelect: (id: string) => {
               this.dynFilterType = id;
             }

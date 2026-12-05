@@ -88,8 +88,8 @@ export class FloatingBarSpec {
 export struct GlassSymbolButton {
   @Prop symbol: Resource = $r('sys.symbol.chevron_left');
   @Prop label: string = '';
-  btnSize: number = 40;
-  iconSize: number = 20;
+  @Prop btnSize: number = 40;
+  @Prop iconSize: number = 20;
   @Prop badgeCount: number = 0;
   @Prop accentTint: boolean = false;
   @Prop spinAngle: number = 0;
