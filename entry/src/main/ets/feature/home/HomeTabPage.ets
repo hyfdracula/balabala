@@ -11,6 +11,7 @@ import { BangumiCardItem, PlayerRouteParam, StoryRouteParam, UpSpaceRouteParam, 
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv } from '../../core/net/Md5';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -94,6 +95,8 @@ struct HomeChannelPane {
   @State private followLiveHasMore: boolean = false;
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
+  @State private subTransOpacity: number = 1;
+  @State private subTransX: number = 0;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
@@ -108,6 +111,14 @@ struct HomeChannelPane {
   private armTimer: number = -1;
   private refreshFinishTimer: number = -1;
   private resizeAnchorTimer: number = -1;
+  private subAnimTimer: number = -1;
+  private subAnimSeq: number = 0;
+  private deferredPushTimer: number = -1;
+  private viewportFillTimer: number = -1;
+  private lastOpenPushAt: number = 0;
+  private scrollViewportH: number = 0;
+  private scrollContentH: number = 0;
+  private autoFillKey: string = '';
   private lastScrollY: number = 0;
   private lastHeroSwipeAt: number = 0;
   private pendingMorphScrollY: number = -1;
@@ -143,6 +154,18 @@ struct HomeChannelPane {
     if (this.resizeAnchorTimer >= 0) {
       clearTimeout(this.resizeAnchorTimer);
       this.resizeAnchorTimer = -1;
+    }
+    if (this.subAnimTimer >= 0) {
+      clearTimeout(this.subAnimTimer);
+      this.subAnimTimer = -1;
+    }
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+    if (this.viewportFillTimer >= 0) {
+      clearTimeout(this.viewportFillTimer);
+      this.viewportFillTimer = -1;
     }
   }
 
@@ -303,57 +326,95 @@ struct HomeChannelPane {
     }
   }
 
+  private subOrderIndexStr(sub: string): number {
+    if (sub === 'popular') {
+      return 0;
+    }
+    if (sub === 'weekly') {
+      return 1;
+    }
+    if (sub === 'precious') {
+      return 2;
+    }
+    return 0;
+  }
+
+  private subOrderIndexNum(sub: number): number {
+    if (this.tabId === 'bangumi') {
+      const order: number[] = [1, 4, 3, 2, 5];
+      const pos: number = order.indexOf(sub);
+      return pos >= 0 ? pos : 0;
+    }
+    if (this.tabId === 'rank') {
+      const order: number[] = [0, 1, 3, 4, 36, 188, 234, 223, 160, 211, 119, 181];
+      const pos: number = order.indexOf(sub);
+      return pos >= 0 ? pos : 0;
+    }
+    if (this.tabId === 'live') {
+      const order: number[] = [0, -1, 2, 3, 6, 1, 9, 5];
+      const pos: number = order.indexOf(sub);
+      return pos >= 0 ? pos : 0;
+    }
+    return 0;
+  }
+
+  private animateSubTabSwitch(dir: number, applySwitch: () => void): void {
+    const seq: number = ++this.subAnimSeq;
+    if (this.subAnimTimer >= 0) {
+      clearTimeout(this.subAnimTimer);
+      this.subAnimTimer = -1;
+    }
+    const sign: number = dir >= 0 ? 1 : -1;
+    try {
+      this.getUIContext().animateTo({ duration: 95, curve: Curve.FastOutLinearIn }, () => {
+        this.subTransOpacity = 0;
+        this.subTransX = -sign * 24;
+      });
+    } catch (_e) {
+      this.subTransOpacity = 0;
+      this.subTransX = -sign * 24;
+    }
+    this.subAnimTimer = setTimeout(() => {
+      this.subAnimTimer = -1;
+      if (seq !== this.subAnimSeq) {
+        return;
+      }
+      applySwitch();
+      this.subTransX = sign * 30;
+      this.subTransOpacity = 0;
+      try {
+        this.getUIContext().animateTo(
+          Motion.isFlagship(this.motionMode)
+            ? Motion.flagshipSnappy()
+            : { duration: 240, curve: Curve.FastOutSlowIn },
+          () => {
+            this.subTransX = 0;
+            this.subTransOpacity = 1;
+          }
+        );
+      } catch (_e) {
+        this.subTransX = 0;
+        this.subTransOpacity = 1;
+      }
+    }, 95);
+  }
+
   private switchSubStr(next: string): void {
     if (next === '' || next === this.subIdStr) {
       return;
     }
+    const dir: number = this.subOrderIndexStr(next) >= this.subOrderIndexStr(this.subIdStr) ? 1 : -1;
     this.saveCurrentToCache();
     this.subIdStr = next;
     this.errorMsg = '';
+    this.autoFillKey = '';
     if (!this.hasLoadedOnce && !this.isActive) {
       return;
     }
     this.hasLoadedOnce = true;
     this.clearRefreshFinishTimer();
-    this.scroller.scrollEdge(Edge.Top);
-    const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
-    if (cached !== undefined && cached.length > 0) {
-      this.setFeedItems(cached.slice(), false);
-      this.listEntered = true;
-      this.loading = false;
-      this.refreshing = false;
-      return;
-    }
-    this.setFeedItems([], false);
-    void this.loadChannel(true, true);
-  }
-
-  private switchSubNum(next: number): void {
-    if (next === this.subIdNum) {
-      return;
-    }
-    this.saveCurrentToCache();
-    this.subIdNum = next;
-    this.errorMsg = '';
-    if (!this.hasLoadedOnce && !this.isActive) {
-      return;
-    }
-    this.hasLoadedOnce = true;
-    this.clearRefreshFinishTimer();
-    this.scroller.scrollEdge(Edge.Top);
-    if (this.tabId === 'bangumi') {
-      const cachedBgm: BangumiCardItem[] | undefined = this.sharedBangumiCache.get(this.subIdNum);
-      if (cachedBgm !== undefined && cachedBgm.length > 0) {
-        this.bangumis = cachedBgm.slice();
-        this.loading = false;
-        this.refreshing = false;
-        return;
-      }
-      this.bangumis = [];
-      void this.loadChannel(true, false);
-      return;
-    }
-    if (!(this.tabId === 'live' && this.subIdNum === -1)) {
+    const applyNext = (): void => {
+      this.scroller.scrollEdge(Edge.Top);
       const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
       if (cached !== undefined && cached.length > 0) {
         this.setFeedItems(cached.slice(), false);
@@ -362,9 +423,54 @@ struct HomeChannelPane {
         this.refreshing = false;
         return;
       }
+      this.setFeedItems([], false);
+      void this.loadChannel(true, false);
+    };
+    this.animateSubTabSwitch(dir, applyNext);
+  }
+
+  private switchSubNum(next: number): void {
+    if (next === this.subIdNum) {
+      return;
     }
-    this.setFeedItems([], false);
-    void this.loadChannel(true, true);
+    const dir: number = this.subOrderIndexNum(next) >= this.subOrderIndexNum(this.subIdNum) ? 1 : -1;
+    this.saveCurrentToCache();
+    this.subIdNum = next;
+    this.errorMsg = '';
+    this.autoFillKey = '';
+    if (!this.hasLoadedOnce && !this.isActive) {
+      return;
+    }
+    this.hasLoadedOnce = true;
+    this.clearRefreshFinishTimer();
+    const applyNext = (): void => {
+      this.scroller.scrollEdge(Edge.Top);
+      if (this.tabId === 'bangumi') {
+        const cachedBgm: BangumiCardItem[] | undefined = this.sharedBangumiCache.get(this.subIdNum);
+        if (cachedBgm !== undefined && cachedBgm.length > 0) {
+          this.bangumis = cachedBgm.slice();
+          this.loading = false;
+          this.refreshing = false;
+          return;
+        }
+        this.bangumis = [];
+        void this.loadChannel(true, false);
+        return;
+      }
+      if (!(this.tabId === 'live' && this.subIdNum === -1)) {
+        const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
+        if (cached !== undefined && cached.length > 0) {
+          this.setFeedItems(cached.slice(), false);
+          this.listEntered = true;
+          this.loading = false;
+          this.refreshing = false;
+          return;
+        }
+      }
+      this.setFeedItems([], false);
+      void this.loadChannel(true, false);
+    };
+    this.animateSubTabSwitch(dir, applyNext);
   }
 
   private heroOffsetVp(): number {
@@ -563,8 +669,44 @@ struct HomeChannelPane {
   }
 
   private recommendPageSize(): number {
-    const cols: number = this.effectiveCols();
-    return cols >= 4 ? 20 : (cols >= 3 ? 18 : 16);
+    // 首页首次加载与缓存池统一为 20 条，兼顾手机双列与平板五列首屏铺满
+    return 20;
+  }
+
+  private maybeTriggerBottomLoadMore(y: number, forceShortList: boolean = false): void {
+    const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
+    if (!this.isActive || this.loadingMore || this.loading || !hasData || !this.supportsLoadMore()) {
+      return;
+    }
+    if (this.scrollViewportH <= 100 || this.scrollContentH <= 100) {
+      return;
+    }
+    const remaining: number = this.scrollContentH - (y + this.scrollViewportH);
+    if (remaining <= 320 && (y > 4 || forceShortList)) {
+      void this.loadChannel(false, false);
+    }
+  }
+
+  private scheduleViewportFillCheck(): void {
+    if (this.viewportFillTimer >= 0) {
+      clearTimeout(this.viewportFillTimer);
+    }
+    const keyNow: string = this.currentCacheKey();
+    this.viewportFillTimer = setTimeout(() => {
+      this.viewportFillTimer = -1;
+      if (!this.isActive || this.loadingMore || this.loading || !this.supportsLoadMore()) {
+        return;
+      }
+      const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
+      if (!hasData || this.autoFillKey === keyNow) {
+        return;
+      }
+      if (this.scrollViewportH > 120 && this.scrollContentH > 120 &&
+        this.scrollContentH <= this.scrollViewportH + 40) {
+        this.autoFillKey = keyNow;
+        void this.loadChannel(false, false);
+      }
+    }, 180);
   }
 
   private buildDedupKeySet(list: VideoCardItem[]): Set<string> {
@@ -735,6 +877,7 @@ struct HomeChannelPane {
           this.finishRefreshSmoothly();
           LocalMpdServer.shared().preconnectCdn();
           HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
+          this.scheduleViewportFillCheck();
           return;
         }
       } else {
@@ -808,6 +951,7 @@ struct HomeChannelPane {
         } else {
           this.sharedItemsCache.set(this.currentCacheKey(), this.items.slice());
         }
+        this.scheduleViewportFillCheck();
       } else {
         const merged: VideoCardItem[] = this.items.slice();
         for (let i = 0; i < res.items.length; i++) {
@@ -834,10 +978,31 @@ struct HomeChannelPane {
     }
   }
 
+  private pushRouteAfterCleanNav(route: string, param: Object): void {
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+    const flushed: boolean = HeroTransition.flushActiveNavTransition();
+    if (flushed) {
+      this.deferredPushTimer = setTimeout(() => {
+        this.deferredPushTimer = -1;
+        this.stack.pushPathByName(route, param);
+      }, 24);
+    } else {
+      this.stack.pushPathByName(route, param);
+    }
+  }
+
   private openBangumi(b: BangumiCardItem, coverNodeId: string = ''): void {
     if (this.isSwipeClickBlocked()) {
       return;
     }
+    const now: number = Date.now();
+    if ((now - this.lastOpenPushAt) < 160) {
+      return;
+    }
+    this.lastOpenPushAt = now;
     if (coverNodeId !== '') {
       HeroTransition.captureForPlayer(
         this.getUIContext(),
@@ -864,21 +1029,29 @@ struct HomeChannelPane {
       seasonId: b.seasonId,
       epId: b.epId
     };
-    this.stack.pushPathByName('player', param);
+    this.pushRouteAfterCleanNav('player', param);
   }
 
   private openVideo(item: VideoCardItem, geoId: string): void {
     if (this.isSwipeClickBlocked()) {
       return;
     }
+    const now: number = Date.now();
+    if ((now - this.lastOpenPushAt) < 160) {
+      return;
+    }
+    this.lastOpenPushAt = now;
     if (!item.isLive && item.bvid !== '') {
       PlayPreloadCache.warmVideo(item.bvid, item.cid);
     }
+    // 折叠屏展开态 / 平板宽屏保留在播放页采用左视频+右简介评论分栏排版，不强制跳转全屏 Story
     if (PrefsStore.settings().autoStoryForPortraitVideo &&
+      this.winWidthVp < BREAKPOINT_SM_END &&
       isPortraitVideoCard(item)) {
       HeroTransition.clearPendingPlayerSource();
+      HeroTransition.clearPendingStorySource();
       const sp: StoryRouteParam = { initialItems: [item], startIndex: 0 };
-      this.stack.pushPathByName('story', sp);
+      this.pushRouteAfterCleanNav('story', sp);
       return;
     }
     const param: PlayerRouteParam = {
@@ -897,7 +1070,7 @@ struct HomeChannelPane {
       videoWidth: item.width,
       videoHeight: item.height
     };
-    this.stack.pushPathByName('player', param);
+    this.pushRouteAfterCleanNav('player', param);
   }
 
   private handleWatchLater(item: VideoCardItem): void {
@@ -1133,13 +1306,14 @@ struct HomeChannelPane {
                         return;
                       }
                       Haptics.tap();
+                      const heroBv: string = hero.bvid !== '' ? hero.bvid : (hero.aid > 0 ? avToBv(hero.aid) : '');
                       HeroTransition.captureForPlayer(
                         this.getUIContext(),
                         'hl_home_hero_' + hero.id,
                         Tokens.rLg,
-                        HeroTransition.playerMatchKey(hero.bvid, hero.roomId)
+                        HeroTransition.playerMatchKey(heroBv, hero.roomId)
                       );
-                      this.openVideo(hero, 'hero_' + hero.bvid);
+                      this.openVideo(hero, 'hero_' + heroBv);
                     })
                   }, (hero: VideoCardItem) => 'hero_' + hero.id)
                 }
@@ -1222,9 +1396,9 @@ struct HomeChannelPane {
               Row({ space: 8 }) {
                 if (this.loadingMore) {
                   LoadingProgress().width(18).height(18).color(Tokens.accent)
-                  Text('加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                  Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
                 } else {
-                  Text('点击加载更多')
+                  Text('上滑触底自动加载更多')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1247,9 +1421,9 @@ struct HomeChannelPane {
             Row({ space: 8 }) {
               if (this.loadingMore) {
                 LoadingProgress().width(18).height(18).color(Tokens.accent)
-                Text('加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
               } else {
-                Text('点击加载更多番剧')
+                Text('上滑触底自动加载更多番剧')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1270,12 +1444,37 @@ struct HomeChannelPane {
           Blank().height(this.bottomInset + Tokens.dockReserve + 18)
         }
         .width('100%')
+        .opacity(this.subTransOpacity)
+        .translate({ x: this.subTransX })
+        .onAreaChange((_o: Area, n: Area) => {
+          const h: number = Number(n.height);
+          if (Number.isFinite(h) && h > 0) {
+            this.scrollContentH = h;
+          }
+        })
       }
       .width('100%')
       .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
+      .onAreaChange((_o: Area, n: Area) => {
+        const h: number = Number(n.height);
+        if (Number.isFinite(h) && h > 0) {
+          this.scrollViewportH = h;
+        }
+      })
+      .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+        if (offset > 6) {
+          const curY: number = this.scroller.currentOffset().yOffset;
+          const shortOrBottom: boolean = this.scrollViewportH > 100 && this.scrollContentH > 100 &&
+            (this.scrollContentH <= this.scrollViewportH + 60 || (curY + this.scrollViewportH) >= (this.scrollContentH - 180));
+          if (shortOrBottom) {
+            this.maybeTriggerBottomLoadMore(curY, true);
+          }
+        }
+        return { offsetRemain: offset };
+      })
       .onDidScroll(() => {
         const y: number = this.scroller.currentOffset().yOffset;
         if (this.isActive && this.dockAutoHide) {
@@ -1286,11 +1485,18 @@ struct HomeChannelPane {
             AppStorage.setOrCreate('dockHidden', false);
           }
         }
+        if (y > this.lastScrollY) {
+          this.maybeTriggerBottomLoadMore(y, false);
+        }
         this.lastScrollY = y;
+      })
+      .onScrollStop(() => {
+        const y: number = this.scroller.currentOffset().yOffset;
+        this.maybeTriggerBottomLoadMore(y, false);
       })
       .onScrollEdge((edge: Edge) => {
         const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
-        if (edge === Edge.Bottom && !this.loadingMore && hasData && this.supportsLoadMore()) {
+        if (edge === Edge.Bottom && !this.loadingMore && !this.loading && hasData && this.supportsLoadMore()) {
           void this.loadChannel(false, false);
         }
       })

@@ -534,7 +534,7 @@ export class BiliVideoApi {
     let dimW: number = dim !== null ? asNum(dim['width']) : 0;
     let dimH: number = dim !== null ? asNum(dim['height']) : 0;
     const dimRotate: number = dim !== null ? asNum(dim['rotate']) : 0;
-    if ((dimRotate === 90 || dimRotate === 270) && dimW > 0 && dimH > 0) {
+    if ((dimRotate === 1 || dimRotate === 90 || dimRotate === 270) && dimW > 0 && dimH > 0) {
       const tmp: number = dimW;
       dimW = dimH;
       dimH = tmp;

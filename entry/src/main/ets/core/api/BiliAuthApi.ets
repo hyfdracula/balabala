@@ -1,7 +1,30 @@
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { AccountProfile } from '../../common/Types';
 import { BILI_API_BASE, BILI_PASS_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
+import { md5Hex } from '../net/Md5';
 import { PrefsStore } from '../storage/PrefsStore';
+
+const TV_APP_KEY: string = '4409e2ce8ffd12b8';
+const TV_APP_SEC: string = '59b43e04ad6965f34319062b478f83dd';
+
+function signTvParams(params: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ks: string[] = Object.keys(params);
+  for (let i = 0; i < ks.length; i++) {
+    out[ks[i]] = params[ks[i]];
+  }
+  out['appkey'] = TV_APP_KEY;
+  out['ts'] = String(Math.floor(Date.now() / 1000));
+  const sorted: string[] = Object.keys(out).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const k: string = sorted[i];
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(out[k]));
+  }
+  out['sign'] = md5Hex(parts.join('&') + TV_APP_SEC);
+  return out;
+}
 
 export type ProfileAuthState = 'logged_in' | 'logged_out' | 'transient_error';
 
@@ -64,6 +87,102 @@ export function emptyAccountProfile(): AccountProfile {
  * B 站登录与账号状态接口（Web 扫码登录 + Cookie 导入 + 账号信息与统计）。
  */
 export class BiliAuthApi {
+  private static appAccessKeyPending: Promise<string> | null = null;
+  private static appAccessKeyFailUntil: number = 0;
+
+  /**
+   * 使用当前已登录 Web Cookie（SESSDATA + bili_jct）自动换取并持久化 App 端 access_key，
+   * 供 app.bilibili.com/x/v2/feed/index/story（原生竖屏个性化流）与 App 端推荐流鉴权使用。
+   */
+  static async ensureAppAccessKey(forceRefresh: boolean = false): Promise<string> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return '';
+    }
+    const mid: number = BiliHttp.cookieMid();
+    const csrf: string = BiliHttp.csrfToken();
+    if (mid <= 0 || csrf === '') {
+      return '';
+    }
+    if (!forceRefresh) {
+      const cached: string = PrefsStore.loadAppAccessKey(mid);
+      if (cached !== '') {
+        return cached;
+      }
+      if (Date.now() < BiliAuthApi.appAccessKeyFailUntil) {
+        return '';
+      }
+    } else {
+      PrefsStore.clearAppAccessKey();
+    }
+    if (BiliAuthApi.appAccessKeyPending !== null) {
+      return BiliAuthApi.appAccessKeyPending;
+    }
+    BiliAuthApi.appAccessKeyPending = (async (): Promise<string> => {
+      try {
+        await BiliHttp.ensureBuvid();
+        const authRes: HttpJsonResult = await BiliHttp.postFormJson(
+          BILI_PASS_BASE + '/x/passport-tv-login/qrcode/auth_code',
+          signTvParams({ 'local_id': '0' })
+        );
+        if (!authRes.ok || authRes.raw === null) {
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          DiagLog.record('AUTH', 'app_ak auth_code fail code=' + String(authRes.code));
+          return '';
+        }
+        const authData = authRes.raw['data'] as Record<string, Object> | undefined;
+        const authCode: string = authData !== undefined ? String(authData['auth_code'] ?? '').trim() : '';
+        if (authCode === '') {
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          return '';
+        }
+        const confirmRes: HttpJsonResult = await BiliHttp.postFormJson(
+          BILI_PASS_BASE + '/x/passport-tv-login/h5/qrcode/confirm',
+          {
+            'auth_code': authCode,
+            'build': '7082000',
+            'csrf': csrf,
+            'scanning_type': '1'
+          },
+          undefined,
+          { 'referer': 'https://www.bilibili.com/' }
+        );
+        if (!confirmRes.ok) {
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          DiagLog.record('AUTH', 'app_ak confirm fail code=' + String(confirmRes.code));
+          return '';
+        }
+        const pollRes: HttpJsonResult = await BiliHttp.postFormJson(
+          BILI_PASS_BASE + '/x/passport-tv-login/qrcode/poll',
+          signTvParams({
+            'auth_code': authCode,
+            'local_id': '0'
+          })
+        );
+        if (!pollRes.ok || pollRes.raw === null) {
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          DiagLog.record('AUTH', 'app_ak poll fail code=' + String(pollRes.code));
+          return '';
+        }
+        const pollData = pollRes.raw['data'] as Record<string, Object> | undefined;
+        const token: string = pollData !== undefined ? String(pollData['access_token'] ?? '').trim() : '';
+        if (token !== '') {
+          PrefsStore.saveAppAccessKey(mid, token);
+          BiliAuthApi.appAccessKeyFailUntil = 0;
+          DiagLog.record('AUTH', 'app_ak ok mid=' + String(mid));
+          return token;
+        }
+        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+        return '';
+      } catch (_e) {
+        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+        return '';
+      } finally {
+        BiliAuthApi.appAccessKeyPending = null;
+      }
+    })();
+    return BiliAuthApi.appAccessKeyPending;
+  }
+
   static async generateWebQr(): Promise<QrGenerateResult> {
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_PASS_BASE + '/x/passport-login/web/qrcode/generate'

@@ -27,6 +27,7 @@ export struct SlidingSegment {
   @Prop disabled: boolean = false;
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
+  @Prop scrollable: boolean = false;
   @Prop inMaterialScope: boolean = true;
   onSelect: (id: string) => void = () => {};
 
@@ -43,12 +44,37 @@ export struct SlidingSegment {
   @State private pressingId: string = '';
 
   private boxes: Map<string, SegBox> = new Map<string, SegBox>();
+  private barScroller: Scroller = new Scroller();
+  private viewportW: number = 0;
+
+  private thumbAnimParam(): AnimateParam {
+    if (Motion.isFlagship(this.motionMode)) {
+      return Motion.flagshipSnappy();
+    }
+    return { duration: 220, curve: Curve.FastOutSlowIn };
+  }
+
+  private scrollSelectedIntoView(box: SegBox, animate: boolean): void {
+    if (!this.scrollable || this.viewportW <= 20) {
+      return;
+    }
+    const targetX: number = Math.max(0, box.x + box.w * 0.5 - this.viewportW * 0.5);
+    try {
+      this.barScroller.scrollTo({
+        xOffset: targetX,
+        yOffset: 0,
+        animation: animate ? { duration: 240, curve: Curve.FastOutSlowIn } : false
+      });
+    } catch (_e) {
+    }
+  }
 
   private syncThumb(animate: boolean): void {
     const box: SegBox | undefined = this.boxes.get(this.selected);
     if (box === undefined || box.w <= 0) {
       return;
     }
+    this.scrollSelectedIntoView(box, animate && this.thumbReady);
     if (!animate || !this.thumbReady) {
       this.thumbX = box.x;
       this.thumbW = box.w;
@@ -56,22 +82,28 @@ export struct SlidingSegment {
       this.thumbReady = true;
       return;
     }
-    this.getUIContext().animateTo(Motion.flagshipSnappy(), () => {
+    try {
+      this.getUIContext().animateTo(this.thumbAnimParam(), () => {
+        this.thumbX = box.x;
+        this.thumbW = box.w;
+        this.thumbH = box.h;
+      });
+    } catch (_e) {
       this.thumbX = box.x;
       this.thumbW = box.w;
       this.thumbH = box.h;
-    });
+    }
   }
 
   private onSelectedChange(): void {
-    if (this.dragProgress >= 0 && Motion.isFlagship(this.motionMode)) {
+    if (this.dragProgress >= 0 && !this.scrollable) {
       return;
     }
-    this.syncThumb(Motion.isFlagship(this.motionMode));
+    this.syncThumb(true);
   }
 
   private onDragProgressChange(): void {
-    if (!Motion.isFlagship(this.motionMode)) {
+    if (this.scrollable) {
       return;
     }
     if (this.dragProgress < 0) {
@@ -99,7 +131,7 @@ export struct SlidingSegment {
   }
 
   private visualSelectedId(): string {
-    if (this.dragProgress >= 0 && Motion.isFlagship(this.motionMode) && this.options.length > 0) {
+    if (this.dragProgress >= 0 && !this.scrollable && this.options.length > 0) {
       const nearest: number = Math.max(0, Math.min(this.options.length - 1, Math.round(this.dragProgress)));
       return this.options[nearest].id;
     }
@@ -135,92 +167,124 @@ export struct SlidingSegment {
     return b;
   }
 
-  build() {
-    if (Motion.isFlagship(this.motionMode)) {
-      Stack({ alignContent: Alignment.Start }) {
-        if (this.thumbReady && this.thumbW > 0) {
-          Row()
-            .width(this.thumbW)
-            .height(this.thumbH > 0 ? this.thumbH : 30)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accent)
-            .shadow({ radius: 10, color: Tokens.accentGlow, offsetY: 2 })
-            .translate({ x: this.thumbX })
-            .animation(null)
-            .scale({
-              x: this.pressingId === this.selected ? 0.95 : 1,
-              y: this.pressingId === this.selected ? 0.95 : 1
-            })
-            .animation(Motion.flagshipSnappy())
-            .hitTestBehavior(HitTestMode.None)
-        }
+  @Builder
+  segmentContent() {
+    Stack({ alignContent: Alignment.Start }) {
+      if (this.thumbReady && this.thumbW > 0) {
+        Row()
+          .width(this.thumbW)
+          .height(this.thumbH > 0 ? this.thumbH : 30)
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .shadow(Motion.isFlagship(this.motionMode) ? { radius: 10, color: Tokens.accentGlow, offsetY: 2 } : undefined)
+          .translate({ x: this.thumbX })
+          .animation(null)
+          .scale({
+            x: this.pressingId === this.selected ? 0.95 : 1,
+            y: this.pressingId === this.selected ? 0.95 : 1
+          })
+          .animation(this.thumbAnimParam())
+          .hitTestBehavior(HitTestMode.None)
+      }
 
-        Row({ space: 2 }) {
-          ForEach(this.options, (opt: SegmentOption) => {
-            Text(opt.label)
-              .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
-              .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.visualSelectedId() === opt.id
-                ? Tokens.accentInk
-                : (this.floatingGlass
-                  ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
-                  : (this.themeDark ? '#A0A9B8' : '#61666D')))
-              .padding({
-                left: this.hPad(),
-                right: this.hPad(),
-                top: this.vPad(),
-                bottom: this.vPad()
-              })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(!this.thumbReady && this.visualSelectedId() === opt.id
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Color.Transparent)
-              .scale({
-                x: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1,
-                y: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1
-              })
-              .animation(Motion.flagshipSnappy())
-              .onAreaChange((_oldVal: Area, newVal: Area) => {
-                const x: number = Number(newVal.position.x);
-                const w: number = Number(newVal.width);
-                const h: number = Number(newVal.height);
-                if (w > 0 && h > 0) {
-                  const prev: SegBox | undefined = this.boxes.get(opt.id);
-                  const changed: boolean = prev === undefined
-                    || Math.abs(prev.x - x) > 0.5
-                    || Math.abs(prev.w - w) > 0.5
-                    || Math.abs(prev.h - h) > 0.5;
-                  if (changed) {
-                    const nextBox: SegBox = { x: x, w: w, h: h };
-                    this.boxes.set(opt.id, nextBox);
-                    if (opt.id === this.selected && this.dragProgress < 0) {
-                      this.syncThumb(this.thumbReady);
-                    }
+      Row({ space: 2 }) {
+        ForEach(this.options, (opt: SegmentOption) => {
+          Text(opt.label)
+            .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
+            .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.visualSelectedId() === opt.id
+              ? Tokens.accentInk
+              : (this.floatingGlass
+                ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
+                : (this.themeDark ? '#A0A9B8' : '#61666D')))
+            .padding({
+              left: this.hPad(),
+              right: this.hPad(),
+              top: this.vPad(),
+              bottom: this.vPad()
+            })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(!this.thumbReady && this.visualSelectedId() === opt.id
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Color.Transparent)
+            .scale({
+              x: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1,
+              y: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1
+            })
+            .animation(this.thumbAnimParam())
+            .onAreaChange((_oldVal: Area, newVal: Area) => {
+              const x: number = Number(newVal.position.x);
+              const w: number = Number(newVal.width);
+              const h: number = Number(newVal.height);
+              if (w > 0 && h > 0) {
+                const prev: SegBox | undefined = this.boxes.get(opt.id);
+                const changed: boolean = prev === undefined
+                  || Math.abs(prev.x - x) > 0.5
+                  || Math.abs(prev.w - w) > 0.5
+                  || Math.abs(prev.h - h) > 0.5;
+                if (changed) {
+                  const nextBox: SegBox = { x: x, w: w, h: h };
+                  this.boxes.set(opt.id, nextBox);
+                  if (opt.id === this.selected && (this.dragProgress < 0 || this.scrollable)) {
+                    this.syncThumb(this.thumbReady);
                   }
                 }
-              })
-              .onTouch((e: TouchEvent) => {
-                if (this.disabled) {
-                  return;
+              }
+            })
+            .onTouch((e: TouchEvent) => {
+              if (this.disabled) {
+                return;
+              }
+              if (e.type === TouchType.Down) {
+                this.pressingId = opt.id;
+              } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+                if (this.pressingId === opt.id) {
+                  this.pressingId = '';
                 }
-                if (e.type === TouchType.Down) {
-                  this.pressingId = opt.id;
-                } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-                  if (this.pressingId === opt.id) {
-                    this.pressingId = '';
-                  }
-                }
-              })
-              .onClick(() => {
-                if (this.disabled || this.selected === opt.id) {
-                  return;
-                }
-                Haptics.tick();
-                this.onSelect(opt.id);
-              })
-          }, (opt: SegmentOption) => opt.id)
+              }
+            })
+            .onClick(() => {
+              if (this.disabled || this.selected === opt.id) {
+                return;
+              }
+              Haptics.tick();
+              this.onSelect(opt.id);
+            })
+        }, (opt: SegmentOption) => opt.id)
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+
+  build() {
+    if (this.scrollable) {
+      Scroll(this.barScroller) {
+        this.segmentContent()
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .constraintSize({ maxWidth: '100%' })
+      .padding(3)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.trackBg())
+      .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality) : undefined)
+      .border(this.trackBorder())
+      .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
+      .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : Mat.empty())
+      .opacity(this.disabled ? 0.6 : 1)
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        if (Number.isFinite(w) && w > 20) {
+          this.viewportW = w;
+          const cur: SegBox | undefined = this.boxes.get(this.selected);
+          if (cur !== undefined) {
+            this.scrollSelectedIntoView(cur, false);
+          }
         }
-        .alignItems(VerticalAlign.Center)
+      })
+    } else {
+      Stack({ alignContent: Alignment.Start }) {
+        this.segmentContent()
       }
       .padding(4)
       .borderRadius(Tokens.rPill)
@@ -230,75 +294,6 @@ export struct SlidingSegment {
       .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
       .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : Mat.empty())
       .opacity(this.disabled ? 0.6 : 1)
-    } else if (this.floatingGlass) {
-      Row({ space: 2 }) {
-        ForEach(this.options, (opt: SegmentOption) => {
-          Text(opt.label)
-            .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
-            .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.selected === opt.id
-              ? Tokens.accentInk
-              : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-            .backgroundColor(this.selected === opt.id
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Color.Transparent)
-            .borderRadius(Tokens.rPill)
-            .padding({
-              left: this.hPad(),
-              right: this.hPad(),
-              top: this.vPad(),
-              bottom: this.vPad()
-            })
-            .opacity(this.disabled ? 0.65 : 1)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-            .onClick(() => {
-              if (this.disabled || this.selected === opt.id) {
-                return;
-              }
-              Haptics.tick();
-              this.onSelect(opt.id);
-            })
-        }, (opt: SegmentOption) => opt.id)
-      }
-      .padding(4)
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
-      .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .alignItems(VerticalAlign.Center)
-    } else {
-      Row({ space: 2 }) {
-        ForEach(this.options, (opt: SegmentOption) => {
-          Text(opt.label)
-            .fontSize(this.compact ? Tokens.fsCaption : Tokens.fsFoot)
-            .fontWeight(this.selected === opt.id ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.selected === opt.id ? Tokens.accentInk : Tokens.dim)
-            .backgroundColor(this.selected === opt.id ? Tokens.accent : Color.Transparent)
-            .borderRadius(Tokens.rPill)
-            .padding({
-              left: this.hPad(),
-              right: this.hPad(),
-              top: this.vPad(),
-              bottom: this.vPad()
-            })
-            .opacity(this.disabled ? 0.65 : 1)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-            .onClick(() => {
-              if (this.disabled || this.selected === opt.id) {
-                return;
-              }
-              Haptics.tick();
-              this.onSelect(opt.id);
-            })
-        }, (opt: SegmentOption) => opt.id)
-      }
-      .padding(4)
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(this.trackBg())
-      .border(this.trackBorder())
-      .alignItems(VerticalAlign.Center)
     }
   }
 }

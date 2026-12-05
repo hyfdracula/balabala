@@ -2,7 +2,7 @@ import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
+import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -20,7 +20,7 @@ import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
-import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
 const SEARCH_TABS: SegmentOption[] = [
@@ -62,6 +62,10 @@ export struct SearchPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('hideSearchDiscover') @Watch('onSearchDisplayPrefChange') hideDiscover: boolean = false;
+  @StorageLink('hideSearchHot') @Watch('onSearchDisplayPrefChange') hideHot: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -74,8 +78,7 @@ export struct SearchPage {
   @State private suggestions: string[] = [];
   @State private discoverWords: string[] = [];
   @State private hotWords: string[] = [];
-  @State private hideDiscover: boolean = false;
-  @State private hideHot: boolean = false;
+  @State private displaySheetOpen: boolean = false;
   @State private autoFocusInput: boolean = false;
   @State private history: string[] = [];
   @State private videos: VideoCardItem[] = [];
@@ -111,6 +114,9 @@ export struct SearchPage {
   private navDestId: string = '';
   private ownStackIndex: number = -1;
   private heroSource: HeroSearchSnapshot | null = null;
+  private heroHandlerObj: HeroPlayerHandler | null = null;
+  private heroPushDoneFn: (() => void) | null = null;
+  private heroPopDoneFn: (() => void) | null = null;
   private heroPushStarted: boolean = false;
   private heroPushRunning: boolean = false;
   private heroGuardTimer: number = -1;
@@ -150,10 +156,13 @@ export struct SearchPage {
     this.clearHeroTimers();
     this.clearBackPopTimer();
     this.pendingBackPop = false;
-    if (this.navDestId !== '') {
-      HeroTransition.unregisterSearch(this.navDestId);
+    if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+      HeroTransition.unregisterSearch(this.navDestId, this.heroHandlerObj);
       this.navDestId = '';
+      this.heroHandlerObj = null;
     }
+    this.heroPushDoneFn = null;
+    this.heroPopDoneFn = null;
     if (this.suggestTimer >= 0) {
       clearTimeout(this.suggestTimer);
       this.suggestTimer = -1;
@@ -298,6 +307,7 @@ export struct SearchPage {
     this.heroPushStarted = false;
     this.heroPushRunning = false;
     this.heroActive = true;
+    HeroTransition.registerPendingSearch(this.ensureHeroHandler());
 
     this.clearHeroTimers();
     this.heroGuardTimer = setTimeout(() => {
@@ -305,11 +315,14 @@ export struct SearchPage {
       if (!this.heroPushStarted && this.heroActive) {
         this.settleHeroImmediate();
       }
-    }, 240);
+    }, 320);
   }
 
-  private registerHeroHandlers(destId: string): void {
-    HeroTransition.registerSearch(destId, {
+  private ensureHeroHandler(): HeroPlayerHandler {
+    if (this.heroHandlerObj !== null) {
+      return this.heroHandlerObj;
+    }
+    const handler: HeroPlayerHandler = {
       canPush: (): boolean => {
         return this.heroSource !== null &&
           HeroTransition.isEnabled() &&
@@ -328,16 +341,20 @@ export struct SearchPage {
 
         let finished: boolean = false;
         const done = (): void => {
-          if (finished) {
+          if (finished || this.heroPushDoneFn !== done) {
             return;
           }
           finished = true;
+          this.heroPushDoneFn = null;
+          HeroTransition.endNavTransition(done);
           this.settleHeroImmediate();
           try {
             proxy.finishTransition();
           } catch (_e) {
           }
         };
+        this.heroPushDoneFn = done;
+        HeroTransition.beginNavTransition('push', done);
 
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
@@ -380,6 +397,10 @@ export struct SearchPage {
         }
       },
       onPushEnded: (): void => {
+        if (this.heroPushDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPushDoneFn);
+          this.heroPushDoneFn = null;
+        }
         this.settleHeroImmediate();
       },
       canPop: (): boolean => {
@@ -402,16 +423,20 @@ export struct SearchPage {
         const snap: HeroSearchSnapshot | null = this.heroSource;
         let finished: boolean = false;
         const done = (): void => {
-          if (finished) {
+          if (finished || this.heroPopDoneFn !== done) {
             return;
           }
           finished = true;
+          this.heroPopDoneFn = null;
+          HeroTransition.endNavTransition(done);
           this.clearHeroTimers();
           try {
             proxy.finishTransition();
           } catch (_e) {
           }
         };
+        this.heroPopDoneFn = done;
+        HeroTransition.beginNavTransition('pop', done);
         if (snap === null) {
           done();
           return;
@@ -486,11 +511,21 @@ export struct SearchPage {
         }
       },
       onPopEnded: (): void => {
+        if (this.heroPopDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPopDoneFn);
+          this.heroPopDoneFn = null;
+        }
         this.clearHeroTimers();
         // 保持 heroActive 与 heroShellOpacity=0 直至 NavDestination 销毁，避免退场末帧闪回全屏
         this.heroShellOpacity = 0;
       }
-    });
+    };
+    this.heroHandlerObj = handler;
+    return handler;
+  }
+
+  private registerHeroHandlers(destId: string): void {
+    HeroTransition.registerSearch(destId, this.ensureHeroHandler());
   }
 
   private clearFocusTimers(): void {
@@ -523,6 +558,43 @@ export struct SearchPage {
       this.focusFallbackTimer = -1;
       requestOnce();
     }, fastAfterHero ? 180 : 240);
+  }
+
+  private onSearchDisplayPrefChange(): void {
+    if (!this.hideDiscover && this.discoverWords.length === 0) {
+      void this.loadDiscoverWords();
+    }
+    if (!this.hideHot && this.hotWords.length === 0) {
+      void this.loadHotWords();
+    }
+  }
+
+  private setHideDiscover(hidden: boolean): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.hideSearchDiscover === hidden) {
+      return;
+    }
+    cfg.hideSearchDiscover = hidden;
+    PrefsStore.saveSettings(cfg);
+    this.hideDiscover = hidden;
+    if (!hidden && this.discoverWords.length === 0) {
+      void this.loadDiscoverWords();
+    }
+    Toast.ok(hidden ? '已关闭「搜索发现」，可在搜索显示设置中重新开启' : '已开启「搜索发现」');
+  }
+
+  private setHideHot(hidden: boolean): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.hideSearchHot === hidden) {
+      return;
+    }
+    cfg.hideSearchHot = hidden;
+    PrefsStore.saveSettings(cfg);
+    this.hideHot = hidden;
+    if (!hidden && this.hotWords.length === 0) {
+      void this.loadHotWords();
+    }
+    Toast.ok(hidden ? '已关闭「B 站热搜」，可在搜索显示设置中重新开启' : '已开启「B 站热搜」');
   }
 
   private async loadDiscoverWords(): Promise<void> {
@@ -757,7 +829,9 @@ export struct SearchPage {
       duration: item.duration,
       geoId: geoId,
       isLive: item.isLive,
-      roomId: item.roomId
+      roomId: item.roomId,
+      videoWidth: item.width,
+      videoHeight: item.height
     };
     this.stack.pushPathByName('player', param);
   }
@@ -816,8 +890,107 @@ export struct SearchPage {
   }
 
   @Builder
+  searchDisplaySheet() {
+    Column({ space: 12 }) {
+      Text('搜索主页显示设置')
+        .fontSize(Tokens.fsTitle)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+
+      Column() {
+        Row({ space: 12 }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+            .fontSize(18)
+            .fontColor([Tokens.accent])
+          Column({ space: 2 }) {
+            Text('搜索发现')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('在搜索主页展示推荐发现关键词')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: !this.hideDiscover })
+            .selectedColor(Tokens.accent)
+            .onChange((isOn: boolean) => {
+              Haptics.toggle(isOn);
+              this.setHideDiscover(!isOn);
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .alignItems(VerticalAlign.Center)
+
+        Row()
+          .width('100%')
+          .height(0.5)
+          .backgroundColor(Tokens.lineSoft)
+
+        Row({ space: 12 }) {
+          SymbolGlyph($r('sys.symbol.flame_fill'))
+            .fontSize(18)
+            .fontColor([Tokens.accent])
+          Column({ space: 2 }) {
+            Text('B 站热搜')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('在搜索主页展示实时热门搜索榜单')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: !this.hideHot })
+            .selectedColor(Tokens.accent)
+            .onChange((isOn: boolean) => {
+              Haptics.toggle(isOn);
+              this.setHideHot(!isOn);
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: this.bottomInset + 22 })
+  }
+
+  @Builder
   pageTopBar() {
-    Row({ space: 8 }) {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        Stack({ alignContent: Alignment.Top }) {
+          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
+            Row()
+              .width('100%')
+              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
+              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
+          }
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
+            })
+        }
+        .width('100%')
+        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, false))
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 8 }) {
       GlassSymbolButton({
         symbol: $r('sys.symbol.chevron_left'),
         label: '返回',
@@ -888,21 +1061,20 @@ export struct SearchPage {
         }
       })
     }
+      .width('100%')
+      .padding({
+        left: Tokens.pagePad,
+        right: Tokens.pagePad,
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+      .alignItems(VerticalAlign.Center)
+    }
     .width('100%')
-    .padding({
-      left: Tokens.pagePad,
-      right: Tokens.pagePad,
-      top: FloatingBarSpec.titleTopPad(this.topInset),
-      bottom: 8
-    })
-    .linearGradient({
-      direction: GradientDirection.Bottom,
-      colors: this.themeDark
-        ? [['#EB0B0D12', 0.0], ['#BD0B0D12', 0.45], ['#000B0D12', 1.0]]
-        : [['#F0F4F6F9', 0.0], ['#C4F4F6F9', 0.45], ['#00F4F6F9', 1.0]]
-    })
     .hitTestBehavior(HitTestMode.Transparent)
-    .alignItems(VerticalAlign.Center)
     .opacity(this.heroTopBarOpacity)
     .scale({ x: this.heroTopBarScale, y: this.heroTopBarScale })
     .translate({ y: this.heroTopBarTy })
@@ -1009,8 +1181,25 @@ export struct SearchPage {
                         .fontSize(Tokens.fsSub)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(Tokens.fg)
+                      Blank()
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.eye_slash'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                        Text('隐藏')
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.soft();
+                        this.setHideDiscover(true);
+                      })
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     Flex({ wrap: FlexWrap.Wrap }) {
                       ForEach(this.discoverWords, (kw: string) => {
@@ -1044,8 +1233,25 @@ export struct SearchPage {
                         .fontSize(Tokens.fsSub)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(Tokens.fg)
+                      Blank()
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.eye_slash'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                        Text('隐藏')
+                          .fontSize(Tokens.fsCaption)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        Haptics.soft();
+                        this.setHideHot(true);
+                      })
                     }
                     .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
                       ForEach(this.hotWords, (kw: string, idx: number) => {
@@ -1081,6 +1287,28 @@ export struct SearchPage {
                   }
                   .width('100%')
                 }
+
+                // 搜索发现 / B 站热搜独立显示开关入口（即便全部关闭也可随时在搜索页内一键恢复）
+                Row({ space: 6 }) {
+                  SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                    .fontSize(13)
+                    .fontColor([Tokens.dim2])
+                  Text(this.hideDiscover && this.hideHot
+                    ? '已关闭搜索发现与热搜 · 显示设置'
+                    : ((this.hideDiscover || this.hideHot) ? '已隐藏部分榜单 · 显示设置' : '搜索发现 / 热搜显示设置'))
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim2)
+                }
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(Mat.cardBorder(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.blurSearchInput();
+                  this.displaySheetOpen = true;
+                })
               }
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 24 })
@@ -1450,6 +1678,11 @@ export struct SearchPage {
         .clip(this.heroActive)
         .opacity(this.heroShellOpacity)
         .translate({ x: this.heroTx, y: this.heroTy })
+
+        Row().width(0).height(0)
+          .bindSheet($$this.displaySheetOpen, this.searchDisplaySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.displaySheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')

@@ -42,6 +42,15 @@ export struct ShellPage {
   @State private tabIdx: number = 0;
   @State private tabSwitchTick: number = -1;
   private readonly searchOrbNodeId: string = HeroTransition.allocId('search_orb');
+  private readonly storyOrbNodeId: string = HeroTransition.allocId('story_orb');
+  private deferredPushTimer: number = -1;
+
+  aboutToDisappear(): void {
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+  }
 
   aboutToAppear(): void {
     const saved: number | undefined = AppStorage.get<number>('shellTab');
@@ -108,6 +117,22 @@ export struct ShellPage {
     return active ? $r('sys.symbol.person_fill') : $r('sys.symbol.person');
   }
 
+  private pushAfterCleanNav(route: string, param: Object | null): void {
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+    const flushed: boolean = HeroTransition.flushActiveNavTransition();
+    if (flushed) {
+      this.deferredPushTimer = setTimeout(() => {
+        this.deferredPushTimer = -1;
+        this.stack.pushPathByName(route, param);
+      }, 24);
+    } else {
+      this.stack.pushPathByName(route, param);
+    }
+  }
+
   private openSearch(): void {
     const names: string[] = this.stack.getAllPathName();
     if (names.length > 0 && names[names.length - 1] === 'search') {
@@ -119,13 +144,22 @@ export struct ShellPage {
     } else {
       HeroTransition.clearPendingSearchSource();
     }
-    this.stack.pushPathByName('search', null);
+    this.pushAfterCleanNav('search', null);
   }
 
   private openStory(): void {
+    const names: string[] = this.stack.getAllPathName();
+    if (names.length > 0 && names[names.length - 1] === 'story') {
+      return;
+    }
     Haptics.tap();
+    if (!this.isDockCollapsed()) {
+      HeroTransition.captureForStory(this.getUIContext(), this.storyOrbNodeId, this.orbSize() / 2);
+    } else {
+      HeroTransition.clearPendingStorySource();
+    }
     const p: StoryRouteParam = {};
-    this.stack.pushPathByName('story', p);
+    this.pushAfterCleanNav('story', p);
   }
 
   private isDockCollapsed(): boolean {
@@ -220,6 +254,7 @@ export struct ShellPage {
         .fontSize(22)
         .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
     }
+    .id(this.storyOrbNodeId)
     .width(this.orbSize())
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)

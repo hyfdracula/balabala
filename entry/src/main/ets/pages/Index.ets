@@ -1627,7 +1627,7 @@ struct Index {
           return undefined;
         }
         if (operation === NavigationOperation.PUSH && to.name === 'search') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId);
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(to.navDestinationId, true);
           if (handler !== undefined && handler.canPush()) {
             const anim: NavigationAnimatedTransition = {
               timeout: 950,
@@ -1643,7 +1643,39 @@ struct Index {
           return undefined;
         }
         if (operation === NavigationOperation.POP && from.name === 'search') {
-          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId);
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getSearchHandler(from.navDestinationId, false);
+          if (handler !== undefined && handler.canPop()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 950,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPop(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPopEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
+        if (operation === NavigationOperation.PUSH && to.name === 'story') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(to.navDestinationId, true);
+          if (handler !== undefined && handler.canPush()) {
+            const anim: NavigationAnimatedTransition = {
+              timeout: 950,
+              transition: (proxy: NavigationTransitionProxy) => {
+                handler.runPush(proxy);
+              },
+              onTransitionEnd: (_ok: boolean) => {
+                handler.onPushEnded();
+              }
+            };
+            return anim;
+          }
+          return undefined;
+        }
+        if (operation === NavigationOperation.POP && from.name === 'story') {
+          const handler: HeroPlayerHandler | undefined = HeroTransition.getStoryHandler(from.navDestinationId, false);
           if (handler !== undefined && handler.canPop()) {
             const anim: NavigationAnimatedTransition = {
               timeout: 950,

@@ -287,6 +287,7 @@ export class BiliHttp {
     BiliHttp.cookies.delete('DedeUserID__ckMd5');
     BiliHttp.cookies.delete('sid');
     PrefsStore.clearCachedProfile();
+    PrefsStore.clearAppAccessKey();
     if (explicitLogout) {
       PrefsStore.markExplicitLogout(true);
     }

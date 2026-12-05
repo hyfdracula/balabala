@@ -25,10 +25,11 @@ interface PoolIndexDisk {
 
 const CACHE_SUBDIR: string = 'rcmd_covers';
 const INDEX_FILE_NAME: string = 'pool_index.json';
-const INDEX_VERSION: number = 1;
+const INDEX_VERSION: number = 2;
 const MAX_POOL_SETS_WIFI: number = 3;
 const MAX_POOL_SETS_CELL: number = 2;
 const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
+const TARGET_ITEMS_PER_SET: number = 20;
 const MAX_ITEMS_PER_SET: number = 24;
 const MIN_ITEMS_PER_SET: number = 6;
 const DOWNLOAD_CONCURRENCY: number = 3;
@@ -153,7 +154,7 @@ export class HomeRcmdCache {
   private static refillTimer: number = -1;
   private static refillRunning: boolean = false;
   private static refillQueued: boolean = false;
-  private static refillPageSize: number = 16;
+  private static refillPageSize: number = 20;
   private static generation: number = 0;
   private static batchSeq: number = 0;
   private static persistPending: boolean = false;
@@ -247,6 +248,9 @@ export class HomeRcmdCache {
       }
       const parsed = JSON.parse(raw) as PoolIndexDisk;
       if (parsed === null || typeof parsed !== 'object') {
+        return;
+      }
+      if (parsed.version !== INDEX_VERSION) {
         return;
       }
       if (typeof parsed.nextFreshIdx === 'number' && Number.isFinite(parsed.nextFreshIdx) && parsed.nextFreshIdx >= 1) {
@@ -833,12 +837,12 @@ export class HomeRcmdCache {
     }
   }
 
-  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（默认 Wi-Fi 3 套 / 蜂窝 2 套） */
-  static scheduleRefill(pageSize: number = 16, currentItems?: VideoCardItem[]): void {
+  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 3 套 / 蜂窝 2 套） */
+  static scheduleRefill(pageSize: number = 20, currentItems?: VideoCardItem[]): void {
     if (!HomeRcmdCache.ensureInitialized()) {
       return;
     }
-    HomeRcmdCache.refillPageSize = Math.max(14, Math.min(20, pageSize));
+    HomeRcmdCache.refillPageSize = Math.max(TARGET_ITEMS_PER_SET, Math.min(MAX_ITEMS_PER_SET, pageSize));
     if (currentItems !== undefined && currentItems.length > 0) {
       HomeRcmdCache.setSessionItems(currentItems);
     }
@@ -903,7 +907,8 @@ export class HomeRcmdCache {
           }
           attempts += 1;
           const idx: number = HomeRcmdCache.nextFreshIndex();
-          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, HomeRcmdCache.refillPageSize);
+          const targetPerSet: number = Math.max(TARGET_ITEMS_PER_SET, HomeRcmdCache.refillPageSize);
+          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, targetPerSet);
           if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
             break;
           }
@@ -913,24 +918,41 @@ export class HomeRcmdCache {
 
           const activeKeys: Set<string> = HomeRcmdCache.collectActiveDedupKeys();
           const uniqueItems: VideoCardItem[] = [];
-          for (let i = 0; i < res.items.length && uniqueItems.length < MAX_ITEMS_PER_SET; i++) {
-            const it: VideoCardItem = res.items[i];
-            const k: string = itemDedupKey(it);
-            if (!activeKeys.has(k)) {
-              activeKeys.add(k);
-              uniqueItems.push(it);
+          const appendUnique = (src: VideoCardItem[]): void => {
+            for (let i = 0; i < src.length && uniqueItems.length < MAX_ITEMS_PER_SET; i++) {
+              const it: VideoCardItem = src[i];
+              const k: string = itemDedupKey(it);
+              if (!activeKeys.has(k)) {
+                activeKeys.add(k);
+                uniqueItems.push(it);
+              }
+            }
+          };
+          appendUnique(res.items);
+
+          // 若去重后不足 20 个，补拉一轮凑齐整套 20 个视频缓存
+          if (uniqueItems.length < targetPerSet && myGen === HomeRcmdCache.generation &&
+            HomeRcmdCache.currentContextKey() === myCtxKey) {
+            const topUpIdx: number = HomeRcmdCache.nextFreshIndex();
+            const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet);
+            if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+              break;
+            }
+            if (topUpRes.items.length > 0) {
+              appendUnique(topUpRes.items);
             }
           }
           if (uniqueItems.length < MIN_ITEMS_PER_SET) {
             continue;
           }
+          const finalSetItems: VideoCardItem[] = uniqueItems.slice(0, targetPerSet);
 
-          HomeRcmdCache.pendingRefillItems = uniqueItems;
+          HomeRcmdCache.pendingRefillItems = finalSetItems;
           const includeFace: boolean = PrefsStore.settings().homeLayout === 'large';
           const coverUrls: string[] = [];
-          for (let i = 0; i < uniqueItems.length; i++) {
-            if (isValidHttpUrl(uniqueItems[i].cover)) {
-              coverUrls.push(uniqueItems[i].cover);
+          for (let i = 0; i < finalSetItems.length; i++) {
+            if (isValidHttpUrl(finalSetItems[i].cover)) {
+              coverUrls.push(finalSetItems[i].cover);
             }
           }
           const okCovers: number = await HomeRcmdCache.downloadUrlsWithLimit(coverUrls, myGen);
@@ -940,9 +962,9 @@ export class HomeRcmdCache {
           }
           if (includeFace && okCovers > 0) {
             const faceUrls: string[] = [];
-            for (let i = 0; i < uniqueItems.length; i++) {
-              if (isValidHttpUrl(uniqueItems[i].ownerFace)) {
-                faceUrls.push(uniqueItems[i].ownerFace);
+            for (let i = 0; i < finalSetItems.length; i++) {
+              if (isValidHttpUrl(finalSetItems[i].ownerFace)) {
+                faceUrls.push(finalSetItems[i].ownerFace);
               }
             }
             if (faceUrls.length > 0) {
@@ -965,7 +987,7 @@ export class HomeRcmdCache {
             id: 'set_' + String(Date.now()) + '_' + String(idx),
             createdAt: Date.now(),
             contextKey: myCtxKey,
-            items: uniqueItems
+            items: finalSetItems
           });
           HomeRcmdCache.pendingRefillItems = [];
           HomeRcmdCache.pruneOrphanCoverFiles();

@@ -1,15 +1,8 @@
 import { resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
-import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
-
-interface IntOption {
-  id: number;
-  label: string;
-}
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -25,38 +18,38 @@ const HOT_SUB_TABS: SegmentOption[] = [
   { id: 'precious', label: '入站必刷' }
 ];
 
-const BANGUMI_SUB_TABS: IntOption[] = [
-  { id: 1, label: '番剧' },
-  { id: 4, label: '国创' },
-  { id: 3, label: '纪录片' },
-  { id: 2, label: '电影' },
-  { id: 5, label: '电视剧' }
+const BANGUMI_SUB_TABS: SegmentOption[] = [
+  { id: '1', label: '番剧' },
+  { id: '4', label: '国创' },
+  { id: '3', label: '纪录片' },
+  { id: '2', label: '电影' },
+  { id: '5', label: '电视剧' }
 ];
 
-const RANK_PARTITIONS: IntOption[] = [
-  { id: 0, label: '全站' },
-  { id: 1, label: '动画' },
-  { id: 3, label: '音乐' },
-  { id: 4, label: '游戏' },
-  { id: 36, label: '知识' },
-  { id: 188, label: '科技' },
-  { id: 234, label: '运动' },
-  { id: 223, label: '汽车' },
-  { id: 160, label: '生活' },
-  { id: 211, label: '美食' },
-  { id: 119, label: '鬼畜' },
-  { id: 181, label: '影视' }
+const RANK_PARTITIONS: SegmentOption[] = [
+  { id: '0', label: '全站' },
+  { id: '1', label: '动画' },
+  { id: '3', label: '音乐' },
+  { id: '4', label: '游戏' },
+  { id: '36', label: '知识' },
+  { id: '188', label: '科技' },
+  { id: '234', label: '运动' },
+  { id: '223', label: '汽车' },
+  { id: '160', label: '生活' },
+  { id: '211', label: '美食' },
+  { id: '119', label: '鬼畜' },
+  { id: '181', label: '影视' }
 ];
 
-const LIVE_AREAS: IntOption[] = [
-  { id: 0, label: '推荐' },
-  { id: -1, label: '关注' },
-  { id: 2, label: '网游' },
-  { id: 3, label: '手游' },
-  { id: 6, label: '单机' },
-  { id: 1, label: '娱乐' },
-  { id: 9, label: '虚拟' },
-  { id: 5, label: '电台' }
+const LIVE_AREAS: SegmentOption[] = [
+  { id: '0', label: '推荐' },
+  { id: '-1', label: '关注' },
+  { id: '2', label: '网游' },
+  { id: '3', label: '手游' },
+  { id: '6', label: '单机' },
+  { id: '1', label: '娱乐' },
+  { id: '9', label: '虚拟' },
+  { id: '5', label: '电台' }
 ];
 
 const DYN_FILTER_TABS: SegmentOption[] = [
@@ -78,6 +71,8 @@ export struct ShellTopBar {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
@@ -265,39 +260,19 @@ export struct ShellTopBar {
         }
         if (this.homeActiveTab === 'bangumi') {
           Row() {
-            Scroll() {
-              Row({ space: 2 }) {
-                ForEach(BANGUMI_SUB_TABS, (opt: IntOption) => {
-                  Text(opt.label)
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.homeBangumiType === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.homeBangumiType === opt.id
-                      ? Tokens.accentInk
-                      : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.homeBangumiType === opt.id
-                      ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                      : Color.Transparent)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      if (this.homeBangumiType !== opt.id) {
-                        Haptics.tick();
-                        this.homeBangumiType = opt.id;
-                      }
-                    })
-                }, (opt: IntOption) => 'bsub_' + opt.id + '_' + (this.homeBangumiType === opt.id ? '1' : '0'))
+            SlidingSegment({
+              options: BANGUMI_SUB_TABS,
+              selected: String(this.homeBangumiType),
+              compact: true,
+              floatingGlass: true,
+              scrollable: true,
+              onSelect: (id: string) => {
+                const nextNum: number = Number(id);
+                if (Number.isFinite(nextNum) && this.homeBangumiType !== nextNum) {
+                  this.homeBangumiType = nextNum;
+                }
               }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .padding(3)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            })
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
@@ -305,40 +280,19 @@ export struct ShellTopBar {
         }
         if (this.homeActiveTab === 'rank') {
           Row() {
-            Scroll() {
-              Row({ space: 2 }) {
-                ForEach(RANK_PARTITIONS, (opt: IntOption) => {
-                  Text(opt.label)
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.homeRankRid === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.homeRankRid === opt.id
-                      ? Tokens.accentInk
-                      : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.homeRankRid === opt.id
-                      ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                      : Color.Transparent)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      if (this.homeRankRid !== opt.id) {
-                        Haptics.tick();
-                        this.homeRankRid = opt.id;
-                      }
-                    })
-                }, (opt: IntOption) => 'rid_' + opt.id + '_' + (this.homeRankRid === opt.id ? '1' : '0'))
+            SlidingSegment({
+              options: RANK_PARTITIONS,
+              selected: String(this.homeRankRid),
+              compact: true,
+              floatingGlass: true,
+              scrollable: true,
+              onSelect: (id: string) => {
+                const nextNum: number = Number(id);
+                if (Number.isFinite(nextNum) && this.homeRankRid !== nextNum) {
+                  this.homeRankRid = nextNum;
+                }
               }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .constraintSize({ maxWidth: '100%' })
-            .padding(3)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            })
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
@@ -346,40 +300,19 @@ export struct ShellTopBar {
         }
         if (this.homeActiveTab === 'live') {
           Row() {
-            Scroll() {
-              Row({ space: 2 }) {
-                ForEach(LIVE_AREAS, (opt: IntOption) => {
-                  Text(opt.label)
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.homeLiveAreaId === opt.id ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.homeLiveAreaId === opt.id
-                      ? Tokens.accentInk
-                      : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.homeLiveAreaId === opt.id
-                      ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                      : Color.Transparent)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      if (this.homeLiveAreaId !== opt.id) {
-                        Haptics.tick();
-                        this.homeLiveAreaId = opt.id;
-                      }
-                    })
-                }, (opt: IntOption) => 'larea_' + opt.id + '_' + (this.homeLiveAreaId === opt.id ? '1' : '0'))
+            SlidingSegment({
+              options: LIVE_AREAS,
+              selected: String(this.homeLiveAreaId),
+              compact: true,
+              floatingGlass: true,
+              scrollable: true,
+              onSelect: (id: string) => {
+                const nextNum: number = Number(id);
+                if (Number.isFinite(nextNum) && this.homeLiveAreaId !== nextNum) {
+                  this.homeLiveAreaId = nextNum;
+                }
               }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .constraintSize({ maxWidth: '100%' })
-            .padding(3)
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            })
           }
           .width('100%')
           .hitTestBehavior(HitTestMode.Transparent)
@@ -553,24 +486,55 @@ export struct ShellTopBar {
     .alignItems(VerticalAlign.Center)
   }
 
+  private hasActiveSubRow(): boolean {
+    return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
+  }
+
   build() {
-    Column() {
-      if (this.shellTab === 0) {
-        this.homeTopBar()
-      } else if (this.shellTab === 1) {
-        this.dynamicTopBar()
-      } else {
-        this.mineTopBar()
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        Stack({ alignContent: Alignment.Top }) {
+          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
+            Row()
+              .width('100%')
+              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
+              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
+          }
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
+            })
+        }
+        .width('100%')
+        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()))
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
       }
+
+      Column() {
+        if (this.shellTab === 0) {
+          this.homeTopBar()
+        } else if (this.shellTab === 1) {
+          this.dynamicTopBar()
+        } else {
+          this.mineTopBar()
+        }
+      }
+      .width('100%')
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
-    .padding({
-      left: resolvePagePad(this.winWidthVp),
-      right: resolvePagePad(this.winWidthVp),
-      top: FloatingBarSpec.titleTopPad(this.topInset),
-      bottom: 8
-    })
-    .backgroundColor(Color.Transparent)
     .hitTestBehavior(HitTestMode.Transparent)
   }
 }

@@ -1,12 +1,14 @@
+import { image } from '@kit.ImageKit';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroTransition } from '../../common/HeroTransition';
+import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
@@ -328,7 +330,38 @@ export struct StoryPage {
   @State private activeQuality: number = 0;
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
+  @State private storyFeedSourceLabel: string = '';
+  // 首页底部 Story 入口按键一镜到底展开与归位转场状态
+  @State private heroActive: boolean = false;
+  @State private heroScrimAlpha: number = 0;
+  @State private heroBoxW: number = 390;
+  @State private heroBoxH: number = 844;
+  @State private heroTx: number = 0;
+  @State private heroTy: number = 0;
+  @State private heroRadius: number = 0;
+  @State private heroRimOpacity: number = 0;
+  @State private heroShellOpacity: number = 1;
+  @State private heroWinW: number = 390;
+  @State private heroWinH: number = 844;
+  @State private heroContentOpacity: number = 1;
+  @State private heroContentScale: number = 1;
+  @State private heroOrbIconOpacity: number = 0;
+  @State private heroPopFrozen: boolean = false;
+  @State private heroPopSnap: image.PixelMap | null = null;
   private sessionQualityOverride: number = 0;
+  private navDestId: string = '';
+  private heroSource: HeroSearchSnapshot | null = null;
+  private heroHandlerObj: HeroPlayerHandler | null = null;
+  private heroPushDoneFn: (() => void) | null = null;
+  private heroPopDoneFn: (() => void) | null = null;
+  private heroPushStarted: boolean = false;
+  private heroPushRunning: boolean = false;
+  private heroGuardTimer: number = -1;
+  private heroFallbackTimer: number = -1;
+  private heroDeferredPopTimer: number = -1;
+  private popCommitted: boolean = false;
+  private rootBoxW: number = 0;
+  private rootBoxH: number = 0;
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('story');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
@@ -1216,9 +1249,26 @@ export struct StoryPage {
    * 2. 若目标槽位仍在后台预载中，原地晋升 wantPlay = true，无缝衔接不重复请求；
    * 3. 未命中或手动重试则干净走冷加载；同时调度新 idx+1 预加载与提前补流。
    */
+  private reportActiveStoryHeartbeat(): void {
+    if (PrefsStore.settings().incognitoMode || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    if (active === null || active.bvid === '' || active.cid <= 0) {
+      return;
+    }
+    const posMs: number = Math.max(active.currentMs, active.ctrl.getCurrentPosMs());
+    if (posMs >= 2500) {
+      void BiliVideoApi.reportHeartbeat(active.bvid, active.cid, Math.floor(posMs / 1000));
+    }
+  }
+
   private activateSlide(idx: number, forceFresh: boolean = false): void {
     if (!this.pageActive || idx < 0 || idx >= this.items.length) {
       return;
+    }
+    if (idx !== this.currentIndex) {
+      this.reportActiveStoryHeartbeat();
     }
     const targetItem: VideoCardItem = this.items[idx];
     const existingSlot: StoryPlayerSlot | undefined = this.slots.get(targetItem.id);
@@ -1698,8 +1748,355 @@ export struct StoryPage {
     }
   }
 
+  private clearHeroTimers(): void {
+    if (this.heroGuardTimer >= 0) {
+      clearTimeout(this.heroGuardTimer);
+      this.heroGuardTimer = -1;
+    }
+    if (this.heroFallbackTimer >= 0) {
+      clearTimeout(this.heroFallbackTimer);
+      this.heroFallbackTimer = -1;
+    }
+    if (this.heroDeferredPopTimer >= 0) {
+      clearTimeout(this.heroDeferredPopTimer);
+      this.heroDeferredPopTimer = -1;
+    }
+  }
+
+  private releaseHeroPopSnap(): void {
+    const old: image.PixelMap | null = this.heroPopSnap;
+    this.heroPopSnap = null;
+    if (old !== null) {
+      try {
+        void old.release();
+      } catch (_e) {
+      }
+    }
+  }
+
+  private finishActiveHeroPushIfAny(): void {
+    const fn: (() => void) | null = this.heroPushDoneFn;
+    this.heroPushDoneFn = null;
+    this.heroPushRunning = false;
+    if (fn !== null) {
+      try {
+        fn();
+      } catch (_e) {
+      }
+    }
+  }
+
+  private settleHeroImmediate(): void {
+    this.clearHeroTimers();
+    this.heroPushRunning = false;
+    this.heroPushDoneFn = null;
+    this.heroActive = false;
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    this.heroWinW = winW;
+    this.heroWinH = winH;
+    this.heroBoxW = winW;
+    this.heroBoxH = winH;
+    this.heroTx = 0;
+    this.heroTy = 0;
+    this.heroRadius = 0;
+    this.heroRimOpacity = 0;
+    this.heroShellOpacity = 1;
+    this.heroScrimAlpha = 0;
+    this.heroContentOpacity = 1;
+    this.heroContentScale = 1;
+    this.heroOrbIconOpacity = 0;
+  }
+
+  private resolvePopTargetRect(snap: HeroSearchSnapshot, winW: number): HeroRectVp {
+    if (HeroTransition.currentSearchDockSig() === snap.dockSig) {
+      return snap.rect;
+    }
+    const liveRect: HeroRectVp | null = HeroTransition.measureRectById(this.getUIContext(), snap.nodeId, true);
+    if (liveRect === null) {
+      return snap.rect;
+    }
+    if (Math.abs(liveRect.width - snap.rect.width) > 8 || Math.abs(liveRect.height - snap.rect.height) > 8) {
+      return snap.rect;
+    }
+    const safeLeft: number = Math.max(0, Math.min(Math.max(0, winW - liveRect.width), liveRect.left));
+    const safeTop: number = Math.abs(liveRect.top - snap.rect.top) <= 12 ? liveRect.top : snap.rect.top;
+    return {
+      left: safeLeft,
+      top: safeTop,
+      width: liveRect.width,
+      height: liveRect.height
+    };
+  }
+
+  private canHeroPopToOrb(): boolean {
+    if (this.heroSource === null || !HeroTransition.isEnabled() || this.ownStackIndex !== 0) {
+      return false;
+    }
+    const curW: number = this.winWidthVp > 100 ? this.winWidthVp : HeroTransition.currentWinW();
+    const curH: number = this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+    if (Math.abs(curW - this.heroSource.winW) > 6 || Math.abs(curH - this.heroSource.winH) > 6) {
+      return false;
+    }
+    return true;
+  }
+
+  private prepareHeroPopVisuals(): void {
+    this.releaseHeroPopSnap();
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    if (active !== null && active.surfaceId !== '' && active.firstFrameReady) {
+      try {
+        this.heroPopSnap = image.createPixelMapFromSurfaceSync(active.surfaceId);
+      } catch (_e) {
+        this.heroPopSnap = null;
+      }
+    }
+    this.heroPopFrozen = true;
+  }
+
+  private armHeroPushIfAvailable(): void {
+    this.heroShellOpacity = 1;
+    this.heroPopFrozen = false;
+    this.popCommitted = false;
+    const hasInitialItems: boolean = this.param.initialItems !== undefined && this.param.initialItems.length > 0;
+    if (hasInitialItems || !HeroTransition.isEnabled()) {
+      HeroTransition.clearPendingStorySource();
+      return;
+    }
+    const snap: HeroSearchSnapshot | null = HeroTransition.consumePendingStorySource();
+    if (snap === null) {
+      return;
+    }
+    this.heroSource = snap;
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : snap.winW;
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
+    this.heroWinW = winW;
+    this.heroWinH = winH;
+    this.heroBoxW = snap.rect.width;
+    this.heroBoxH = snap.rect.height;
+    this.heroTx = snap.rect.left;
+    this.heroTy = snap.rect.top;
+    this.heroRadius = snap.radiusVp;
+    this.heroRimOpacity = 1;
+    this.heroShellOpacity = 1;
+    this.heroScrimAlpha = 0;
+    this.heroContentOpacity = 0;
+    this.heroContentScale = 0.9;
+    this.heroOrbIconOpacity = 1;
+    this.heroPushStarted = false;
+    this.heroPushRunning = false;
+    this.heroActive = true;
+    HeroTransition.registerPendingStory(this.ensureHeroHandler());
+    DiagLog.record('HERO', 'story_arm ok');
+
+    this.clearHeroTimers();
+    this.heroGuardTimer = setTimeout(() => {
+      this.heroGuardTimer = -1;
+      if (!this.heroPushStarted && this.heroActive) {
+        this.settleHeroImmediate();
+      }
+    }, 520);
+  }
+
+  private ensureHeroHandler(): HeroPlayerHandler {
+    if (this.heroHandlerObj !== null) {
+      return this.heroHandlerObj;
+    }
+    const handler: HeroPlayerHandler = {
+      canPush: (): boolean => {
+        return this.heroSource !== null &&
+          HeroTransition.isEnabled() &&
+          !this.heroPushStarted;
+      },
+      runPush: (proxy: NavigationTransitionProxy): void => {
+        this.heroPushStarted = true;
+        this.heroPushRunning = true;
+        this.clearHeroTimers();
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : this.heroWinW);
+        const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : this.heroWinH);
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroActive = true;
+        DiagLog.record('HERO', 'story_push start');
+
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished || this.heroPushDoneFn !== done) {
+            return;
+          }
+          finished = true;
+          this.heroPushDoneFn = null;
+          HeroTransition.endNavTransition(done);
+          this.settleHeroImmediate();
+          DiagLog.record('HERO', 'story_push done');
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+        this.heroPushDoneFn = done;
+        HeroTransition.beginNavTransition('push', done);
+
+        this.heroFallbackTimer = setTimeout(() => {
+          this.heroFallbackTimer = -1;
+          done();
+        }, 720);
+
+        try {
+          this.getUIContext().animateTo({
+            curve: HeroTransition.searchOpenSpring,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroTx = 0;
+            this.heroTy = 0;
+            this.heroBoxW = winW;
+            this.heroBoxH = winH;
+            this.heroRadius = 0;
+          });
+          this.getUIContext().animateTo({ duration: 180, curve: Motion.std }, () => {
+            this.heroScrimAlpha = 0.45;
+          });
+          this.getUIContext().animateTo({ duration: 100, curve: Motion.std }, () => {
+            this.heroOrbIconOpacity = 0;
+          });
+          this.getUIContext().animateTo({ duration: 210, curve: Motion.std }, () => {
+            this.heroRimOpacity = 0;
+          });
+          this.getUIContext().animateTo({ duration: 220, delay: 65, curve: Motion.std }, () => {
+            this.heroContentOpacity = 1;
+            this.heroContentScale = 1;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPushEnded: (): void => {
+        if (this.heroPushDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPushDoneFn);
+          this.heroPushDoneFn = null;
+        }
+        if (!this.popCommitted) {
+          this.settleHeroImmediate();
+        } else {
+          this.heroPushRunning = false;
+        }
+      },
+      canPop: (): boolean => {
+        return this.canHeroPopToOrb();
+      },
+      runPop: (proxy: NavigationTransitionProxy): void => {
+        if (this.heroPushRunning) {
+          this.finishActiveHeroPushIfAny();
+        }
+        this.clearHeroTimers();
+        if (!this.heroPopFrozen) {
+          this.prepareHeroPopVisuals();
+        }
+        const snap: HeroSearchSnapshot | null = this.heroSource;
+        DiagLog.record('HERO', 'story_pop start');
+        let finished: boolean = false;
+        const done = (): void => {
+          if (finished || this.heroPopDoneFn !== done) {
+            return;
+          }
+          finished = true;
+          this.heroPopDoneFn = null;
+          HeroTransition.endNavTransition(done);
+          this.clearHeroTimers();
+          DiagLog.record('HERO', 'story_pop done');
+          try {
+            proxy.finishTransition();
+          } catch (_e) {
+          }
+        };
+        this.heroPopDoneFn = done;
+        HeroTransition.beginNavTransition('pop', done);
+        if (snap === null) {
+          done();
+          return;
+        }
+        const winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : snap.winW);
+        const winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : snap.winH);
+        const targetRect: HeroRectVp = this.resolvePopTargetRect(snap, winW);
+        const targetMaxR: number = Math.min(targetRect.width, targetRect.height) * 0.5;
+        const targetRadius: number = snap.radiusVp > 0 ? Math.min(snap.radiusVp, targetMaxR) : targetMaxR;
+
+        this.heroWinW = winW;
+        this.heroWinH = winH;
+        this.heroBoxW = winW;
+        this.heroBoxH = winH;
+        this.heroTx = 0;
+        this.heroTy = 0;
+        this.heroRadius = 0;
+        this.heroRimOpacity = 0;
+        this.heroShellOpacity = 1;
+        this.heroScrimAlpha = 0.45;
+        this.heroContentOpacity = 1;
+        this.heroContentScale = 1;
+        this.heroOrbIconOpacity = 0;
+        this.heroActive = true;
+
+        this.heroFallbackTimer = setTimeout(() => {
+          this.heroFallbackTimer = -1;
+          done();
+        }, 460);
+
+        try {
+          this.getUIContext().animateTo({
+            duration: 300,
+            curve: HeroTransition.closeCurve,
+            onFinish: () => {
+              done();
+            }
+          }, () => {
+            this.heroTx = targetRect.left;
+            this.heroTy = targetRect.top;
+            this.heroBoxW = targetRect.width;
+            this.heroBoxH = targetRect.height;
+            this.heroRadius = targetRadius;
+          });
+          this.getUIContext().animateTo({ duration: 110, curve: Motion.std }, () => {
+            this.heroContentOpacity = 0;
+            this.heroContentScale = 0.9;
+          });
+          this.getUIContext().animateTo({ duration: 120, delay: 80, curve: Motion.std }, () => {
+            this.heroOrbIconOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 160, delay: 50, curve: Motion.std }, () => {
+            this.heroRimOpacity = 1;
+          });
+          this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+            this.heroScrimAlpha = 0;
+          });
+          this.getUIContext().animateTo({ duration: 70, delay: 230, curve: Motion.std }, () => {
+            this.heroShellOpacity = 0;
+          });
+        } catch (_e) {
+          done();
+        }
+      },
+      onPopEnded: (): void => {
+        if (this.heroPopDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPopDoneFn);
+          this.heroPopDoneFn = null;
+        }
+        this.clearHeroTimers();
+        this.heroShellOpacity = 0;
+      }
+    };
+    this.heroHandlerObj = handler;
+    return handler;
+  }
+
+  private registerHeroHandlers(destId: string): void {
+    HeroTransition.registerStory(destId, this.ensureHeroHandler());
+  }
+
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.armHeroPushIfAvailable();
     if (InAppPipManager.isActive()) {
       InAppPipManager.close();
     }
@@ -1740,8 +2137,24 @@ export struct StoryPage {
   }
 
   aboutToDisappear(): void {
+    this.reportActiveStoryHeartbeat();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.clearHeroTimers();
+    this.releaseHeroPopSnap();
+    if (this.navDestId !== '' || this.heroHandlerObj !== null) {
+      HeroTransition.unregisterStory(this.navDestId, this.heroHandlerObj);
+      this.navDestId = '';
+      this.heroHandlerObj = null;
+    }
+    if (this.heroPushDoneFn !== null) {
+      HeroTransition.endNavTransition(this.heroPushDoneFn);
+      this.heroPushDoneFn = null;
+    }
+    if (this.heroPopDoneFn !== null) {
+      HeroTransition.endNavTransition(this.heroPopDoneFn);
+      this.heroPopDoneFn = null;
+    }
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearSingleTapTimer();
@@ -1761,6 +2174,9 @@ export struct StoryPage {
     this.loadingFeed = true;
     const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated);
     this.loadingFeed = false;
+    if (res.sourceLabel !== undefined && res.sourceLabel !== '') {
+      this.storyFeedSourceLabel = res.sourceLabel;
+    }
     if (!this.pageActive || res.items.length === 0) {
       return;
     }
@@ -2374,6 +2790,8 @@ export struct StoryPage {
     if (bv !== '') {
       PlayPreloadCache.warmVideo(bv, resolvedCid);
     }
+    const vw: number = this.videoW > 16 ? this.videoW : (it.width !== undefined ? it.width : 0);
+    const vh: number = this.videoH > 16 ? this.videoH : (it.height !== undefined ? it.height : 0);
     const p: PlayerRouteParam = {
       bvid: bv,
       aid: it.aid,
@@ -2384,7 +2802,9 @@ export struct StoryPage {
       ownerMid: it.ownerMid,
       ownerFace: it.ownerFace,
       duration: it.duration,
-      startMs: this.currentMs
+      startMs: this.currentMs,
+      videoWidth: vw > 0 ? vw : undefined,
+      videoHeight: vh > 0 ? vh : undefined
     };
     this.stack.pushPathByName('player', p);
   }
@@ -3486,12 +3906,24 @@ export struct StoryPage {
   @Builder
   storyQualitySheet() {
     Column({ space: 8 }) {
-      Text('竖屏清晰度')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-        .padding({ bottom: 4 })
+      Row({ space: 8 }) {
+        Text('竖屏清晰度')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        if (this.storyFeedSourceLabel !== '') {
+          Text('推荐源：' + this.storyFeedSourceLabel)
+            .fontSize(11)
+            .fontColor(Tokens.accent)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+        }
+      }
+      .width('100%')
+      .padding({ bottom: 4 })
+      .alignItems(VerticalAlign.Center)
       ForEach(this.storyQualityOptions(), (opt: StoryQualityOption) => {
         Row({ space: 10 }) {
           Text(opt.label)
@@ -3528,6 +3960,17 @@ export struct StoryPage {
 
   build() {
     NavDestination() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.heroActive) {
+          Row()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(this.heroScrimAlpha)
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        Stack({ alignContent: Alignment.Center }) {
       Stack({ alignContent: Alignment.Center }) {
         // 上下滑动翻页舞台（每条独立硬件 Surface + LazyForEach cachedCount(1) 后台 prepared 预加载 + onAnimationStart 预接力）
         if (this.items.length > 0) {
@@ -3536,27 +3979,37 @@ export struct StoryPage {
               Stack({ alignContent: Alignment.BottomStart }) {
                 // 单条独立 XComponent 硬件播放舞台（按该条视频真实分辨率自适应，随手指跟手滑动零拉伸；非满高画面适度上移避让底部信息与操作区）
                 Stack({ alignContent: Alignment.Center }) {
-                  StorySlideSurface({
-                    itemId: item.id,
-                    slideIndex: idx,
-                    renderW: this.slideRenderBox(item, this.slotVisualRev).w,
-                    renderH: this.slideRenderBox(item, this.slotVisualRev).h,
-                    hdrActive: idx === this.currentIndex && this.isHdrActive,
-                    onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
-                      this.handleSlideSurfaceLoaded(sIdx, id, sid);
-                    },
-                    onSurfaceDestroyed: (id: string) => {
-                      this.handleSlideSurfaceDestroyed(id);
-                    }
-                  })
+                  if (!this.heroPopFrozen) {
+                    StorySlideSurface({
+                      itemId: item.id,
+                      slideIndex: idx,
+                      renderW: this.slideRenderBox(item, this.slotVisualRev).w,
+                      renderH: this.slideRenderBox(item, this.slotVisualRev).h,
+                      hdrActive: idx === this.currentIndex && this.isHdrActive,
+                      onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
+                        this.handleSlideSurfaceLoaded(sIdx, id, sid);
+                      },
+                      onSurfaceDestroyed: (id: string) => {
+                        this.handleSlideSurfaceDestroyed(id);
+                      }
+                    })
+                  }
 
-                  // 该条首帧未出或发生错误时显示清晰封面（与播放舞台同容器等位对齐，出首帧即移除零跳变）
-                  if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || (idx === this.currentIndex && this.playError !== '')) {
+                  // 该条首帧未出、退场冻结或发生错误时显示清晰封面（与播放舞台同容器等位对齐，出首帧即移除零跳变）
+                  if (!this.isSlideFrameVisible(item.id, idx, this.slotVisualRev) || this.heroPopFrozen || (idx === this.currentIndex && this.playError !== '')) {
                     Image(item.cover)
                       .width('100%')
                       .height('100%')
                       .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
                       .backgroundColor('#000000')
+                  }
+
+                  if (this.heroPopFrozen && idx === this.currentIndex && this.heroPopSnap !== null) {
+                    Image(this.heroPopSnap)
+                      .width(this.slideRenderBox(item, this.slotVisualRev).w)
+                      .height(this.slideRenderBox(item, this.slotVisualRev).h)
+                      .objectFit(ImageFit.Fill)
+                      .syncLoad(true)
                   }
                 }
                 .width('100%')
@@ -4152,11 +4605,31 @@ export struct StoryPage {
           .borderRadius(17)
           .backgroundColor('#59000000')
           .onClick(() => {
+            if (this.popCommitted) {
+              return;
+            }
             Haptics.tap();
+            const hadPushInFlight: boolean = this.heroPushRunning;
+            if (hadPushInFlight) {
+              this.finishActiveHeroPushIfAny();
+            }
+            this.popCommitted = true;
             this.pageActive = false;
             this.clearPendingNextPrefetch();
+            if (this.canHeroPopToOrb()) {
+              this.prepareHeroPopVisuals();
+            }
             this.silenceAllSlots(true);
-            this.stack.pop();
+            if (hadPushInFlight) {
+              this.heroDeferredPopTimer = setTimeout(() => {
+                this.heroDeferredPopTimer = -1;
+                if (!this.pageDisposed) {
+                  this.stack.pop();
+                }
+              }, 24);
+            } else {
+              this.stack.pop();
+            }
           })
 
           Blank()
@@ -4207,8 +4680,12 @@ export struct StoryPage {
             this.dmSettingsSheetOpen = false;
           }, true))
       }
-      .width('100%')
-      .height('100%')
+      .width(this.heroActive ? this.heroWinW : '100%')
+      .height(this.heroActive ? this.heroWinH : '100%')
+      .scale(this.heroActive
+        ? { x: this.heroContentScale, y: this.heroContentScale, centerX: '50%', centerY: '50%' }
+        : { x: 1, y: 1 })
+      .opacity(this.heroActive ? this.heroContentOpacity : 1)
       .clip(true)
       .backgroundColor('#000000')
       .onAreaChange((_o: Area, n: Area) => {
@@ -4219,15 +4696,65 @@ export struct StoryPage {
           this.stageH = h;
         }
       })
+
+          if (this.heroActive) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.play_circle_fill'))
+                .fontSize(22)
+                .fontColor([Tokens.accent])
+            }
+            .width('100%')
+            .height('100%')
+            .opacity(this.heroOrbIconOpacity)
+            .hitTestBehavior(HitTestMode.None)
+
+            Row()
+              .width('100%')
+              .height('100%')
+              .borderRadius(this.heroRadius)
+              .border({
+                width: 1,
+                color: '#59FFFFFF'
+              })
+              .opacity(this.heroRimOpacity)
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .width(this.heroActive ? this.heroBoxW : '100%')
+        .height(this.heroActive ? this.heroBoxH : '100%')
+        .borderRadius(this.heroActive ? this.heroRadius : 0)
+        .backgroundColor('#000000')
+        .clip(this.heroActive)
+        .opacity(this.heroShellOpacity)
+        .translate({ x: this.heroTx, y: this.heroTy })
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .onAreaChange((_o: Area, n: Area) => {
+        const w: number = Number(n.width);
+        const h: number = Number(n.height);
+        if (Number.isFinite(w) && w > 100) {
+          this.rootBoxW = w;
+        }
+        if (Number.isFinite(h) && h > 100) {
+          this.rootBoxH = h;
+        }
+      })
     }
     .hideTitleBar(true)
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor('#000000')
-    .onReady((_ctx: NavDestinationContext) => {
+    .backgroundColor(Color.Transparent)
+    .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
       this.willDisappearPending = false;
+      const destId: string = ctx.navDestinationId !== undefined ? ctx.navDestinationId : '';
+      if (destId !== '') {
+        this.navDestId = destId;
+        this.registerHeroHandlers(destId);
+      }
     })
     .onWillShow(() => {
       this.willHideNavPending = false;
@@ -4345,9 +4872,29 @@ export struct StoryPage {
         this.dmSettingsSheetOpen = false;
         return true;
       }
+      if (this.popCommitted) {
+        return true;
+      }
+      const hadPushInFlight: boolean = this.heroPushRunning;
+      if (hadPushInFlight) {
+        this.finishActiveHeroPushIfAny();
+      }
+      this.popCommitted = true;
       this.pageActive = false;
       this.clearPendingNextPrefetch();
+      if (this.canHeroPopToOrb()) {
+        this.prepareHeroPopVisuals();
+      }
       this.silenceAllSlots(true);
+      if (hadPushInFlight) {
+        this.heroDeferredPopTimer = setTimeout(() => {
+          this.heroDeferredPopTimer = -1;
+          if (!this.pageDisposed) {
+            this.stack.pop();
+          }
+        }, 24);
+        return true;
+      }
       return false;
     })
   }

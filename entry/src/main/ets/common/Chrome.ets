@@ -39,6 +39,43 @@ export class FloatingBarSpec {
     };
     return opts;
   }
+
+  /** 可选顶部渐变玻璃遮罩总高（严格止步于胶囊底部且位于内容起始线之上，绝不向下延伸遮盖控件） */
+  static topMaskHeightVp(topInset: number, doubleRow: boolean = false): number {
+    return topInset + (doubleRow ? 90 : 52);
+  }
+
+  /** 顶部柔焦玻璃层高度（仅覆盖状态栏区域，避免在导航胶囊或下方卡片处形成横向分界/遮挡） */
+  static topMaskBlurHeightVp(topInset: number): number {
+    return Math.max(24, topInset + 4);
+  }
+
+  /** 顶部栏目沉浸玻璃渐变遮罩色标（兼容浅色 / 深色 / AMOLED 纯黑，底部平滑衰减至完全透明） */
+  static topMaskGradientColors(themeDark: boolean, pureBlackDark: boolean): Array<[ResourceColor, number]> {
+    if (themeDark) {
+      if (pureBlackDark) {
+        return [['#E6000000', 0.0], ['#B8000000', 0.46], ['#4D000000', 0.78], ['#00000000', 1.0]];
+      }
+      return [['#E60B0D12', 0.0], ['#B30B0D12', 0.46], ['#470B0D12', 0.78], ['#000B0D12', 1.0]];
+    }
+    return [['#EBF4F6F9', 0.0], ['#B8F4F6F9', 0.46], ['#4DF4F6F9', 0.78], ['#00F4F6F9', 1.0]];
+  }
+
+  /** 顶部状态栏带柔焦玻璃层配置（仅在开启遮罩、沉浸光感且非流畅档时生效） */
+  static topMaskBlurEffect(hdsOn: boolean, themeDark: boolean, pureBlackDark: boolean, quality: string = ''): BackgroundEffectOptions | undefined {
+    if (!hdsOn || quality === 'smooth') {
+      return undefined;
+    }
+    const tint: string = themeDark
+      ? (pureBlackDark ? '#47000000' : '#470B0D12')
+      : '#52F4F6F9';
+    return {
+      radius: quality === 'soft' ? 12 : 18,
+      saturation: 1.08,
+      brightness: themeDark ? 0.95 : 1.02,
+      color: tint
+    };
+  }
 }
 
 /**
@@ -308,6 +345,8 @@ export struct SubPageHeader {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private hdrEntered: boolean = true;
@@ -343,7 +382,30 @@ export struct SubPageHeader {
   }
 
   build() {
-    Row({ space: 10 }) {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        Stack({ alignContent: Alignment.Top }) {
+          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
+            Row()
+              .width('100%')
+              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
+              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
+          }
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
+            })
+        }
+        .width('100%')
+        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, false))
+        .zIndex(0)
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      Row({ space: 10 }) {
       // 返回圆钮（横扫最晚落位：-64vp, 160ms）
       Row() {
         GlassSymbolButton({
@@ -410,21 +472,20 @@ export struct SubPageHeader {
         .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
       }
     }
+      .width('100%')
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+      .alignItems(VerticalAlign.Center)
+    }
     .width('100%')
-    .padding({
-      left: resolvePagePad(this.winWidthVp),
-      right: resolvePagePad(this.winWidthVp),
-      top: FloatingBarSpec.titleTopPad(this.topInset),
-      bottom: 8
-    })
-    .linearGradient({
-      direction: GradientDirection.Bottom,
-      colors: this.themeDark
-        ? [['#EB0B0D12', 0.0], ['#BD0B0D12', 0.45], ['#000B0D12', 1.0]]
-        : [['#F0F4F6F9', 0.0], ['#C4F4F6F9', 0.45], ['#00F4F6F9', 1.0]]
-    })
     .hitTestBehavior(HitTestMode.Transparent)
-    .alignItems(VerticalAlign.Center)
   }
 }
 

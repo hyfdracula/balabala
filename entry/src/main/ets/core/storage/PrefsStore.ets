@@ -179,6 +179,8 @@ export interface AppSettings {
   keepOldRcmdOnRefresh: boolean; // 下拉刷新保留上次首页推荐
   tapCurrentTabRefresh: boolean; // 重复点击当前底栏回顶并刷新
   darkCoverDim: boolean; // 深色模式封面压暗护眼
+  topBarGlassMask: boolean; // 顶部栏目渐变玻璃遮罩（可选，默认关闭）
+  topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -434,6 +436,8 @@ export function defaultAppSettings(): AppSettings {
     keepOldRcmdOnRefresh: false,
     tapCurrentTabRefresh: false,
     darkCoverDim: false,
+    topBarGlassMask: false,
+    topBarGlassMaskMigratedV2: true,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1252,6 +1256,12 @@ export class PrefsStore {
         out.keepOldRcmdOnRefresh = mergeBool('keepOldRcmdOnRefresh', def.keepOldRcmdOnRefresh);
         out.tapCurrentTabRefresh = mergeBool('tapCurrentTabRefresh', def.tapCurrentTabRefresh);
         out.darkCoverDim = mergeBool('darkCoverDim', def.darkCoverDim);
+        out.topBarGlassMask = mergeBool('topBarGlassMask', def.topBarGlassMask);
+        out.topBarGlassMaskMigratedV2 = mergeBool('topBarGlassMaskMigratedV2', false);
+        if (!out.topBarGlassMaskMigratedV2) {
+          out.topBarGlassMask = false;
+          out.topBarGlassMaskMigratedV2 = true;
+        }
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -1744,6 +1754,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
+    AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
+    AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
+    AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.autoStoryForPortraitVideo);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
@@ -1942,6 +1955,31 @@ export class PrefsStore {
     }
     const bak: AuthBackupPayload | null = PrefsStore.readAuthBackupFile();
     return bak !== null && typeof bak.refreshToken === 'string' ? bak.refreshToken : '';
+  }
+
+  static loadAppAccessKey(mid: number): string {
+    if (mid <= 0) {
+      return '';
+    }
+    const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
+    if (savedMid !== String(mid)) {
+      return '';
+    }
+    return PrefsStore.getAuthStr('bili_app_ak', '').trim();
+  }
+
+  static saveAppAccessKey(mid: number, accessKey: string): void {
+    const clean: string = accessKey.trim();
+    if (mid <= 0 || clean === '') {
+      return;
+    }
+    PrefsStore.putAuthStr('bili_app_ak_mid', String(mid));
+    PrefsStore.putAuthStr('bili_app_ak', clean);
+  }
+
+  static clearAppAccessKey(): void {
+    PrefsStore.putAuthStr('bili_app_ak_mid', '');
+    PrefsStore.putAuthStr('bili_app_ak', '');
   }
 
   static loadWbiKey(): string {

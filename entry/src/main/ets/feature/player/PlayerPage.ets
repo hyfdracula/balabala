@@ -5,6 +5,7 @@ import { image } from '@kit.ImageKit';
 import { Adaptive, BREAKPOINT_SM_END, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
+import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -400,11 +401,13 @@ export struct PlayerPage {
   private heroSource: HeroSourceSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
   private heroPushDoneFn: (() => void) | null = null;
+  private heroPopDoneFn: (() => void) | null = null;
   private heroPushStarted: boolean = false;
   private heroPushRunning: boolean = false;
   private heroGuardTimer: number = -1;
   private heroFallbackTimer: number = -1;
   private heroPipRevealTimer: number = -1;
+  private heroDeferredPopTimer: number = -1;
   private exitingToMiniWindow: boolean = false;
   private heroPopTargetPip: boolean = false;
   private popCommitted: boolean = false;
@@ -1237,7 +1240,14 @@ export struct PlayerPage {
       HeroTransition.unregisterPlayer(this.navDestId, this.heroHandlerObj);
       this.navDestId = '';
       this.heroHandlerObj = null;
-      this.heroPushDoneFn = null;
+      if (this.heroPushDoneFn !== null) {
+        HeroTransition.endNavTransition(this.heroPushDoneFn);
+        this.heroPushDoneFn = null;
+      }
+      if (this.heroPopDoneFn !== null) {
+        HeroTransition.endNavTransition(this.heroPopDoneFn);
+        this.heroPopDoneFn = null;
+      }
     }
     this.clearHideTimer();
     this.clearSleepTimer();
@@ -1292,6 +1302,10 @@ export struct PlayerPage {
     if (this.heroPipRevealTimer >= 0) {
       clearTimeout(this.heroPipRevealTimer);
       this.heroPipRevealTimer = -1;
+    }
+    if (this.heroDeferredPopTimer >= 0) {
+      clearTimeout(this.heroDeferredPopTimer);
+      this.heroDeferredPopTimer = -1;
     }
   }
 
@@ -1362,12 +1376,12 @@ export struct PlayerPage {
   }
 
   private canHeroPopToMiniWindow(): boolean {
-    return HeroTransition.isEnabled() && !this.isFullscreen && !this.isWideSplitLayout();
+    return HeroTransition.isEnabled() && !this.isFullscreen;
   }
 
   private canHeroPopToCard(): boolean {
     if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
-      this.isWideSplitLayout() || this.switchedInPlace || this.enteringPip ||
+      this.switchedInPlace || this.enteringPip ||
       this.exitingToMiniWindow) {
       return false;
     }
@@ -1377,6 +1391,13 @@ export struct PlayerPage {
       return false;
     }
     return true;
+  }
+
+  private computeActiveHeroGeom(srcRect: HeroRectVp, radiusVp: number, winW: number, winH: number): HeroPlayerGeom {
+    if (this.isWideSplitLayout()) {
+      return HeroTransition.computePlayerSplitGeom(srcRect, radiusVp, winW, winH, this.splitStageWidth());
+    }
+    return HeroTransition.computePlayerGeom(srcRect, radiusVp, winW, winH, this.topInset, this.portraitStageHeight());
   }
 
   private prepareHeroPopVisuals(): void {
@@ -1398,7 +1419,13 @@ export struct PlayerPage {
     if (this.heroPopTargetPip) {
       return ImageFit.Contain;
     }
+    if (this.isPortraitSplitLayout()) {
+      return ImageFit.Contain;
+    }
     if (this.heroSource !== null && this.param.isBangumi !== true) {
+      if (this.isWideSplitLayout() && this.heroActive) {
+        return ImageFit.Cover;
+      }
       const sr: HeroRectVp = this.heroSource.rect;
       if (sr.width > sr.height * 1.08 && h > 0 && (w / h) <= 2.08) {
         return ImageFit.Cover;
@@ -1431,7 +1458,7 @@ export struct PlayerPage {
     this.heroPopTargetPip = false;
     this.exitingToMiniWindow = false;
     this.popCommitted = false;
-    if (this.adoptedFromInAppPip || this.isFullscreen || this.isWideSplitLayout() || !HeroTransition.isEnabled()) {
+    if (this.adoptedFromInAppPip || this.isFullscreen || !HeroTransition.isEnabled()) {
       HeroTransition.clearPendingPlayerSource();
       return;
     }
@@ -1443,20 +1470,13 @@ export struct PlayerPage {
     );
     const snap: HeroSourceSnapshot | null = HeroTransition.consumePendingPlayerSource(matchKey);
     if (snap === null) {
+      DiagLog.record('HERO', 'player_arm miss key=' + matchKey);
       return;
     }
     this.heroSource = snap;
     const winW: number = this.winWidthVp > 100 ? this.winWidthVp : snap.winW;
     const winH: number = this.winHeightVp > 100 ? this.winHeightVp : snap.winH;
-    const stageH: number = this.portraitStageHeight();
-    const geom: HeroPlayerGeom = HeroTransition.computePlayerGeom(
-      snap.rect,
-      snap.radiusVp,
-      winW,
-      winH,
-      this.topInset,
-      stageH
-    );
+    const geom: HeroPlayerGeom = this.computeActiveHeroGeom(snap.rect, snap.radiusVp, winW, winH);
     this.heroWinW = winW;
     this.heroWinH = winH;
     this.heroScale = geom.scale;
@@ -1477,11 +1497,13 @@ export struct PlayerPage {
     // 立即在 aboutToAppear 预注册 HeroHandler，彻底消除连续快速开关视频时 customNavContentTransition 抢先于 onReady 导致的失效
     const handler: HeroPlayerHandler = this.ensureHeroHandler();
     HeroTransition.registerPendingPlayer(handler);
+    DiagLog.record('HERO', 'player_arm ok key=' + matchKey + ' split=' + (this.isWideSplitLayout() ? '1' : '0'));
 
     this.clearHeroTimers();
     this.heroGuardTimer = setTimeout(() => {
       this.heroGuardTimer = -1;
       if (!this.heroPushStarted && this.heroActive) {
+        DiagLog.record('HERO', 'player_guard settle key=' + matchKey);
         this.settleHeroImmediate();
       }
     }, 520);
@@ -1496,7 +1518,6 @@ export struct PlayerPage {
         return this.heroSource !== null &&
           HeroTransition.isEnabled() &&
           !this.isFullscreen &&
-          !this.isWideSplitLayout() &&
           !this.adoptedFromInAppPip &&
           !this.heroPushStarted;
       },
@@ -1510,26 +1531,30 @@ export struct PlayerPage {
         this.heroWinH = winH;
         this.heroShellOpacity = 1;
         this.heroActive = true;
+        DiagLog.record('HERO', 'player_push start');
 
         let finished: boolean = false;
         const done = (): void => {
-          if (finished) {
+          if (finished || this.heroPushDoneFn !== done) {
             return;
           }
           finished = true;
           this.heroPushDoneFn = null;
+          HeroTransition.endNavTransition(done);
           this.settleHeroImmediate();
+          DiagLog.record('HERO', 'player_push done');
           try {
             proxy.finishTransition();
           } catch (_e) {
           }
         };
         this.heroPushDoneFn = done;
+        HeroTransition.beginNavTransition('push', done);
 
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
-        }, 560);
+        }, 720);
 
         try {
           this.getUIContext().animateTo({
@@ -1561,11 +1586,14 @@ export struct PlayerPage {
         }
       },
       onPushEnded: (): void => {
+        if (this.heroPushDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPushDoneFn);
+          this.heroPushDoneFn = null;
+        }
         if (!this.popCommitted) {
           this.settleHeroImmediate();
         } else {
           this.heroPushRunning = false;
-          this.heroPushDoneFn = null;
         }
       },
       canPop: (): boolean => {
@@ -1575,27 +1603,35 @@ export struct PlayerPage {
         return this.canHeroPopToCard();
       },
       runPop: (proxy: NavigationTransitionProxy): void => {
-        this.finishActiveHeroPushIfAny();
+        if (this.heroPushRunning) {
+          this.finishActiveHeroPushIfAny();
+        }
         this.clearHeroTimers();
         const toPip: boolean = this.heroPopTargetPip;
         if (!this.heroPopFrozen) {
           this.prepareHeroPopVisuals();
         }
+        DiagLog.record('HERO', 'player_pop start pip=' + (toPip ? '1' : '0'));
         let finished: boolean = false;
         const done = (): void => {
-          if (finished) {
+          if (finished || this.heroPopDoneFn !== done) {
             return;
           }
           finished = true;
+          this.heroPopDoneFn = null;
+          HeroTransition.endNavTransition(done);
           this.clearHeroTimers();
           if (toPip) {
             InAppPipManager.revealFromHero();
           }
+          DiagLog.record('HERO', 'player_pop done');
           try {
             proxy.finishTransition();
           } catch (_e) {
           }
         };
+        this.heroPopDoneFn = done;
+        HeroTransition.beginNavTransition('pop', done);
 
         let winW: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
         let winH: number = this.rootBoxH > 100 ? this.rootBoxH : (this.winHeightVp > 100 ? this.winHeightVp : 844);
@@ -1627,14 +1663,7 @@ export struct PlayerPage {
           targetRadius = snap.radiusVp;
         }
 
-        const target: HeroPlayerGeom = HeroTransition.computePlayerGeom(
-          targetRect,
-          targetRadius,
-          winW,
-          winH,
-          this.topInset,
-          this.portraitStageHeight()
-        );
+        const target: HeroPlayerGeom = this.computeActiveHeroGeom(targetRect, targetRadius, winW, winH);
 
         this.heroWinW = winW;
         this.heroWinH = winH;
@@ -1652,7 +1681,7 @@ export struct PlayerPage {
         this.heroOverlayOpacity = 1;
         this.heroActive = true;
 
-        const closeDurMs: number = toPip ? 330 : 360;
+        const closeDurMs: number = toPip ? 320 : 340;
         this.heroFallbackTimer = setTimeout(() => {
           this.heroFallbackTimer = -1;
           done();
@@ -1662,7 +1691,7 @@ export struct PlayerPage {
           this.heroPipRevealTimer = setTimeout(() => {
             this.heroPipRevealTimer = -1;
             InAppPipManager.revealFromHero();
-          }, 275);
+          }, 265);
         }
 
         try {
@@ -1682,21 +1711,21 @@ export struct PlayerPage {
             this.heroInnerY = target.innerY;
             this.heroRadius = target.radius;
           });
-          this.getUIContext().animateTo({ duration: 135, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({ duration: 130, curve: Motion.std }, () => {
             this.heroPanelOpacity = 0;
             this.heroOverlayOpacity = 0;
           });
-          this.getUIContext().animateTo({ duration: 280, curve: Motion.std }, () => {
+          this.getUIContext().animateTo({ duration: 260, curve: Motion.std }, () => {
             this.heroScrimAlpha = 0;
           });
           if (!toPip && this.heroPopSnap !== null && this.resolvedStageCover() !== '') {
-            this.getUIContext().animateTo({ duration: 200, delay: 45, curve: Motion.std }, () => {
+            this.getUIContext().animateTo({ duration: 190, delay: 40, curve: Motion.std }, () => {
               this.heroPopSnapOpacity = 0;
             });
           }
           this.getUIContext().animateTo({
-            duration: toPip ? 60 : 80,
-            delay: toPip ? 270 : 280,
+            duration: toPip ? 60 : 75,
+            delay: toPip ? 260 : 265,
             curve: Motion.std
           }, () => {
             this.heroShellOpacity = 0;
@@ -1706,6 +1735,10 @@ export struct PlayerPage {
         }
       },
       onPopEnded: (): void => {
+        if (this.heroPopDoneFn !== null) {
+          HeroTransition.endNavTransition(this.heroPopDoneFn);
+          this.heroPopDoneFn = null;
+        }
         this.clearHeroTimers();
         if (this.heroPopTargetPip) {
           InAppPipManager.revealFromHero();
@@ -2065,10 +2098,11 @@ export struct PlayerPage {
     if (this.isPortraitSplitLayout()) {
       const availH: number = this.winHeightVp > 240 ? this.winHeightVp : 760;
       const vRatio: number = (this.videoW > 0 && this.videoH > 0) ? (this.videoW / this.videoH) : (9 / 16);
+      // 参照 pilipalax 折叠屏展开态竖屏左右分栏：左侧按视频真实竖屏比例满高铺满（最高约 62%），右侧保持清晰可读信息栏
       const idealW: number = Math.round(availH * vRatio);
-      const minRightW: number = w >= 720 ? 310 : 272;
-      const maxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.58), w - minRightW));
-      const minLeftW: number = Math.min(maxLeftW, Math.max(260, Math.round(w * 0.36)));
+      const minRightW: number = w >= 720 ? 292 : 262;
+      const maxLeftW: number = Math.max(240, Math.min(Math.round(w * 0.62), w - minRightW));
+      const minLeftW: number = Math.min(maxLeftW, Math.max(260, Math.round(w * 0.38)));
       return Math.max(minLeftW, Math.min(maxLeftW, idealW));
     }
     return Math.max(440, Math.min(Math.round(w * 0.58), w - 360));
@@ -2126,7 +2160,7 @@ export struct PlayerPage {
       return this.stageW >= 520;
     }
     const hasStoryPill: boolean = this.isPortraitVideo() && !this.isFullscreen;
-    return hasStoryPill ? this.stageW >= 430 : this.stageW >= 340;
+    return hasStoryPill ? this.stageW >= 460 : this.stageW >= 340;
   }
 
   private ownerSubtitleText(): string {
@@ -5246,6 +5280,10 @@ export struct PlayerPage {
       return;
     }
     this.persistCurrentProgressNow();
+    const hadPushInFlight: boolean = this.heroPushRunning;
+    if (hadPushInFlight) {
+      this.finishActiveHeroPushIfAny();
+    }
     this.popCommitted = true;
     this.pageActive = false;
     if (this.canHeroPopToCard()) {
@@ -5254,7 +5292,16 @@ export struct PlayerPage {
     if (this.avCtrl !== null) {
       this.avCtrl.silenceAndPauseNow(true, true);
     }
-    this.stack.pop();
+    if (hadPushInFlight) {
+      this.heroDeferredPopTimer = setTimeout(() => {
+        this.heroDeferredPopTimer = -1;
+        if (!this.pageDisposed) {
+          this.stack.pop();
+        }
+      }, 24);
+    } else {
+      this.stack.pop();
+    }
   }
 
   private triggerPiP(): void {
@@ -9102,7 +9149,7 @@ export struct PlayerPage {
             Column() {
               // 顶部条（返回键与顶栏适度上移紧贴安全区，展示实时观看人数胶囊并拆分「弹幕开关 + 样式设置」直达入口）
               Column({ space: 4 }) {
-                Row({ space: 6 }) {
+                Row({ space: this.stageW < 420 ? 4 : 6 }) {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.chevron_left'))
                       .fontSize(19)
@@ -10068,18 +10115,21 @@ export struct PlayerPage {
                 .height(this.topInset)
                 .linearGradient(this.themeDark
                   ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
-                  : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
+                  : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
             }
-            Row() {
-              SlidingSegment({
-                options: this.panelTabs,
-                selected: this.activeTab,
-                compact: true,
-                onSelect: (id: string) => {
-                  this.selectPanelTab(id, true);
-                }
-              })
-              Blank()
+            Row({ space: 6 }) {
+              Row() {
+                SlidingSegment({
+                  options: this.panelTabs,
+                  selected: this.activeTab,
+                  compact: true,
+                  scrollable: this.isCompactSplitPanel(),
+                  onSelect: (id: string) => {
+                    this.selectPanelTab(id, true);
+                  }
+                })
+              }
+              .layoutWeight(1)
               if (this.param.isLive !== true) {
                 Row({ space: 6 }) {
                   Stack({ alignContent: Alignment.Center }) {
@@ -10215,12 +10265,22 @@ export struct PlayerPage {
 
                   // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
                   Column({ space: 6 }) {
-                    Text(this.detail !== null ? this.detail.title : this.param.title)
-                      .fontSize(Tokens.fsSection)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .lineHeight(23)
-                      .width('100%')
+                    Row({ space: 6 }) {
+                      Text(this.detail !== null ? this.detail.title : this.param.title)
+                        .fontSize(this.isCompactSplitPanel() ? 15.5 : Tokens.fsSection)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .lineHeight(this.isCompactSplitPanel() ? 21 : 23)
+                        .maxLines(this.descExpanded ? 6 : 2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                      SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                        .fontSize(13)
+                        .fontColor([Tokens.dim2])
+                        .margin({ top: 4 })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top)
 
                     if (this.detail !== null) {
                       Column({ space: 3 }) {
@@ -10372,11 +10432,12 @@ export struct PlayerPage {
 
                       Column({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.clock'))
-                          .fontSize(21)
+                          .fontSize(this.isCompactSplitPanel() ? 19 : 21)
                           .fontColor([Tokens.fg])
-                        Text('稍后再看')
-                          .fontSize(11)
+                        Text(this.isCompactSplitPanel() ? '稍后' : '稍后再看')
+                          .fontSize(this.isCompactSplitPanel() ? 10.5 : 11)
                           .fontColor(Tokens.dim)
+                          .maxLines(1)
                       }
                       .layoutWeight(1)
                       .padding({ top: 8, bottom: 8 })
@@ -10677,8 +10738,8 @@ export struct PlayerPage {
                 }
                 .width('100%')
                 .padding({
-                  left: this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp),
-                  right: this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp),
+                  left: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
+                  right: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
                   top: 10
                 })
               }
@@ -11654,6 +11715,10 @@ export struct PlayerPage {
         return true;
       }
       this.persistCurrentProgressNow();
+      const hadPushInFlight: boolean = this.heroPushRunning;
+      if (hadPushInFlight) {
+        this.finishActiveHeroPushIfAny();
+      }
       this.popCommitted = true;
       this.pageActive = false;
       if (this.canHeroPopToCard()) {
@@ -11661,6 +11726,15 @@ export struct PlayerPage {
       }
       if (this.avCtrl !== null) {
         this.avCtrl.silenceAndPauseNow(true, true);
+      }
+      if (hadPushInFlight) {
+        this.heroDeferredPopTimer = setTimeout(() => {
+          this.heroDeferredPopTimer = -1;
+          if (!this.pageDisposed) {
+            this.stack.pop();
+          }
+        }, 24);
+        return true;
       }
       return false;
     })

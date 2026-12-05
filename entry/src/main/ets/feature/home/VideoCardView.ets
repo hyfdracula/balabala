@@ -1437,33 +1437,33 @@ export struct VideoCardView {
         this.onOpen(this.item, this.geoKey());
       })
     } else if (this.columns === 1) {
-      Row({ space: this.compactList ? 10 : 12 }) {
+      Row({ space: this.compactList ? 8 : 12 }) {
         Column() {
           this.coverBox(Tokens.rMd, 1.6)
         }
-        .width(this.compactList ? 124 : 148)
+        .width(this.compactList ? 108 : 148)
         .flexShrink(0)
 
-        Column({ space: 4 }) {
+        Column({ space: this.compactList ? 3 : 4 }) {
           Text(this.item.title)
-            .fontSize(Tokens.fsBody)
+            .fontSize(this.compactList ? 13 : Tokens.fsBody)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(2)
-            .lineHeight(19.5)
+            .lineHeight(this.compactList ? 17.5 : 19.5)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
           Blank()
 
           Text(this.ownerDisplayName())
-            .fontSize(Tokens.fsCaption)
+            .fontSize(this.compactList ? 11 : Tokens.fsCaption)
             .fontColor(Tokens.dim2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
-          Row({ space: 6 }) {
+          Row({ space: 5 }) {
             if (this.isPortraitCard()) {
               Text(this.portraitTagText(this.compactList))
                 .fontSize(9.5)
@@ -1476,19 +1476,19 @@ export struct VideoCardView {
             }
             if (this.item.pubdate > 0) {
               Text(Format.relativeTime(this.item.pubdate))
-                .fontSize(11)
+                .fontSize(this.compactList ? 10.5 : 11)
                 .fontColor(Tokens.dim2)
             }
 
             if (this.item.isLive && this.item.tname !== '') {
               Text((this.item.pubdate > 0 ? '· ' : '') + this.item.tname)
-                .fontSize(11)
+                .fontSize(this.compactList ? 10.5 : 11)
                 .fontColor(Tokens.dim2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             } else if (!this.item.isLive && this.item.viewCount > 0) {
               Text((this.item.pubdate > 0 ? '· ' : '') + Format.count(this.item.viewCount) + '播放')
-                .fontSize(11)
+                .fontSize(this.compactList ? 10.5 : 11)
                 .fontColor(Tokens.dim2)
             }
           }
@@ -1496,11 +1496,11 @@ export struct VideoCardView {
           .alignItems(VerticalAlign.Center)
         }
         .layoutWeight(1)
-        .height(this.compactList ? 78 : 92)
+        .height(this.compactList ? 68 : 92)
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding(10)
+      .padding(this.compactList ? 8 : 10)
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
