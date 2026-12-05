@@ -46,6 +46,15 @@ import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
+import {
+  VR_FOV_DEFAULT,
+  VR_PROJ_DUAL_EYE,
+  VR_PROJ_PLANET,
+  VR_PROJ_SPHERE,
+  VrController,
+  vrProjectionLabel
+} from '../../core/player/VrController';
+import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 
 const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
@@ -117,6 +126,12 @@ interface StoryPlayerSlot {
   currentQuality: number;
   acceptQualities: number[];
   errorMsg: string;
+  is360: boolean;
+  is360Checked: boolean;
+  vrActive: boolean;
+  vrUserDisabled: boolean;
+  vrVideoSurfaceId: string;
+  vrCtrl: VrController | null;
 }
 
 /** LazyForEach 专用数据源：增量 append 仅发 onDataAdd，绝不打断正在播放的当前滑块 XComponent */
@@ -168,7 +183,7 @@ class StoryFeedDataSource implements IDataSource {
   }
 }
 
-/** 单条 Story 视频独立硬件 Surface：配合 Swiper LazyForEach + cachedCount(1) 实现下一条后台 prepared 预加载 */
+/** 单条 Story 视频独立硬件 Surface：配合 Swiper LazyForEach + cachedCount(1) 实现下一条后台 prepared 预加载与 360° 全景零拷贝热切换 */
 @Component
 struct StorySlideSurface {
   itemId: string = '';
@@ -176,38 +191,66 @@ struct StorySlideSurface {
   @Prop renderW: number = 390;
   @Prop renderH: number = 844;
   @Prop hdrActive: boolean = false;
+  @Prop vrActive: boolean = false;
   onSurfaceLoaded: (idx: number, itemId: string, surfaceId: string) => void = () => {};
-  onSurfaceDestroyed: (itemId: string) => void = () => {};
+  onNormalSurfaceDetached: (itemId: string, surfaceId: string) => void = () => {};
+  onVrSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, vrCtrl: VrController) => void = () => {};
+  onVrSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
+  onVrInitFailed: (itemId: string) => void = () => {};
+  onSlideDisappeared: (itemId: string) => void = () => {};
   private xCtrl: XComponentController = new XComponentController();
-  private destroyedNotified: boolean = false;
+  private slideVrCtrl: VrController = new VrController();
+  private lastNormalSid: string = '';
+  private disappearedNotified: boolean = false;
 
   aboutToDisappear(): void {
-    if (!this.destroyedNotified) {
-      this.destroyedNotified = true;
-      this.onSurfaceDestroyed(this.itemId);
+    this.slideVrCtrl.detach();
+    if (!this.disappearedNotified) {
+      this.disappearedNotified = true;
+      this.onSlideDisappeared(this.itemId);
     }
   }
 
   build() {
-    XComponent({
-      id: 'story_xc_' + this.itemId,
-      type: XComponentType.SURFACE,
-      controller: this.xCtrl
-    })
-      .width(this.renderW)
-      .height(this.renderH)
-      .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
-      .onLoad(() => {
-        this.destroyedNotified = false;
-        const sid: string = this.xCtrl.getXComponentSurfaceId();
-        this.onSurfaceLoaded(this.slideIndex, this.itemId, sid);
-      })
-      .onDestroy(() => {
-        if (!this.destroyedNotified) {
-          this.destroyedNotified = true;
-          this.onSurfaceDestroyed(this.itemId);
+    if (this.vrActive) {
+      VrSurfaceView({
+        surfaceKey: 'story_vr_' + this.itemId,
+        vrCtrl: this.slideVrCtrl,
+        hdrActive: this.hdrActive,
+        onVideoSurfaceReady: (vSid: string, _dSid: string) => {
+          this.disappearedNotified = false;
+          this.onVrSurfaceLoaded(this.slideIndex, this.itemId, vSid, this.slideVrCtrl);
+        },
+        onVideoSurfaceDestroyed: (vSid: string) => {
+          this.onVrSurfaceDetached(this.itemId, vSid);
+        },
+        onVrInitFailed: () => {
+          this.onVrInitFailed(this.itemId);
         }
       })
+        .width('100%')
+        .height('100%')
+    } else {
+      XComponent({
+        id: 'story_xc_' + this.itemId,
+        type: XComponentType.SURFACE,
+        controller: this.xCtrl
+      })
+        .width(this.renderW)
+        .height(this.renderH)
+        .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
+        .onLoad(() => {
+          this.disappearedNotified = false;
+          const sid: string = this.xCtrl.getXComponentSurfaceId();
+          this.lastNormalSid = sid;
+          this.onSurfaceLoaded(this.slideIndex, this.itemId, sid);
+        })
+        .onDestroy(() => {
+          const oldSid: string = this.lastNormalSid;
+          this.lastNormalSid = '';
+          this.onNormalSurfaceDetached(this.itemId, oldSid);
+        })
+    }
   }
 }
 
@@ -258,6 +301,19 @@ export struct StoryPage {
   @State private videoW: number = 9;
   @State private videoH: number = 16;
   @State private storyFillMode: boolean = false;
+  @State private activeSlideIsVr: boolean = false;
+  @State private activeSlideVrOn: boolean = false;
+  @State private vrDragLocked: boolean = false;
+  @State private vrGyroOn: boolean = true;
+  @State private vrProjectionMode: number = VR_PROJ_SPHERE;
+  @State private vrFovDeg: number = VR_FOV_DEFAULT;
+  @State private vrFovHudVisible: boolean = false;
+  private vrPanLastX: number = 0;
+  private vrPanLastY: number = 0;
+  private vrPanning: boolean = false;
+  private vrPinching: boolean = false;
+  private vrFovHudTimer: number = -1;
+  private vrAutoToastIds: Set<string> = new Set<string>();
 
   // 竖屏长按倍速 / 上滑锁定 / 左右调速
   @State private playbackSpeed: number = 1.0;
@@ -766,7 +822,7 @@ export struct StoryPage {
       PlayPreloadCache.warmVideo(bvid, nxt.cid, storyQn, false, true);
     }
     const nextSlot: StoryPlayerSlot | undefined = this.slots.get(nxt.id);
-    if (nextSlot !== undefined && nextSlot.surfaceId !== '') {
+    if (nextSlot !== undefined && this.effectiveSlotSurfaceId(nextSlot) !== '') {
       if (nextSlot.loadState === 'idle') {
         void this.loadSlotMedia(nextSlot, false, false);
       } else if (nextSlot.preparedReady || nextSlot.loadState === 'prepared') {
@@ -793,6 +849,9 @@ export struct StoryPage {
   private silenceAllSlots(stopping: boolean): void {
     this.slots.forEach((slot: StoryPlayerSlot) => {
       slot.wantPlay = false;
+      if (slot.vrCtrl !== null) {
+        slot.vrCtrl.setPaused(true);
+      }
       slot.ctrl.setAvSessionEnabled(false);
       slot.ctrl.silenceAndPauseNow(stopping);
       if (!stopping && slot.loadState === 'playing') {
@@ -812,6 +871,10 @@ export struct StoryPage {
       const s: StoryPlayerSlot = list[i];
       s.wantPlay = false;
       s.loadSeq += 1;
+      if (s.vrCtrl !== null) {
+        s.vrCtrl.detach();
+        s.vrCtrl = null;
+      }
       s.ctrl.setAvSessionEnabled(false);
       s.ctrl.silenceAndPauseNow(true);
       void s.ctrl.release();
@@ -1016,6 +1079,174 @@ export struct StoryPage {
     return ctrl;
   }
 
+  private clearVrFovHudTimer(): void {
+    if (this.vrFovHudTimer >= 0) {
+      clearTimeout(this.vrFovHudTimer);
+      this.vrFovHudTimer = -1;
+    }
+  }
+
+  private showVrFovHud(keepOpen: boolean): void {
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = true;
+    if (!keepOpen) {
+      this.vrFovHudTimer = setTimeout(() => {
+        this.vrFovHudTimer = -1;
+        this.vrFovHudVisible = false;
+      }, 900);
+    }
+  }
+
+  private isSlideVrActive(itemId: string, _rev: number): boolean {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot !== undefined) {
+      return slot.vrActive;
+    }
+    const item: VideoCardItem | null = this.findItemById(itemId);
+    return item !== null && item.is360 === true;
+  }
+
+  private effectiveSlotSurfaceId(slot: StoryPlayerSlot): string {
+    return (slot.vrActive && slot.vrVideoSurfaceId !== '') ? slot.vrVideoSurfaceId : slot.surfaceId;
+  }
+
+  private syncActiveVrUiFromSlot(slot: StoryPlayerSlot | null): void {
+    if (slot === null) {
+      this.activeSlideIsVr = false;
+      this.activeSlideVrOn = false;
+      this.vrDragLocked = false;
+      this.vrFovHudVisible = false;
+      return;
+    }
+    this.activeSlideIsVr = slot.is360;
+    this.activeSlideVrOn = slot.vrActive;
+    if (!slot.vrActive) {
+      this.vrDragLocked = false;
+      this.vrFovHudVisible = false;
+    } else if (slot.vrCtrl !== null) {
+      this.vrProjectionMode = slot.vrCtrl.getProjectionMode();
+      this.vrFovDeg = Math.round(slot.vrCtrl.getFovDeg());
+    }
+  }
+
+  private markSlotAsVr(slot: StoryPlayerSlot): void {
+    slot.is360 = true;
+    slot.is360Checked = true;
+    const isActive: boolean = this.activeSlotId === slot.itemId;
+    if (isActive) {
+      this.activeSlideIsVr = true;
+    }
+    if (!slot.vrActive && !slot.vrUserDisabled && isActive) {
+      this.enableVrForSlot(slot, true);
+    }
+  }
+
+  private enableVrForSlot(slot: StoryPlayerSlot, autoTriggered: boolean): void {
+    if (!slot.vrActive && slot.surfaceId !== '') {
+      slot.ctrl.markSurfaceDetached(slot.surfaceId);
+    }
+    slot.vrActive = true;
+    slot.vrUserDisabled = false;
+    this.bumpSlotVisualRev();
+    if (this.activeSlotId === slot.itemId) {
+      this.activeSlideVrOn = true;
+      this.vrProjectionMode = VR_PROJ_SPHERE;
+      this.vrFovDeg = VR_FOV_DEFAULT;
+      if (autoTriggered) {
+        if (!this.vrAutoToastIds.has(slot.itemId)) {
+          this.vrAutoToastIds.add(slot.itemId);
+          Toast.info('已开启 360° 全景视角，横滑或转动手机环顾');
+        }
+      } else {
+        Haptics.tick();
+        Toast.ok('已开启 360° 全景视角');
+      }
+    }
+  }
+
+  private disableVrForSlot(slot: StoryPlayerSlot, userManual: boolean): void {
+    if (userManual) {
+      slot.vrUserDisabled = true;
+    }
+    slot.vrActive = false;
+    const oldVrSid: string = slot.vrVideoSurfaceId;
+    slot.vrVideoSurfaceId = '';
+    if (slot.vrCtrl !== null) {
+      slot.vrCtrl.detach();
+      slot.vrCtrl = null;
+    }
+    if (oldVrSid !== '') {
+      slot.ctrl.markSurfaceDetached(oldVrSid);
+    }
+    this.bumpSlotVisualRev();
+    if (this.activeSlotId === slot.itemId) {
+      this.activeSlideVrOn = false;
+      this.vrDragLocked = false;
+      this.vrFovHudVisible = false;
+      if (userManual) {
+        Haptics.tick();
+        Toast.info('已切换为普通平面画面');
+      }
+    }
+  }
+
+  private toggleCurrentVrMode(): void {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot === null) {
+      return;
+    }
+    if (slot.vrActive) {
+      this.disableVrForSlot(slot, true);
+    } else {
+      this.enableVrForSlot(slot, false);
+    }
+  }
+
+  private toggleCurrentVrGyro(): void {
+    const next: boolean = !this.vrGyroOn;
+    this.vrGyroOn = next;
+    Haptics.tick();
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    const ok: boolean = (slot !== null && slot.vrCtrl !== null) ? slot.vrCtrl.setGyroEnabled(next) : next;
+    if (!next) {
+      Toast.info('已关闭陀螺仪');
+    } else if (!ok) {
+      Toast.info('当前设备不支持陀螺仪，可拖曳旋转视角');
+    } else {
+      Toast.info('已开启陀螺仪体感视角');
+    }
+  }
+
+  private recenterCurrentVr(): void {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    if (slot === null || slot.vrCtrl === null) {
+      return;
+    }
+    Haptics.tick();
+    slot.vrCtrl.recenterAnimated();
+    this.vrFovDeg = VR_FOV_DEFAULT;
+    Toast.info('已回正全景视角');
+  }
+
+  private setCurrentVrProjection(mode: number): void {
+    const slot: StoryPlayerSlot | null = this.activeSlot();
+    this.vrProjectionMode = mode;
+    if (slot !== null && slot.vrCtrl !== null) {
+      slot.vrCtrl.setProjectionMode(mode);
+    }
+    Haptics.tick();
+    Toast.info('全景视图：' + vrProjectionLabel(mode));
+  }
+
+  private toggleVrDragLock(): void {
+    if (!this.activeSlideVrOn) {
+      return;
+    }
+    this.vrDragLocked = !this.vrDragLocked;
+    Haptics.tick();
+    Toast.info(this.vrDragLocked ? '已锁定上下切屏，可单指 360° 全向自由拖曳' : '已恢复上下滑切换视频');
+  }
+
   private handleSlideSurfaceLoaded(idx: number, itemId: string, surfaceId: string): void {
     if (!this.pageActive || surfaceId === '') {
       return;
@@ -1028,6 +1259,9 @@ export struct StoryPage {
     if (slot !== undefined) {
       slot.idx = resolvedIdx;
       slot.surfaceId = surfaceId;
+      if (slot.vrActive) {
+        return;
+      }
       if (this.activeSlotId === itemId && slot.wantPlay) {
         const curSt: string = slot.ctrl.getState();
         if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
@@ -1040,6 +1274,7 @@ export struct StoryPage {
     } else {
       const initW: number = (item !== null && item.width !== undefined && item.width > 0) ? item.width : 9;
       const initH: number = (item !== null && item.height !== undefined && item.height > 0) ? item.height : 16;
+      const itemIs360: boolean = item !== null && item.is360 === true;
       const ctrl: AvPlayerController = this.createSlotController(itemId);
       slot = {
         itemId: itemId,
@@ -1060,7 +1295,13 @@ export struct StoryPage {
         currentMs: 0,
         currentQuality: 0,
         acceptQualities: [],
-        errorMsg: ''
+        errorMsg: '',
+        is360: itemIs360,
+        is360Checked: itemIs360,
+        vrActive: false,
+        vrUserDisabled: false,
+        vrVideoSurfaceId: '',
+        vrCtrl: null
       };
       this.slots.set(itemId, slot);
       void ctrl.init(surfaceId);
@@ -1073,7 +1314,113 @@ export struct StoryPage {
     }
   }
 
-  private handleSlideSurfaceDestroyed(itemId: string): void {
+  private handleSlideVrSurfaceLoaded(idx: number, itemId: string, videoSurfaceId: string, vrCtrl: VrController): void {
+    if (!this.pageActive || videoSurfaceId === '') {
+      return;
+    }
+    const item: VideoCardItem | null = (idx >= 0 && idx < this.items.length && this.items[idx].id === itemId)
+      ? this.items[idx]
+      : this.findItemById(itemId);
+    const resolvedIdx: number = item !== null ? this.findIndexById(itemId, idx) : idx;
+    let slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      const initW: number = (item !== null && item.width !== undefined && item.width > 0) ? item.width : 9;
+      const initH: number = (item !== null && item.height !== undefined && item.height > 0) ? item.height : 16;
+      const ctrl: AvPlayerController = this.createSlotController(itemId);
+      slot = {
+        itemId: itemId,
+        idx: resolvedIdx,
+        surfaceId: '',
+        ctrl: ctrl,
+        loadSeq: 0,
+        loadState: 'idle',
+        wantPlay: false,
+        firstFrameReady: false,
+        preparedReady: false,
+        isHdr: false,
+        bvid: item !== null ? this.resolveItemBvid(item) : '',
+        cid: item !== null ? item.cid : 0,
+        videoW: initW,
+        videoH: initH,
+        durationMs: item !== null ? item.duration * 1000 : 0,
+        currentMs: 0,
+        currentQuality: 0,
+        acceptQualities: [],
+        errorMsg: '',
+        is360: true,
+        is360Checked: true,
+        vrActive: true,
+        vrUserDisabled: false,
+        vrVideoSurfaceId: videoSurfaceId,
+        vrCtrl: vrCtrl
+      };
+      this.slots.set(itemId, slot);
+    } else {
+      slot.idx = resolvedIdx;
+      slot.vrActive = true;
+      slot.vrVideoSurfaceId = videoSurfaceId;
+      slot.vrCtrl = vrCtrl;
+    }
+
+    const isActive: boolean = this.activeSlotId === itemId || resolvedIdx === this.currentIndex;
+    vrCtrl.setProjectionMode(this.vrProjectionMode);
+    vrCtrl.setGyroEnabled(this.vrGyroOn);
+    vrCtrl.setPaused(!isActive || this.appBackgrounded);
+
+    if (isActive && slot.wantPlay) {
+      const curSt: string = slot.ctrl.getState();
+      if (curSt === 'playing' || curSt === 'paused' || curSt === 'prepared') {
+        slot.ctrl.updateSurface(videoSurfaceId);
+        void slot.ctrl.handleForegroundReturn(videoSurfaceId);
+        this.syncActiveVrUiFromSlot(slot);
+        return;
+      }
+    }
+    void slot.ctrl.init(videoSurfaceId);
+    if (resolvedIdx === this.currentIndex) {
+      this.activateSlide(resolvedIdx, false);
+    } else if (resolvedIdx === this.currentIndex + 1 && this.preloadWindowOpen) {
+      this.preloadNextSlide(this.currentIndex);
+    }
+  }
+
+  private handleNormalSurfaceDetached(itemId: string, oldSid: string): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    const sid: string = oldSid !== '' ? oldSid : slot.surfaceId;
+    if (sid !== '' && slot.surfaceId === sid) {
+      slot.surfaceId = '';
+    }
+    if (sid !== '' && !slot.vrActive) {
+      slot.ctrl.markSurfaceDetached(sid);
+    }
+  }
+
+  private handleVrSurfaceDetached(itemId: string, oldVideoSid: string): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    if (oldVideoSid !== '' && slot.vrVideoSurfaceId === oldVideoSid) {
+      slot.vrVideoSurfaceId = '';
+    }
+    if (oldVideoSid !== '') {
+      slot.ctrl.markSurfaceDetached(oldVideoSid);
+    }
+  }
+
+  private handleSlideVrInitFailed(itemId: string): void {
+    const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+    if (slot === undefined) {
+      return;
+    }
+    Toast.info('当前设备暂不支持全景渲染，已回退普通画面');
+    this.disableVrForSlot(slot, false);
+  }
+
+  private handleSlideDisappeared(itemId: string): void {
     const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
     if (slot === undefined) {
       return;
@@ -1081,17 +1428,27 @@ export struct StoryPage {
     // 开启后台播放且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
     if ((this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
       PrefsStore.settings().bgPlay && this.activeSlotId === itemId && !this.pageDisposed) {
-      const oldSid: string = slot.surfaceId;
+      const oldSid: string = this.effectiveSlotSurfaceId(slot);
       slot.surfaceId = '';
+      slot.vrVideoSurfaceId = '';
+      if (slot.vrCtrl !== null) {
+        slot.vrCtrl.detach();
+        slot.vrCtrl = null;
+      }
       slot.ctrl.markSurfaceDetached(oldSid);
       return;
     }
     this.slots.delete(itemId);
     if (this.activeSlotId === itemId) {
       this.activeSlotId = '';
+      this.syncActiveVrUiFromSlot(null);
     }
     slot.wantPlay = false;
     slot.loadSeq += 1;
+    if (slot.vrCtrl !== null) {
+      slot.vrCtrl.detach();
+      slot.vrCtrl = null;
+    }
     slot.ctrl.setAvSessionEnabled(false);
     slot.ctrl.silenceAndPauseNow(true);
     void slot.ctrl.release();
@@ -1141,7 +1498,7 @@ export struct StoryPage {
    * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
    */
   private slideShiftUp(item: VideoCardItem, rev: number): number {
-    if (this.storyFillMode || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+    if (this.storyFillMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
       return 0;
     }
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
@@ -1200,7 +1557,7 @@ export struct StoryPage {
     forceFresh: boolean,
     resumeMs: number = 0
   ): Promise<void> {
-    if (!this.pageActive || slot.surfaceId === '' || this.slots.get(slot.itemId) !== slot) {
+    if (!this.pageActive || this.effectiveSlotSurfaceId(slot) === '' || this.slots.get(slot.itemId) !== slot) {
       return;
     }
     const item: VideoCardItem | null = (slot.idx >= 0 && slot.idx < this.items.length && this.items[slot.idx].id === slot.itemId)
@@ -1218,7 +1575,7 @@ export struct StoryPage {
     slot.errorMsg = '';
     slot.currentMs = resumeMs;
     slot.ctrl.abortCurrentLoad();
-    void slot.ctrl.init(slot.surfaceId);
+    void slot.ctrl.init(this.effectiveSlotSurfaceId(slot));
 
     const cfg: AppSettings = PrefsStore.settings();
     const storyQn: number = this.resolveStoryQuality();
@@ -1250,6 +1607,10 @@ export struct StoryPage {
           if (wd.duration > 0) {
             slot.durationMs = wd.duration * 1000;
           }
+          slot.is360Checked = true;
+          if (wd.is360 === true) {
+            this.markSlotAsVr(slot);
+          }
         }
       }
       stream = await warm.streamTask;
@@ -1278,6 +1639,10 @@ export struct StoryPage {
         if (detail.duration > 0) {
           slot.durationMs = detail.duration * 1000;
         }
+        slot.is360Checked = true;
+        if (detail.is360 === true) {
+          this.markSlotAsVr(slot);
+        }
       }
     }
 
@@ -1293,6 +1658,22 @@ export struct StoryPage {
 
     slot.bvid = bvid;
     slot.cid = cid;
+    // 若当前条尚未核验是否 360° 全景视频（如由 feed 直出 cid 跳过 fetchDetail），并发异步核验，绝不阻塞首帧起播
+    if (!slot.is360Checked && bvid !== '') {
+      slot.is360Checked = true;
+      const probeSlot: StoryPlayerSlot = slot;
+      const probeSeq: number = seq;
+      void BiliVideoApi.fetchDetail(bvid).then((d: VideoDetailModel | null) => {
+        if (!this.pageActive || probeSeq !== probeSlot.loadSeq || this.slots.get(probeSlot.itemId) !== probeSlot) {
+          return;
+        }
+        if (d !== null && d.is360 === true) {
+          this.markSlotAsVr(probeSlot);
+        }
+      });
+    } else if (slot.is360 && !slot.vrActive && !slot.vrUserDisabled && this.activeSlotId === slot.itemId) {
+      this.enableVrForSlot(slot, true);
+    }
     if (this.activeSlotId === slot.itemId) {
       this.currentCid = cid;
       this.videoW = slot.videoW;
@@ -1447,6 +1828,10 @@ export struct StoryPage {
     this.isSeeking = false;
     this.isPanSeeking = false;
     this.panSeekCancelArmed = false;
+    this.vrDragLocked = false;
+    this.vrPanning = false;
+    this.vrPinching = false;
+    this.vrFovHudVisible = false;
 
     if (PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
       this.speedLockedBySlide = false;
@@ -1461,6 +1846,9 @@ export struct StoryPage {
         return;
       }
       s.wantPlay = false;
+      if (s.vrCtrl !== null) {
+        s.vrCtrl.setPaused(true);
+      }
       s.ctrl.setAvSessionEnabled(false);
       const st: string = s.ctrl.getState();
       if (st === 'playing' || s.loadState === 'playing') {
@@ -1477,7 +1865,8 @@ export struct StoryPage {
       void this.loadMoreFeed(targetItem.aid, this.resolveItemBvid(targetItem), false);
     }
 
-    if (existingSlot === undefined || existingSlot.surfaceId === '') {
+    if (existingSlot === undefined || this.effectiveSlotSurfaceId(existingSlot) === '') {
+      this.syncActiveVrUiFromSlot(existingSlot ?? null);
       this.firstFrameReady = false;
       this.isPlaying = false;
       this.isBuffering = true;
@@ -1502,6 +1891,13 @@ export struct StoryPage {
     existingSlot.idx = idx;
     existingSlot.ctrl.setAvSessionEnabled(true);
     existingSlot.ctrl.setSpeed(this.playbackSpeed);
+    if (existingSlot.is360 && !existingSlot.vrUserDisabled && !existingSlot.vrActive) {
+      this.enableVrForSlot(existingSlot, true);
+    } else if (existingSlot.vrActive && existingSlot.vrCtrl !== null) {
+      existingSlot.vrCtrl.setPaused(false);
+      existingSlot.vrCtrl.setGyroEnabled(this.vrGyroOn);
+    }
+    this.syncActiveVrUiFromSlot(existingSlot);
     this.videoW = existingSlot.videoW;
     this.videoH = existingSlot.videoH;
     this.durationMs = existingSlot.durationMs > 0 ? existingSlot.durationMs : (targetItem.duration * 1000);
@@ -2370,6 +2766,7 @@ export struct StoryPage {
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
+    this.clearVrFovHudTimer();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
     SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -3062,7 +3459,8 @@ export struct StoryPage {
       duration: it.duration,
       startMs: this.currentMs,
       videoWidth: vw > 0 ? vw : undefined,
-      videoHeight: vh > 0 ? vh : undefined
+      videoHeight: vh > 0 ? vh : undefined,
+      is360: this.activeSlideIsVr || this.activeSlideVrOn
     };
     this.stack.pushPathByName('player', p);
   }
@@ -4303,56 +4701,91 @@ export struct StoryPage {
 
   @Builder
   storyQualitySheet() {
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Text('竖屏清晰度')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-        Blank()
-        if (this.storyFeedSourceLabel !== '') {
-          Text('推荐源：' + this.storyFeedSourceLabel)
-            .fontSize(11)
-            .fontColor(Tokens.accent)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-        }
-      }
-      .width('100%')
-      .padding({ bottom: 4 })
-      .alignItems(VerticalAlign.Center)
-      ForEach(this.storyQualityOptions(), (opt: StoryQualityOption) => {
-        Row({ space: 10 }) {
-          Text(opt.label)
-            .fontSize(Tokens.fsBody)
-            .fontWeight(PrefsStore.settings().storyQuality === opt.qn ? FontWeight.Bold : FontWeight.Normal)
-            .fontColor(PrefsStore.settings().storyQuality === opt.qn ? Tokens.accent : Tokens.fg)
-            .layoutWeight(1)
-          if (opt.qn === 0 && this.activeQuality > 0) {
-            Text('当前 ' + storyQualityLabel(this.activeQuality))
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-          }
-          if (PrefsStore.settings().storyQuality === opt.qn) {
-            SymbolGlyph($r('sys.symbol.checkmark'))
-              .fontSize(15)
-              .fontColor([Tokens.accent])
+    Scroll() {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          Text('竖屏清晰度与全景')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          if (this.storyFeedSourceLabel !== '') {
+            Text('推荐源：' + this.storyFeedSourceLabel)
+              .fontSize(11)
+              .fontColor(Tokens.accent)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
           }
         }
         .width('100%')
-        .height(44)
-        .padding({ left: 14, right: 14 })
+        .padding({ bottom: 4 })
+        .alignItems(VerticalAlign.Center)
+
+        // 360° 全景 / VR 手动适配开关（置顶免截断，支持未打标的全景视频手动切换）
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('360° 全景模式')
+              .fontSize(Tokens.fsBody)
+              .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.activeSlideVrOn ? Tokens.accent : Tokens.fg)
+            Text(this.activeSlideVrOn ? '已开启球面全景渲染与视角交互' : '手动开启全景视角适配（VR 视频将自动开启）')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Text(this.activeSlideVrOn ? '已开启' : '未开启')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.activeSlideVrOn ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.activeSlideVrOn ? Tokens.accent : Tokens.surface)
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
         .borderRadius(Tokens.rCard)
-        .backgroundColor(PrefsStore.settings().storyQuality === opt.qn ? Tokens.accentSoft : Tokens.surface2)
+        .backgroundColor(this.activeSlideVrOn ? Tokens.accentSoft : Tokens.surface2)
         .onClick(() => {
-          Haptics.tap();
-          this.applyStoryQualityChoice(opt.qn);
+          this.qualitySheetOpen = false;
+          this.toggleCurrentVrMode();
         })
-      }, (opt: StoryQualityOption) => 'sq_' + opt.qn + '_' + (PrefsStore.settings().storyQuality === opt.qn ? '1' : '0') + '_' + this.activeQuality)
+
+        ForEach(this.storyQualityOptions(), (opt: StoryQualityOption) => {
+          Row({ space: 10 }) {
+            Text(opt.label)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(PrefsStore.settings().storyQuality === opt.qn ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(PrefsStore.settings().storyQuality === opt.qn ? Tokens.accent : Tokens.fg)
+              .layoutWeight(1)
+            if (opt.qn === 0 && this.activeQuality > 0) {
+              Text('当前 ' + storyQualityLabel(this.activeQuality))
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
+            }
+            if (PrefsStore.settings().storyQuality === opt.qn) {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(15)
+                .fontColor([Tokens.accent])
+            }
+          }
+          .width('100%')
+          .height(44)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(PrefsStore.settings().storyQuality === opt.qn ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => {
+            Haptics.tap();
+            this.applyStoryQualityChoice(opt.qn);
+          })
+        }, (opt: StoryQualityOption) => 'sq_' + opt.qn + '_' + (PrefsStore.settings().storyQuality === opt.qn ? '1' : '0') + '_' + this.activeQuality)
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 26 })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 26 })
+    .scrollBar(BarState.Off)
     .backgroundColor(Tokens.bg)
   }
 
@@ -4384,11 +4817,24 @@ export struct StoryPage {
                       renderW: this.slideRenderBox(item, this.slotVisualRev).w,
                       renderH: this.slideRenderBox(item, this.slotVisualRev).h,
                       hdrActive: idx === this.currentIndex && this.isHdrActive,
+                      vrActive: this.isSlideVrActive(item.id, this.slotVisualRev),
                       onSurfaceLoaded: (sIdx: number, id: string, sid: string) => {
                         this.handleSlideSurfaceLoaded(sIdx, id, sid);
                       },
-                      onSurfaceDestroyed: (id: string) => {
-                        this.handleSlideSurfaceDestroyed(id);
+                      onNormalSurfaceDetached: (id: string, sid: string) => {
+                        this.handleNormalSurfaceDetached(id, sid);
+                      },
+                      onVrSurfaceLoaded: (sIdx: number, id: string, vSid: string, vrCtrl: VrController) => {
+                        this.handleSlideVrSurfaceLoaded(sIdx, id, vSid, vrCtrl);
+                      },
+                      onVrSurfaceDetached: (id: string, vSid: string) => {
+                        this.handleVrSurfaceDetached(id, vSid);
+                      },
+                      onVrInitFailed: (id: string) => {
+                        this.handleSlideVrInitFailed(id);
+                      },
+                      onSlideDisappeared: (id: string) => {
+                        this.handleSlideDisappeared(id);
                       }
                     })
                   }
@@ -4512,9 +4958,23 @@ export struct StoryPage {
                             }
                           }
                         }),
-                      PanGesture({ direction: PanDirection.Horizontal, distance: 16 })
+                      PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
                         .onActionStart(() => {
-                          if (this.longPressBoosting || this.durationMs <= 0) {
+                          if (this.longPressBoosting || this.vrPinching) {
+                            return;
+                          }
+                          if (this.activeSlideVrOn && idx === this.currentIndex) {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              this.clearSingleTapTimer();
+                              this.vrPanning = true;
+                              this.vrPanLastX = 0;
+                              this.vrPanLastY = 0;
+                              slot.vrCtrl.onDragStart();
+                              return;
+                            }
+                          }
+                          if (this.durationMs <= 0) {
                             return;
                           }
                           this.clearSingleTapTimer();
@@ -4524,6 +4984,17 @@ export struct StoryPage {
                           this.seekPreviewMs = this.currentMs;
                         })
                         .onActionUpdate((e: GestureEvent) => {
+                          if (this.vrPanning) {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              const dx: number = e.offsetX - this.vrPanLastX;
+                              const dy: number = e.offsetY - this.vrPanLastY;
+                              this.vrPanLastX = e.offsetX;
+                              this.vrPanLastY = e.offsetY;
+                              slot.vrCtrl.onDragDelta(dx, dy, this.stageW, this.stageH, false);
+                            }
+                            return;
+                          }
                           if (!this.isPanSeeking || this.durationMs <= 0) {
                             return;
                           }
@@ -4538,7 +5009,15 @@ export struct StoryPage {
                             this.seekPreviewMs = Math.max(0, Math.min(this.durationMs, this.panStartMs + deltaMs));
                           }
                         })
-                        .onActionEnd(() => {
+                        .onActionEnd((e: GestureEvent) => {
+                          if (this.vrPanning) {
+                            this.vrPanning = false;
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              slot.vrCtrl.onDragEnd(e.velocityX, 0, this.stageW, this.stageH, false);
+                            }
+                            return;
+                          }
                           if (!this.isPanSeeking) {
                             return;
                           }
@@ -4557,11 +5036,43 @@ export struct StoryPage {
                           }
                         })
                         .onActionCancel(() => {
+                          if (this.vrPanning) {
+                            this.vrPanning = false;
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              slot.vrCtrl.onDragCancel();
+                            }
+                          }
                           this.isPanSeeking = false;
                           this.panSeekCancelArmed = false;
                         }),
                       PinchGesture({ fingers: 2, distance: 12 })
+                        .onActionStart(() => {
+                          if (this.activeSlideVrOn && idx === this.currentIndex) {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              this.vrPinching = true;
+                              this.vrPanning = false;
+                              slot.vrCtrl.onPinchStart();
+                              this.showVrFovHud(true);
+                            }
+                          }
+                        })
+                        .onActionUpdate((e: GestureEvent) => {
+                          if (this.vrPinching && this.activeSlideVrOn && idx === this.currentIndex) {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null && Number.isFinite(e.scale) && e.scale > 0) {
+                              this.vrFovDeg = Math.round(slot.vrCtrl.onPinchUpdate(e.scale));
+                              this.showVrFovHud(true);
+                            }
+                          }
+                        })
                         .onActionEnd((e: GestureEvent) => {
+                          if (this.vrPinching) {
+                            this.vrPinching = false;
+                            this.showVrFovHud(false);
+                            return;
+                          }
                           if (e.scale > 1.15 && !this.storyFillMode) {
                             this.storyFillMode = true;
                             Haptics.tick();
@@ -4572,11 +5083,102 @@ export struct StoryPage {
                             Toast.info('已恢复完整画面');
                           }
                         })
+                        .onActionCancel(() => {
+                          if (this.vrPinching) {
+                            this.vrPinching = false;
+                            this.showVrFovHud(false);
+                          }
+                        })
                     )
                   )
                   .onClick(() => {
                     this.handleStageTap();
                   })
+
+                // 360° 全景「自由拖」锁定层：锁定上下切屏后支持单指全向 360° 水平+俯仰拖曳与双指 FOV 缩放
+                if (idx === this.currentIndex && this.activeSlideVrOn && this.vrDragLocked) {
+                  Row()
+                    .width('100%')
+                    .height('100%')
+                    .backgroundColor('#01000000')
+                    .gesture(
+                      GestureGroup(GestureMode.Parallel,
+                        PanGesture({ direction: PanDirection.All, distance: 8 })
+                          .onActionStart(() => {
+                            if (this.vrPinching) {
+                              return;
+                            }
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              this.clearSingleTapTimer();
+                              this.vrPanning = true;
+                              this.vrPanLastX = 0;
+                              this.vrPanLastY = 0;
+                              slot.vrCtrl.onDragStart();
+                            }
+                          })
+                          .onActionUpdate((e: GestureEvent) => {
+                            if (!this.vrPanning || this.vrPinching) {
+                              return;
+                            }
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              const dx: number = e.offsetX - this.vrPanLastX;
+                              const dy: number = e.offsetY - this.vrPanLastY;
+                              this.vrPanLastX = e.offsetX;
+                              this.vrPanLastY = e.offsetY;
+                              slot.vrCtrl.onDragDelta(dx, dy, this.stageW, this.stageH, true);
+                            }
+                          })
+                          .onActionEnd((e: GestureEvent) => {
+                            if (this.vrPanning) {
+                              this.vrPanning = false;
+                              const slot: StoryPlayerSlot | null = this.activeSlot();
+                              if (slot !== null && slot.vrCtrl !== null) {
+                                slot.vrCtrl.onDragEnd(e.velocityX, e.velocityY, this.stageW, this.stageH, true);
+                              }
+                            }
+                          })
+                          .onActionCancel(() => {
+                            if (this.vrPanning) {
+                              this.vrPanning = false;
+                              const slot: StoryPlayerSlot | null = this.activeSlot();
+                              if (slot !== null && slot.vrCtrl !== null) {
+                                slot.vrCtrl.onDragCancel();
+                              }
+                            }
+                          }),
+                        PinchGesture({ fingers: 2, distance: 12 })
+                          .onActionStart(() => {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (slot !== null && slot.vrCtrl !== null) {
+                              this.vrPinching = true;
+                              this.vrPanning = false;
+                              slot.vrCtrl.onPinchStart();
+                              this.showVrFovHud(true);
+                            }
+                          })
+                          .onActionUpdate((e: GestureEvent) => {
+                            const slot: StoryPlayerSlot | null = this.activeSlot();
+                            if (this.vrPinching && slot !== null && slot.vrCtrl !== null && Number.isFinite(e.scale) && e.scale > 0) {
+                              this.vrFovDeg = Math.round(slot.vrCtrl.onPinchUpdate(e.scale));
+                              this.showVrFovHud(true);
+                            }
+                          })
+                          .onActionEnd(() => {
+                            this.vrPinching = false;
+                            this.showVrFovHud(false);
+                          })
+                          .onActionCancel(() => {
+                            this.vrPinching = false;
+                            this.showVrFovHud(false);
+                          })
+                      )
+                    )
+                    .onClick(() => {
+                      this.handleStageTap();
+                    })
+                }
 
                 // 暂停大播放按钮（跟随画面中心挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
                 if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
@@ -4822,6 +5424,7 @@ export struct StoryPage {
           .index(this.initialIndex)
           .vertical(true)
           .loop(false)
+          .disableSwipe(this.activeSlideVrOn && this.vrDragLocked)
           .cachedCount(1)
           .curve(Curve.Ease)
           .duration(280)
@@ -5011,67 +5614,170 @@ export struct StoryPage {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        // 顶部返回按钮与右上角清晰度切换胶囊（紧贴状态栏安全区下方）
-        Row() {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(19)
+        // 360° 全景双指缩放视场角 HUD
+        if (this.activeSlideVrOn && this.vrFovHudVisible && !this.isPanSeeking && !this.isSeeking) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(14)
               .fontColor(['#FFFFFF'])
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#59000000')
-          .onClick(() => {
-            if (this.popCommitted) {
-              return;
-            }
-            Haptics.tap();
-            const hadPushInFlight: boolean = this.heroPushRunning;
-            if (hadPushInFlight) {
-              this.finishActiveHeroPushIfAny();
-            }
-            this.popCommitted = true;
-            this.pageActive = false;
-            this.clearPendingNextPrefetch();
-            if (this.canHeroPopToOrb()) {
-              this.prepareHeroPopVisuals();
-            }
-            this.silenceAllSlots(true);
-            if (hadPushInFlight) {
-              this.heroDeferredPopTimer = setTimeout(() => {
-                this.heroDeferredPopTimer = -1;
-                if (!this.pageDisposed) {
-                  this.stack.pop();
-                }
-              }, 24);
-            } else {
-              this.stack.pop();
-            }
-          })
-
-          Blank()
-
-          Row({ space: 4 }) {
-            Text(this.activeQuality > 0
-              ? storyQualityLabel(this.activeQuality)
-              : storyQualityLabel(this.resolveStoryQuality()))
-              .fontSize(11.5)
+            Text('全景视场角 ' + Math.round(this.vrFovDeg) + '°')
+              .fontSize(12.5)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
-            SymbolGlyph($r('sys.symbol.chevron_down'))
-              .fontSize(10.5)
-              .fontColor(['#CCFFFFFF'])
           }
-          .height(30)
-          .padding({ left: 11, right: 9 })
-          .borderRadius(15)
-          .backgroundColor('#59000000')
-          .border({ width: 0.5, color: '#33FFFFFF' })
-          .onClick(() => {
-            Haptics.tap();
-            this.qualitySheetOpen = true;
-          })
+          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#C4000000')
+          .border({ width: 0.5, color: '#38FFFFFF' })
+          .hitTestBehavior(HitTestMode.None)
+        }
+
+        // 顶部返回按钮与右上角清晰度/全景切换胶囊（紧贴状态栏安全区下方）
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(19)
+                .fontColor(['#FFFFFF'])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor('#59000000')
+            .onClick(() => {
+              if (this.popCommitted) {
+                return;
+              }
+              Haptics.tap();
+              const hadPushInFlight: boolean = this.heroPushRunning;
+              if (hadPushInFlight) {
+                this.finishActiveHeroPushIfAny();
+              }
+              this.popCommitted = true;
+              this.pageActive = false;
+              this.clearPendingNextPrefetch();
+              if (this.canHeroPopToOrb()) {
+                this.prepareHeroPopVisuals();
+              }
+              this.silenceAllSlots(true);
+              if (hadPushInFlight) {
+                this.heroDeferredPopTimer = setTimeout(() => {
+                  this.heroDeferredPopTimer = -1;
+                  if (!this.pageDisposed) {
+                    this.stack.pop();
+                  }
+                }, 24);
+              } else {
+                this.stack.pop();
+              }
+            })
+
+            Blank()
+
+            if (this.activeSlideIsVr || this.activeSlideVrOn) {
+              Text('360°')
+                .fontSize(11.5)
+                .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .height(30)
+                .padding({ left: 10, right: 10 })
+                .borderRadius(15)
+                .backgroundColor(this.activeSlideVrOn ? '#CCFB7299' : '#59000000')
+                .border({ width: 0.5, color: this.activeSlideVrOn ? '#E6FB7299' : '#33FFFFFF' })
+                .textAlign(TextAlign.Center)
+                .onClick(() => {
+                  this.toggleCurrentVrMode();
+                })
+            }
+
+            Row({ space: 4 }) {
+              Text(this.activeQuality > 0
+                ? storyQualityLabel(this.activeQuality)
+                : storyQualityLabel(this.resolveStoryQuality()))
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(10.5)
+                .fontColor(['#CCFFFFFF'])
+            }
+            .height(30)
+            .padding({ left: 11, right: 9 })
+            .borderRadius(15)
+            .backgroundColor('#59000000')
+            .border({ width: 0.5, color: '#33FFFFFF' })
+            .onClick(() => {
+              Haptics.tap();
+              this.qualitySheetOpen = true;
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+
+          // 360° 全景快捷操控胶囊栏（仅全景模式生效，靠右收拢避免遮挡画面主体与弹幕）
+          if (this.activeSlideVrOn) {
+            Row({ space: 6 }) {
+              Text(this.vrDragLocked ? '切视频' : '自由拖')
+                .fontSize(11)
+                .fontWeight(this.vrDragLocked ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.vrDragLocked ? '#CCFB7299' : '#73000000')
+                .border({ width: 0.5, color: this.vrDragLocked ? '#E6FB7299' : '#38FFFFFF' })
+                .onClick(() => {
+                  this.toggleVrDragLock();
+                })
+              Text(vrProjectionLabel(this.vrProjectionMode))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#73000000')
+                .border({ width: 0.5, color: '#38FFFFFF' })
+                .onClick(() => {
+                  this.setCurrentVrProjection((this.vrProjectionMode + 1) % 3);
+                })
+              Row({ space: 4 }) {
+                Circle()
+                  .width(6)
+                  .height(6)
+                  .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
+                Text('陀螺仪')
+                  .fontSize(11)
+                  .fontColor('#FFFFFF')
+              }
+              .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.vrGyroOn ? '#73FB7299' : '#73000000')
+              .border({ width: 0.5, color: this.vrGyroOn ? '#99FB7299' : '#38FFFFFF' })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.toggleCurrentVrGyro();
+              })
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                  .fontSize(11)
+                  .fontColor(['#FFFFFF'])
+                Text('回正')
+                  .fontSize(11)
+                  .fontColor('#FFFFFF')
+              }
+              .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#73000000')
+              .border({ width: 0.5, color: '#38FFFFFF' })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.recenterCurrentVr();
+              })
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.End)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
         }
         .width('100%')
         .padding({ left: 14, right: 14 })
@@ -5202,13 +5908,17 @@ export struct StoryPage {
       }
       const active: StoryPlayerSlot | null = this.activeSlot();
       const ctrl: AvPlayerController | null = active !== null ? active.ctrl : null;
+      if (active !== null && active.vrActive && active.vrCtrl !== null) {
+        active.vrCtrl.setPaused(false);
+        active.vrCtrl.setGyroEnabled(this.vrGyroOn);
+      }
       if (ctrl !== null) {
         const st: string = ctrl.getState();
         this.isPlaying = st === 'playing';
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
         }
-        void ctrl.handleForegroundReturn(active !== null ? active.surfaceId : '');
+        void ctrl.handleForegroundReturn(active !== null ? this.effectiveSlotSurfaceId(active) : '');
       }
     })
     .onHidden((reason?: VisibilityChangeReason) => {
@@ -5230,6 +5940,9 @@ export struct StoryPage {
         SafeArea.leaveWideGamut(this.wideGamutToken);
         const active: StoryPlayerSlot | null = this.activeSlot();
         this.slots.forEach((slot: StoryPlayerSlot) => {
+          if (slot.vrCtrl !== null) {
+            slot.vrCtrl.setPaused(true);
+          }
           if (active !== null && slot === active) {
             return;
           }
@@ -5289,6 +6002,11 @@ export struct StoryPage {
       }
       if (this.dmSettingsSheetOpen) {
         this.dmSettingsSheetOpen = false;
+        return true;
+      }
+      if (this.vrDragLocked) {
+        this.vrDragLocked = false;
+        Toast.info('已恢复上下滑切换视频');
         return true;
       }
       if (this.popCommitted) {

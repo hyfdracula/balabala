@@ -130,6 +130,11 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     dimH = 1280;
   }
   const badge: string = rcmdReason !== null ? asStr(rcmdReason['content']) : '';
+  const rightsObj: Record<string, Object> | null = asObj(raw['rights']);
+  const is360Card: boolean =
+    (rightsObj !== null && (rightsObj['is_360'] === true || asNum(rightsObj['is_360']) === 1)) ||
+    raw['is_360'] === true ||
+    asNum(raw['is_360']) === 1;
   const isCharge: boolean = raw['is_upower_exclusive'] === true ||
     badge.indexOf('充电专属') >= 0 ||
     asStr(raw['rights']).indexOf('upower') >= 0;
@@ -161,7 +166,8 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     height: dimH,
     isChargeOnly: isCharge,
     tid: asNum(raw['tid']) > 0 ? asNum(raw['tid']) : undefined,
-    trackId: asStr(raw['track_id']) !== '' ? asStr(raw['track_id']) : undefined
+    trackId: asStr(raw['track_id']) !== '' ? asStr(raw['track_id']) : undefined,
+    is360: is360Card
   };
   return item;
 }
@@ -593,6 +599,11 @@ export class BiliFeedApi {
         dimW = dimH;
         dimH = tmp;
       }
+      const rightsObj: Record<string, Object> | null = asObj(obj['rights']);
+      const is360Story: boolean =
+        (rightsObj !== null && (rightsObj['is_360'] === true || asNum(rightsObj['is_360']) === 1)) ||
+        obj['is_360'] === true ||
+        asNum(obj['is_360']) === 1;
       out.push({
         id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
         bvid: bvid,
@@ -616,7 +627,8 @@ export class BiliFeedApi {
         roomId: 0,
         progressSec: 0,
         width: dimW,
-        height: dimH
+        height: dimH,
+        is360: is360Story
       });
     }
     return out;

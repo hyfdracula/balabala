@@ -1,0 +1,6 @@
+{
+  "name": "libvr_render.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "Native OpenGL ES 360-degree VR panoramic video renderer"
+}

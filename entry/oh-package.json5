@@ -5,5 +5,7 @@
   "main": "",
   "author": "BalaBala Contributors",
   "license": "GPL-3.0",
-  "dependencies": {}
+  "dependencies": {
+    "libvr_render.so": "file:./src/main/cpp/types/libvr_render"
+  }
 }

@@ -34,6 +34,9 @@
       },
       {
         "name": "ohos.permission.DETECT_GESTURE"
+      },
+      {
+        "name": "ohos.permission.GYROSCOPE"
       }
     ],
     "deliveryWithInstall": true,

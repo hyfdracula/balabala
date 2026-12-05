@@ -770,7 +770,8 @@ export struct InAppPipOverlay {
         seasonId: p.seasonId,
         epId: p.epId,
         videoWidth: this.videoW,
-        videoHeight: this.videoH
+        videoHeight: this.videoH,
+        is360: p.is360
       };
       this.onExpand(routeParam);
     } finally {

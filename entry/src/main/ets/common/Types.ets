@@ -23,6 +23,7 @@ export interface PlayerRouteParam {
   playlistIndex?: number;
   videoWidth?: number;
   videoHeight?: number;
+  is360?: boolean;
 }
 
 export interface StoryRouteParam {
@@ -98,6 +99,7 @@ export interface VideoCardItem {
   liveStatus?: number;
   tid?: number;
   trackId?: string;
+  is360?: boolean;
 }
 
 export interface AccountProfile {
@@ -348,6 +350,7 @@ export interface VideoDetailModel {
   tags?: string[];
   isBangumi?: boolean;
   staffMids?: number[];
+  is360?: boolean;
 }
 
 export interface VideoStreamTrack {
@@ -514,6 +517,7 @@ export interface InAppPipPayload {
   epId?: number;
   videoWidth?: number;
   videoHeight?: number;
+  is360?: boolean;
 }
 
 export interface EmoteItem {

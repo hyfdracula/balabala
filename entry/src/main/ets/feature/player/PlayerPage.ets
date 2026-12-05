@@ -80,6 +80,15 @@ import {
   VideoShotFrameLoc,
   VideoShotPreviewCanvas
 } from '../../core/player/VideoShotPreview';
+import {
+  VR_FOV_DEFAULT,
+  VR_PROJ_DUAL_EYE,
+  VR_PROJ_PLANET,
+  VR_PROJ_SPHERE,
+  VrController,
+  vrProjectionLabel
+} from '../../core/player/VrController';
+import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -621,6 +630,12 @@ export struct PlayerPage {
   @State private cacheFolders: OfflineCacheFolder[] = [];
   @State private newCacheFolderDraft: string = '';
   @State private introScrolled: boolean = false;
+  @State private isVrVideo: boolean = false;
+  @State private vrModeActive: boolean = false;
+  @State private vrProjectionMode: number = VR_PROJ_SPHERE;
+  @State private vrGyroOn: boolean = true;
+  @State private vrFovDeg: number = VR_FOV_DEFAULT;
+  @State private vrFovHudVisible: boolean = false;
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('player');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('player_hdr');
@@ -628,6 +643,14 @@ export struct PlayerPage {
 
   private introScroller: Scroller = new Scroller();
   private xController: XComponentController = new XComponentController();
+  private vrCtrl: VrController = new VrController();
+  private vrVideoSurfaceId: string = '';
+  private vrDisplaySurfaceId: string = '';
+  private vrUserDisabledBvid: string = '';
+  private vrAutoToastBvid: string = '';
+  private vrPanLastX: number = 0;
+  private vrPanLastY: number = 0;
+  private vrFovHudTimer: number = -1;
   private avCtrl: AvPlayerController | null = null;
   private surfaceId: string = '';
   private prefetchedBvid: string = '';
@@ -1021,6 +1044,14 @@ export struct PlayerPage {
       this.videoW = this.param.videoWidth;
       this.videoH = this.param.videoHeight;
     }
+    if (this.param.is360 === true && this.param.isLive !== true) {
+      this.isVrVideo = true;
+      this.vrModeActive = true;
+      this.vrProjectionMode = VR_PROJ_SPHERE;
+      this.vrFovDeg = VR_FOV_DEFAULT;
+      this.vrCtrl.resetCameraState(false);
+      this.vrCtrl.setGyroEnabled(this.vrGyroOn);
+    }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
     this.lastFoldDisplayMode = AppStorage.get<number>('foldDisplayMode') ?? 0;
@@ -1282,6 +1313,8 @@ export struct PlayerPage {
       this.dblSeekResetTimer = -1;
     }
     this.clearZoomHudTimer();
+    this.clearVrFovHudTimer();
+    this.vrCtrl.detach();
     this.stopTripleCharge();
     this.releaseSystemVolume();
     if (this.castUnsub !== null) {
@@ -1418,9 +1451,10 @@ export struct PlayerPage {
 
   private prepareHeroPopVisuals(): void {
     this.releaseHeroPopSnap();
-    if (this.surfaceId !== '' && this.firstFrameReady && !this.audioOnlyMode) {
+    const snapSid: string = (this.vrModeActive && this.vrDisplaySurfaceId !== '') ? this.vrDisplaySurfaceId : this.surfaceId;
+    if (snapSid !== '' && this.firstFrameReady && !this.audioOnlyMode) {
       try {
-        this.heroPopSnap = image.createPixelMapFromSurfaceSync(this.surfaceId);
+        this.heroPopSnap = image.createPixelMapFromSurfaceSync(snapSid);
       } catch (_se) {
         this.heroPopSnap = null;
       }
@@ -2447,6 +2481,9 @@ export struct PlayerPage {
     this.playError = '';
     if (next) {
       this.resetVideoZoom(false);
+    }
+    if (this.vrModeActive) {
+      this.vrCtrl.setPaused(next);
     }
     Haptics.toggle(next);
     if (this.streamBundle !== null && this.avCtrl !== null) {
@@ -3718,8 +3755,166 @@ export struct PlayerPage {
     }
   }
 
+  private clearVrFovHudTimer(): void {
+    if (this.vrFovHudTimer >= 0) {
+      clearTimeout(this.vrFovHudTimer);
+      this.vrFovHudTimer = -1;
+    }
+  }
+
+  private showVrFovHud(keepOpen: boolean): void {
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = true;
+    if (!keepOpen) {
+      this.vrFovHudTimer = setTimeout(() => {
+        this.vrFovHudTimer = -1;
+        this.vrFovHudVisible = false;
+      }, 900);
+    }
+  }
+
+  private resetVrForVideoSwitch(): void {
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = false;
+    this.vrCtrl.detach();
+    this.vrCtrl.resetCameraState(false);
+    this.vrVideoSurfaceId = '';
+    this.vrDisplaySurfaceId = '';
+    this.vrUserDisabledBvid = '';
+    this.vrAutoToastBvid = '';
+    this.isVrVideo = false;
+    this.vrModeActive = false;
+    this.vrProjectionMode = VR_PROJ_SPHERE;
+    this.vrFovDeg = VR_FOV_DEFAULT;
+  }
+
+  private notifyDetectedVrVideo(bvid: string): void {
+    if (this.pageDisposed || this.param.isLive === true) {
+      return;
+    }
+    if (bvid !== '' && bvid !== this.currentBvid) {
+      return;
+    }
+    this.isVrVideo = true;
+    if (!this.vrModeActive && this.vrUserDisabledBvid !== this.currentBvid && !this.audioOnlyMode) {
+      this.enableVrMode(true);
+    }
+  }
+
+  private enableVrMode(autoTriggered: boolean): void {
+    if (this.param.isLive === true || this.audioOnlyMode) {
+      return;
+    }
+    if (!this.vrModeActive) {
+      this.resetVideoZoom(false);
+      this.vrCtrl.resetCameraState(false);
+      this.vrProjectionMode = VR_PROJ_SPHERE;
+      this.vrFovDeg = VR_FOV_DEFAULT;
+      this.vrCtrl.setMirrored(this.videoMirrored);
+      this.vrCtrl.setGyroEnabled(this.vrGyroOn);
+      if (this.surfaceId !== '' && this.avCtrl !== null) {
+        this.avCtrl.markSurfaceDetached(this.surfaceId);
+      }
+      this.vrModeActive = true;
+      if (this.currentBvid !== '' && this.vrUserDisabledBvid === this.currentBvid) {
+        this.vrUserDisabledBvid = '';
+      }
+    }
+    if (autoTriggered) {
+      if (this.vrAutoToastBvid !== this.currentBvid) {
+        this.vrAutoToastBvid = this.currentBvid;
+        Toast.info('已开启 360° 全景模式，拖曳或转动手机环顾视角');
+      }
+    } else {
+      Haptics.tick();
+      Toast.ok('已开启 360° 全景视角');
+    }
+  }
+
+  private disableVrMode(userManual: boolean): void {
+    if (userManual) {
+      this.vrUserDisabledBvid = this.currentBvid;
+      Haptics.tick();
+      Toast.info('已切换为普通平面画面');
+    }
+    this.clearVrFovHudTimer();
+    this.vrFovHudVisible = false;
+    const oldVrSid: string = this.vrVideoSurfaceId;
+    this.vrCtrl.detach();
+    this.vrVideoSurfaceId = '';
+    this.vrDisplaySurfaceId = '';
+    if (oldVrSid !== '' && this.avCtrl !== null) {
+      this.avCtrl.markSurfaceDetached(oldVrSid);
+    }
+    this.vrModeActive = false;
+  }
+
+  private toggleVrMode(): void {
+    if (this.vrModeActive) {
+      this.disableVrMode(true);
+    } else {
+      this.enableVrMode(false);
+    }
+  }
+
+  private toggleVrGyro(): void {
+    const next: boolean = !this.vrGyroOn;
+    this.vrGyroOn = next;
+    Haptics.tick();
+    const ok: boolean = this.vrCtrl.setGyroEnabled(next);
+    if (!next) {
+      Toast.info('已关闭陀螺仪，可手势拖曳环顾');
+    } else if (!ok) {
+      Toast.info('当前设备不支持陀螺仪，请手势拖曳视角');
+    } else {
+      Toast.info('已开启陀螺仪体感视角');
+    }
+    this.scheduleAutoHideControls();
+  }
+
+  private recenterVrView(): void {
+    Haptics.tick();
+    this.vrCtrl.recenterAnimated();
+    this.vrFovDeg = VR_FOV_DEFAULT;
+    Toast.info('已回正全景视角');
+    this.scheduleAutoHideControls();
+  }
+
+  private setVrProjection(mode: number): void {
+    Haptics.tick();
+    this.vrProjectionMode = mode;
+    this.vrCtrl.setProjectionMode(mode);
+    Toast.info('全景视图：' + vrProjectionLabel(mode));
+    this.scheduleAutoHideControls();
+  }
+
+  private async onVrVideoSurfaceReady(videoSid: string, displaySid: string): Promise<void> {
+    this.vrVideoSurfaceId = videoSid;
+    this.vrDisplaySurfaceId = displaySid;
+    this.vrCtrl.setMirrored(this.videoMirrored);
+    this.vrCtrl.setProjectionMode(this.vrProjectionMode);
+    this.vrCtrl.setGyroEnabled(this.vrGyroOn);
+    this.vrCtrl.setPaused(this.audioOnlyMode || this.appBackgrounded);
+    if (this.avCtrl !== null) {
+      await this.avCtrl.init(videoSid);
+      if (this.initialSessionBooted && !this.appBackgrounded) {
+        this.avCtrl.updateSurface(videoSid);
+      }
+    }
+    if (this.param.isBangumi === true && ((this.param.seasonId ?? 0) > 0 || (this.param.epId ?? 0) > 0) && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
+      await this.loadBangumiSession(this.param.seasonId ?? 0, this.param.epId ?? 0);
+    } else if (this.currentBvid !== '' && !this.initialSessionBooted) {
+      this.initialSessionBooted = true;
+      await this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+    }
+  }
+
   private async onSurfaceReady(sid: string): Promise<void> {
     this.surfaceId = sid;
+    if (this.vrModeActive) {
+      return;
+    }
     if (this.avCtrl !== null) {
       await this.avCtrl.init(sid);
       if (this.initialSessionBooted && !this.appBackgrounded) {
@@ -3755,6 +3950,7 @@ export struct PlayerPage {
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
     this.clearPendingSecondaryLoads();
+    this.resetVrForVideoSwitch();
     if (!adoptingLive) {
       this.isBuffering = true;
       this.firstFrameReady = false;
@@ -3907,6 +4103,9 @@ export struct PlayerPage {
       }
       this.viewPoints = meta.viewPoints;
       this.subtitleTracks = meta.subtitles;
+      if (meta.is360 === true) {
+        this.notifyDetectedVrVideo(bvid);
+      }
       // 云端进度兜底：当本地与路由均无续播点且刚起播在前 4 秒时，若云端存在有效断点则自动同步续播
       const cloudPosMs: number = meta.lastPlayTimeMs ?? 0;
       const cloudCid: number = meta.lastPlayCid ?? 0;
@@ -4054,6 +4253,7 @@ export struct PlayerPage {
       this.syncHdrDisplayState(false);
     }
     this.playError = '';
+    this.resetVrForVideoSwitch();
     this.liveEosReconnectCount = 0;
     if (!adoptingLive && this.avCtrl !== null) {
       this.avCtrl.abortCurrentLoad();
@@ -4389,7 +4589,8 @@ export struct PlayerPage {
       seasonId: d !== null ? d.seasonId : this.param.seasonId,
       epId: this.currentEpId > 0 ? this.currentEpId : this.param.epId,
       videoWidth: this.videoW,
-      videoHeight: this.videoH
+      videoHeight: this.videoH,
+      is360: this.isVrVideo
     };
     this.pageActive = false;
     if (willHeroPip) {
@@ -4399,7 +4600,7 @@ export struct PlayerPage {
     let popped: boolean = false;
     try {
       let handoffCtrl: AvPlayerController | null = null;
-      if (!this.audioOnlyMode && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
+      if (!this.audioOnlyMode && !this.vrModeActive && this.avCtrl !== null && this.avCtrl.canSeamlessHandoff()) {
         // 零中断移交活跃播放器给应用内小窗：不静音、不暂停、不重拉流，直接热切换渲染 Surface 保持连续播放
         handoffCtrl = this.avCtrl;
         this.avCtrl = null;
@@ -4450,6 +4651,7 @@ export struct PlayerPage {
         : (bvid === this.param.bvid && this.param.aid > 0 ? Math.floor(this.param.aid) : bvToAv(bvid)));
     this.currentAid = resolvedAidInit;
     if (isVideoChanged) {
+      this.resetVrForVideoSwitch();
       this.resetCommentStateForSwitch(true);
     } else if (this.comments.length === 0) {
       this.commentsLoading = true;
@@ -4839,6 +5041,9 @@ export struct PlayerPage {
     if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
       this.videoW = detail.width;
       this.videoH = detail.height;
+    }
+    if (detail.is360 === true) {
+      this.notifyDetectedVrVideo(detail.bvid);
     }
     if (!PrefsStore.settings().incognitoMode) {
       PrefsStore.pushLocalHistory({
@@ -5442,6 +5647,14 @@ export struct PlayerPage {
   private triggerPiP(): void {
     Haptics.tap();
     if (this.avCtrl === null) {
+      return;
+    }
+    if (this.vrModeActive) {
+      if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
+        void this.openInAppMiniWindow(false, '全景视频暂不支持系统画中画，已切入应用内小窗');
+      } else {
+        Toast.info('全景模式暂不支持系统画中画，可先退出全景或使用应用内小窗');
+      }
       return;
     }
     this.enteringPip = true;
@@ -7775,12 +7988,22 @@ export struct PlayerPage {
             }
           })
           PlayerMoreToolTile({
+            sym: $r('sys.symbol.arrow_clockwise'),
+            label: this.vrModeActive ? '退出全景' : '360°全景',
+            active: this.vrModeActive,
+            onTap: () => {
+              this.moreSheetOpen = false;
+              this.toggleVrMode();
+            }
+          })
+          PlayerMoreToolTile({
             sym: $r('sys.symbol.arrow_left_arrow_right'),
             label: '镜像翻转',
             active: this.videoMirrored,
             onTap: () => {
               Haptics.tick();
               this.videoMirrored = !this.videoMirrored;
+              this.vrCtrl.setMirrored(this.videoMirrored);
               Toast.info(this.videoMirrored ? '已开启画面水平镜像' : '已关闭画面镜像');
             }
           })
@@ -7841,6 +8064,53 @@ export struct PlayerPage {
           })
         }.width('100%')
       }.width('100%')
+
+      // 2.5 360° 全景 / VR 投影与陀螺仪控制（全景模式下展示）
+      if (this.vrModeActive) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('360° 全景视角').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text('视场角 ' + Math.round(this.vrFovDeg) + '°').fontSize(11).fontColor(Tokens.dim2)
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach([VR_PROJ_SPHERE, VR_PROJ_PLANET, VR_PROJ_DUAL_EYE], (pm: number) => {
+              Text(vrProjectionLabel(pm))
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.vrProjectionMode === pm ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.vrProjectionMode === pm ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.vrProjectionMode === pm ? Tokens.accent : Tokens.surface2)
+                .onClick(() => {
+                  this.setVrProjection(pm);
+                })
+            }, (pm: number) => 'vrp_' + pm + '_' + (this.vrProjectionMode === pm ? '1' : '0'))
+            Text(this.vrGyroOn ? '陀螺仪：开' : '陀螺仪：关')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.vrGyroOn ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.vrGyroOn ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.vrGyroOn ? Tokens.accent : Tokens.surface2)
+              .onClick(() => {
+                this.toggleVrGyro();
+              })
+            Text('视角回正')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                this.recenterVrView();
+              })
+          }.width('100%')
+        }.width('100%')
+      }
 
       // 3. CC / AI 外挂双语字幕切换与 SRT / VTT 导出
       if (this.subtitleTracks.length > 0) {
@@ -8102,31 +8372,55 @@ export struct PlayerPage {
         // 1. 原生视频舞台（直板机/方形内屏置顶，宽横屏展开态左侧分栏；单树保活避免开合重建表面）
         Stack({ alignContent: Alignment.Center }) {
           if (!this.shouldHideVideoSurfaceForHero()) {
-            XComponent({
-              id: 'balabala_video_surface',
-              type: XComponentType.SURFACE,
-              controller: this.xController
-            })
-              .width(this.renderVideoBox().w)
-              .height(this.renderVideoBox().h)
-              .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
-              .scale({
-                x: this.videoMirrored ? -this.videoScale : this.videoScale,
-                y: this.videoScale
-              })
-              .translate({ x: this.videoPanX, y: this.videoPanY })
-              .animation(this.isZoomInteracting ? null : Motion.flagshipSpring())
-              .onLoad(() => {
-                const sid: string = this.xController.getXComponentSurfaceId();
-                void this.onSurfaceReady(sid);
-              })
-              .onDestroy(() => {
-                const oldSid: string = this.surfaceId;
-                this.surfaceId = '';
-                if (this.avCtrl !== null) {
-                  this.avCtrl.markSurfaceDetached(oldSid);
+            if (this.vrModeActive) {
+              VrSurfaceView({
+                surfaceKey: 'balabala_vr_surface',
+                vrCtrl: this.vrCtrl,
+                hdrActive: this.isHdrActive,
+                onVideoSurfaceReady: (vSid: string, dSid: string) => {
+                  void this.onVrVideoSurfaceReady(vSid, dSid);
+                },
+                onVideoSurfaceDestroyed: (vSid: string) => {
+                  this.vrVideoSurfaceId = '';
+                  this.vrDisplaySurfaceId = '';
+                  if (this.avCtrl !== null) {
+                    this.avCtrl.markSurfaceDetached(vSid);
+                  }
+                },
+                onVrInitFailed: () => {
+                  Toast.info('当前设备暂不支持全景渲染，已回退普通画面');
+                  this.disableVrMode(false);
                 }
               })
+                .width('100%')
+                .height('100%')
+            } else {
+              XComponent({
+                id: 'balabala_video_surface',
+                type: XComponentType.SURFACE,
+                controller: this.xController
+              })
+                .width(this.renderVideoBox().w)
+                .height(this.renderVideoBox().h)
+                .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
+                .scale({
+                  x: this.videoMirrored ? -this.videoScale : this.videoScale,
+                  y: this.videoScale
+                })
+                .translate({ x: this.videoPanX, y: this.videoPanY })
+                .animation(this.isZoomInteracting ? null : Motion.flagshipSpring())
+                .onLoad(() => {
+                  const sid: string = this.xController.getXComponentSurfaceId();
+                  void this.onSurfaceReady(sid);
+                })
+                .onDestroy(() => {
+                  const oldSid: string = this.surfaceId;
+                  this.surfaceId = '';
+                  if (this.avCtrl !== null) {
+                    this.avCtrl.markSurfaceDetached(oldSid);
+                  }
+                })
+            }
           }
 
           // 首帧前封面占位，以及一镜到底退场冻结时作为快照淡出后的无缝底图
@@ -8397,6 +8691,18 @@ export struct PlayerPage {
                       const cfg: AppSettings = PrefsStore.settings();
                       const startX: number = e.fingerList.length > 0 ? e.fingerList[0].localX : (this.stageW * 0.5);
                       const startY: number = e.fingerList.length > 0 ? e.fingerList[0].localY : (this.stageH * 0.5);
+                      // 360° 全景模式下，单指全向拖曳直接旋转全景镜头（仅保留 12vp 系统返回侧边防误触）
+                      if (this.vrModeActive && !this.audioOnlyMode && !this.dataSaverHold && !this.cellularConfirmHold) {
+                        if (Date.now() - this.lastPinchEndMs < 160 || startX < 12 || startX > this.stageW - 12) {
+                          this.dragMode = '';
+                          return;
+                        }
+                        this.dragMode = 'vr_look';
+                        this.vrPanLastX = 0;
+                        this.vrPanLastY = 0;
+                        this.vrCtrl.onDragStart();
+                        return;
+                      }
                       // 若处于放大状态，单指拖动直接平移画面（缩小状态下保留正常进退/亮音手势）
                       if (this.videoScale > 1.0 + VIDEO_SCALE_SNAP_EPS && cfg.pinchZoomOn && !this.audioOnlyMode) {
                         this.dragMode = 'pan';
@@ -8490,7 +8796,13 @@ export struct PlayerPage {
                       if (this.isPinching) {
                         return;
                       }
-                      if (this.dragMode === 'pan') {
+                      if (this.dragMode === 'vr_look') {
+                        const dx: number = e.offsetX - this.vrPanLastX;
+                        const dy: number = e.offsetY - this.vrPanLastY;
+                        this.vrPanLastX = e.offsetX;
+                        this.vrPanLastY = e.offsetY;
+                        this.vrCtrl.onDragDelta(dx, dy, this.stageW, this.stageH, true);
+                      } else if (this.dragMode === 'pan') {
                         const maxX: number = this.maxVideoPanX(this.videoScale);
                         const maxY: number = this.maxVideoPanY(this.videoScale);
                         this.videoPanX = Math.max(-maxX, Math.min(maxX, this.panBaseX + e.offsetX));
@@ -8581,8 +8893,10 @@ export struct PlayerPage {
                         }
                       }
                     })
-                    .onActionEnd(() => {
-                      if (this.dragMode === 'seek' && this.isDraggingSlider) {
+                    .onActionEnd((e: GestureEvent) => {
+                      if (this.dragMode === 'vr_look') {
+                        this.vrCtrl.onDragEnd(e.velocityX, e.velocityY, this.stageW, this.stageH, true);
+                      } else if (this.dragMode === 'seek' && this.isDraggingSlider) {
                         const cancelled: boolean = this.seekCancelArmed;
                         this.isDraggingSlider = false;
                         this.seekCancelArmed = false;
@@ -8617,6 +8931,9 @@ export struct PlayerPage {
                       this.gestureHudText = '';
                     })
                     .onActionCancel(() => {
+                      if (this.dragMode === 'vr_look') {
+                        this.vrCtrl.onDragCancel();
+                      }
                       if (this.isDraggingSlider) {
                         this.isDraggingSlider = false;
                       }
@@ -8643,6 +8960,14 @@ export struct PlayerPage {
                 ),
                 PinchGesture({ fingers: 2 })
                   .onActionStart(() => {
+                    if (this.vrModeActive && !this.screenLocked && !this.audioOnlyMode &&
+                      !this.dataSaverHold && !this.cellularConfirmHold) {
+                      this.cancelDragForPinch();
+                      this.isPinching = true;
+                      this.vrCtrl.onPinchStart();
+                      this.showVrFovHud(true);
+                      return;
+                    }
                     if (this.screenLocked || !PrefsStore.settings().pinchZoomOn || this.audioOnlyMode ||
                       this.dataSaverHold || this.cellularConfirmHold) {
                       this.isPinching = false;
@@ -8660,6 +8985,15 @@ export struct PlayerPage {
                     this.zoomHudVisible = true;
                   })
                   .onActionUpdate((e: GestureEvent) => {
+                    if (this.vrModeActive && this.isPinching && !this.screenLocked && !this.audioOnlyMode) {
+                      if (!Number.isFinite(e.scale) || e.scale <= 0) {
+                        return;
+                      }
+                      const nextFov: number = this.vrCtrl.onPinchUpdate(e.scale);
+                      this.vrFovDeg = Math.round(nextFov);
+                      this.showVrFovHud(true);
+                      return;
+                    }
                     if (!this.isPinching || this.screenLocked || !PrefsStore.settings().pinchZoomOn || this.audioOnlyMode) {
                       return;
                     }
@@ -8696,9 +9030,21 @@ export struct PlayerPage {
                     this.zoomHudVisible = true;
                   })
                   .onActionEnd(() => {
+                    if (this.vrModeActive) {
+                      this.isPinching = false;
+                      this.lastPinchEndMs = Date.now();
+                      this.showVrFovHud(false);
+                      return;
+                    }
                     this.finishPinchZoom();
                   })
                   .onActionCancel(() => {
+                    if (this.vrModeActive) {
+                      this.isPinching = false;
+                      this.lastPinchEndMs = Date.now();
+                      this.showVrFovHud(false);
+                      return;
+                    }
                     this.finishPinchZoom();
                   })
               )
@@ -9045,6 +9391,24 @@ export struct PlayerPage {
             .backgroundColor('#C4000000')
             .border({ width: 0.5, color: '#2EFFFFFF' })
             .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.None)
+          }
+
+          // 360° 全景双指缩放 FOV 提示 HUD
+          if (this.vrModeActive && this.vrFovHudVisible && this.gestureHudText === '' && !this.isDraggingSlider) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(14)
+                .fontColor(['#FFFFFF'])
+              Text('全景视场角 ' + Math.round(this.vrFovDeg) + '°')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+            }
+            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#C4000000')
+            .border({ width: 0.5, color: '#38FFFFFF' })
             .hitTestBehavior(HitTestMode.None)
           }
 
@@ -9408,6 +9772,21 @@ export struct PlayerPage {
                         this.qualitySheetOpen = true;
                       })
                   } else {
+                    if (this.isVrVideo || this.vrModeActive) {
+                      Text('360°')
+                        .fontSize(11)
+                        .fontWeight(this.vrModeActive ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.vrModeActive ? '#CCFB7299' : '#66000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          this.toggleVrMode();
+                        })
+                    }
+
                     Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
                       .fontSize(11)
                       .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Normal)
@@ -9435,7 +9814,7 @@ export struct PlayerPage {
                         this.speedSheetOpen = true;
                       })
 
-                    if (this.showWideFullscreenPills()) {
+                    if (this.showWideFullscreenPills() && !this.vrModeActive) {
                       Text(this.aspectLabel())
                         .fontSize(11)
                         .fontColor('#FFFFFF')
@@ -9486,6 +9865,57 @@ export struct PlayerPage {
 
                 if (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) {
                   this.onlineWatchingPill(false)
+                }
+
+                // 360° 全景快捷操控条（切换投影 / 陀螺仪 / 视角回正，紧凑玻璃胶囊不遮挡画面中心）
+                if (this.vrModeActive && !this.audioOnlyMode) {
+                  Row({ space: 6 }) {
+                    Text(vrProjectionLabel(this.vrProjectionMode))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#FFFFFF')
+                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#80000000')
+                      .border({ width: 0.5, color: '#38FFFFFF' })
+                      .onClick(() => {
+                        this.setVrProjection((this.vrProjectionMode + 1) % 3);
+                      })
+                    Row({ space: 4 }) {
+                      Circle()
+                        .width(6)
+                        .height(6)
+                        .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
+                      Text('陀螺仪')
+                        .fontSize(11)
+                        .fontColor('#FFFFFF')
+                    }
+                    .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(this.vrGyroOn ? '#73FB7299' : '#80000000')
+                    .border({ width: 0.5, color: this.vrGyroOn ? '#99FB7299' : '#38FFFFFF' })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.toggleVrGyro();
+                    })
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                        .fontSize(11)
+                        .fontColor(['#FFFFFF'])
+                      Text('回正')
+                        .fontSize(11)
+                        .fontColor('#FFFFFF')
+                    }
+                    .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#80000000')
+                    .border({ width: 0.5, color: '#38FFFFFF' })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.recenterVrView();
+                    })
+                  }
+                  .padding({ left: 2, top: 2 })
                 }
               }
               .width('100%')
@@ -11864,15 +12294,20 @@ export struct PlayerPage {
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
+      if (this.vrModeActive) {
+        this.vrCtrl.setPaused(this.audioOnlyMode);
+      }
       if (this.avCtrl !== null) {
-        let liveSid: string = this.surfaceId;
-        try {
-          const queried: string = this.xController.getXComponentSurfaceId();
-          if (queried !== '') {
-            liveSid = queried;
-            this.surfaceId = queried;
+        let liveSid: string = this.vrModeActive ? this.vrVideoSurfaceId : this.surfaceId;
+        if (!this.vrModeActive) {
+          try {
+            const queried: string = this.xController.getXComponentSurfaceId();
+            if (queried !== '') {
+              liveSid = queried;
+              this.surfaceId = queried;
+            }
+          } catch (_se) {
           }
-        } catch (_se) {
         }
         const st: string = this.avCtrl.getState();
         this.isPlaying = st === 'playing';
@@ -11909,6 +12344,9 @@ export struct PlayerPage {
       if (isAppBackground) {
         // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
         this.appBackgrounded = true;
+        if (this.vrModeActive) {
+          this.vrCtrl.setPaused(true);
+        }
         SafeArea.leaveWideGamut(this.wideGamutToken);
         if (!this.enteringPip && this.avCtrl !== null) {
           if (this.canBackgroundPlay()) {
@@ -11920,6 +12358,9 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      if (this.vrModeActive) {
+        this.vrCtrl.setPaused(true);
+      }
       SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
       void SafeArea.releasePlayerPortraitLock();
       SafeArea.leaveWideGamut(this.wideGamutToken);

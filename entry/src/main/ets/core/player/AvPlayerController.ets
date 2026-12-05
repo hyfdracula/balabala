@@ -2242,6 +2242,11 @@ export class AvPlayerController {
     const av: media.AVPlayer = this.player;
     const st: string = this.getNativeState(av);
     if (st === 'initialized') {
+      if (this.prepareStarted && this.boundNativeSurfaceId !== surfaceId && this.hasRecoverableSource()) {
+        DiagLog.record('PLAYER', 'surface switched during prepare, rebuild on new surface');
+        void this.recoverPlaybackAt(this.getBestResumePosMs(), 'surface-switch-init', this.autoPlayNextPrepare, false);
+        return;
+      }
       if (this.sourceGen > 0 &&
         this.sourceGen === this.loadGen &&
         this.activeAttemptGen > 0 &&

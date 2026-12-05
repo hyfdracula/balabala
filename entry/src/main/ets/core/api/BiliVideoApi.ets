@@ -33,6 +33,7 @@ export interface PlayerV2Meta {
   viewPoints: VideoViewPoint[];
   lastPlayTimeMs?: number;
   lastPlayCid?: number;
+  is360?: boolean;
 }
 
 export interface CommentFetchMeta {
@@ -644,6 +645,12 @@ export class BiliVideoApi {
       }
     }
 
+    const rights: Record<string, Object> | null = asObj(d['rights']);
+    const is360Video: boolean =
+      (rights !== null && (rights['is_360'] === true || asNum(rights['is_360']) === 1)) ||
+      d['is_360'] === true ||
+      asNum(d['is_360']) === 1;
+
     return {
       bvid: asStr(d['bvid']),
       aid: asNum(d['aid']),
@@ -671,7 +678,8 @@ export class BiliVideoApi {
       seasonId: seasonId,
       seasonTitle: seasonTitle,
       seasonEpisodes: seasonEps,
-      staffMids: staffMids
+      staffMids: staffMids,
+      is360: is360Video
     };
   }
 
@@ -2071,11 +2079,14 @@ export class BiliVideoApi {
     }
     const lastPlayTimeMs: number = asNum(d['last_play_time']);
     const lastPlayCid: number = asNum(d['last_play_cid']);
+    const opts: Record<string, Object> | null = asObj(d['options']);
+    const is360Opt: boolean = opts !== null && (opts['is_360'] === true || asNum(opts['is_360']) === 1);
     return {
       subtitles: subs,
       viewPoints: vps,
       lastPlayTimeMs: lastPlayTimeMs > 0 ? lastPlayTimeMs : 0,
-      lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0
+      lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0,
+      is360: is360Opt
     };
   }
 
