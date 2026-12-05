@@ -169,7 +169,7 @@ export class AiCommentGuard {
     };
   }
 
-  /** 生成当前 AI / 大肥鱼过滤配置的完整签名，便于所有评论页统一感知配置变化 */
+  /** 生成当前评论过滤与大肥鱼配置的完整签名，便于所有评论页统一感知配置变化 */
   static configSignature(cfg: AppSettings): string {
     return cfg.aiCommentFilterMode + '|' +
       cfg.aiCommentEngine + '|' +
@@ -178,7 +178,20 @@ export class AiCommentGuard {
       cfg.dafeiyuTier + '|' +
       cfg.dafeiyuSubMode + '|' +
       cfg.dafeiyuWords.join('\u0002') + '|' +
-      cfg.dafeiyuNames.join('\u0002');
+      cfg.dafeiyuNames.join('\u0002') + '|' +
+      AiCommentGuard.dropFilterSignature(cfg);
+  }
+
+  /** 生成会直接从列表中移除评论的规则签名（变更时需从接口重载而非仅对已裁列表重算） */
+  static dropFilterSignature(cfg: AppSettings): string {
+    return (cfg.blockGoodsComment ? '1' : '0') + '|' +
+      (cfg.blockAtOnlyComment ? '1' : '0') + '|' +
+      String(cfg.replyMinLevel) + '|' +
+      cfg.replyBlockedKeywords.join('\u0002') + '|' +
+      (cfg.exemptTopComment ? '1' : '0') + '|' +
+      (cfg.exemptUpOwnerComment ? '1' : '0') + '|' +
+      (cfg.exemptUpLikedComment ? '1' : '0') + '|' +
+      (cfg.exemptUpRepliedComment ? '1' : '0');
   }
 
   private static ledgerKeyOf(oid: string, type: number): string {

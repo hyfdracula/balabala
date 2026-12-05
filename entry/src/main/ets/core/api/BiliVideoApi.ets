@@ -35,16 +35,42 @@ export interface PlayerV2Meta {
   lastPlayCid?: number;
 }
 
+export interface CommentFetchMeta {
+  ok: boolean;
+  closed: boolean;
+  errorCode: number;
+  errorMsg: string;
+  rawCount: number;
+  filteredOutCount: number;
+  hasMore: boolean;
+  serverTotalCount: number;
+}
+
+interface CommentCursorState {
+  source: string; // 'wbi_main' | 'main' | 'legacy'
+  nextOffset: string;
+  nextCursor: number;
+  isEnd: boolean;
+}
+
+interface ReplyPaginationPayload {
+  offset: string;
+}
+
+interface ParsedCommentPage {
+  items: CommentItem[];
+  detectedUpMid: number;
+  serverTotal: number;
+  isEnd: boolean;
+  nextOffset: string;
+  nextCursor: number;
+}
+
 interface ReplyPicturePayload {
   img_src: string;
   img_width: number;
   img_height: number;
   img_size: number;
-}
-
-interface ReplyMainCursor {
-  next: number;
-  isEnd: boolean;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -379,7 +405,7 @@ function parseCommentObj(
         }
         if (entry !== null) {
           const extra: Record<string, Object> | null = asObj(entry['extra']);
-          if (extra !== null && (extra['goods_item_id'] !== undefined || extra['goods_cmpt_id'] !== undefined ||
+          if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
             extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0)) {
             isGoods = true;
             break;
@@ -497,8 +523,6 @@ function normalizeReplyOid(oid: string): string {
  * 评论区与楼中楼、以及 B 站官方 AI 视频总结接口。
  */
 export class BiliVideoApi {
-  private static replyMainCursors: Map<string, ReplyMainCursor> = new Map<string, ReplyMainCursor>();
-
   static async fetchDetail(bvidOrAid: string): Promise<VideoDetailModel | null> {
     const clean: string = bvidOrAid.trim();
     const params: Record<string, string> = {};
@@ -1275,93 +1299,88 @@ export class BiliVideoApi {
     };
   }
 
-  static async fetchComments(
-    oid: string,
-    type: number = 1,
-    page: number = 1,
-    sort: number = 2,
-    fallbackUpMid: number = 0,
-    extraUpMids?: number[]
-  ): Promise<CommentItem[]> {
+  private static commentCursorMap: Map<string, CommentCursorState> = new Map<string, CommentCursorState>();
+  private static commentMetaMap: Map<string, CommentFetchMeta> = new Map<string, CommentFetchMeta>();
+
+  private static defaultCommentFetchMeta(): CommentFetchMeta {
+    return {
+      ok: true,
+      closed: false,
+      errorCode: 0,
+      errorMsg: '',
+      rawCount: 0,
+      filteredOutCount: 0,
+      hasMore: false,
+      serverTotalCount: 0
+    };
+  }
+
+  static getLastCommentFetchMeta(oid: string, type: number = 1): CommentFetchMeta {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
-      return [];
+      return BiliVideoApi.defaultCommentFetchMeta();
     }
-    // 统一映射排序模式：2=按时间最新，3=按热度（旧 /x/v2/reply 的 sort=2 实为按回复数而非时间，
-    // 优先使用 /x/v2/reply/main 的 mode=2/3 并维护游标分页，异常时再回退 /x/v2/reply 并映射 sort=0/2）
-    const mode: number = (sort === 2 || sort === 0) ? 2 : 3;
-    const cursorKey: string = String(type) + '_' + effectiveOid + '_' + String(mode);
-    let data: Record<string, Object> | null = null;
-    let shouldFallback: boolean = false;
-    let prevCursor: ReplyMainCursor | undefined = undefined;
+    const key: string = String(type) + '_' + effectiveOid;
+    const found: CommentFetchMeta | undefined = BiliVideoApi.commentMetaMap.get(key);
+    return found !== undefined ? found : BiliVideoApi.defaultCommentFetchMeta();
+  }
 
-    if (page <= 1) {
-      BiliVideoApi.replyMainCursors.delete(cursorKey);
-    } else {
-      prevCursor = BiliVideoApi.replyMainCursors.get(cursorKey);
-      if (prevCursor !== undefined && prevCursor.isEnd) {
-        return [];
+  private static putCommentMeta(key: string, meta: CommentFetchMeta): void {
+    BiliVideoApi.commentMetaMap.delete(key);
+    BiliVideoApi.commentMetaMap.set(key, meta);
+    while (BiliVideoApi.commentMetaMap.size > 40) {
+      const first: IteratorResult<string> = BiliVideoApi.commentMetaMap.keys().next();
+      if (first.done) {
+        break;
       }
+      BiliVideoApi.commentMetaMap.delete(first.value);
     }
+  }
 
-    if (page <= 1 || prevCursor !== undefined || mode === 3) {
-      const nextParam: string = page <= 1
-        ? '0'
-        : (prevCursor !== undefined ? String(prevCursor.next) : String(page));
-      const mainRes: HttpJsonResult = await BiliHttp.getJson(
-        BILI_API_BASE + '/x/v2/reply/main',
-        {
-          'type': String(type),
-          'oid': effectiveOid,
-          'mode': String(mode),
-          'next': nextParam,
-          'ps': '20'
-        }
-      );
-      if (mainRes.ok && mainRes.raw !== null) {
-        data = asObj(mainRes.raw['data']);
-        if (data !== null) {
-          const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
-          if (cursorObj !== null) {
-            const nextVal: number = asNum(cursorObj['next'], 0);
-            const isEndFlag: boolean = cursorObj['is_end'] === true ||
-              nextVal <= 0 ||
-              (page > 1 && prevCursor !== undefined && nextVal === prevCursor.next);
-            if (BiliVideoApi.replyMainCursors.size > 64) {
-              BiliVideoApi.replyMainCursors.clear();
-            }
-            BiliVideoApi.replyMainCursors.set(cursorKey, { next: nextVal, isEnd: isEndFlag });
-          }
-        }
-      } else if (mainRes.code === 12002 || mainRes.code === 12061) {
-        return [];
-      } else {
-        shouldFallback = true;
+  private static putCommentCursor(key: string, state: CommentCursorState): void {
+    BiliVideoApi.commentCursorMap.delete(key);
+    BiliVideoApi.commentCursorMap.set(key, state);
+    while (BiliVideoApi.commentCursorMap.size > 40) {
+      const first: IteratorResult<string> = BiliVideoApi.commentCursorMap.keys().next();
+      if (first.done) {
+        break;
       }
-    } else {
-      shouldFallback = true;
+      BiliVideoApi.commentCursorMap.delete(first.value);
     }
+  }
 
-    if (data === null && shouldFallback) {
-      const legacySort: string = mode === 2 ? '0' : '2';
-      const res: HttpJsonResult = await BiliHttp.getJson(
-        BILI_API_BASE + '/x/v2/reply',
-        {
-          'type': String(type),
-          'oid': effectiveOid,
-          'sort': legacySort,
-          'pn': String(page),
-          'ps': '20'
-        }
-      );
-      if (!res.ok || res.raw === null) {
-        return [];
-      }
-      data = asObj(res.raw['data']);
+  private static isCommentClosedCode(code: number): boolean {
+    return code === 12002 || code === 12061;
+  }
+
+  private static formatCommentError(res: HttpJsonResult): string {
+    if (res.statusCode === 412 || res.code === -412) {
+      return '触发风控拦截(412)';
     }
-    if (data === null) {
-      return [];
+    if (res.code === -352) {
+      return '风控校验失败(-352)';
     }
+    if (res.code === -403) {
+      return '权限校验失败(-403)';
+    }
+    if (res.statusCode === 0) {
+      return '网络连接异常';
+    }
+    if (res.message !== '') {
+      return res.message;
+    }
+    const codeVal: number = res.code !== 0 ? res.code : res.statusCode;
+    return codeVal !== 0 ? ('错误码 ' + String(codeVal)) : '接口异常';
+  }
+
+  private static parseCommentPageData(
+    data: Record<string, Object>,
+    effectiveOid: string,
+    type: number,
+    includeTop: boolean,
+    fallbackUpMid: number,
+    extraUpMids?: number[]
+  ): ParsedCommentPage {
     const out: CommentItem[] = [];
     const seen: Set<string> = new Set<string>();
     const upperObj: Record<string, Object> | null = asObj(data['upper']);
@@ -1378,7 +1397,7 @@ export class BiliVideoApi {
         out.push(parsedTop);
       }
     };
-    if (page === 1) {
+    if (includeTop) {
       if (upperObj !== null) {
         pushTop(asObj(upperObj['top']));
       }
@@ -1407,8 +1426,357 @@ export class BiliVideoApi {
         }
       }
     }
-    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, false);
-    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, page === 1);
+    const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+    const pageObj: Record<string, Object> | null = asObj(data['page']);
+    let serverTotal: number = 0;
+    if (cursorObj !== null) {
+      serverTotal = asNum(cursorObj['all_count']);
+    }
+    if (serverTotal <= 0 && pageObj !== null) {
+      serverTotal = Math.max(asNum(pageObj['acount']), asNum(pageObj['count']));
+    }
+    const nextCursor: number = cursorObj !== null ? asNum(cursorObj['next']) : 0;
+    const paginationObj: Record<string, Object> | null = cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null;
+    const nextOffset: string = paginationObj !== null ? asStr(paginationObj['next_offset']) : '';
+    const isEnd: boolean = cursorObj !== null
+      ? (cursorObj['is_end'] === true)
+      : (out.length < 15);
+    return {
+      items: out,
+      detectedUpMid: detectedUpMid,
+      serverTotal: serverTotal,
+      isEnd: isEnd,
+      nextOffset: nextOffset,
+      nextCursor: nextCursor
+    };
+  }
+
+  static async fetchComments(
+    oid: string,
+    type: number = 1,
+    page: number = 1,
+    sort: number = 2,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
+  ): Promise<CommentItem[]> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    if (effectiveOid === '' || effectiveOid === '0') {
+      return [];
+    }
+    const mode: number = (sort === 2 || sort === 0) ? 2 : 3; // 3=按热度 2=按时间
+    const metaKey: string = String(type) + '_' + effectiveOid;
+    const cursorKey: string = metaKey + '_' + String(mode);
+    const isFirstPage: boolean = page <= 1;
+
+    let acceptedPage: ParsedCommentPage | null = null;
+    let acceptedSource: string = '';
+    let lastFailCode: number = -1;
+    let lastFailMsg: string = '';
+    let closedCode: number = 0;
+    let closedMsg: string = '';
+
+    const noteFail = (res: HttpJsonResult): void => {
+      lastFailCode = res.code !== 0 ? res.code : (res.statusCode !== 0 ? res.statusCode : -1);
+      lastFailMsg = BiliVideoApi.formatCommentError(res);
+    };
+
+    const tryWbiMain = async (offsetStr: string, includeSeek: boolean): Promise<ParsedCommentPage | null> => {
+      const pagPayload: ReplyPaginationPayload = { offset: offsetStr };
+      const params: Record<string, string> = {
+        'oid': effectiveOid,
+        'type': String(type),
+        'mode': String(mode),
+        'pagination_str': JSON.stringify(pagPayload),
+        'plat': '1',
+        'web_location': '1315875'
+      };
+      if (includeSeek) {
+        params['seek_rpid'] = '';
+      }
+      const res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/v2/reply/wbi/main',
+        params
+      );
+      if (!res.ok) {
+        if (BiliVideoApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliVideoApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryCursorMain = async (nextVal: number): Promise<ParsedCommentPage | null> => {
+      await BiliHttp.ensureBuvid();
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/main',
+        {
+          'type': String(type),
+          'oid': effectiveOid,
+          'mode': String(mode),
+          'next': String(nextVal),
+          'ps': '20'
+        }
+      );
+      if (!res.ok) {
+        if (BiliVideoApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliVideoApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryLegacyReply = async (pnNum: number): Promise<ParsedCommentPage | null> => {
+      await BiliHttp.ensureBuvid();
+      const legacySort: string = mode === 2 ? '0' : '2';
+      let res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply',
+        {
+          'type': String(type),
+          'oid': effectiveOid,
+          'sort': legacySort,
+          'pn': String(pnNum),
+          'ps': '20'
+        }
+      );
+      if (!res.ok) {
+        if (BiliVideoApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      let data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      let parsed: ParsedCommentPage = BiliVideoApi.parseCommentPageData(
+        data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids
+      );
+      // 游客态下老接口 sort=0 可能返回空列表，自动切 sort=2 兜底一次
+      if (isFirstPage && parsed.items.length === 0 && legacySort === '0' && parsed.serverTotal > 0) {
+        res = await BiliHttp.getJson(
+          BILI_API_BASE + '/x/v2/reply',
+          {
+            'type': String(type),
+            'oid': effectiveOid,
+            'sort': '2',
+            'pn': String(pnNum),
+            'ps': '20'
+          }
+        );
+        if (res.ok && res.raw !== null) {
+          data = asObj(res.raw['data']);
+          if (data !== null) {
+            parsed = BiliVideoApi.parseCommentPageData(
+              data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids
+            );
+          }
+        }
+      }
+      return parsed;
+    };
+
+    if (isFirstPage) {
+      BiliVideoApi.commentCursorMap.delete(cursorKey);
+      let silentEmptyFallback: ParsedCommentPage | null = null;
+
+      // 1. 优先走 WBI 签名新版主评论接口（支持完整分页、正确按热度/按时间排序与高抗风控）
+      const pWbi: ParsedCommentPage | null = await tryWbiMain('', true);
+      if (closedCode !== 0) {
+        AiCommentGuard.resetScopeStats(effectiveOid, type);
+        BiliVideoApi.putCommentMeta(metaKey, {
+          ok: true,
+          closed: true,
+          errorCode: closedCode,
+          errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+          rawCount: 0,
+          filteredOutCount: 0,
+          hasMore: false,
+          serverTotalCount: 0
+        });
+        return [];
+      }
+      if (pWbi !== null && (pWbi.items.length > 0 || pWbi.serverTotal === 0)) {
+        acceptedPage = pWbi;
+        acceptedSource = 'wbi_main';
+      } else if (pWbi !== null) {
+        silentEmptyFallback = pWbi;
+      }
+
+      // 2. 若 WBI 主接口失败或静默返回空列表（all_count > 0），降级至 /x/v2/reply/main
+      if (acceptedPage === null) {
+        const pMain: ParsedCommentPage | null = await tryCursorMain(0);
+        if (closedCode !== 0) {
+          AiCommentGuard.resetScopeStats(effectiveOid, type);
+          BiliVideoApi.putCommentMeta(metaKey, {
+            ok: true,
+            closed: true,
+            errorCode: closedCode,
+            errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+            rawCount: 0,
+            filteredOutCount: 0,
+            hasMore: false,
+            serverTotalCount: 0
+          });
+          return [];
+        }
+        if (pMain !== null && (pMain.items.length > 0 || pMain.serverTotal === 0)) {
+          acceptedPage = pMain;
+          acceptedSource = 'main';
+        } else if (pMain !== null && silentEmptyFallback === null) {
+          silentEmptyFallback = pMain;
+        }
+      }
+
+      // 3. 最终兜底老接口 /x/v2/reply（带 buvid 与正确 sort 映射）
+      if (acceptedPage === null) {
+        const pLeg: ParsedCommentPage | null = await tryLegacyReply(1);
+        if (closedCode !== 0) {
+          AiCommentGuard.resetScopeStats(effectiveOid, type);
+          BiliVideoApi.putCommentMeta(metaKey, {
+            ok: true,
+            closed: true,
+            errorCode: closedCode,
+            errorMsg: closedMsg !== '' ? closedMsg : '评论区已关闭',
+            rawCount: 0,
+            filteredOutCount: 0,
+            hasMore: false,
+            serverTotalCount: 0
+          });
+          return [];
+        }
+        if (pLeg !== null && (pLeg.items.length > 0 || pLeg.serverTotal === 0)) {
+          acceptedPage = pLeg;
+          acceptedSource = 'legacy';
+        } else if (pLeg !== null && silentEmptyFallback === null) {
+          silentEmptyFallback = pLeg;
+        }
+      }
+
+      if (acceptedPage === null && silentEmptyFallback !== null) {
+        acceptedPage = silentEmptyFallback;
+        acceptedSource = 'wbi_main';
+      }
+    } else {
+      const prevCursor: CommentCursorState | undefined = BiliVideoApi.commentCursorMap.get(cursorKey);
+      if (prevCursor !== undefined && prevCursor.isEnd) {
+        const prevMeta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(effectiveOid, type);
+        BiliVideoApi.putCommentMeta(metaKey, {
+          ok: true,
+          closed: false,
+          errorCode: 0,
+          errorMsg: '',
+          rawCount: 0,
+          filteredOutCount: 0,
+          hasMore: false,
+          serverTotalCount: prevMeta.serverTotalCount
+        });
+        return [];
+      }
+      if (prevCursor !== undefined && prevCursor.source === 'wbi_main' && prevCursor.nextOffset !== '') {
+        const pWbi: ParsedCommentPage | null = await tryWbiMain(prevCursor.nextOffset, false);
+        if (pWbi !== null) {
+          acceptedPage = pWbi;
+          acceptedSource = 'wbi_main';
+        } else if (prevCursor.nextCursor > 0) {
+          const pMain: ParsedCommentPage | null = await tryCursorMain(prevCursor.nextCursor);
+          if (pMain !== null) {
+            acceptedPage = pMain;
+            acceptedSource = 'main';
+          }
+        }
+      } else if (prevCursor !== undefined && (prevCursor.source === 'main' || prevCursor.source === 'wbi_main') && prevCursor.nextCursor > 0) {
+        const pMain: ParsedCommentPage | null = await tryCursorMain(prevCursor.nextCursor);
+        if (pMain !== null) {
+          acceptedPage = pMain;
+          acceptedSource = 'main';
+        }
+      } else {
+        const pLeg: ParsedCommentPage | null = await tryLegacyReply(page);
+        if (pLeg !== null) {
+          acceptedPage = pLeg;
+          acceptedSource = 'legacy';
+        }
+      }
+    }
+
+    if (acceptedPage === null) {
+      if (isFirstPage) {
+        AiCommentGuard.resetScopeStats(effectiveOid, type);
+      }
+      const prevMeta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(effectiveOid, type);
+      BiliVideoApi.putCommentMeta(metaKey, {
+        ok: false,
+        closed: false,
+        errorCode: lastFailCode,
+        errorMsg: lastFailMsg !== '' ? lastFailMsg : '评论加载失败',
+        rawCount: 0,
+        filteredOutCount: 0,
+        hasMore: !isFirstPage && prevMeta.hasMore,
+        serverTotalCount: isFirstPage ? 0 : prevMeta.serverTotalCount
+      });
+      return [];
+    }
+
+    const prevState: CommentCursorState | undefined = BiliVideoApi.commentCursorMap.get(cursorKey);
+    let nextIsEnd: boolean = acceptedPage.isEnd;
+    if (!nextIsEnd && acceptedSource === 'wbi_main') {
+      if (acceptedPage.nextOffset === '' && acceptedPage.nextCursor <= 0) {
+        nextIsEnd = true;
+      } else if (prevState !== undefined && acceptedPage.nextOffset !== '' && acceptedPage.nextOffset === prevState.nextOffset) {
+        nextIsEnd = true;
+      }
+    } else if (!nextIsEnd && acceptedSource === 'main') {
+      if (acceptedPage.nextCursor <= 0 || (prevState !== undefined && acceptedPage.nextCursor === prevState.nextCursor)) {
+        nextIsEnd = true;
+      }
+    } else if (acceptedSource === 'legacy') {
+      nextIsEnd = acceptedPage.items.length < 15;
+    }
+
+    BiliVideoApi.putCommentCursor(cursorKey, {
+      source: acceptedSource,
+      nextOffset: acceptedPage.nextOffset,
+      nextCursor: acceptedPage.nextCursor,
+      isEnd: nextIsEnd
+    });
+
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(
+      acceptedPage.items, acceptedPage.detectedUpMid, false
+    );
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, isFirstPage);
+    const prevMeta2: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(effectiveOid, type);
+    BiliVideoApi.putCommentMeta(metaKey, {
+      ok: true,
+      closed: false,
+      errorCode: 0,
+      errorMsg: '',
+      rawCount: acceptedPage.items.length,
+      filteredOutCount: Math.max(0, acceptedPage.items.length - outcome.items.length),
+      hasMore: !nextIsEnd,
+      serverTotalCount: acceptedPage.serverTotal > 0 ? acceptedPage.serverTotal : (isFirstPage ? 0 : prevMeta2.serverTotalCount)
+    });
     return outcome.items;
   }
 
@@ -1424,6 +1792,7 @@ export class BiliVideoApi {
     if (effectiveOid === '' || effectiveOid === '0') {
       return [];
     }
+    await BiliHttp.ensureBuvid();
     const subSort: number = PrefsStore.settings().subReplySortMode;
     const reqParams: Record<string, string> = {
       'type': String(type),

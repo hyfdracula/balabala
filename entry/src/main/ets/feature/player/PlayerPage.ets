@@ -55,7 +55,7 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi, OwnerCardStats } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentFetchMeta, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
@@ -565,10 +565,14 @@ export struct PlayerPage {
   @State private commentsLoading: boolean = false;
   @State private commentLoadingMore: boolean = false;
   @State private commentHasMore: boolean = true;
+  @State private commentLoadError: string = '';
+  @State private commentClosed: boolean = false;
+  @State private commentFilteredOutCount: number = 0;
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
+  private lastDropFilterSig: string = AiCommentGuard.dropFilterSignature(PrefsStore.settings());
   private readonly aiMainScopeKey: string = 'player_main_' + String(Date.now());
   private readonly aiSubScopeKey: string = 'player_sub_' + String(Date.now());
   @State private commentDraft: string = '';
@@ -2471,15 +2475,22 @@ export struct PlayerPage {
   private syncAiCommentGuardFromPrefs(): void {
     const cfg: AppSettings = PrefsStore.settings();
     const prevMode: string = this.lastAiFilterMode;
+    const prevDropSig: string = this.lastDropFilterSig;
     const nextSig: string = AiCommentGuard.configSignature(cfg);
     if (nextSig === this.lastAiConfigSig) {
       return;
     }
+    const nextDropSig: string = AiCommentGuard.dropFilterSignature(cfg);
     this.lastAiFilterMode = cfg.aiCommentFilterMode;
     this.lastAiConfigSig = nextSig;
+    this.lastDropFilterSig = nextDropSig;
     this.unfoldedAiCommentIds = [];
-    if (prevMode === 'hide' && this.loadedCommentOid !== '') {
-      void this.loadVideoComments(this.loadedCommentOid, this.commentSortMode, this.videoSessionSeq);
+    const targetOid: string = this.loadedCommentOid !== '' ? this.loadedCommentOid : this.resolveCommentOid(this.currentBvid);
+    const shouldReload: boolean = prevMode === 'hide' ||
+      prevDropSig !== nextDropSig ||
+      (this.comments.length === 0 && (this.commentFilteredOutCount > 0 || this.commentLoadError !== ''));
+    if (shouldReload && targetOid !== '') {
+      void this.loadVideoComments(targetOid, this.commentSortMode, this.videoSessionSeq);
       if (this.subSheetOpen && this.subRoot !== null) {
         this.openSubReplies(this.subRoot);
       }
@@ -2487,7 +2498,12 @@ export struct PlayerPage {
     }
     const upMid: number = this.resolveCurrentOwnerMid();
     if (this.comments.length > 0) {
-      this.comments = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid, false);
+      const prevLen: number = this.comments.length;
+      const reapplied: CommentItem[] = HomeFilterEngine.reapplyCommentFilter(this.comments, upMid, false);
+      this.comments = reapplied;
+      if (reapplied.length === 0 && prevLen > 0) {
+        this.commentFilteredOutCount = prevLen;
+      }
       this.scheduleMainAvatarScan(this.comments, true);
     }
     if (this.subReplies.length > 0) {
@@ -2959,6 +2975,9 @@ export struct PlayerPage {
     this.commentPage = 1;
     this.commentHasMore = true;
     this.commentLoadingMore = false;
+    this.commentLoadError = '';
+    this.commentClosed = false;
+    this.commentFilteredOutCount = 0;
     this.commentsLoading = startLoading;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
@@ -3107,6 +3126,9 @@ export struct PlayerPage {
     this.commentPage = 1;
     this.commentHasMore = true;
     this.commentLoadingMore = false;
+    this.commentLoadError = '';
+    this.commentClosed = false;
+    this.commentFilteredOutCount = 0;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
@@ -3126,15 +3148,21 @@ export struct PlayerPage {
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq) {
         return;
       }
+      const meta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(cleanOid, 1);
       this.comments = list;
-      const cleanedRoots: number = AiCommentGuard.getScopeSnapshot(cleanOid, 1).rootCount;
-      this.commentHasMore = (list.length + cleanedRoots) >= 15;
+      this.commentClosed = meta.closed;
+      this.commentLoadError = meta.ok ? '' : (meta.errorMsg !== '' ? meta.errorMsg : '评论加载失败');
+      this.commentFilteredOutCount = (meta.ok && !meta.closed && list.length === 0 && meta.rawCount > 0)
+        ? meta.filteredOutCount
+        : 0;
+      this.commentHasMore = meta.ok && !meta.closed && meta.hasMore;
       this.loadedCommentOid = cleanOid;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
       this.scheduleMainAvatarScan(list, true);
     } catch (_e) {
       if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && reqSeq === this.commentReqSeq) {
+        this.commentLoadError = '评论加载异常';
         this.loadingCommentOid = '';
         this.commentsLoading = false;
       }
@@ -3167,6 +3195,12 @@ export struct PlayerPage {
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
         return;
       }
+      const meta: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(cmtOid, 1);
+      if (!meta.ok) {
+        this.commentLoadingMore = false;
+        Toast.info('加载更多失败：' + (meta.errorMsg !== '' ? meta.errorMsg : '请稍后重试'));
+        return;
+      }
       if (more.length > 0) {
         const seen: Set<string> = new Set<string>();
         for (let i = 0; i < this.comments.length; i++) {
@@ -3182,9 +3216,16 @@ export struct PlayerPage {
           }
         }
         this.comments = merged;
+        this.commentFilteredOutCount = 0;
         this.commentPage = nextPage;
-        this.commentHasMore = added > 0 && more.length >= 10;
+        this.commentHasMore = meta.hasMore && (added > 0 || meta.rawCount > 0);
         this.scheduleMainAvatarScan(more, false);
+      } else if (meta.rawCount > 0 && meta.hasMore) {
+        this.commentPage = nextPage;
+        if (this.comments.length === 0) {
+          this.commentFilteredOutCount += meta.filteredOutCount;
+        }
+        this.commentHasMore = meta.hasMore;
       } else {
         this.commentHasMore = false;
       }
@@ -10817,14 +10858,87 @@ export struct PlayerPage {
                   .width('100%')
                   .justifyContent(FlexAlign.Center)
                 } else if (this.comments.length === 0) {
-                  Column() {
-                    Text('暂无评论，来抢个沙发')
-                      .fontSize(Tokens.fsFoot)
-                      .fontColor(Tokens.dim2)
+                  Column({ space: 10 }) {
+                    if (this.commentClosed) {
+                      Text('该视频已关闭评论区')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim2)
+                    } else if (this.commentLoadError !== '') {
+                      Text('评论加载失败：' + this.commentLoadError)
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim)
+                        .textAlign(TextAlign.Center)
+                        .padding({ left: 24, right: 24 })
+                      Text('重新加载')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accentInk)
+                        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accent)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.reloadComments(this.commentSortMode);
+                        })
+                    } else if (this.commentFilteredOutCount > 0) {
+                      Text('当前页 ' + this.commentFilteredOutCount + ' 条评论已被筛选规则隐藏')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim)
+                        .textAlign(TextAlign.Center)
+                        .padding({ left: 24, right: 24 })
+                      Row({ space: 10 }) {
+                        if (this.commentHasMore) {
+                          Text(this.commentLoadingMore ? '加载中...' : '加载下一页')
+                            .fontSize(12)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              void this.loadMoreComments();
+                            })
+                        }
+                        Text('调整筛选')
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.stack.pushPathByName('settings_dyn_comment', null);
+                          })
+                      }
+                    } else {
+                      Text('暂无评论，来抢个沙发')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim2)
+                      if (this.detail !== null && this.detail.replyCount > 0) {
+                        Text('刷新评论')
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            void this.reloadComments(this.commentSortMode);
+                          })
+                      }
+                    }
                   }
                   .layoutWeight(1)
                   .width('100%')
                   .justifyContent(FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Center)
                 } else {
                   List({ space: 10 }) {
                     ForEach(this.comments, (c: CommentItem, cIdx: number) => {
