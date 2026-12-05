@@ -29,7 +29,7 @@ import {
   VideoStreamTrack
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
-import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliUserApi, UpSpaceInfo } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
@@ -335,6 +335,7 @@ export struct StoryPage {
   @State private firstFrameReady: boolean = false;
   @State private isHdrActive: boolean = false;
   @State private slotVisualRev: number = 0;
+  @State private itemMetaRev: number = 0;
   @State private activeQuality: number = 0;
   @State private activeAcceptQualities: number[] = [];
   @State private qualitySheetOpen: boolean = false;
@@ -382,6 +383,10 @@ export struct StoryPage {
 
   private dataSource: StoryFeedDataSource = new StoryFeedDataSource();
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
+  private resolvedFaces: Map<string, string> = new Map<string, string>();
+  private resolvedViews: Map<string, number> = new Map<string, number>();
+  private avatarOrigFallbackIds: Set<string> = new Set<string>();
+  private metaFetchingIds: Set<string> = new Set<string>();
   private activeSlotId: string = '';
   private initialIndex: number = 0;
   private swiperCtrl: SwiperController = new SwiperController();
@@ -442,6 +447,140 @@ export struct StoryPage {
 
   private bumpSlotVisualRev(): void {
     this.slotVisualRev = (this.slotVisualRev + 1) % 1000000;
+  }
+
+  private bumpItemMetaRev(): void {
+    this.itemMetaRev = (this.itemMetaRev + 1) % 1000000;
+  }
+
+  private slideOwnerFace(item: VideoCardItem, _rev: number): string {
+    const resolved: string | undefined = this.resolvedFaces.get(item.id);
+    const rawFace: string = (resolved !== undefined && resolved !== '') ? resolved : item.ownerFace;
+    if (rawFace === '') {
+      return '';
+    }
+    return this.avatarOrigFallbackIds.has(item.id) ? Format.origImgUrl(rawFace) : rawFace;
+  }
+
+  private slideViewCount(item: VideoCardItem, _rev: number): number {
+    const resolved: number | undefined = this.resolvedViews.get(item.id);
+    if (resolved !== undefined && resolved > item.viewCount) {
+      return resolved;
+    }
+    return item.viewCount;
+  }
+
+  private handleAvatarLoadError(itemId: string, faceUrl: string): void {
+    if (faceUrl === '' || this.avatarOrigFallbackIds.has(itemId)) {
+      return;
+    }
+    const orig: string = Format.origImgUrl(faceUrl);
+    if (orig !== '' && orig !== faceUrl) {
+      this.avatarOrigFallbackIds.add(itemId);
+      this.bumpItemMetaRev();
+    }
+  }
+
+  private applyDetailMetaToItem(item: VideoCardItem, detail: VideoDetailModel | null): void {
+    if (detail === null || this.pageDisposed) {
+      return;
+    }
+    let changed: boolean = false;
+    if (detail.ownerFace !== '' && item.ownerFace !== detail.ownerFace) {
+      item.ownerFace = detail.ownerFace;
+      this.resolvedFaces.set(item.id, detail.ownerFace);
+      changed = true;
+    } else if (detail.ownerFace !== '' && !this.resolvedFaces.has(item.id)) {
+      this.resolvedFaces.set(item.id, detail.ownerFace);
+      changed = true;
+    }
+    if (detail.ownerMid > 0 && item.ownerMid <= 0) {
+      item.ownerMid = detail.ownerMid;
+      changed = true;
+    }
+    if (detail.ownerName !== '' && item.ownerName === '') {
+      item.ownerName = detail.ownerName;
+      changed = true;
+    }
+    if (detail.viewCount > 0 && detail.viewCount > item.viewCount) {
+      item.viewCount = detail.viewCount;
+      this.resolvedViews.set(item.id, detail.viewCount);
+      changed = true;
+    }
+    if (detail.likeCount > 0 && item.likeCount <= 0) {
+      item.likeCount = detail.likeCount;
+    }
+    if (detail.danmakuCount > 0 && item.danmakuCount <= 0) {
+      item.danmakuCount = detail.danmakuCount;
+    }
+    if (detail.duration > 0 && item.duration <= 0) {
+      item.duration = detail.duration;
+      changed = true;
+    }
+    if (changed) {
+      this.bumpItemMetaRev();
+    }
+  }
+
+  /** 为缺少作者头像或播放量的竖屏卡片（如首页 App 推荐/自动跳竖屏首条）异步补齐作者头像与基础信息，绝不重建播放 Surface */
+  private ensureSlideMeta(item: VideoCardItem | null, warmDetailTask: Promise<VideoDetailModel | null> | null = null): void {
+    if (item === null || this.pageDisposed) {
+      return;
+    }
+    const hasFace: boolean = this.slideOwnerFace(item, this.itemMetaRev) !== '';
+    const hasViews: boolean = this.slideViewCount(item, this.itemMetaRev) > 0;
+    if (hasFace && hasViews) {
+      return;
+    }
+    const bvid: string = this.resolveItemBvid(item);
+    if (bvid === '' && item.aid <= 0 && item.ownerMid <= 0) {
+      return;
+    }
+    if (this.metaFetchingIds.has(item.id)) {
+      if (warmDetailTask !== null) {
+        void warmDetailTask.then((wd: VideoDetailModel | null) => {
+          this.applyDetailMetaToItem(item, wd);
+        }).catch(() => {});
+      }
+      return;
+    }
+    this.metaFetchingIds.add(item.id);
+    void (async (): Promise<void> => {
+      try {
+        let resolved: VideoDetailModel | null = null;
+        if (warmDetailTask !== null) {
+          resolved = await warmDetailTask.catch(() => null);
+          if (this.pageDisposed) {
+            return;
+          }
+          if (resolved !== null) {
+            this.applyDetailMetaToItem(item, resolved);
+          }
+        }
+        if ((this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0) &&
+          (bvid !== '' || item.aid > 0) && resolved === null) {
+          const detail: VideoDetailModel | null = await BiliVideoApi.fetchDetail(bvid !== '' ? bvid : String(item.aid));
+          if (this.pageDisposed) {
+            return;
+          }
+          if (detail !== null) {
+            this.applyDetailMetaToItem(item, detail);
+          }
+        }
+        if (this.slideOwnerFace(item, this.itemMetaRev) === '' && item.ownerMid > 0) {
+          const upInfo: UpSpaceInfo | null = await BiliUserApi.fetchUpSpaceInfo(item.ownerMid);
+          if (!this.pageDisposed && upInfo !== null && upInfo.face !== '') {
+            item.ownerFace = upInfo.face;
+            this.resolvedFaces.set(item.id, upInfo.face);
+            this.bumpItemMetaRev();
+          }
+        }
+      } finally {
+        if (this.slideOwnerFace(item, this.itemMetaRev) === '') {
+          this.metaFetchingIds.delete(item.id);
+        }
+      }
+    })();
   }
 
   private applyActiveHdr(allow: boolean): void {
@@ -1091,12 +1230,16 @@ export struct StoryPage {
     let prewarmedMp4: string = '';
 
     if (warm !== null) {
+      if (warm.detailTask !== null && (this.slideOwnerFace(item, this.itemMetaRev) === '' || this.slideViewCount(item, this.itemMetaRev) <= 0)) {
+        this.ensureSlideMeta(item, warm.detailTask);
+      }
       if (cid <= 0 && warm.detailTask !== null) {
         const wd: VideoDetailModel | null = await warm.detailTask;
         if (!this.pageActive || seq !== slot.loadSeq || this.slots.get(slot.itemId) !== slot) {
           return;
         }
         if (wd !== null) {
+          this.applyDetailMetaToItem(item, wd);
           bvid = wd.bvid !== '' ? wd.bvid : bvid;
           cid = wd.cid;
           if (wd.width !== undefined && wd.width > 0 && wd.height !== undefined && wd.height > 0) {
@@ -1124,6 +1267,7 @@ export struct StoryPage {
         return;
       }
       if (detail !== null) {
+        this.applyDetailMetaToItem(item, detail);
         bvid = detail.bvid;
         cid = detail.cid;
         if (detail.width !== undefined && detail.width > 0 && detail.height !== undefined && detail.height > 0) {
@@ -1292,6 +1436,7 @@ export struct StoryPage {
     const seq: number = ++this.sessionSeq;
     this.currentIndex = idx;
     this.activeSlotId = targetItem.id;
+    this.ensureSlideMeta(targetItem);
     this.syncCommentsForSlideSwitch(targetItem);
     this.clearSingleTapTimer();
     this.clearStallWatchdog();
@@ -2175,10 +2320,22 @@ export struct StoryPage {
         this.videoW = first.width;
         this.videoH = first.height;
       }
-      // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热
+      // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量，顺带并发补齐
       const firstBv: string = this.resolveItemBvid(first);
+      const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0;
       if (firstBv !== '') {
-        PlayPreloadCache.warmVideo(firstBv, first.cid, this.resolveStoryQuality(), false, true);
+        const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
+          firstBv,
+          first.cid,
+          this.resolveStoryQuality(),
+          needFirstMeta,
+          true
+        );
+        if (needFirstMeta) {
+          this.ensureSlideMeta(first, warmFirst !== null ? warmFirst.detailTask : null);
+        }
+      } else if (needFirstMeta) {
+        this.ensureSlideMeta(first);
       }
       // 传入单条竖屏视频时立即异步补齐后续 Story 流，确保立刻可上滑连刷并触发下一条预加载
       if (initList.length < 4) {
@@ -2255,8 +2412,20 @@ export struct StoryPage {
     const wasEmpty: boolean = this.items.length === 0;
     if (wasEmpty) {
       const firstBv: string = this.resolveItemBvid(added[0]);
+      const needFirstMeta: boolean = added[0].ownerFace === '' || added[0].viewCount <= 0;
       if (firstBv !== '') {
-        PlayPreloadCache.warmVideo(firstBv, added[0].cid, this.resolveStoryQuality(), false, true);
+        const warmAdded: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
+          firstBv,
+          added[0].cid,
+          this.resolveStoryQuality(),
+          needFirstMeta,
+          true
+        );
+        if (needFirstMeta) {
+          this.ensureSlideMeta(added[0], warmAdded !== null ? warmAdded.detailTask : null);
+        }
+      } else if (needFirstMeta) {
+        this.ensureSlideMeta(added[0]);
       }
       this.initialIndex = 0;
       this.currentIndex = 0;
@@ -2888,7 +3057,8 @@ export struct StoryPage {
       cover: it.cover,
       ownerName: it.ownerName,
       ownerMid: it.ownerMid,
-      ownerFace: it.ownerFace,
+      ownerFace: this.slideOwnerFace(it, this.itemMetaRev),
+      viewCount: this.slideViewCount(it, this.itemMetaRev),
       duration: it.duration,
       startMs: this.currentMs,
       videoWidth: vw > 0 ? vw : undefined,
@@ -4480,23 +4650,43 @@ export struct StoryPage {
 
                     Column({ space: 5 }) {
                       Row({ space: 8 }) {
-                        if (item.ownerFace !== '') {
-                          Image(item.ownerFace)
+                        if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
+                          Image(this.slideOwnerFace(item, this.itemMetaRev))
                             .width(32)
                             .height(32)
                             .borderRadius(16)
                             .objectFit(ImageFit.Cover)
+                            .backgroundColor('#33FFFFFF')
                             .border({ width: 1.5, color: '#CCFFFFFF' })
+                            .onError(() => {
+                              this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
+                            })
+                        } else if (item.ownerName !== '') {
+                          Stack({ alignContent: Alignment.Center }) {
+                            SymbolGlyph($r('sys.symbol.person_fill'))
+                              .fontSize(16)
+                              .fontColor(['#CCFFFFFF'])
+                          }
+                          .width(32)
+                          .height(32)
+                          .borderRadius(16)
+                          .backgroundColor('#33FFFFFF')
+                          .border({ width: 1.5, color: '#CCFFFFFF' })
                         }
                         Text('@' + item.ownerName)
                           .fontSize(Tokens.fsBody)
                           .fontWeight(FontWeight.Bold)
                           .fontColor('#FFFFFF')
                       }
+                      .alignItems(VerticalAlign.Center)
                       .onClick(() => {
                         if (item.ownerMid > 0) {
                           Haptics.tap();
-                          const up: UpSpaceRouteParam = { mid: item.ownerMid, name: item.ownerName, face: item.ownerFace };
+                          const up: UpSpaceRouteParam = {
+                            mid: item.ownerMid,
+                            name: item.ownerName,
+                            face: this.slideOwnerFace(item, this.itemMetaRev)
+                          };
                           this.stack.pushPathByName('up_space', up);
                         }
                       })
@@ -4508,7 +4698,7 @@ export struct StoryPage {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .lineHeight(20)
 
-                      Text((item.viewCount > 0 ? (Format.count(item.viewCount) + '播放 · ') : '') + Format.duration(item.duration))
+                      Text((this.slideViewCount(item, this.itemMetaRev) > 0 ? (Format.count(this.slideViewCount(item, this.itemMetaRev)) + '播放 · ') : '') + Format.duration(item.duration))
                         .fontSize(11.5)
                         .fontColor('#B3FFFFFF')
                     }

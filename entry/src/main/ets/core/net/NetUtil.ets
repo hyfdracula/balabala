@@ -35,9 +35,15 @@ export const CDN_PRESET_NODES: CdnNodeSpec[] = [
  */
 export class NetUtil {
   private static badHostUntil: Map<string, number> = new Map<string, number>();
-  private static readonly BAD_HOST_TTL_MS: number = 60 * 1000;
+  private static readonly BAD_HOST_TTL_MS: number = 180 * 1000;
   private static slowHostUntil: Map<string, number> = new Map<string, number>();
-  private static readonly SLOW_HOST_TTL_MS: number = 90 * 1000;
+  private static readonly SLOW_HOST_TTL_MS: number = 120 * 1000;
+  private static readonly DOMESTIC_CLOUD_MIRROR_HOSTS: string[] = [
+    'upos-sz-mirrorcos.bilivideo.com',
+    'upos-sz-mirrorhw.bilivideo.com',
+    'upos-sz-mirrorbd.bilivideo.com',
+    'upos-sz-mirrorali.bilivideo.com'
+  ];
   private static lastFastHost: string = '';
   private static lastFastHostAt: number = 0;
   private static readonly FAST_HOST_TTL_MS: number = 10 * 60 * 1000;
@@ -141,19 +147,22 @@ export class NetUtil {
   }
 
   private static isPcdnOrSlowHost(url: string): boolean {
-    const low: string = url.toLowerCase();
-    if (low.indexOf('mcdn.bilivideo') >= 0 || low.indexOf('.mcdn.') >= 0 ||
-      low.indexOf('pcdn') >= 0 || low.indexOf('szbdyd.com') >= 0) {
+    const host: string = NetUtil.extractHost(url);
+    if (host === '') {
+      return false;
+    }
+    if (host.indexOf('mcdn.bilivideo') >= 0 || host.indexOf('.mcdn.') >= 0 ||
+      host.indexOf('pcdn') >= 0 || host.indexOf('szbdyd.com') >= 0) {
       return true;
     }
-    // 裸 IPv4 / IPv6、xy...xy 家宽 PCDN、以及带非标准端口（如 :4483）的 bilivideo.cn PCDN
-    if (/^https?:\/\/(?:\d+\.\d+\.\d+\.\d+|\[)/i.test(low)) {
+    // 裸 IPv4 / IPv6、xy...xy 家宽 PCDN、以及 bilivideo.cn 家宽/非标准端口节点（官方国内 upos 均为 .bilivideo.com）
+    if (/^(?:\d+\.\d+\.\d+\.\d+|\[)/i.test(host)) {
       return true;
     }
-    if (/^https?:\/\/xy\d+x\d+/i.test(low)) {
+    if (/^xy\d+x\d+/i.test(host)) {
       return true;
     }
-    if (/^https?:\/\/[^\/]*\.bilivideo\.cn:\d+/i.test(low)) {
+    if (/\.bilivideo\.cn(?::\d+)?$/i.test(host) && host.indexOf('upos-') < 0) {
       return true;
     }
     return false;
@@ -177,7 +186,7 @@ export class NetUtil {
   }
 
   private static isOfficialUposHost(url: string): boolean {
-    if (NetUtil.isPcdnOrSlowHost(url) || NetUtil.isOverseasOrSlowMirror(url)) {
+    if (NetUtil.isPcdnOrSlowHost(url) || NetUtil.isOverseasOrSlowMirror(url) || NetUtil.isBcacheHost(url)) {
       return false;
     }
     const host: string = NetUtil.extractHost(url);
@@ -186,7 +195,62 @@ export class NetUtil {
 
   private static isBcacheHost(url: string): boolean {
     const host: string = NetUtil.extractHost(url);
-    return host.indexOf('bcache') >= 0;
+    if (host === '') {
+      return false;
+    }
+    // B 站 ISP 边缘 bcache 节点域名通常为 cn-<省市>-<运营商>-<编号>.bilivideo.com
+    return host.indexOf('bcache') >= 0 || /^cn-[a-z0-9-]+\.bilivideo\.com(?::\d+)?$/i.test(host);
+  }
+
+  /** 从原始候选中挑选最安全的可改写 /upgcxcode/ 模板链接（优先标准 os=upos，其次带 upsig 的 playurlv3 链接） */
+  private static pickRewritableUpgcxSource(candidates: string[]): string {
+    for (let i = 0; i < candidates.length; i++) {
+      const lowC: string = candidates[i].toLowerCase();
+      if (lowC.indexOf('/upgcxcode/') >= 0 &&
+        (lowC.indexOf('os=upos') >= 0 || NetUtil.isOfficialUposHost(candidates[i]))) {
+        return candidates[i];
+      }
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const lowC: string = candidates[i].toLowerCase();
+      if (lowC.indexOf('/upgcxcode/') >= 0 && lowC.indexOf('upsig=') >= 0 &&
+        !NetUtil.isPcdnOrSlowHost(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const lowC: string = candidates[i].toLowerCase();
+      if (lowC.indexOf('/upgcxcode/') >= 0 && lowC.indexOf('upsig=') >= 0) {
+        return candidates[i];
+      }
+    }
+    return '';
+  }
+
+  /** 生成按健康度与近期热节点亲和排序的国内官方云镜像候选，供自动调度与指定云故障转移复用 */
+  private static appendHealthyDomesticMirrors(ordered: string[], sourceUrl: string, fastHost: string): void {
+    if (sourceUrl === '') {
+      return;
+    }
+    const rescueHosts: string[] = NetUtil.DOMESTIC_CLOUD_MIRROR_HOSTS.slice();
+    if (fastHost !== '' && !NetUtil.isPcdnOrSlowHost('https://' + fastHost + '/') &&
+      !NetUtil.isOverseasOrSlowMirror('https://' + fastHost + '/') &&
+      !NetUtil.isBcacheHost('https://' + fastHost + '/') &&
+      (fastHost.indexOf('upos-') >= 0 || fastHost.indexOf('mirror') >= 0)) {
+      const pos: number = rescueHosts.indexOf(fastHost);
+      if (pos > 0) {
+        rescueHosts.splice(pos, 1);
+        rescueHosts.unshift(fastHost);
+      } else if (pos < 0) {
+        rescueHosts.unshift(fastHost);
+      }
+    }
+    for (let r = 0; r < rescueHosts.length; r++) {
+      const rewritten: string = sourceUrl.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
+      if (!NetUtil.isHostBlacklisted(rewritten) && !NetUtil.isHostSlow(rewritten)) {
+        NetUtil.pushUniqueUrl(ordered, rewritten);
+      }
+    }
   }
 
   private static pushUniqueUrl(list: string[], url: string): void {
@@ -276,6 +340,7 @@ export class NetUtil {
 
     if (cdnNode === 'auto') {
       const fastHost: string = NetUtil.getPreferredFastHost();
+      const upgcxSource: string = NetUtil.pickRewritableUpgcxSource(candidates);
       // Tier 0: 若已有近期健康热连接节点且位于本次签名候选中，优先同域复用 HTTP/2 TLS 连接（免去冷握手）
       if (fastHost !== '') {
         for (let i = 0; i < candidates.length; i++) {
@@ -285,13 +350,16 @@ export class NetUtil {
           }
         }
       }
-      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN 限速，排除海外/跨境 *ov/-estg 及近期实测限速节点）
+      // Tier 1: 健康官方国内 upos / mirror 节点（无 PCDN/MCDN/bcache 限速，排除海外/跨境 *ov/-estg 及近期实测限速节点）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
         if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) && NetUtil.isOfficialUposHost(u)) {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
+      // Tier 1.5: 补充健康国内官方云镜像（腾讯/华为/百度/阿里），排在限速 bcache、家宽 MCDN/PCDN 与海外节点之前，
+      // 彻底解决默认「自动」线路被下发全 MCDN/bcache/海外节点或在主节点抖动后退回慢节点导致播放卡加载的问题
+      NetUtil.appendHealthyDomesticMirrors(ordered, upgcxSource, fastHost);
       // Tier 2: 健康标准直连 CDN（非 PCDN、非 bcache、非海外镜像、非近期限速）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
@@ -300,7 +368,7 @@ export class NetUtil {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 3: 健康 bcache 边缘节点（优于家宽 PCDN/MCDN）
+      // Tier 3: 健康 bcache 边缘节点（优于家宽 PCDN/MCDN 与跨境海外节点）
       for (let i = 0; i < candidates.length; i++) {
         const u: string = candidates[i];
         if (!NetUtil.isHostBlacklisted(u) && !NetUtil.isHostSlow(u) &&
@@ -308,44 +376,15 @@ export class NetUtil {
           NetUtil.pushUniqueUrl(ordered, u);
         }
       }
-      // Tier 4: 先保留未黑名单的原始签名候选（避免把跨厂商 mcdn/bcache 链接强行改写成 mirrorhw 触发 403）
+      // Tier 4: 保留未黑名单的原始签名候选（兼容海外网络及特殊签名链接）
       for (let i = 0; i < candidates.length; i++) {
         if (!NetUtil.isHostBlacklisted(candidates[i])) {
           NetUtil.pushUniqueUrl(ordered, candidates[i]);
         }
       }
-      // Tier 5: 若原始候选全被短期降权，先放回原始签名候选作为兜底，仅对标准 os=upos 路径追加官方 upos 镜像备选（绝不排在有效原链之前）
+      // Tier 5: 补齐全部原始签名候选作为最终兜底，确保永不断链
       for (let i = 0; i < candidates.length; i++) {
         NetUtil.pushUniqueUrl(ordered, candidates[i]);
-      }
-      let uposSource: string = '';
-      for (let i = 0; i < candidates.length; i++) {
-        const lowC: string = candidates[i].toLowerCase();
-        if (lowC.indexOf('/upgcxcode/') >= 0 &&
-          (lowC.indexOf('os=upos') >= 0 || NetUtil.isOfficialUposHost(candidates[i]))) {
-          uposSource = candidates[i];
-          break;
-        }
-      }
-      if (uposSource !== '') {
-        const rescueHosts: string[] = [
-          'upos-sz-mirrorcos.bilivideo.com',
-          'upos-sz-mirrorhw.bilivideo.com',
-          'upos-sz-mirrorali.bilivideo.com'
-        ];
-        if (fastHost !== '' && (fastHost.indexOf('upos-') >= 0 || fastHost.indexOf('mirror') >= 0) &&
-          rescueHosts.indexOf(fastHost) < 0) {
-          rescueHosts.unshift(fastHost);
-        } else if (fastHost !== '' && rescueHosts.indexOf(fastHost) > 0) {
-          rescueHosts.splice(rescueHosts.indexOf(fastHost), 1);
-          rescueHosts.unshift(fastHost);
-        }
-        for (let r = 0; r < rescueHosts.length; r++) {
-          const rewritten: string = uposSource.replace(/https?:\/\/[^\/]+/, 'https://' + rescueHosts[r]);
-          if (!NetUtil.isHostBlacklisted(rewritten) && !NetUtil.isHostSlow(rewritten)) {
-            NetUtil.pushUniqueUrl(ordered, rewritten);
-          }
-        }
       }
       return ordered;
     }
@@ -377,7 +416,19 @@ export class NetUtil {
       };
       const targetHost: string | undefined = hostMap[cdnNode];
       if (ordered.length === 0 && targetHost !== undefined) {
-        NetUtil.pushUniqueUrl(ordered, baseUrl.replace(/https?:\/\/[^\/]+/, 'https://' + targetHost));
+        const tpl: string = NetUtil.pickRewritableUpgcxSource(candidates);
+        const srcForRewrite: string = tpl !== '' ? tpl : baseUrl;
+        NetUtil.pushUniqueUrl(ordered, srcForRewrite.replace(/https?:\/\/[^\/]+/, 'https://' + targetHost));
+      }
+      // 若用户指定的单个云节点偶发抖动或超时，按健康度顺位追加其他国内官方云镜像作容灾备链，优于直接退回 MCDN/PCDN
+      if (cdnNode !== 'akamai') {
+        const backupTpl: string = NetUtil.pickRewritableUpgcxSource(candidates);
+        NetUtil.appendHealthyDomesticMirrors(ordered, backupTpl, NetUtil.getPreferredFastHost());
+      }
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      if (!NetUtil.isHostBlacklisted(candidates[i]) && !NetUtil.isPcdnOrSlowHost(candidates[i])) {
+        NetUtil.pushUniqueUrl(ordered, candidates[i]);
       }
     }
     for (let i = 0; i < candidates.length; i++) {

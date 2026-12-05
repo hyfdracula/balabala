@@ -142,7 +142,9 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     cover: Format.imgUrl(asStr(raw['pic']), 480),
     ownerName: owner !== null ? asStr(owner['name']) : asStr(raw['author']),
     ownerMid: owner !== null ? asNum(owner['mid']) : asNum(raw['mid']),
-    ownerFace: owner !== null ? Format.imgUrl(asStr(owner['face']), 100) : '',
+    ownerFace: owner !== null && asStr(owner['face']) !== ''
+      ? Format.imgUrl(asStr(owner['face']), 100)
+      : Format.imgUrl(asStr(raw['upic']), 100),
     viewCount: stat !== null ? asNum(stat['view']) : asNum(raw['play']),
     danmakuCount: stat !== null ? asNum(stat['danmaku']) : asNum(raw['video_review']),
     likeCount: stat !== null ? asNum(stat['like']) : asNum(raw['like']),
@@ -271,6 +273,10 @@ export class BiliFeedApi {
           }
         }
       }
+      const avatarObj: Record<string, Object> | null = asObj(obj['avatar']);
+      const rawAppFace: string = avatarObj !== null
+        ? asStr(avatarObj['cover'] ?? avatarObj['face'])
+        : asStr(obj['up_face'] ?? (args !== null ? args['up_face'] : ''));
       out.push({
         id: 'app_' + aid + '_' + freshIdx + '_' + i,
         bvid: bvid,
@@ -280,7 +286,7 @@ export class BiliFeedApi {
         cover: Format.imgUrl(asStr(obj['cover']), 640),
         ownerName: args !== null ? asStr(args['up_name']) : asStr(obj['desc']),
         ownerMid: args !== null ? asNum(args['up_id']) : 0,
-        ownerFace: '',
+        ownerFace: Format.imgUrl(rawAppFace, 100),
         viewCount: coverTxt.indexOf('万') >= 0
           ? Math.round(Number(coverTxt.replace('万', '')) * 10000)
           : asNum(coverTxt),
@@ -557,7 +563,9 @@ export class BiliFeedApi {
         cover: Format.imgUrl(asStr(obj['cover'] !== undefined && obj['cover'] !== '' ? obj['cover'] : obj['ff_cover']), 720),
         ownerName: owner !== null ? asStr(owner['name']) : '',
         ownerMid: owner !== null ? asNum(owner['mid']) : 0,
-        ownerFace: owner !== null ? Format.imgUrl(asStr(owner['face']), 120) : '',
+        ownerFace: owner !== null && asStr(owner['face']) !== ''
+          ? Format.imgUrl(asStr(owner['face']), 120)
+          : Format.imgUrl(asStr(obj['up_face']), 120),
         viewCount: stat !== null ? asNum(stat['view']) : 0,
         danmakuCount: stat !== null ? asNum(stat['danmaku']) : 0,
         likeCount: stat !== null ? asNum(stat['like']) : 0,

@@ -648,7 +648,8 @@ export class PlayPreloadCache {
     cid: number,
     qn: number,
     detail: VideoDetailModel | null,
-    stream: PlayStreamBundle
+    stream: PlayStreamBundle,
+    pendingDetailTask: Promise<VideoDetailModel | null> | null = null
   ): void {
     const cleanBv: string = bvid.trim();
     if (cleanBv === '') {
@@ -664,7 +665,7 @@ export class PlayPreloadCache {
       confirmed: true,
       touchCancelled: false,
       prewarmUrls: urls,
-      detailTask: detail !== null ? Promise.resolve(detail) : null,
+      detailTask: detail !== null ? Promise.resolve(detail) : pendingDetailTask,
       streamTask: Promise.resolve(stream),
       mp4Task: null
     };

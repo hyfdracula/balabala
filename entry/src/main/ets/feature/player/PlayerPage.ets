@@ -2285,10 +2285,10 @@ export struct PlayerPage {
       cid: this.currentCid,
       title: d !== null ? d.title : this.param.title,
       cover: d !== null && d.cover !== '' ? d.cover : this.param.cover,
-      ownerName: d !== null ? d.ownerName : this.param.ownerName,
-      ownerMid: d !== null ? d.ownerMid : this.param.ownerMid,
-      ownerFace: d !== null ? d.ownerFace : this.param.ownerFace,
-      viewCount: d !== null ? d.viewCount : 0,
+      ownerName: d !== null && d.ownerName !== '' ? d.ownerName : this.param.ownerName,
+      ownerMid: d !== null && d.ownerMid > 0 ? d.ownerMid : this.param.ownerMid,
+      ownerFace: d !== null && d.ownerFace !== '' ? d.ownerFace : this.param.ownerFace,
+      viewCount: d !== null && d.viewCount > 0 ? d.viewCount : (this.param.viewCount ?? 0),
       danmakuCount: d !== null ? d.danmakuCount : 0,
       likeCount: this.likeCount,
       duration: Math.round(this.durationMs / 1000),
@@ -4488,6 +4488,7 @@ export struct PlayerPage {
 
     // 优先复用 aboutToAppear 阶段已发出的预拉取任务，消除 Surface 等待与串行接口瀑布流
     let detail: VideoDetailModel | null = null;
+    let detailTaskInFlight: Promise<VideoDetailModel | null> | null = null;
     let streamTask: Promise<PlayStreamBundle | null> | null = null;
     let mp4Task: Promise<string> | null = null;
     const cfgPre: AppSettings = PrefsStore.settings();
@@ -4507,6 +4508,7 @@ export struct PlayerPage {
       mp4Task = mt;
       // 若 cid 已已知且流请求已在飞，先不等待 detail，直接先拿到流起播；若 cid 未知但 streamTask 已串联在飞，同样并发应用 detail
       if (streamTask !== null || mp4Task !== null) {
+        detailTaskInFlight = dt;
         const fastCid: number = preferredCid > 0 ? preferredCid : this.currentCid;
         if (fastCid > 0) {
           this.currentCid = fastCid;
@@ -4532,6 +4534,7 @@ export struct PlayerPage {
         const dtWarm: Promise<VideoDetailModel | null> = warmHit.detailTask !== null
           ? warmHit.detailTask
           : BiliVideoApi.fetchDetail(bvid);
+        detailTaskInFlight = dtWarm;
         void dtWarm.then((d: VideoDetailModel | null) => {
           if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
             this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
@@ -4548,6 +4551,7 @@ export struct PlayerPage {
           mp4Task = BiliVideoApi.fetchDirectMp4Url(bvid, preferredCid, Math.min(this.currentQuality, 64));
         }
         const dt: Promise<VideoDetailModel | null> = BiliVideoApi.fetchDetail(bvid);
+        detailTaskInFlight = dt;
         this.currentCid = preferredCid;
         void dt.then((d: VideoDetailModel | null) => {
           if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
@@ -4706,22 +4710,40 @@ export struct PlayerPage {
       if (cfg.storyAutoVertical && !this.isWideSplitViewportForPortrait() && this.param.startMs === undefined && stream !== null && stream.dashVideos.length > 0) {
         const probeTr = stream.dashVideos[0];
         if (probeTr.width > 0 && probeTr.height > probeTr.width * 1.15) {
-          const dNow: VideoDetailModel | null = this.detail;
+          let dNow: VideoDetailModel | null = this.detail;
+          if (dNow === null && this.param.ownerFace === '' && detailTaskInFlight !== null) {
+            const waited: VideoDetailModel | null = await Promise.race<VideoDetailModel | null>([
+              detailTaskInFlight.catch(() => null),
+              new Promise<VideoDetailModel | null>((resolve: (v: VideoDetailModel | null) => void) => {
+                setTimeout(() => resolve(null), 220);
+              })
+            ]);
+            if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+              return;
+            }
+            if (waited !== null) {
+              dNow = waited;
+              this.detail = waited;
+            } else if (this.detail !== null) {
+              dNow = this.detail;
+            }
+          }
           const singleCard: VideoCardItem = {
             id: 'story_' + bvid, bvid: bvid, aid: dNow !== null ? dNow.aid : this.param.aid, cid: resolvedCidNow,
-            title: tTitle, cover: tCover, ownerName: tAuthor,
-            ownerMid: dNow !== null ? dNow.ownerMid : this.param.ownerMid,
-            ownerFace: dNow !== null ? dNow.ownerFace : this.param.ownerFace,
-            viewCount: dNow !== null ? dNow.viewCount : 0,
+            title: tTitle, cover: tCover,
+            ownerName: (dNow !== null && dNow.ownerName !== '') ? dNow.ownerName : tAuthor,
+            ownerMid: (dNow !== null && dNow.ownerMid > 0) ? dNow.ownerMid : this.param.ownerMid,
+            ownerFace: (dNow !== null && dNow.ownerFace !== '') ? dNow.ownerFace : this.param.ownerFace,
+            viewCount: (dNow !== null && dNow.viewCount > 0) ? dNow.viewCount : (this.param.viewCount ?? 0),
             danmakuCount: dNow !== null ? dNow.danmakuCount : 0,
             likeCount: dNow !== null ? dNow.likeCount : 0,
-            duration: dNow !== null ? dNow.duration : this.param.duration,
+            duration: (dNow !== null && dNow.duration > 0) ? dNow.duration : this.param.duration,
             pubdate: dNow !== null ? dNow.pubdate : 0,
             tname: dNow !== null ? dNow.tname : '',
             badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0,
             width: probeTr.width, height: probeTr.height
           };
-          PlayPreloadCache.putReady(bvid, resolvedCidNow, this.currentQuality, dNow, stream);
+          PlayPreloadCache.putReady(bvid, resolvedCidNow, this.currentQuality, dNow, stream, dNow === null ? detailTaskInFlight : null);
           if (this.avCtrl !== null) {
             const oldCtrl: AvPlayerController = this.avCtrl;
             this.avCtrl = null;

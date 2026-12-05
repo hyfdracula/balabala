@@ -1063,6 +1063,7 @@ struct HomeChannelPane {
       ownerName: item.ownerName,
       ownerMid: item.ownerMid,
       ownerFace: item.ownerFace,
+      viewCount: item.viewCount,
       duration: item.duration,
       geoId: geoId,
       isLive: item.isLive,

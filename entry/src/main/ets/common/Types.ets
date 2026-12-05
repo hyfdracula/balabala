@@ -10,6 +10,7 @@ export interface PlayerRouteParam {
   ownerName: string;
   ownerMid: number;
   ownerFace: string;
+  viewCount?: number;
   duration: number;
   geoId?: string;
   isLive?: boolean;
