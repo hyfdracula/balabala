@@ -990,6 +990,8 @@ export class PrefsStore {
   private static authBackupPath: string = '';
   private static ready: boolean = false;
   private static cachedSettings: AppSettings = defaultAppSettings();
+  private static cachedDislikedKeys: string[] | null = null;
+  private static cachedDislikedSet: Set<string> | null = null;
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -2113,6 +2115,107 @@ export class PrefsStore {
 
   static saveBlockedKeywords(list: string[]): void {
     PrefsStore.putStr('blocked_keywords', JSON.stringify(list));
+  }
+
+  static videoFeedbackKey(item: VideoCardItem): string {
+    if (item.isLive) {
+      return item.roomId > 0 ? ('live_' + String(item.roomId)) : '';
+    }
+    if (item.bvid !== '') {
+      return item.bvid;
+    }
+    if (item.aid > 0) {
+      return 'aid_' + String(item.aid);
+    }
+    return '';
+  }
+
+  private static ensureDislikedCache(): void {
+    if (PrefsStore.cachedDislikedKeys !== null && PrefsStore.cachedDislikedSet !== null) {
+      return;
+    }
+    const keys: string[] = [];
+    const set: Set<string> = new Set<string>();
+    const raw: string = PrefsStore.getStr('disliked_video_keys_v1', '');
+    if (raw !== '') {
+      try {
+        const arr = JSON.parse(raw) as string[];
+        if (Array.isArray(arr)) {
+          for (let i = 0; i < arr.length && keys.length < 500; i++) {
+            const k: string = typeof arr[i] === 'string' ? arr[i].trim() : '';
+            if (k !== '' && !set.has(k)) {
+              set.add(k);
+              keys.push(k);
+            }
+          }
+        }
+      } catch (_e) {
+      }
+    }
+    PrefsStore.cachedDislikedKeys = keys;
+    PrefsStore.cachedDislikedSet = set;
+  }
+
+  static loadDislikedVideoKeys(): string[] {
+    PrefsStore.ensureDislikedCache();
+    return PrefsStore.cachedDislikedKeys !== null ? PrefsStore.cachedDislikedKeys.slice() : [];
+  }
+
+  static dislikedVideoCount(): number {
+    PrefsStore.ensureDislikedCache();
+    return PrefsStore.cachedDislikedSet !== null ? PrefsStore.cachedDislikedSet.size : 0;
+  }
+
+  static isDislikedVideo(item: VideoCardItem): boolean {
+    const key: string = PrefsStore.videoFeedbackKey(item);
+    if (key === '') {
+      return false;
+    }
+    PrefsStore.ensureDislikedCache();
+    return PrefsStore.cachedDislikedSet !== null && PrefsStore.cachedDislikedSet.has(key);
+  }
+
+  static addDislikedVideo(item: VideoCardItem): void {
+    const key: string = PrefsStore.videoFeedbackKey(item);
+    if (key === '') {
+      return;
+    }
+    PrefsStore.ensureDislikedCache();
+    const list: string[] = PrefsStore.cachedDislikedKeys !== null ? PrefsStore.cachedDislikedKeys : [];
+    const next: string[] = [key];
+    for (let i = 0; i < list.length && next.length < 500; i++) {
+      if (list[i] !== key) {
+        next.push(list[i]);
+      }
+    }
+    PrefsStore.cachedDislikedKeys = next;
+    PrefsStore.cachedDislikedSet = new Set<string>(next);
+    PrefsStore.putStr('disliked_video_keys_v1', JSON.stringify(next));
+    AppStorage.setOrCreate('dislikedVideosTick', Date.now());
+  }
+
+  static clearDislikedVideos(): void {
+    PrefsStore.cachedDislikedKeys = [];
+    PrefsStore.cachedDislikedSet = new Set<string>();
+    PrefsStore.putStr('disliked_video_keys_v1', '[]');
+    AppStorage.setOrCreate('dislikedVideosTick', Date.now());
+  }
+
+  static addBlockedZone(zone: string): boolean {
+    const clean: string = zone.trim();
+    if (clean === '') {
+      return false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const low: string = clean.toLowerCase();
+    for (let i = 0; i < cfg.homeFilter.blockedZones.length; i++) {
+      if (cfg.homeFilter.blockedZones[i].trim().toLowerCase() === low) {
+        return false;
+      }
+    }
+    cfg.homeFilter.blockedZones.push(clean);
+    PrefsStore.saveSettings(cfg);
+    return true;
   }
 
   // ===================== 本地断点续播 =====================

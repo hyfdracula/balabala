@@ -70,7 +70,9 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     progressSec: src.progressSec,
     width: src.width,
     height: src.height,
-    isChargeOnly: src.isChargeOnly
+    isChargeOnly: src.isChargeOnly,
+    tid: src.tid,
+    trackId: src.trackId
   };
   return copy;
 }
@@ -582,6 +584,82 @@ export class HomeRcmdCache {
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
       const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
       const kept: VideoCardItem[] = s.items.filter((v: VideoCardItem) => v.ownerMid !== mid);
+      if (kept.length !== s.items.length) {
+        changed = true;
+      }
+      if (kept.length >= MIN_ITEMS_PER_SET) {
+        nextSets.push({
+          id: s.id,
+          createdAt: s.createdAt,
+          contextKey: s.contextKey,
+          items: kept
+        });
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      HomeRcmdCache.poolSets = nextSets;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+  }
+
+  /** 标记视频「不感兴趣」后立即从当前会话与待用缓存套组中剔除 */
+  static removeByVideoKey(key: string): void {
+    const clean: string = key.trim();
+    if (clean === '') {
+      return;
+    }
+    const keepItem = (v: VideoCardItem): boolean => PrefsStore.videoFeedbackKey(v) !== clean;
+    if (HomeRcmdCache.sessionItems.length > 0) {
+      HomeRcmdCache.sessionItems = HomeRcmdCache.sessionItems.filter(keepItem);
+    }
+    if (HomeRcmdCache.lastConsumedItems.length > 0) {
+      HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter(keepItem);
+    }
+    let changed: boolean = false;
+    const nextSets: RcmdPoolSet[] = [];
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      const kept: VideoCardItem[] = s.items.filter(keepItem);
+      if (kept.length !== s.items.length) {
+        changed = true;
+      }
+      if (kept.length >= MIN_ITEMS_PER_SET) {
+        nextSets.push({
+          id: s.id,
+          createdAt: s.createdAt,
+          contextKey: s.contextKey,
+          items: kept
+        });
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      HomeRcmdCache.poolSets = nextSets;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+  }
+
+  /** 屏蔽分区后立即从当前会话与待用缓存套组中剔除对应分区视频 */
+  static removeByZone(zone: string): void {
+    const low: string = zone.trim().toLowerCase();
+    if (low === '') {
+      return;
+    }
+    const keepItem = (v: VideoCardItem): boolean => v.isLive || v.tname.trim().toLowerCase().indexOf(low) < 0;
+    if (HomeRcmdCache.sessionItems.length > 0) {
+      HomeRcmdCache.sessionItems = HomeRcmdCache.sessionItems.filter(keepItem);
+    }
+    if (HomeRcmdCache.lastConsumedItems.length > 0) {
+      HomeRcmdCache.lastConsumedItems = HomeRcmdCache.lastConsumedItems.filter(keepItem);
+    }
+    let changed: boolean = false;
+    const nextSets: RcmdPoolSet[] = [];
+    for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
+      const s: RcmdPoolSet = HomeRcmdCache.poolSets[i];
+      const kept: VideoCardItem[] = s.items.filter(keepItem);
       if (kept.length !== s.items.length) {
         changed = true;
       }

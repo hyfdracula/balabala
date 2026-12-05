@@ -101,12 +101,22 @@ export struct SettingsHomeFilterPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('dislikedVideosTick') @Watch('onDislikedTick') dislikedVideosTick: number = 0;
 
   @State private filter: HomeFilterConfig = HomeFilterEngine.cloneConfig(PrefsStore.settings().homeFilter);
+  @State private dislikedCount: number = PrefsStore.dislikedVideoCount();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
   @State private tagDraft: string = '';
   @State private profileNameDraft: string = '';
+
+  aboutToAppear(): void {
+    this.dislikedCount = PrefsStore.dislikedVideoCount();
+  }
+
+  private onDislikedTick(): void {
+    this.dislikedCount = PrefsStore.dislikedVideoCount();
+  }
 
   private commit(next: HomeFilterConfig): void {
     const s: AppSettings = PrefsStore.settings();
@@ -553,6 +563,8 @@ export struct SettingsHomeFilterPage {
                 valueText: '清空全部规则',
                 onTap: () => {
                   this.commit(defaultHomeFilterConfig());
+                  PrefsStore.clearDislikedVideos();
+                  this.dislikedCount = 0;
                   Toast.ok('已清空全部首页筛选规则');
                 }
               })
@@ -730,6 +742,22 @@ export struct SettingsHomeFilterPage {
                 title: '仅看分区',
                 valueText: this.filter.onlyZones.length > 0 ? (this.filter.onlyZones.length + ' 项') : '',
                 onTap: () => { this.openSheet('onlyZones'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '已隐藏不感兴趣内容',
+                subtitle: '清空后已隐藏视频将重新允许推荐',
+                valueText: this.dislikedCount > 0 ? (this.dislikedCount + ' 条 · 清空') : '0 条',
+                onTap: () => {
+                  if (this.dislikedCount <= 0) {
+                    Toast.info('当前暂无已标记不感兴趣的内容');
+                    return;
+                  }
+                  PrefsStore.clearDislikedVideos();
+                  this.dislikedCount = 0;
+                  Haptics.success();
+                  Toast.ok('已清空不感兴趣隐藏记录');
+                }
               })
             }
             .width('100%')

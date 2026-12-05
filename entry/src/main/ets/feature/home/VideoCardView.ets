@@ -11,12 +11,70 @@ import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
+import { BiliFeedApi } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+
+/** 视频信息流卡片负反馈原因 */
+export type VideoNotInterestedReason = 'content' | 'watched' | 'zone' | 'up';
+
+/** 统一执行「不感兴趣」负反馈持久化、缓存剔除与云端静默上报，返回轻提示文案 */
+export function applyVideoNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): string {
+  PrefsStore.addDislikedVideo(item);
+  const key: string = PrefsStore.videoFeedbackKey(item);
+  if (reason === 'up' && item.ownerMid > 0) {
+    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
+    HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+    void BiliFeedApi.submitFeedDislike(item, 4);
+    return item.isLive
+      ? ('已屏蔽主播「' + item.ownerName + '」，不再推荐其直播')
+      : ('已屏蔽 UP 主「' + item.ownerName + '」，不再推荐其内容');
+  }
+  if (reason === 'zone' && !item.isLive && item.tname.trim() !== '') {
+    const zone: string = item.tname.trim();
+    PrefsStore.addBlockedZone(zone);
+    HomeRcmdCache.removeByZone(zone);
+    HomeRcmdCache.removeByVideoKey(key);
+    void BiliFeedApi.submitFeedDislike(item, 3);
+    return '已减少「' + zone + '」类推荐（可在首页筛选管理）';
+  }
+  HomeRcmdCache.removeByVideoKey(key);
+  if (reason === 'watched') {
+    void BiliFeedApi.submitFeedDislike(item, 13);
+    return '已隐藏，将减少重复推荐';
+  }
+  void BiliFeedApi.submitFeedDislike(item, 1);
+  return item.isLive ? '已隐藏该直播，将减少此类推荐' : '已标记不感兴趣，将减少此类推荐';
+}
+
+/** 负反馈操作后同步过滤当前页面内存列表（精准移除当前项，按需联动移除同分区或同 UP 主内容） */
+export function filterListAfterNotInterested(
+  list: VideoCardItem[],
+  target: VideoCardItem,
+  reason: VideoNotInterestedReason
+): VideoCardItem[] {
+  const targetKey: string = PrefsStore.videoFeedbackKey(target);
+  const targetZone: string = target.tname.trim().toLowerCase();
+  return list.filter((v: VideoCardItem) => {
+    if (v.id === target.id) {
+      return false;
+    }
+    if (targetKey !== '' && PrefsStore.videoFeedbackKey(v) === targetKey) {
+      return false;
+    }
+    if (reason === 'up' && target.ownerMid > 0 && v.ownerMid === target.ownerMid) {
+      return false;
+    }
+    if (reason === 'zone' && !v.isLive && targetZone !== '' && v.tname.trim().toLowerCase().indexOf(targetZone) >= 0) {
+      return false;
+    }
+    return true;
+  });
+}
 
 /** 统一判断视频卡片是否为原生竖屏视频（供全站视频卡片竖屏/Story角标提示与直进Story共用） */
 export function isPortraitVideoCard(item: VideoCardItem): boolean {
@@ -166,6 +224,7 @@ export struct VideoCoverMoreButton {
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
+  onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
 
   @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -174,6 +233,7 @@ export struct VideoCoverMoreButton {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private menuOpen: boolean = false;
+  @State private dislikeMenuOpen: boolean = false;
 
   private triggerWatchLater(): void {
     if (this.onWatchLater !== null) {
@@ -221,8 +281,20 @@ export struct VideoCoverMoreButton {
     }
   }
 
+  private triggerNotInterested(reason: VideoNotInterestedReason): void {
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    if (this.onNotInterested !== null) {
+      this.onNotInterested(this.item, reason);
+      return;
+    }
+    const msg: string = applyVideoNotInterested(this.item, reason);
+    Haptics.soft();
+    Toast.ok(msg);
+  }
+
   @Builder
-  menuRow(sym: Resource, label: string, ink: string, action: () => void) {
+  menuRow(sym: Resource, label: string, ink: string, action: () => void, showChevron: boolean = false) {
     Row({ space: 10 }) {
       SymbolGlyph(sym)
         .fontSize(16)
@@ -231,6 +303,14 @@ export struct VideoCoverMoreButton {
         .fontSize(Tokens.fsFoot)
         .fontColor(ink)
         .fontWeight(FontWeight.Medium)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (showChevron) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Tokens.dim2])
+      }
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 10, bottom: 10 })
@@ -245,48 +325,128 @@ export struct VideoCoverMoreButton {
   @Builder
   popupContent() {
     Column({ space: 2 }) {
-      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
-        this.menuRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerWatchLater();
-        })
-      }
-      if (!this.item.isLive && this.item.bvid !== '') {
-        this.menuRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
-          this.menuOpen = false;
-          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
-          this.stack.pushPathByName('story', sp);
-        })
-        this.menuRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
-          this.menuOpen = false;
-          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
-            Haptics.success();
-            Toast.ok('已复制视频链接');
+      if (this.dislikeMenuOpen) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(14)
+            .fontColor([Tokens.dim])
+          Column({ space: 1 }) {
+            Text('不感兴趣')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+            Text('选择后将隐藏并减少推荐')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
           }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tap();
+          this.dislikeMenuOpen = false;
         })
-      }
-      if (this.item.ownerMid > 0) {
-        this.menuRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerOpenUp();
-        })
+
+        Divider()
+          .strokeWidth(0.5)
+          .color(Tokens.lineSoft)
+          .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+
         this.menuRow(
-          $r('sys.symbol.star_fill'),
-          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
-          Tokens.accent,
+          $r('sys.symbol.hand_thumbsdown'),
+          this.item.isLive ? '不感兴趣该直播' : '不感兴趣该内容',
+          Tokens.fg,
           () => {
-            this.menuOpen = false;
-            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
-            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            this.triggerNotInterested('content');
           }
         )
-        this.menuRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
-          this.menuOpen = false;
-          this.triggerBlockUp();
-        })
+        if (!this.item.isLive) {
+          this.menuRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, () => {
+            this.triggerNotInterested('watched');
+          })
+          if (this.item.tname.trim() !== '') {
+            this.menuRow(
+              $r('sys.symbol.funnel'),
+              '减少「' + this.item.tname.trim() + '」推荐',
+              Tokens.fg,
+              () => {
+                this.triggerNotInterested('zone');
+              }
+            )
+          }
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuRow(
+            $r('sys.symbol.eye_slash'),
+            this.item.isLive ? '不想看该主播' : '不想看该 UP 主',
+            Tokens.err,
+            () => {
+              this.triggerNotInterested('up');
+            }
+          )
+        }
+      } else {
+        if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+          this.menuRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerWatchLater();
+          })
+        }
+        if (!this.item.isLive && this.item.bvid !== '') {
+          this.menuRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+            this.menuOpen = false;
+            const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+            this.stack.pushPathByName('story', sp);
+          })
+          this.menuRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+            this.menuOpen = false;
+            if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+              Haptics.success();
+              Toast.ok('已复制视频链接');
+            }
+          })
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerOpenUp();
+          })
+          this.menuRow(
+            $r('sys.symbol.star_fill'),
+            PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+            Tokens.accent,
+            () => {
+              this.menuOpen = false;
+              const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+              Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            }
+          )
+        }
+        if (((!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
+          (this.onNotInterested !== null || this.item.ownerMid > 0)) {
+          Divider()
+            .strokeWidth(0.5)
+            .color(Tokens.lineSoft)
+            .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+        }
+        if (this.onNotInterested !== null) {
+          this.menuRow($r('sys.symbol.hand_thumbsdown'), '不感兴趣', Tokens.fg, () => {
+            this.dislikeMenuOpen = true;
+          }, true)
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+            this.menuOpen = false;
+            this.triggerBlockUp();
+          })
+        }
       }
     }
-    .width(176)
+    .width(196)
     .padding(6)
   }
 
@@ -303,6 +463,7 @@ export struct VideoCoverMoreButton {
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
     .onClick(() => {
       Haptics.tap();
+      this.dislikeMenuOpen = false;
       this.menuOpen = true;
     })
     .bindPopup(
@@ -316,6 +477,9 @@ export struct VideoCoverMoreButton {
         { x: 0, y: 4 },
         (visible: boolean) => {
           this.menuOpen = visible;
+          if (!visible) {
+            this.dislikeMenuOpen = false;
+          }
         },
         16,
         Motion.popupMenuTransition(this.motionMode, true)
@@ -346,6 +510,7 @@ export struct MorphVideoCard {
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
+  onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
 
   @Consume('stack') stack: NavPathStack;
   @Consume('homeLayoutMode') layoutMode: string;
@@ -370,6 +535,7 @@ export struct MorphVideoCard {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  @State private dislikeMenuOpen: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
   private touchDownX: number = 0;
@@ -583,56 +749,148 @@ export struct MorphVideoCard {
     }
   }
 
+  private triggerNotInterested(reason: VideoNotInterestedReason): void {
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    if (this.onNotInterested !== null) {
+      this.onNotInterested(this.item, reason);
+      return;
+    }
+    const msg: string = applyVideoNotInterested(this.item, reason);
+    Haptics.soft();
+    Toast.ok(msg);
+  }
+
   @Builder
   moreMenuBuilder() {
     Column({ space: 2 }) {
-      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
-        this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerWatchLater();
-        })
-      }
-      if (!this.item.isLive && this.item.bvid !== '') {
-        this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
-          this.menuOpen = false;
-          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
-          this.stack.pushPathByName('story', sp);
-        })
-        this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
-          this.menuOpen = false;
-          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
-            Haptics.success();
-            Toast.ok('已复制视频链接');
+      if (this.dislikeMenuOpen) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(14)
+            .fontColor([Tokens.dim])
+          Column({ space: 1 }) {
+            Text('不感兴趣')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+            Text('选择后将隐藏并减少推荐')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
           }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tap();
+          this.dislikeMenuOpen = false;
         })
-      }
-      if (this.item.ownerMid > 0) {
-        this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerOpenUp();
-        })
+
+        Divider()
+          .strokeWidth(0.5)
+          .color(Tokens.lineSoft)
+          .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+
         this.menuActionRow(
-          $r('sys.symbol.star_fill'),
-          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
-          Tokens.accent,
+          $r('sys.symbol.hand_thumbsdown'),
+          this.item.isLive ? '不感兴趣该直播' : '不感兴趣该内容',
+          Tokens.fg,
           () => {
-            this.menuOpen = false;
-            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
-            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            this.triggerNotInterested('content');
           }
         )
-        this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
-          this.menuOpen = false;
-          this.triggerBlockUp();
-        })
+        if (!this.item.isLive) {
+          this.menuActionRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, () => {
+            this.triggerNotInterested('watched');
+          })
+          if (this.item.tname.trim() !== '') {
+            this.menuActionRow(
+              $r('sys.symbol.funnel'),
+              '减少「' + this.item.tname.trim() + '」推荐',
+              Tokens.fg,
+              () => {
+                this.triggerNotInterested('zone');
+              }
+            )
+          }
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow(
+            $r('sys.symbol.eye_slash'),
+            this.item.isLive ? '不想看该主播' : '不想看该 UP 主',
+            Tokens.err,
+            () => {
+              this.triggerNotInterested('up');
+            }
+          )
+        }
+      } else {
+        if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+          this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerWatchLater();
+          })
+        }
+        if (!this.item.isLive && this.item.bvid !== '') {
+          this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+            this.menuOpen = false;
+            const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+            this.stack.pushPathByName('story', sp);
+          })
+          this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+            this.menuOpen = false;
+            if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+              Haptics.success();
+              Toast.ok('已复制视频链接');
+            }
+          })
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerOpenUp();
+          })
+          this.menuActionRow(
+            $r('sys.symbol.star_fill'),
+            PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+            Tokens.accent,
+            () => {
+              this.menuOpen = false;
+              const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+              Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            }
+          )
+        }
+        if (((!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
+          (this.onNotInterested !== null || this.item.ownerMid > 0)) {
+          Divider()
+            .strokeWidth(0.5)
+            .color(Tokens.lineSoft)
+            .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+        }
+        if (this.onNotInterested !== null) {
+          this.menuActionRow($r('sys.symbol.hand_thumbsdown'), '不感兴趣', Tokens.fg, () => {
+            this.dislikeMenuOpen = true;
+          }, true)
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+            this.menuOpen = false;
+            this.triggerBlockUp();
+          })
+        }
       }
     }
-    .width(176)
+    .width(196)
     .padding(6)
   }
 
   @Builder
-  menuActionRow(sym: Resource, label: string, ink: string, action: () => void) {
+  menuActionRow(sym: Resource, label: string, ink: string, action: () => void, showChevron: boolean = false) {
     Row({ space: 10 }) {
       SymbolGlyph(sym)
         .fontSize(16)
@@ -641,6 +899,14 @@ export struct MorphVideoCard {
         .fontSize(Tokens.fsFoot)
         .fontColor(ink)
         .fontWeight(FontWeight.Medium)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (showChevron) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Tokens.dim2])
+      }
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 10, bottom: 10 })
@@ -756,6 +1022,7 @@ export struct MorphVideoCard {
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
           .onClick(() => {
             Haptics.tap();
+            this.dislikeMenuOpen = false;
             this.menuOpen = true;
           })
           .bindPopup(
@@ -769,6 +1036,9 @@ export struct MorphVideoCard {
               { x: 0, y: 4 },
               (visible: boolean) => {
                 this.menuOpen = visible;
+                if (!visible) {
+                  this.dislikeMenuOpen = false;
+                }
               },
               16,
               Motion.popupMenuTransition(this.motionMode, true)
@@ -904,6 +1174,7 @@ export struct MorphVideoCard {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
+            this.dislikeMenuOpen = false;
             this.menuOpen = true;
           })
       )
@@ -958,6 +1229,7 @@ export struct VideoCardView {
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
+  onNotInterested: ((item: VideoCardItem, reason: VideoNotInterestedReason) => void) | null = null;
 
   @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -972,6 +1244,7 @@ export struct VideoCardView {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
 
   @State private menuOpen: boolean = false;
+  @State private dislikeMenuOpen: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
   private touchDownX: number = 0;
@@ -1122,56 +1395,148 @@ export struct VideoCardView {
     }
   }
 
+  private triggerNotInterested(reason: VideoNotInterestedReason): void {
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    if (this.onNotInterested !== null) {
+      this.onNotInterested(this.item, reason);
+      return;
+    }
+    const msg: string = applyVideoNotInterested(this.item, reason);
+    Haptics.soft();
+    Toast.ok(msg);
+  }
+
   @Builder
   moreMenuBuilder() {
     Column({ space: 2 }) {
-      if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
-        this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerWatchLater();
-        })
-      }
-      if (!this.item.isLive && this.item.bvid !== '') {
-        this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
-          this.menuOpen = false;
-          const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
-          this.stack.pushPathByName('story', sp);
-        })
-        this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
-          this.menuOpen = false;
-          if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
-            Haptics.success();
-            Toast.ok('已复制视频链接');
+      if (this.dislikeMenuOpen) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(14)
+            .fontColor([Tokens.dim])
+          Column({ space: 1 }) {
+            Text('不感兴趣')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+            Text('选择后将隐藏并减少推荐')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim2)
           }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+        .borderRadius(Tokens.rMd)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tap();
+          this.dislikeMenuOpen = false;
         })
-      }
-      if (this.item.ownerMid > 0) {
-        this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
-          this.menuOpen = false;
-          this.triggerOpenUp();
-        })
+
+        Divider()
+          .strokeWidth(0.5)
+          .color(Tokens.lineSoft)
+          .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+
         this.menuActionRow(
-          $r('sys.symbol.star_fill'),
-          PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
-          Tokens.accent,
+          $r('sys.symbol.hand_thumbsdown'),
+          this.item.isLive ? '不感兴趣该直播' : '不感兴趣该内容',
+          Tokens.fg,
           () => {
-            this.menuOpen = false;
-            const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
-            Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            this.triggerNotInterested('content');
           }
         )
-        this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
-          this.menuOpen = false;
-          this.triggerBlockUp();
-        })
+        if (!this.item.isLive) {
+          this.menuActionRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, () => {
+            this.triggerNotInterested('watched');
+          })
+          if (this.item.tname.trim() !== '') {
+            this.menuActionRow(
+              $r('sys.symbol.funnel'),
+              '减少「' + this.item.tname.trim() + '」推荐',
+              Tokens.fg,
+              () => {
+                this.triggerNotInterested('zone');
+              }
+            )
+          }
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow(
+            $r('sys.symbol.eye_slash'),
+            this.item.isLive ? '不想看该主播' : '不想看该 UP 主',
+            Tokens.err,
+            () => {
+              this.triggerNotInterested('up');
+            }
+          )
+        }
+      } else {
+        if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+          this.menuActionRow($r('sys.symbol.clock'), '加入稍后再看', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerWatchLater();
+          })
+        }
+        if (!this.item.isLive && this.item.bvid !== '') {
+          this.menuActionRow($r('sys.symbol.play_circle_fill'), '竖屏沉浸连刷', Tokens.fg, () => {
+            this.menuOpen = false;
+            const sp: StoryRouteParam = { initialItems: [this.item], startIndex: 0 };
+            this.stack.pushPathByName('story', sp);
+          })
+          this.menuActionRow($r('sys.symbol.link'), '复制视频链接', Tokens.fg, () => {
+            this.menuOpen = false;
+            if (Format.copyText('https://www.bilibili.com/video/' + this.item.bvid)) {
+              Haptics.success();
+              Toast.ok('已复制视频链接');
+            }
+          })
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow($r('sys.symbol.person'), '进入 UP 主空间', Tokens.fg, () => {
+            this.menuOpen = false;
+            this.triggerOpenUp();
+          })
+          this.menuActionRow(
+            $r('sys.symbol.star_fill'),
+            PrefsStore.isWhitelistedUp(this.item.ownerMid) ? '移出白名单' : '加入白名单',
+            Tokens.accent,
+            () => {
+              this.menuOpen = false;
+              const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+              Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+            }
+          )
+        }
+        if (((!this.item.isLive && this.item.bvid !== '') || this.item.ownerMid > 0) &&
+          (this.onNotInterested !== null || this.item.ownerMid > 0)) {
+          Divider()
+            .strokeWidth(0.5)
+            .color(Tokens.lineSoft)
+            .margin({ left: 8, right: 8, top: 2, bottom: 2 })
+        }
+        if (this.onNotInterested !== null) {
+          this.menuActionRow($r('sys.symbol.hand_thumbsdown'), '不感兴趣', Tokens.fg, () => {
+            this.dislikeMenuOpen = true;
+          }, true)
+        }
+        if (this.item.ownerMid > 0) {
+          this.menuActionRow($r('sys.symbol.eye_slash'), '屏蔽该 UP 主', Tokens.err, () => {
+            this.menuOpen = false;
+            this.triggerBlockUp();
+          })
+        }
       }
     }
-    .width(176)
+    .width(196)
     .padding(6)
   }
 
   @Builder
-  menuActionRow(sym: Resource, label: string, ink: string, action: () => void) {
+  menuActionRow(sym: Resource, label: string, ink: string, action: () => void, showChevron: boolean = false) {
     Row({ space: 10 }) {
       SymbolGlyph(sym)
         .fontSize(16)
@@ -1180,6 +1545,14 @@ export struct VideoCardView {
         .fontSize(Tokens.fsFoot)
         .fontColor(ink)
         .fontWeight(FontWeight.Medium)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (showChevron) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([Tokens.dim2])
+      }
     }
     .width('100%')
     .padding({ left: 10, right: 10, top: 10, bottom: 10 })
@@ -1301,6 +1674,7 @@ export struct VideoCardView {
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         Haptics.tap();
+        this.dislikeMenuOpen = false;
         this.menuOpen = true;
       })
       .bindPopup(
@@ -1314,6 +1688,9 @@ export struct VideoCardView {
           { x: 0, y: 4 },
           (visible: boolean) => {
             this.menuOpen = visible;
+            if (!visible) {
+              this.dislikeMenuOpen = false;
+            }
           },
           16,
           Motion.popupMenuTransition(this.motionMode, true)
@@ -1421,6 +1798,7 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
+            this.dislikeMenuOpen = false;
             this.menuOpen = true;
           })
       )
@@ -1518,6 +1896,7 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
+            this.dislikeMenuOpen = false;
             this.menuOpen = true;
           })
       )
@@ -1602,6 +1981,7 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
+            this.dislikeMenuOpen = false;
             this.menuOpen = true;
           })
       )

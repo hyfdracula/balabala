@@ -16,7 +16,16 @@ import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { CardRect, HomeLayoutCalc, isPortraitVideoCard, MorphVideoCard } from './VideoCardView';
+import {
+  applyVideoNotInterested,
+  CardRect,
+  filterListAfterNotInterested,
+  HomeLayoutCalc,
+  isPortraitVideoCard,
+  MorphVideoCard,
+  VideoCoverMoreButton,
+  VideoNotInterestedReason
+} from './VideoCardView';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -1113,6 +1122,23 @@ struct HomeChannelPane {
     Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
   }
 
+  private handleNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
+    const msg: string = applyVideoNotInterested(item, reason);
+    const remaining: VideoCardItem[] = filterListAfterNotInterested(this.items, item, reason);
+    this.setFeedItems(remaining, true);
+    if (this.tabId === 'rcmd') {
+      HomeRcmdCache.setSessionItems(remaining);
+      PrefsStore.saveHomeSnapshot(remaining);
+    } else {
+      this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
+    }
+    Haptics.soft();
+    Toast.ok(msg);
+    if (remaining.length < 6 && !this.loadingMore && this.supportsLoadMore()) {
+      void this.loadChannel(false, false);
+    }
+  }
+
   build() {
     Refresh({ refreshing: $$this.refreshing }) {
       Scroll(this.scroller) {
@@ -1287,6 +1313,22 @@ struct HomeChannelPane {
                         angle: 180,
                         colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
                       })
+                      VideoCoverMoreButton({
+                        item: hero,
+                        onWatchLater: (v: VideoCardItem) => {
+                          this.handleWatchLater(v);
+                        },
+                        onOpenUp: (v: VideoCardItem) => {
+                          this.handleOpenUp(v);
+                        },
+                        onBlockUp: (v: VideoCardItem) => {
+                          this.handleBlockUp(v);
+                        },
+                        onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                          this.handleNotInterested(v, reason);
+                        }
+                      })
+                        .position({ right: 10, top: 10 })
                     }
                     .width('100%')
                     .height('100%')
@@ -1376,6 +1418,9 @@ struct HomeChannelPane {
                       },
                       onBlockUp: (v: VideoCardItem) => {
                         this.handleBlockUp(v);
+                      },
+                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                        this.handleNotInterested(v, reason);
                       }
                     })
                   }, (item: VideoCardItem) => item.id)

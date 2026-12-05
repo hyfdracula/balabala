@@ -159,7 +159,9 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
     progressSec: 0,
     width: dimW,
     height: dimH,
-    isChargeOnly: isCharge
+    isChargeOnly: isCharge,
+    tid: asNum(raw['tid']) > 0 ? asNum(raw['tid']) : undefined,
+    trackId: asStr(raw['track_id']) !== '' ? asStr(raw['track_id']) : undefined
   };
   return item;
 }
@@ -301,7 +303,9 @@ export class BiliFeedApi {
         progressSec: 0,
         width: appW,
         height: appH,
-        isChargeOnly: isChargeApp
+        isChargeOnly: isChargeApp,
+        tid: args !== null && asNum(args['tid']) > 0 ? asNum(args['tid']) : undefined,
+        trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined
       });
     }
     return out;
@@ -480,6 +484,41 @@ export class BiliFeedApi {
     }
 
     return { items: filtered, error: '' };
+  }
+
+  /** 向 B 站推荐系统静默上报「不感兴趣」负反馈（登录且非游客模式下尽力上报，不影响本地即时隐藏） */
+  static async submitFeedDislike(item: VideoCardItem, reasonId: number = 1): Promise<boolean> {
+    if (item.isLive || item.aid <= 0) {
+      return false;
+    }
+    if (!BiliHttp.hasLoginCookie() || PrefsStore.settings().guestRcmdMode) {
+      return false;
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return false;
+    }
+    const isPortrait: boolean = item.width !== undefined && item.height !== undefined &&
+      item.width > 0 && item.height > item.width * 1.05;
+    const form: Record<string, string> = {
+      'id': String(item.aid),
+      'goto': isPortrait ? 'vertical_av' : 'av',
+      'reason_id': String(reasonId > 0 ? reasonId : 1),
+      'mid': item.ownerMid > 0 ? String(item.ownerMid) : '0',
+      'rid': item.tid !== undefined && item.tid > 0 ? String(item.tid) : '0',
+      'tag_id': '0',
+      'csrf': csrf
+    };
+    if (item.trackId !== undefined && item.trackId !== '') {
+      form['track_id'] = item.trackId;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/web-interface/feedback/dislike',
+      form,
+      undefined,
+      { 'origin': 'https://www.bilibili.com', 'referer': 'https://www.bilibili.com/' }
+    );
+    return res.ok;
   }
 
   private static storyFreshIdx: number = 0;
@@ -1015,7 +1054,7 @@ export class BiliFeedApi {
         progressSec: 0
       });
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
   }
 
   /** 拉取我关注的正在开播 UP 主直播间列表（优先 /xlive/web-ucenter/user/following，首屏空时以动态 portal + 批量状态兜底） */
@@ -1082,7 +1121,7 @@ export class BiliFeedApi {
       }
     }
     if (out.length > 0 || page > 1) {
-      return { items: out, error: '' };
+      return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
     }
 
     // 兜底：从动态 portal 的 live_users 拉取关注开播 UP，并用 get_status_info_by_uids 补全封面与分区
@@ -1176,7 +1215,7 @@ export class BiliFeedApi {
         progressSec: 0
       });
     }
-    return { items: out, error: '' };
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'rcmd'), error: '' };
   }
 
   /** 拉取番剧 / 国创 / 纪录片 / 电影 / 电视剧 PGC 索引列表（对齐 PiliPlus 番剧频道） */

@@ -237,15 +237,19 @@ export class HomeFilterEngine {
       (scope === 'search' && cfg.applyToSearch);
 
     if (!applyRules) {
-      // 即使该作用域不启用全局质量/关键词规则，依然强制过滤已拉黑 UP
+      // 即使该作用域不启用全局质量/关键词规则，依然强制过滤已标记不感兴趣的内容与已拉黑 UP
       const blockedSet: Set<number> = HomeFilterEngine.buildBlockedMidSet(cfg, legacyMids);
       const blockedNames: string[] = HomeFilterEngine.buildBlockedUpNames(cfg);
-      if (blockedSet.size === 0 && blockedNames.length === 0) {
+      const hasDisliked: boolean = scope !== 'search' && PrefsStore.dislikedVideoCount() > 0;
+      if (!hasDisliked && blockedSet.size === 0 && blockedNames.length === 0) {
         return items;
       }
       const res: VideoCardItem[] = [];
       for (let i = 0; i < items.length; i++) {
         const it: VideoCardItem = items[i];
+        if (hasDisliked && PrefsStore.isDislikedVideo(it)) {
+          continue;
+        }
         if (it.ownerMid > 0 && blockedSet.has(it.ownerMid)) {
           continue;
         }
@@ -299,9 +303,13 @@ export class HomeFilterEngine {
       }
     }
 
+    const hasDisliked: boolean = scope !== 'search' && PrefsStore.dislikedVideoCount() > 0;
     const out: VideoCardItem[] = [];
     for (let i = 0; i < items.length; i++) {
       const item: VideoCardItem = items[i];
+      if (hasDisliked && PrefsStore.isDislikedVideo(item)) {
+        continue;
+      }
       if (item.isLive) {
         if (item.ownerMid > 0 && blockedMidSet.has(item.ownerMid)) {
           continue;
@@ -342,6 +350,22 @@ export class HomeFilterEngine {
       // 3. 屏蔽标题关键词 / 正则表达式
       if (matchAnyPattern(item.title, blockedKws)) {
         continue;
+      }
+
+      // 3.5 屏蔽分区（非搜索作用域：即使用户未开启质量阈值总开关，手动屏蔽的分区仍即时生效）
+      const zoneLower: string = item.tname.toLowerCase();
+      if (scope !== 'search' && cfg.blockedZones.length > 0 && zoneLower !== '') {
+        let hitZoneEarly: boolean = false;
+        for (let j = 0; j < cfg.blockedZones.length; j++) {
+          const bz: string = cfg.blockedZones[j].trim().toLowerCase();
+          if (bz !== '' && zoneLower.indexOf(bz) >= 0) {
+            hitZoneEarly = true;
+            break;
+          }
+        }
+        if (hitZoneEarly) {
+          continue;
+        }
       }
 
       // 搜索结果页仅应用黑名单 / 充电专属 / 屏蔽词，不套用播放量或仅看分区阈值
@@ -410,20 +434,7 @@ export class HomeFilterEngine {
         }
       }
 
-      // 10. 屏蔽分区 & 仅看分区
-      const zoneLower: string = item.tname.toLowerCase();
-      if (cfg.blockedZones.length > 0 && zoneLower !== '') {
-        let hitZone: boolean = false;
-        for (let j = 0; j < cfg.blockedZones.length; j++) {
-          if (zoneLower.indexOf(cfg.blockedZones[j].toLowerCase()) >= 0) {
-            hitZone = true;
-            break;
-          }
-        }
-        if (hitZone) {
-          continue;
-        }
-      }
+      // 10. 仅看分区（屏蔽分区已在步骤 3.5 全局应用）
       if (scope === 'rcmd' && cfg.onlyZones.length > 0) {
         if (zoneLower === '') {
           if (cfg.strictMode) {

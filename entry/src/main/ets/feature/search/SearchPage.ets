@@ -20,8 +20,14 @@ import { BiliFeedApi, SearchResultBundle } from '../../core/api/BiliFeedApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { VideoCardView } from '../home/VideoCardView';
+import {
+  applyVideoNotInterested,
+  filterListAfterNotInterested,
+  VideoCardView,
+  VideoNotInterestedReason
+} from '../home/VideoCardView';
 
 const SEARCH_TABS: SegmentOption[] = [
   { id: 'video', label: '视频' },
@@ -814,6 +820,28 @@ export struct SearchPage {
     this.errorMsg = res.error;
   }
 
+  private handleSearchNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
+    const msg: string = applyVideoNotInterested(item, reason);
+    if (item.isLive) {
+      this.lives = filterListAfterNotInterested(this.lives, item, reason);
+    } else {
+      this.videos = filterListAfterNotInterested(this.videos, item, reason);
+    }
+    Haptics.soft();
+    Toast.ok(msg);
+  }
+
+  private handleSearchBlockUp(item: VideoCardItem): void {
+    if (item.ownerMid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
+    HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+    this.videos = this.videos.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    this.lives = this.lives.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
+  }
+
   private openVideo(item: VideoCardItem, geoId: string): void {
     if (!item.isLive && item.bvid !== '') {
       PlayPreloadCache.warmVideo(item.bvid, item.cid);
@@ -1592,6 +1620,12 @@ export struct SearchPage {
                         },
                         onOpenUp: (v: VideoCardItem) => {
                           this.openUp(v.ownerMid, v.ownerName, v.ownerFace);
+                        },
+                        onBlockUp: (v: VideoCardItem) => {
+                          this.handleSearchBlockUp(v);
+                        },
+                        onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                          this.handleSearchNotInterested(v, reason);
                         }
                       })
                     }
@@ -1703,6 +1737,12 @@ export struct SearchPage {
                       entered: true,
                       onOpen: (v: VideoCardItem, gid: string) => {
                         this.openVideo(v, gid);
+                      },
+                      onBlockUp: (v: VideoCardItem) => {
+                        this.handleSearchBlockUp(v);
+                      },
+                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                        this.handleSearchNotInterested(v, reason);
                       }
                     })
                   }

@@ -96,6 +96,8 @@ export interface VideoCardItem {
   isChargeOnly?: boolean;
   historyBusiness?: string;
   liveStatus?: number;
+  tid?: number;
+  trackId?: string;
 }
 
 export interface AccountProfile {

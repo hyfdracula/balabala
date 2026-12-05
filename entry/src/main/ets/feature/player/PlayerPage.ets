@@ -85,7 +85,12 @@ import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { AiSubtitleChatView } from '../ai/AiChatSheet';
-import { VideoCardView } from '../home/VideoCardView';
+import {
+  applyVideoNotInterested,
+  filterListAfterNotInterested,
+  VideoCardView,
+  VideoNotInterestedReason
+} from '../home/VideoCardView';
 
 const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
@@ -4872,6 +4877,23 @@ export struct PlayerPage {
         this.requestVideoShotMeta(detail.bvid, this.currentCid, this.videoSessionSeq);
       }
     }
+  }
+
+  private handleRelatedNotInterested(item: VideoCardItem, reason: VideoNotInterestedReason): void {
+    const msg: string = applyVideoNotInterested(item, reason);
+    this.related = filterListAfterNotInterested(this.related, item, reason);
+    Haptics.soft();
+    Toast.ok(msg);
+  }
+
+  private handleRelatedBlockUp(item: VideoCardItem): void {
+    if (item.ownerMid <= 0) {
+      return;
+    }
+    PrefsStore.addLocalBlockedUp(item.ownerMid, item.ownerName);
+    HomeRcmdCache.removeByOwnerMid(item.ownerMid);
+    this.related = this.related.filter((v: VideoCardItem) => v.ownerMid !== item.ownerMid);
+    Toast.ok('已加入本地无限黑名单：「' + item.ownerName + '」');
   }
 
   private triggerSecondaryLoads(
@@ -10821,6 +10843,12 @@ export struct PlayerPage {
                             entered: true,
                             onOpen: (v: VideoCardItem) => {
                               this.switchToVideo(v);
+                            },
+                            onBlockUp: (v: VideoCardItem) => {
+                              this.handleRelatedBlockUp(v);
+                            },
+                            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                              this.handleRelatedNotInterested(v, reason);
                             }
                           })
                         }, (item: VideoCardItem) => item.id)
@@ -10839,6 +10867,12 @@ export struct PlayerPage {
                                   entered: true,
                                   onOpen: (v: VideoCardItem) => {
                                     this.switchToVideo(v);
+                                  },
+                                  onBlockUp: (v: VideoCardItem) => {
+                                    this.handleRelatedBlockUp(v);
+                                  },
+                                  onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                                    this.handleRelatedNotInterested(v, reason);
                                   }
                                 })
                               }
@@ -10850,7 +10884,7 @@ export struct PlayerPage {
                           }
                           .width('100%')
                           .alignItems(VerticalAlign.Top)
-                        }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.length + '_' + this.relatedGridCols())
+                        }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.map((v: VideoCardItem) => v.id).join('|') + '_' + this.relatedGridCols())
                       }
                       .width('100%')
                     }
@@ -11357,6 +11391,12 @@ export struct PlayerPage {
                       entered: true,
                       onOpen: (v: VideoCardItem) => {
                         this.switchToVideo(v);
+                      },
+                      onBlockUp: (v: VideoCardItem) => {
+                        this.handleRelatedBlockUp(v);
+                      },
+                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                        this.handleRelatedNotInterested(v, reason);
                       }
                     })
                   }, (item: VideoCardItem) => 'rtab_' + item.id)
