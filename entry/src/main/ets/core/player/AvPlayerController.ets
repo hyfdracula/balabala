@@ -103,6 +103,7 @@ export class AvPlayerController {
   private static sharedSessionOwner: AvPlayerController | null = null;
   private static sharedSessionBgMode: number = -1; // -1 未设置 | 0 DISABLE | 1 ENABLE（去重免首帧阶段高频 Binder IPC）
   private static sharedSessionCmdMask: number = -1; // -1 未同步 | bit0=seek bit1=ff bit2=rw bit3=prev bit4=next
+  private static sharedSessionCastExtrasSet: boolean = false;
   private static bgPlayModeUnsupported: boolean = false;
   private static avSessionAssetSeq: number = 0;
   // 全局预热 AVPlayer 实例池：复用已创建并 reset 的原生播放器，省去每次进页 ~120ms createAVPlayer 冷启动开销
@@ -502,6 +503,7 @@ export class AvPlayerController {
       AvPlayerController.sharedSessionListenersBound = false;
       AvPlayerController.sharedSessionOwner = null;
       AvPlayerController.sharedSessionCmdMask = -1;
+      AvPlayerController.sharedSessionCastExtrasSet = false;
       void AvPlayerController.enqueueSessionOp(async () => {
         try {
           await deadSess.deactivate();
@@ -1737,6 +1739,11 @@ export class AvPlayerController {
     }
     if (this.bgEpoch === this.fgHandledEpoch) {
       this.markEnteredBackground();
+    }
+    if (this.remoteCastActive) {
+      // 正在向电视投屏时必须维持后台保活，避免系统冻结本机防 403 局域网代理导致电视断流
+      this.prepareForBackgroundPlay();
+      return;
     }
     this.clearFgHealthTimer();
     this.clearResumeVerifyWatchdog();
@@ -4751,8 +4758,25 @@ export class AvPlayerController {
     return this.avSessionEnabled && !this.disposed ? AvPlayerController.sharedSession : null;
   }
 
-  async ensureSessionReady(): Promise<avSession.AVSession | null> {
-    await this.ensureAvSession();
+  getAvSessionType(): avSession.AVSessionType {
+    return AvPlayerController.sharedSessionType;
+  }
+
+  /** 同步局域网 DLNA / NVA 投屏保活状态，避免息屏/切后台冻结本机投屏代理 */
+  setRemoteCastActive(active: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    this.remoteCastActive = active;
+    if (active) {
+      void AvPlayerController.acquireBackgroundTask(true);
+    } else if (!this.canPlayInBackground()) {
+      void this.syncAvSessionBackgroundMode();
+    }
+  }
+
+  async ensureSessionReady(requireVideoForCast: boolean = false): Promise<avSession.AVSession | null> {
+    await this.ensureAvSession(requireVideoForCast);
     return this.getAvSession();
   }
 
@@ -4771,11 +4795,11 @@ export class AvPlayerController {
 
   private static resolveSessionCommandOwner(): AvPlayerController | null {
     if (AvPlayerController.activeOwner !== null && !AvPlayerController.activeOwner.disposed &&
-      AvPlayerController.activeOwner.avSessionEnabled) {
+      AvPlayerController.activeOwner.avSessionEnabled && !AvPlayerController.activeOwner.remoteCastActive) {
       return AvPlayerController.activeOwner;
     }
     if (AvPlayerController.sharedSessionOwner !== null && !AvPlayerController.sharedSessionOwner.disposed &&
-      AvPlayerController.sharedSessionOwner.avSessionEnabled) {
+      AvPlayerController.sharedSessionOwner.avSessionEnabled && !AvPlayerController.sharedSessionOwner.remoteCastActive) {
       return AvPlayerController.sharedSessionOwner;
     }
     return null;
@@ -5038,12 +5062,13 @@ export class AvPlayerController {
           return;
         }
         const devs = device.devices;
-        const isRemote: boolean = devs !== undefined && devs.length > 0 &&
-          devs[0].castCategory === avSession.AVCastCategory.CATEGORY_REMOTE;
+        const hasDev: boolean = devs !== undefined && devs.length > 0;
+        const isRemote: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_REMOTE;
+        const isLocal: boolean = hasDev && devs[0].castCategory === avSession.AVCastCategory.CATEGORY_LOCAL;
         if (state === avSession.ConnectionState.STATE_CONNECTED && isRemote) {
           target.remoteCastActive = true;
           void AvPlayerController.acquireBackgroundTask(true);
-        } else if (state === avSession.ConnectionState.STATE_DISCONNECTED) {
+        } else if (state === avSession.ConnectionState.STATE_DISCONNECTED || isLocal) {
           target.remoteCastActive = false;
         }
         if (target.callbacks.onCastDeviceChange !== undefined) {
@@ -5097,6 +5122,7 @@ export class AvPlayerController {
     AvPlayerController.sharedSessionListenersBound = false;
     AvPlayerController.sharedSessionBgMode = -1;
     AvPlayerController.sharedSessionCmdMask = -1;
+    AvPlayerController.sharedSessionCastExtrasSet = false;
     const launchAgent: WantAgent | null = await AvPlayerController.getOrCreateWantAgent();
     if (launchAgent !== null) {
       try {
@@ -5145,7 +5171,7 @@ export class AvPlayerController {
         return;
       }
       const modeOk: boolean = await this.applyAvSessionBackgroundMode(AvPlayerController.sharedSession);
-      if (!modeOk && (this.canPlayInBackground() || this.remoteCastActive) &&
+      if (!modeOk && !this.remoteCastActive && this.canPlayInBackground() &&
         AvPlayerController.sharedSessionType === 'video') {
         await this.fallbackSessionToAudioMode();
       }
@@ -5164,7 +5190,7 @@ export class AvPlayerController {
       if (AvPlayerController.activeOwner !== null && AvPlayerController.activeOwner !== this) {
         return;
       }
-      if ((this.canPlayInBackground() || this.remoteCastActive) &&
+      if (!this.remoteCastActive && this.canPlayInBackground() &&
         AvPlayerController.sharedSessionType === 'video') {
         await this.fallbackSessionToAudioMode();
       }
@@ -5174,7 +5200,7 @@ export class AvPlayerController {
   /** 若 video 类型会话不支持或设置 ENABLE_BACKGROUND_PLAY 失败，自动降级重建默认支持后台播放的 audio 会话 */
   private async fallbackSessionToAudioMode(): Promise<void> {
     const ctx = AppCtx.abilityOrNull();
-    if (ctx === null || this.disposed || !this.avSessionEnabled) {
+    if (ctx === null || this.disposed || !this.avSessionEnabled || this.remoteCastActive) {
       return;
     }
     AvPlayerController.bgPlayModeUnsupported = true;
@@ -5211,6 +5237,11 @@ export class AvPlayerController {
         AvPlayerController.sharedSessionActivated = true;
       } catch (_ae) {
       }
+      try {
+        await audioSess.setExtras({ 'requireAbilityList': ['url-cast'] });
+        AvPlayerController.sharedSessionCastExtrasSet = true;
+      } catch (_ex) {
+      }
       const isPlayingNow: boolean = this.player !== null
         ? this.getNativeState(this.player) === 'playing'
         : this.currentState === 'playing';
@@ -5241,11 +5272,14 @@ export class AvPlayerController {
   }
 
   private async writeAvSessionMetadata(s: avSession.AVSession): Promise<void> {
+    const castFilter: avSession.ProtocolType =
+      (avSession.ProtocolType.TYPE_CAST_PLUS_STREAM | avSession.ProtocolType.TYPE_DLNA) as avSession.ProtocolType;
     const meta: avSession.AVMetadata = {
       assetId: this.metadataAssetId !== '' ? this.metadataAssetId : 'balabala_0',
       title: this.currentTitle !== '' ? this.currentTitle : 'BalaBala',
       artist: this.currentAuthor,
-      duration: this.liveStreamMode ? -1 : (this.currentDurationMs > 0 ? Math.floor(this.currentDurationMs) : 0)
+      duration: this.liveStreamMode ? -1 : (this.currentDurationMs > 0 ? Math.floor(this.currentDurationMs) : 0),
+      filter: castFilter
     };
     if (!this.liveStreamMode) {
       meta.skipIntervals = AvPlayerController.resolveSkipIntervalEnum();
@@ -5264,7 +5298,8 @@ export class AvPlayerController {
           assetId: meta.assetId,
           title: meta.title,
           artist: meta.artist,
-          duration: meta.duration
+          duration: meta.duration,
+          filter: castFilter
         };
         if (meta.skipIntervals !== undefined) {
           plainMeta.skipIntervals = meta.skipIntervals;
@@ -5330,7 +5365,7 @@ export class AvPlayerController {
     });
   }
 
-  private async ensureAvSession(): Promise<void> {
+  private async ensureAvSession(requireVideoForCast: boolean = false): Promise<void> {
     if (this.disposed || !this.avSessionEnabled) {
       return;
     }
@@ -5346,8 +5381,29 @@ export class AvPlayerController {
         return;
       }
       try {
+        // 打开系统视频投播面板时，若此前因后台保活降级过 audio 会话，需恢复为 video 会话，避免 AVCastPicker(sessionType='video') 设备列表为空
+        if (requireVideoForCast && !this.remoteCastActive &&
+          AvPlayerController.sharedSession !== null && AvPlayerController.sharedSessionType !== 'video') {
+          const oldSess: avSession.AVSession = AvPlayerController.sharedSession;
+          AvPlayerController.sharedSession = null;
+          AvPlayerController.sharedSessionActivated = false;
+          AvPlayerController.sharedSessionListenersBound = false;
+          AvPlayerController.sharedSessionBgMode = -1;
+          AvPlayerController.sharedSessionCastExtrasSet = false;
+          try {
+            await oldSess.deactivate();
+          } catch (_de) {
+          }
+          try {
+            await oldSess.destroy();
+          } catch (_ds) {
+          }
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 80);
+          });
+        }
         if (AvPlayerController.sharedSession === null) {
-          const wantAudioInit: boolean = AvPlayerController.bgPlayModeUnsupported &&
+          const wantAudioInit: boolean = !requireVideoForCast && AvPlayerController.bgPlayModeUnsupported &&
             (this.canPlayInBackground() || this.remoteCastActive);
           await AvPlayerController.createOrAdoptSharedSession(ctx, wantAudioInit ? 'audio' : 'video');
         }
@@ -5367,9 +5423,18 @@ export class AvPlayerController {
           await AvPlayerController.sharedSession.activate();
           AvPlayerController.sharedSessionActivated = true;
         }
-        // 激活前设置失败或会话原已激活时再次显式同步后台模式；仍失败且需后台播放则立即降级为 audio 会话
+        // 激活后确保声明支持 url-cast，使系统 AVCastPicker 正常发现 Cast+ 与 DLNA 设备
+        if (AvPlayerController.sharedSessionActivated && !AvPlayerController.sharedSessionCastExtrasSet) {
+          try {
+            await AvPlayerController.sharedSession.setExtras({ 'requireAbilityList': ['url-cast'] });
+            AvPlayerController.sharedSessionCastExtrasSet = true;
+          } catch (exErr) {
+            DiagLog.record('AVS', 'setExtras url-cast err=' + String(exErr));
+          }
+        }
+        // 激活前设置失败或会话原已激活时再次显式同步后台模式；仍失败且非远端投播/投播选单态则降级为 audio 会话
         const modeOk: boolean = preModeOk ? true : await this.applyAvSessionBackgroundMode(AvPlayerController.sharedSession);
-        if (!modeOk && (this.canPlayInBackground() || this.remoteCastActive) &&
+        if (!modeOk && !requireVideoForCast && !this.remoteCastActive && this.canPlayInBackground() &&
           AvPlayerController.sharedSessionType === 'video') {
           await this.fallbackSessionToAudioMode();
         }

@@ -1,5 +1,31 @@
 import { socket } from '@kit.NetworkKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+
+function formatNvaErr(e: Object): string {
+  if (e === null || e === undefined) {
+    return 'unknown';
+  }
+  const be: BusinessError = e as BusinessError;
+  const code: string = be.code !== undefined ? String(be.code) : '';
+  const msg: string = be.message !== undefined ? String(be.message) : '';
+  if (code !== '' || msg !== '') {
+    return (code !== '' ? ('code=' + code + ' ') : '') + msg;
+  }
+  return String(e);
+}
+
+function isNvaOkResponse(resp: string): boolean {
+  const trimmed: string = resp.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  return /^(?:NVA|RTSP|HTTP)\/[\d.]+\s+200\b/i.test(trimmed) || trimmed.indexOf('"code":0') >= 0;
+}
+
+function isNvaErrorResponse(resp: string): boolean {
+  return /^(?:NVA|RTSP|HTTP)\/[\d.]+\s+[45]\d\d\b/i.test(resp.trim());
+}
 
 export interface BiliNvaMediaPayload {
   aid: number;
@@ -47,7 +73,7 @@ export class BiliNvaCastClient {
       const client: socket.TCPSocket = socket.constructTCPSocketInstance();
       await client.connect({
         address: { address: host, port: port, family: 1 },
-        timeout: Math.min(3500, timeoutMs)
+        timeout: Math.min(1200, timeoutMs)
       });
       this.tcp = client;
       this.host = host;
@@ -89,7 +115,7 @@ export class BiliNvaCastClient {
       });
 
       void sock.send({ data: payloadText }).catch((err: Object) => {
-        onLog('NVA 发送失败: ' + String(err));
+        onLog('NVA 发送失败: ' + formatNvaErr(err));
         if (!done) {
           done = true;
           clearTimeout(timer);
@@ -121,11 +147,11 @@ export class BiliNvaCastClient {
         'Client-Name: BalaBala\r\n' +
         'Content-Length: 0\r\n\r\n';
       onLog('NVA -> SETUP /projection (' + host + ':' + effectivePort + ')');
-      const setupResp: string = await this.connectAndExchange(host, effectivePort, setupReq, 2500, onLog);
+      const setupResp: string = await this.connectAndExchange(host, effectivePort, setupReq, 1500, onLog);
       onLog('NVA <- ' + (setupResp !== '' ? setupResp.substring(0, 140).replace(/\r\n/g, ' | ') : '<无应答>'));
-      if (setupResp === '') {
+      if (setupResp === '' || isNvaErrorResponse(setupResp)) {
         await this.disconnect();
-        return { ok: false, message: '电视端未响应 NVA 9958 端口' };
+        return { ok: false, message: setupResp === '' ? '电视端未响应 NVA 9958 端口' : '电视端不支持 NVA 握手（将自动回退 DLNA）' };
       }
       const sessMatch: RegExpExecArray | null = /Session:\s*([^\r\n]+)/i.exec(setupResp);
       this.sessionId = sessMatch !== null ? sessMatch[1].trim() : 'balabala_nva_1';
@@ -159,15 +185,15 @@ export class BiliNvaCastClient {
       onLog('NVA -> POST /projection/play aid=' + media.aid + ' cid=' + media.cid);
       const playResp: string = await this.connectAndExchange(host, effectivePort, playReq, 2500, onLog);
       onLog('NVA <- ' + (playResp !== '' ? playResp.substring(0, 140).replace(/\r\n/g, ' | ') : '<无应答>'));
-      if (playResp.indexOf('200') >= 0 || playResp.indexOf('"code":0') >= 0) {
+      if (isNvaOkResponse(playResp)) {
         return { ok: true, message: '已通过哔哩必连推送至云视听小电视' };
       }
       await this.disconnect();
       return { ok: false, message: '小电视协议未确认（将自动回退 DLNA）' };
     } catch (e) {
-      onLog('NVA 握手异常: ' + String(e));
+      onLog('NVA 握手异常: ' + formatNvaErr(e));
       await this.disconnect();
-      return { ok: false, message: 'NVA 连接失败: ' + String(e) };
+      return { ok: false, message: 'NVA 连接失败: ' + formatNvaErr(e) };
     }
   }
 

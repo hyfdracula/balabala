@@ -544,6 +544,11 @@ function normalizeReplyOid(oid: string): string {
  * 视频详情、流媒体 PlayUrl（DASH + MP4 兜底 + 直播流）、互动（赞/币/收藏/三连/稍后再看）、
  * 评论区与楼中楼、以及 B 站官方 AI 视频总结接口。
  */
+export interface CastStreamMeta {
+  urls: string[];
+  sizeBytes: number;
+}
+
 export class BiliVideoApi {
   static async fetchDetail(bvidOrAid: string): Promise<VideoDetailModel | null> {
     const clean: string = bvidOrAid.trim();
@@ -799,40 +804,155 @@ export class BiliVideoApi {
 
   /** 拉取纯 MP4 可直播流（作为 AVPlayer 双重兜底与离线缓存源） */
   static async fetchDirectMp4Url(bvid: string, cid: number, qn: number = 64): Promise<string> {
-    const res: HttpJsonResult = await BiliHttp.getWbiJson(
-      BILI_API_BASE + '/x/player/wbi/playurl',
-      {
-        'bvid': bvid,
-        'cid': String(cid),
-        'qn': String(qn),
-        'fnval': '1',
-        'platform': 'html5',
-        'high_quality': '1'
+    const urls: string[] = await BiliVideoApi.fetchCastPlayUrls(bvid, cid, qn, 0);
+    return urls.length > 0 ? urls[0] : '';
+  }
+
+  /** 拉取适合电视投屏的单流 MP4 候选列表（兼容接口） */
+  static async fetchCastPlayUrls(
+    bvid: string,
+    cid: number,
+    qn: number = 80,
+    epId: number = 0
+  ): Promise<string[]> {
+    const meta: CastStreamMeta = await BiliVideoApi.fetchCastPlayStream(bvid, cid, qn, epId);
+    return meta.urls;
+  }
+
+  /**
+   * 拉取适合电视投屏的单流 MP4 候选列表与文件精确字节大小（按 CDN 健康度排序，同时确保 B 站原签主备链始终位于前段）：
+   * - 支持普通稿件（优先 html5 单流 MP4，失败回退标准 fnval=1 MP4）与番剧/影视 PGC（/pgc/player/web/playurl fnval=1）；
+   * - 返回精确 sizeBytes 供 DLNA DIDL-Lite 与华为系统投播 mediaSize 使用，并保留完整主备链供 LanStreamProxy 自动故障转移。
+   */
+  static async fetchCastPlayStream(
+    bvid: string,
+    cid: number,
+    qn: number = 80,
+    epId: number = 0
+  ): Promise<CastStreamMeta> {
+    const cfgCdn = PrefsStore.settings();
+    const parseDurlMeta = (d: Record<string, Object> | null): CastStreamMeta => {
+      if (d === null) {
+        return { urls: [], sizeBytes: 0 };
       }
-    );
-    if (!res.ok || res.raw === null) {
-      return '';
-    }
-    const d: Record<string, Object> | null = asObj(res.raw['data']);
-    const durl = d !== null ? d['durl'] : undefined;
-    if (Array.isArray(durl) && durl.length > 0) {
+      const durl = d['durl'];
+      if (!Array.isArray(durl) || durl.length === 0) {
+        return { urls: [], sizeBytes: 0 };
+      }
       const first: Record<string, Object> | null = asObj(durl[0] as Object);
-      if (first !== null) {
-        const backups: string[] = [];
-        const rawBu = first['backup_url'];
-        if (Array.isArray(rawBu)) {
-          for (let bi = 0; bi < rawBu.length; bi++) {
-            const s: string = asStr(rawBu[bi] as Object);
-            if (s !== '') {
-              backups.push(s);
-            }
+      if (first === null) {
+        return { urls: [], sizeBytes: 0 };
+      }
+      const primary: string = asStr(first['url']);
+      if (primary === '') {
+        return { urls: [], sizeBytes: 0 };
+      }
+      const sizeBytes: number = Math.max(0, Math.floor(asNum(first['size'], 0)));
+      const backups: string[] = [];
+      const rawBu = first['backup_url'];
+      if (Array.isArray(rawBu)) {
+        for (let bi = 0; bi < rawBu.length; bi++) {
+          const s: string = asStr(rawBu[bi] as Object);
+          if (s !== '') {
+            backups.push(s);
           }
         }
-        const cfgCdn = PrefsStore.settings();
-        return NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
+      }
+      const ordered: string[] = NetUtil.buildOrderedCdnUrls(
+        primary,
+        backups,
+        cfgCdn.cdnNode,
+        cfgCdn.biliDirectTraffic,
+        cfgCdn.customCdnHost
+      );
+      const out: string[] = [];
+      if (ordered.length > 0) {
+        out.push(ordered[0]);
+      }
+      if (out.indexOf(primary) < 0) {
+        out.push(primary);
+      }
+      for (let i = 0; i < backups.length && out.length < 4; i++) {
+        if (out.indexOf(backups[i]) < 0) {
+          out.push(backups[i]);
+        }
+      }
+      for (let i = 0; i < ordered.length && out.length < 6; i++) {
+        if (out.indexOf(ordered[i]) < 0) {
+          out.push(ordered[i]);
+        }
+      }
+      return { urls: out, sizeBytes: sizeBytes };
+    };
+
+    const cappedQn: number = Math.min(Math.max(16, qn), 80);
+
+    // 1. 番剧 / 影视 PGC 优先请求 PGC 单流接口
+    if (epId > 0) {
+      const pgcParams: Record<string, string> = {
+        'ep_id': String(epId),
+        'qn': String(cappedQn),
+        'fnval': '1',
+        'fnver': '0'
+      };
+      if (cid > 0) {
+        pgcParams['cid'] = String(cid);
+      }
+      const pgcRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/pgc/player/web/playurl', pgcParams);
+      if (pgcRes.ok && pgcRes.raw !== null) {
+        const pgcMeta: CastStreamMeta = parseDurlMeta(asObj(pgcRes.raw['result']));
+        if (pgcMeta.urls.length > 0) {
+          return pgcMeta;
+        }
       }
     }
-    return '';
+
+    if (bvid === '' || cid <= 0) {
+      return { urls: [], sizeBytes: 0 };
+    }
+
+    // 2. 普通稿件优先 html5 高画质单流 MP4（广泛兼容各类 DLNA 电视与华为 Cast+）
+    const html5Params: Record<string, string> = {
+      'bvid': bvid,
+      'cid': String(cid),
+      'qn': String(cappedQn),
+      'fnval': '1',
+      'platform': 'html5',
+      'high_quality': '1'
+    };
+    if (!BiliHttp.hasLoginCookie() && cfgCdn.guest1080p) {
+      html5Params['try_look'] = '1';
+    }
+    const html5Res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/player/wbi/playurl',
+      html5Params
+    );
+    if (html5Res.ok && html5Res.raw !== null) {
+      const html5Meta: CastStreamMeta = parseDurlMeta(asObj(html5Res.raw['data']));
+      if (html5Meta.urls.length > 0) {
+        return html5Meta;
+      }
+    }
+
+    // 3. 兜底：部分稿件在 platform=html5 下无 durl，回退标准 Web fnval=1 单流
+    const stdParams: Record<string, string> = {
+      'bvid': bvid,
+      'cid': String(cid),
+      'qn': String(Math.min(cappedQn, 64)),
+      'fnval': '1',
+      'fnver': '0'
+    };
+    if (!BiliHttp.hasLoginCookie() && cfgCdn.guest1080p) {
+      stdParams['try_look'] = '1';
+    }
+    const stdRes: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/player/wbi/playurl',
+      stdParams
+    );
+    if (stdRes.ok && stdRes.raw !== null) {
+      return parseDurlMeta(asObj(stdRes.raw['data']));
+    }
+    return { urls: [], sizeBytes: 0 };
   }
 
   /**
@@ -1116,18 +1236,37 @@ export class BiliVideoApi {
 
   /** 直播间单地址便捷封装（默认返回最优候选；投屏等场景可要求优先 HLS m3u8） */
   static async fetchLivePlayUrl(roomId: number, qn: number = 150, preferHls: boolean = false): Promise<string> {
+    const urls: string[] = await BiliVideoApi.fetchLiveCastUrls(roomId, qn, preferHls);
+    return urls.length > 0 ? urls[0] : '';
+  }
+
+  /** 直播间投屏多候选流列表（优先 HLS TS m3u8，兼容标准 DLNA / Cast+，保留其余候选作故障转移） */
+  static async fetchLiveCastUrls(roomId: number, qn: number = 150, preferHls: boolean = true): Promise<string[]> {
     const info: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(roomId, qn);
     if (info.candidates.length === 0) {
-      return '';
+      return [];
     }
+    const out: string[] = [];
     if (preferHls) {
       for (let i = 0; i < info.candidates.length; i++) {
-        if (info.candidates[i].protocol === 'http_hls') {
-          return info.candidates[i].url;
+        if (info.candidates[i].protocol === 'http_hls' && info.candidates[i].format === 'ts') {
+          if (out.indexOf(info.candidates[i].url) < 0) {
+            out.push(info.candidates[i].url);
+          }
+        }
+      }
+      for (let i = 0; i < info.candidates.length; i++) {
+        if (info.candidates[i].protocol === 'http_hls' && out.indexOf(info.candidates[i].url) < 0) {
+          out.push(info.candidates[i].url);
         }
       }
     }
-    return info.candidates[0].url;
+    for (let i = 0; i < info.candidates.length; i++) {
+      if (out.indexOf(info.candidates[i].url) < 0) {
+        out.push(info.candidates[i].url);
+      }
+    }
+    return out;
   }
 
   static async fetchRelated(bvid: string): Promise<VideoCardItem[]> {

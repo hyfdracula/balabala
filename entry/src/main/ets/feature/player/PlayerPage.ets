@@ -630,6 +630,7 @@ export struct PlayerPage {
   @State private dmSettingsSheetOpen: boolean = false;
   @State private moreSheetOpen: boolean = false;
   @State private castSheetOpen: boolean = false;
+  @State private castSessionReady: boolean = false;
   @State private castState: CastStateSnapshot = CastManager.shared().snapshot();
   @State private castManualIp: string = '';
   @State private dmDraft: string = '';
@@ -8630,6 +8631,7 @@ export struct PlayerPage {
     const durSec: number = this.durationMs > 0
       ? Math.floor(this.durationMs / 1000)
       : (d !== null ? d.duration : this.param.duration);
+    const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
     return {
       bvid: this.currentBvid,
       aid: d !== null && d.aid > 0 ? d.aid : this.param.aid,
@@ -8641,7 +8643,7 @@ export struct PlayerPage {
       qn: this.currentQuality,
       danmaku: this.danmakuOn,
       isLive: this.param.isLive === true,
-      roomId: this.param.roomId ?? 0,
+      roomId: rid,
       epId: this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0),
       seasonId: d !== null && (d.seasonId ?? 0) > 0 ? (d.seasonId ?? 0) : (this.param.seasonId ?? 0),
       fallbackDirectUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : ''
@@ -8650,11 +8652,79 @@ export struct PlayerPage {
 
   private openCastSheet(): void {
     Haptics.tap();
-    if (this.avCtrl !== null) {
-      void this.avCtrl.ensureSessionReady();
-    }
     this.castSheetOpen = true;
     void CastManager.shared().scanDevices();
+    if (this.avCtrl !== null) {
+      this.castSessionReady = this.avCtrl.getAvSession() !== null && this.avCtrl.getAvSessionType() === 'video';
+      void this.avCtrl.ensureSessionReady(true).then((sess: avSession.AVSession | null) => {
+        if (!this.pageDisposed) {
+          this.castSessionReady = true;
+          // 若系统播控已在远端投播态（例如镜像转投播或上次未断开），主动检测同步
+          if (sess !== null && CastManager.shared().snapshot().protocol === 'none') {
+            try {
+              const outDev: avSession.OutputDeviceInfo = sess.getOutputDeviceSync();
+              if (outDev.devices !== undefined && outDev.devices.length > 0 &&
+                outDev.devices[0].castCategory === avSession.AVCastCategory.CATEGORY_REMOTE) {
+                if (this.avCtrl !== null) {
+                  this.avCtrl.pause();
+                  this.avCtrl.setRemoteCastActive(true);
+                }
+                void CastManager.shared().handleSystemOutputDeviceChange(
+                  sess,
+                  avSession.ConnectionState.STATE_CONNECTED,
+                  outDev,
+                  this.buildCastRequest()
+                );
+              }
+            } catch (_ge) {
+            }
+          }
+        }
+      });
+    } else {
+      this.castSessionReady = true;
+    }
+  }
+
+  @Builder
+  systemCastPickerCard() {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.TV_tv'))
+          .fontSize(18)
+          .fontColor([Tokens.accent])
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(17)
+      .backgroundColor(Tokens.accentSoft)
+
+      Column({ space: 2 }) {
+        Text('系统投播（Cast+ / 智慧屏 / DLNA）')
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text('点击呼出系统投播列表，自动代理防 403')
+          .fontSize(11)
+          .fontColor(Tokens.dim2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(14)
+        .fontColor([Tokens.dim2])
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Tokens.surface2)
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -8689,6 +8759,9 @@ export struct PlayerPage {
               .backgroundColor(Tokens.surface)
               .onClick(() => {
                 Haptics.soft();
+                if (this.avCtrl !== null) {
+                  this.avCtrl.setRemoteCastActive(false);
+                }
                 void CastManager.shared().stopCasting();
               })
           }
@@ -8780,34 +8853,25 @@ export struct PlayerPage {
         .border({ width: 1, color: Tokens.accentTintBorder })
       }
 
-      // 2. 华为系统投播入口（Cast+ / 智慧屏 / 系统 DLNA）
-      Row({ space: 12 }) {
+      // 2. 华为系统投播入口（待 AVSession 激活并声明 url-cast 后再挂载，避免空设备列表）
+      if (this.castSessionReady) {
         AVCastPicker({
           sessionType: 'video',
           pickerStyle: AVCastPickerStyle.STYLE_PANEL,
           normalColor: Tokens.accent,
-          activeColor: Tokens.accent
+          activeColor: Tokens.accent,
+          customPicker: () => this.systemCastPickerCard()
         })
-          .width(30)
-          .height(30)
-
-        Column({ space: 2 }) {
-          Text('系统投播（华为 Cast+ / 智慧屏）')
-            .fontSize(Tokens.fsBody)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-          Text('点击左侧图标呼出系统投播设备列表')
-            .fontSize(11)
-            .fontColor(Tokens.dim2)
+          .width('100%')
+          .height(60)
+      } else {
+        Row() {
+          this.systemCastPickerCard()
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+        .height(60)
+        .opacity(0.75)
       }
-      .width('100%')
-      .padding(12)
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Tokens.surface2)
-      .alignItems(VerticalAlign.Center)
 
       // 3. 局域网设备列表（自动识别云视听小电视 + 标准 DLNA 电视）
       Column({ space: 8 }) {
@@ -8852,6 +8916,13 @@ export struct PlayerPage {
             .width('100%')
             .padding({ top: 8, bottom: 8 })
         } else {
+          if (this.castState.protocol === 'none' && this.castState.statusText !== '') {
+            Text(this.castState.statusText)
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .width('100%')
+              .padding({ bottom: 2 })
+          }
           ForEach(this.castState.devices, (dev: CastDevice) => {
             Row({ space: 10 }) {
               Stack({ alignContent: Alignment.Center }) {
@@ -8889,7 +8960,7 @@ export struct PlayerPage {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
 
-              Text('投屏')
+              Text(this.castState.connectingDeviceId === dev.id ? '连接中...' : '投屏')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
@@ -8904,27 +8975,34 @@ export struct PlayerPage {
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
             .onClick(() => {
+              if (this.castState.connectingDeviceId !== '') {
+                return;
+              }
               Haptics.confirm();
               if (this.avCtrl !== null) {
                 this.avCtrl.pause();
               }
               void CastManager.shared().castToDevice(dev, this.buildCastRequest()).then((ok: boolean) => {
                 if (ok) {
+                  if (this.avCtrl !== null) {
+                    this.avCtrl.setRemoteCastActive(true);
+                  }
                   Haptics.success();
                   Toast.ok('已投屏到 ' + dev.name);
                 } else {
-                  Toast.err('投屏失败');
+                  const errTip: string = CastManager.shared().snapshot().statusText;
+                  Toast.err(errTip !== '' ? errTip : '投屏失败');
                 }
               });
             })
-          }, (dev: CastDevice) => dev.id + '_' + dev.host)
+          }, (dev: CastDevice) => dev.id + '_' + dev.host + '_' + (this.castState.connectingDeviceId === dev.id ? '1' : '0'))
         }
       }
       .width('100%')
 
       // 4. 手动输入电视 IP（路由器隔离组播兜底）+ 复制投屏诊断日志
       Row({ space: 8 }) {
-        TextInput({ text: this.castManualIp, placeholder: '输入电视 IP（如 192.168.1.8）' })
+        TextInput({ text: this.castManualIp, placeholder: '输入电视 IP（如 192.168.1.8 或 IP:端口）' })
           .layoutWeight(1)
           .height(36)
           .fontSize(12.5)
@@ -13682,7 +13760,7 @@ export struct PlayerPage {
         }
         SafeArea.leaveWideGamut(this.wideGamutToken);
         if (!this.enteringPip && this.avCtrl !== null) {
-          if (this.canBackgroundPlay()) {
+          if (this.canBackgroundPlay() || this.castState.protocol !== 'none') {
             this.avCtrl.prepareForBackgroundPlay();
           } else {
             this.avCtrl.pauseForBackgroundDisabled();
