@@ -56,7 +56,7 @@ import {
   VideoViewPoint
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
-import { BiliUserApi, OwnerCardStats } from '../../core/api/BiliUserApi';
+import { BiliUserApi, LiveRoomBrief, OwnerCardStats } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
@@ -387,6 +387,13 @@ export struct PlayerPage {
   private liveHistoryLoadedRoomId: number = 0;
   @State private liveQualities: LiveQualityOption[] = [];
   @State private currentLiveQn: number = 150;
+  @State private liveAnchorMid: number = 0;
+  @State private liveAnchorName: string = '';
+  @State private liveAnchorFace: string = '';
+  @State private liveRoomTitle: string = '';
+  @State private liveRoomCover: string = '';
+  @State private liveAreaName: string = '';
+  private liveMetaLoadedRoomId: number = 0;
   @State private fansMedals: FansMedalItem[] = [];
   @State private medalSheetOpen: boolean = false;
   @State private commentEmoteOpen: boolean = false;
@@ -1155,6 +1162,15 @@ export struct PlayerPage {
       this.initialSessionBooted = true;
       void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
     } else if (this.param.isLive === true && (this.param.roomId ?? 0) > 0) {
+      this.liveAnchorMid = this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
+      this.liveAnchorName = this.param.ownerName;
+      this.liveAnchorFace = this.param.ownerFace;
+      this.liveRoomTitle = this.param.title;
+      this.liveRoomCover = this.param.cover;
+      this.liveAreaName = '';
+      if (this.liveAnchorMid > 0) {
+        this.requestOwnerCardStats(this.liveAnchorMid);
+      }
       // 直播间同样在 aboutToAppear 阶段提前并行拉取直播流与 WS 弹幕，Surface 就绪后立即 prepare 提速起播
       this.initialSessionBooted = true;
       void this.startLivePlayback(this.param.roomId!, false, false);
@@ -1332,7 +1348,9 @@ export struct PlayerPage {
   }
 
   private resolvedStageCover(): string {
-    const raw: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+    const raw: string = this.param.isLive === true
+      ? this.resolvedLiveRoomCover()
+      : (this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover);
     if (raw === '') {
       return '';
     }
@@ -2378,8 +2396,142 @@ export struct PlayerPage {
     this.ownerFollowTouched = false;
   }
 
+  private resolvedLiveAnchorMid(): number {
+    if (this.liveAnchorMid > 0) {
+      return this.liveAnchorMid;
+    }
+    return this.param.ownerMid > 0 ? Math.floor(this.param.ownerMid) : 0;
+  }
+
+  private resolvedLiveAnchorName(): string {
+    if (this.liveAnchorName !== '') {
+      return this.liveAnchorName;
+    }
+    if (this.param.ownerName !== '') {
+      return this.param.ownerName;
+    }
+    const mid: number = this.resolvedLiveAnchorMid();
+    return mid > 0 ? ('UID ' + mid) : '直播主播';
+  }
+
+  private resolvedLiveAnchorFace(): string {
+    return this.liveAnchorFace !== '' ? this.liveAnchorFace : this.param.ownerFace;
+  }
+
+  private resolvedLiveRoomTitle(): string {
+    if (this.liveRoomTitle !== '') {
+      return this.liveRoomTitle;
+    }
+    return this.param.title;
+  }
+
+  private resolvedLiveRoomCover(): string {
+    return this.liveRoomCover !== '' ? this.liveRoomCover : this.param.cover;
+  }
+
+  private liveAnchorSubtitleText(): string {
+    const parts: string[] = [];
+    if (this.liveAreaName !== '') {
+      parts.push(this.liveAreaName);
+    }
+    if (this.ownerFans >= 0) {
+      parts.push(Format.count(this.ownerFans) + '粉丝');
+    }
+    if (parts.length > 0) {
+      return parts.join(' · ');
+    }
+    const roomTitle: string = this.resolvedLiveRoomTitle().trim();
+    if (roomTitle !== '' && roomTitle !== this.resolvedLiveAnchorName()) {
+      return roomTitle;
+    }
+    return this.resolvedLiveAnchorMid() > 0 ? '点击查看主播个人主页' : '正在加载主播信息...';
+  }
+
+  private openLiveAnchorSpace(): void {
+    const mid: number = this.resolvedLiveAnchorMid();
+    if (mid <= 0) {
+      Toast.info('正在加载主播信息，请稍候重试');
+      const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+      if (rid > 0) {
+        void this.loadLiveRoomMeta(rid, 0, this.videoSessionSeq, true);
+      }
+      return;
+    }
+    Haptics.tap();
+    this.moreSheetOpen = false;
+    const upParam: UpSpaceRouteParam = {
+      mid: mid,
+      name: this.resolvedLiveAnchorName(),
+      face: this.resolvedLiveAnchorFace()
+    };
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    this.stack.pushPathByName('up_space', upParam);
+  }
+
+  private async loadLiveRoomMeta(
+    roomId: number,
+    fallbackUid: number = 0,
+    sessionSeq: number = this.videoSessionSeq,
+    force: boolean = false
+  ): Promise<LiveRoomBrief | null> {
+    if (roomId <= 0) {
+      return null;
+    }
+    if (!force && this.liveMetaLoadedRoomId === roomId &&
+      this.liveAnchorMid > 0 && this.liveAnchorName !== '' && this.liveAnchorFace !== '') {
+      return null;
+    }
+    const brief: LiveRoomBrief | null = await BiliUserApi.fetchLiveRoomBrief(roomId);
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
+      return null;
+    }
+    if (brief !== null) {
+      this.liveMetaLoadedRoomId = brief.roomId > 0 ? brief.roomId : roomId;
+      if (brief.roomId > 0 && this.liveRealRoomId <= 0) {
+        this.liveRealRoomId = brief.roomId;
+      }
+      if (brief.ownerMid > 0) {
+        this.liveAnchorMid = Math.floor(brief.ownerMid);
+      }
+      if (brief.ownerName !== '') {
+        this.liveAnchorName = brief.ownerName;
+      }
+      if (brief.ownerFace !== '') {
+        this.liveAnchorFace = brief.ownerFace;
+      }
+      if (brief.title !== '') {
+        this.liveRoomTitle = brief.title;
+      }
+      if (brief.cover !== '') {
+        this.liveRoomCover = brief.cover;
+      }
+      if (brief.areaName !== '') {
+        this.liveAreaName = brief.areaName;
+      }
+    } else if (fallbackUid > 0 && this.liveAnchorMid <= 0) {
+      this.liveAnchorMid = Math.floor(fallbackUid);
+    }
+    const resolvedMid: number = this.resolvedLiveAnchorMid();
+    if (resolvedMid > 0) {
+      this.requestOwnerCardStats(resolvedMid);
+    }
+    if (this.avCtrl !== null) {
+      this.avCtrl.setMetadata(
+        this.resolvedLiveRoomTitle(),
+        this.resolvedLiveAnchorName(),
+        this.resolvedLiveRoomCover(),
+        0
+      );
+    }
+    return brief;
+  }
+
   private requestOwnerCardStats(mid: number, force: boolean = false): void {
-    if (this.param.isLive === true || !Number.isFinite(mid) || mid <= 0) {
+    if (!Number.isFinite(mid) || mid <= 0) {
       return;
     }
     const cleanMid: number = Math.floor(mid);
@@ -2403,7 +2555,18 @@ export struct PlayerPage {
       if (stats === null) {
         return;
       }
-      if (this.detail !== null && (this.detail.isBangumi === true || (this.detail.ownerMid > 0 && this.detail.ownerMid !== cleanMid))) {
+      if (this.param.isLive === true) {
+        const curLiveMid: number = this.resolvedLiveAnchorMid();
+        if (curLiveMid > 0 && curLiveMid !== cleanMid) {
+          return;
+        }
+        if (this.liveAnchorName === '' && stats.name !== undefined && stats.name !== '') {
+          this.liveAnchorName = stats.name;
+        }
+        if (this.liveAnchorFace === '' && stats.face !== undefined && stats.face !== '') {
+          this.liveAnchorFace = stats.face;
+        }
+      } else if (this.detail !== null && (this.detail.isBangumi === true || (this.detail.ownerMid > 0 && this.detail.ownerMid !== cleanMid))) {
         return;
       }
       this.ownerStatsMid = cleanMid;
@@ -4033,7 +4196,9 @@ export struct PlayerPage {
       });
       return;
     }
-    const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+    const mid: number = this.param.isLive === true
+      ? this.resolvedLiveAnchorMid()
+      : (this.detail !== null ? this.detail.ownerMid : this.param.ownerMid);
     if (mid <= 0) {
       return;
     }
@@ -4047,7 +4212,7 @@ export struct PlayerPage {
         }
         if (next) {
           Haptics.success();
-          Toast.ok('已关注 UP 主');
+          Toast.ok(this.param.isLive === true ? '已关注主播' : '已关注 UP 主');
         } else {
           Haptics.soft();
           Toast.info('已取消关注');
@@ -4978,41 +5143,46 @@ export struct PlayerPage {
     return liveQualityLabelOf(this.currentLiveQn);
   }
 
-  private async recordLiveWatchHistory(roomId: number, liveStatus: number): Promise<void> {
+  private async recordLiveWatchHistory(
+    roomId: number,
+    liveStatus: number,
+    prefetchedMetaTask: Promise<LiveRoomBrief | null> | null = null
+  ): Promise<void> {
     if (roomId <= 0 || PrefsStore.settings().incognitoMode) {
       return;
     }
     void BiliUserApi.reportLiveRoomEntry(roomId);
-    let title: string = this.param.title;
-    let cover: string = this.param.cover;
-    let ownerName: string = this.param.ownerName;
-    let ownerMid: number = this.param.ownerMid;
-    let ownerFace: string = this.param.ownerFace;
-    let areaName: string = '直播';
+    let brief: LiveRoomBrief | null = prefetchedMetaTask !== null ? await prefetchedMetaTask : null;
+    let title: string = this.resolvedLiveRoomTitle();
+    let cover: string = this.resolvedLiveRoomCover();
+    let ownerName: string = this.liveAnchorName !== '' ? this.liveAnchorName : this.param.ownerName;
+    let ownerMid: number = this.resolvedLiveAnchorMid();
+    let ownerFace: string = this.resolvedLiveAnchorFace();
+    let areaName: string = this.liveAreaName !== '' ? this.liveAreaName : '直播';
     let resolvedStatus: number = liveStatus;
-    if (title === '' || title === ('直播间 ' + roomId) || cover === '' || ownerName === '') {
-      const brief = await BiliUserApi.fetchLiveRoomBrief(roomId);
-      if (brief !== null) {
-        if (brief.title !== '') {
-          title = brief.title;
-        }
-        if (brief.cover !== '') {
-          cover = brief.cover;
-        }
-        if (brief.ownerName !== '') {
-          ownerName = brief.ownerName;
-        }
-        if (brief.ownerMid > 0) {
-          ownerMid = brief.ownerMid;
-        }
-        if (brief.ownerFace !== '') {
-          ownerFace = brief.ownerFace;
-        }
-        if (brief.areaName !== '') {
-          areaName = brief.areaName;
-        }
-        resolvedStatus = brief.liveStatus;
+    if (brief === null && (title === '' || title === ('直播间 ' + roomId) || cover === '' || ownerName === '' || ownerMid <= 0 || ownerFace === '')) {
+      brief = await BiliUserApi.fetchLiveRoomBrief(roomId);
+    }
+    if (brief !== null) {
+      if (brief.title !== '') {
+        title = brief.title;
       }
+      if (brief.cover !== '') {
+        cover = brief.cover;
+      }
+      if (brief.ownerName !== '') {
+        ownerName = brief.ownerName;
+      }
+      if (brief.ownerMid > 0) {
+        ownerMid = brief.ownerMid;
+      }
+      if (brief.ownerFace !== '') {
+        ownerFace = brief.ownerFace;
+      }
+      if (brief.areaName !== '') {
+        areaName = brief.areaName;
+      }
+      resolvedStatus = brief.liveStatus;
     }
     const nowSec: number = Math.floor(Date.now() / 1000);
     PrefsStore.pushLocalHistory({
@@ -5088,6 +5258,10 @@ export struct PlayerPage {
       this.connectLiveWs(roomId);
       void this.loadLiveHistory(roomId);
     }
+    const liveMetaTask: Promise<LiveRoomBrief | null> | null = (!keepWs ||
+      this.liveAnchorMid <= 0 || this.liveAnchorName === '' || this.liveAnchorFace === '')
+      ? this.loadLiveRoomMeta(roomId, 0, sessionSeq)
+      : null;
     const targetLiveQn: number = this.currentLiveQn > 0 ? this.currentLiveQn : PrefsStore.settings().liveQuality;
     const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(roomId, targetLiveQn);
     if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
@@ -5096,9 +5270,13 @@ export struct PlayerPage {
     if (liveInfo.roomId > 0) {
       this.liveRealRoomId = liveInfo.roomId;
     }
+    if ((liveInfo.ownerMid ?? 0) > 0 && this.liveAnchorMid <= 0) {
+      this.liveAnchorMid = Math.floor(liveInfo.ownerMid!);
+      this.requestOwnerCardStats(this.liveAnchorMid);
+    }
     const effectiveRoomId: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : roomId;
     if (!keepWs && effectiveRoomId > 0) {
-      void this.recordLiveWatchHistory(effectiveRoomId, liveInfo.liveStatus);
+      void this.recordLiveWatchHistory(effectiveRoomId, liveInfo.liveStatus, liveMetaTask);
     }
     if (liveInfo.qualities.length > 0) {
       this.liveQualities = liveInfo.qualities;
@@ -5108,7 +5286,7 @@ export struct PlayerPage {
     }
     if (adoptingLive) {
       if (this.avCtrl !== null) {
-        this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
+        this.avCtrl.setMetadata(this.resolvedLiveRoomTitle(), this.resolvedLiveAnchorName(), this.resolvedLiveRoomCover(), 0);
       }
       return;
     }
@@ -5122,7 +5300,7 @@ export struct PlayerPage {
       return;
     }
     if (this.avCtrl !== null) {
-      this.avCtrl.setMetadata(this.param.title, this.param.ownerName, this.param.cover, 0);
+      this.avCtrl.setMetadata(this.resolvedLiveRoomTitle(), this.resolvedLiveAnchorName(), this.resolvedLiveRoomCover(), 0);
       await this.avCtrl.loadLiveStream(urls, this.isPlaybackPermitted(), forceRebuild);
     }
   }
@@ -5490,11 +5668,11 @@ export struct PlayerPage {
       bvid: this.currentBvid,
       aid: d !== null ? d.aid : this.param.aid,
       cid: this.currentCid,
-      title: d !== null ? d.title : this.param.title,
-      cover: d !== null ? d.cover : this.param.cover,
-      ownerName: d !== null ? d.ownerName : this.param.ownerName,
-      ownerMid: d !== null ? d.ownerMid : this.param.ownerMid,
-      ownerFace: d !== null ? d.ownerFace : this.param.ownerFace,
+      title: this.param.isLive === true ? this.resolvedLiveRoomTitle() : (d !== null ? d.title : this.param.title),
+      cover: this.param.isLive === true ? this.resolvedLiveRoomCover() : (d !== null ? d.cover : this.param.cover),
+      ownerName: this.param.isLive === true ? this.resolvedLiveAnchorName() : (d !== null ? d.ownerName : this.param.ownerName),
+      ownerMid: this.param.isLive === true ? this.resolvedLiveAnchorMid() : (d !== null ? d.ownerMid : this.param.ownerMid),
+      ownerFace: this.param.isLive === true ? this.resolvedLiveAnchorFace() : (d !== null ? d.ownerFace : this.param.ownerFace),
       duration: Math.floor(this.durationMs / 1000),
       startMs: this.param.isLive === true ? 0 : (livePosNow > 0 ? livePosNow : this.currentMs),
       quality: this.currentQuality,
@@ -8660,7 +8838,16 @@ export struct PlayerPage {
               this.dmSettingsSheetOpen = true;
             }
           })
-          if (this.param.isLive !== true) {
+          if (this.param.isLive === true) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.person'),
+              label: '主播主页',
+              active: false,
+              onTap: () => {
+                this.openLiveAnchorSpace();
+              }
+            })
+          } else {
             PlayerMoreToolTile({
               sym: $r('sys.symbol.message'),
               label: '弹幕列表',
@@ -8718,7 +8905,9 @@ export struct PlayerPage {
             label: '看高清封面',
             active: false,
             onTap: () => {
-              const cov: string = this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+              const cov: string = this.param.isLive === true
+                ? this.resolvedLiveRoomCover()
+                : (this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover);
               if (cov !== '') {
                 this.moreSheetOpen = false;
                 HeroTransition.openBigImage(this.getUIContext(), cov, '', 0);
@@ -12564,7 +12753,9 @@ export struct PlayerPage {
                   }
 
                   if (this.showTopBarTitle()) {
-                    Text(this.detail !== null ? this.detail.title : this.param.title)
+                    Text(this.param.isLive === true
+                      ? this.resolvedLiveRoomTitle()
+                      : (this.detail !== null ? this.detail.title : this.param.title))
                       .fontSize(this.ctrlTopTitleFont())
                       .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
                       .fontColor('#FFFFFF')
@@ -12572,6 +12763,45 @@ export struct PlayerPage {
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .constraintSize({ minWidth: 0 })
                       .layoutWeight(1)
+                    if (this.param.isLive === true && this.isFullscreen && this.stageW >= 460 && this.resolvedLiveAnchorMid() > 0) {
+                      Row({ space: 5 }) {
+                        if (this.resolvedLiveAnchorFace() !== '') {
+                          Image(this.resolvedLiveAnchorFace())
+                            .width(20)
+                            .height(20)
+                            .borderRadius(10)
+                            .objectFit(ImageFit.Cover)
+                            .flexShrink(0)
+                        } else {
+                          SymbolGlyph($r('sys.symbol.person_fill'))
+                            .fontSize(13)
+                            .fontColor(['#E6FFFFFF'])
+                            .flexShrink(0)
+                        }
+                        Text(PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()))
+                          .fontSize(this.ctrlTopPillFont())
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 140 : 96 })
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(11)
+                          .fontColor(['#CCFFFFFF'])
+                          .flexShrink(0)
+                      }
+                      .id('live_fs_anchor_pill')
+                      .accessibilityText('进入主播个人主页')
+                      .padding({ left: 6, right: 8, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#66000000')
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.openLiveAnchorSpace();
+                      })
+                    }
                     if (this.showOnlinePillInlineInTopBar()) {
                       this.onlineWatchingPill(false)
                     }
@@ -13421,6 +13651,100 @@ export struct PlayerPage {
                   ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
                   : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
             }
+            // 直播间主播信息条（点击头像或昵称直达主播个人主页，右侧提供关注开关；适配竖屏 / 宽屏分栏 / 紧凑外屏）
+            Row({ space: this.isCompactSplitPanel() ? 8 : 10 }) {
+              Row({ space: this.isCompactPanelHeight() ? 8 : 10 }) {
+                if (this.resolvedLiveAnchorFace() !== '') {
+                  Image(this.resolvedLiveAnchorFace())
+                    .width(this.isCompactPanelHeight() ? 28 : 36)
+                    .height(this.isCompactPanelHeight() ? 28 : 36)
+                    .borderRadius(this.isCompactPanelHeight() ? 14 : 18)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .flexShrink(0)
+                } else {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.person_fill'))
+                      .fontSize(this.isCompactPanelHeight() ? 14 : 18)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(this.isCompactPanelHeight() ? 28 : 36)
+                  .height(this.isCompactPanelHeight() ? 28 : 36)
+                  .borderRadius(this.isCompactPanelHeight() ? 14 : 18)
+                  .backgroundColor(Tokens.surface2)
+                  .flexShrink(0)
+                }
+
+                Column({ space: 2 }) {
+                  Row({ space: 3 }) {
+                    Text(PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()))
+                      .fontSize(this.isCompactPanelHeight() ? Tokens.fsFoot : Tokens.fsBody)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ minWidth: 0 })
+                      .flexShrink(1)
+                    SymbolGlyph($r('sys.symbol.chevron_right'))
+                      .fontSize(12)
+                      .fontColor([Tokens.dim2])
+                      .flexShrink(0)
+                  }
+                  .constraintSize({ maxWidth: '100%' })
+                  .alignItems(VerticalAlign.Center)
+
+                  if (!this.isCompactPanelHeight() && this.liveAnchorSubtitleText() !== '') {
+                    Text(this.liveAnchorSubtitleText())
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .id('live_anchor_profile_entry')
+              .accessibilityText('进入主播个人主页')
+              .layoutWeight(1)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+              .onClick(() => {
+                this.openLiveAnchorSpace();
+              })
+
+              if (this.resolvedLiveAnchorMid() > 0) {
+                Text(this.ownerFollowed ? '已关注' : '关注')
+                  .id('live_anchor_follow_btn')
+                  .fontSize(this.isCompactPanelHeight() ? 11.5 : Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.ownerFollowed ? Tokens.dim : Tokens.accentInk)
+                  .padding({
+                    left: this.isCompactSplitPanel() ? 10 : 12,
+                    right: this.isCompactSplitPanel() ? 10 : 12,
+                    top: this.isCompactPanelHeight() ? 4.5 : 6,
+                    bottom: this.isCompactPanelHeight() ? 4.5 : 6
+                  })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.ownerFollowed ? Tokens.surface2 : Tokens.accent)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.toggleOwnerFollow();
+                  })
+              }
+            }
+            .width('100%')
+            .padding({
+              left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              top: this.isCompactPanelHeight() ? 5 : 9,
+              bottom: this.isCompactPanelHeight() ? 5 : 8
+            })
+            .alignItems(VerticalAlign.Center)
+            .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
             // 直播间顶部状态与快捷栏（人气 / 连接态 / 弹幕设置 / 粉丝牌 / 应用内小窗）
             Row({ space: this.isCompactSplitPanel() ? 4 : 6 }) {
               Row({ space: 5 }) {
@@ -13498,8 +13822,8 @@ export struct PlayerPage {
             .padding({
               left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
               right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-              top: this.isCompactPanelHeight() ? 6 : 10,
-              bottom: this.isCompactPanelHeight() ? 6 : 8
+              top: this.isCompactPanelHeight() ? 5 : 7,
+              bottom: this.isCompactPanelHeight() ? 5 : 7
             })
             .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 

@@ -612,6 +612,7 @@ export interface LivePlayInfo {
   qualities: LiveQualityOption[];
   candidates: LiveStreamCandidate[];
   errorMsg: string;
+  ownerMid?: number;
 }
 
 export interface FansMedalItem {

@@ -1034,6 +1034,7 @@ export class BiliVideoApi {
     }
     const realRoomId: number = asNum(data['room_id'], roomId);
     const liveStatus: number = asNum(data['live_status'], 0);
+    const ownerMid: number = asNum(data['uid'], 0);
     const playurlInfo: Record<string, Object> | null = asObj(data['playurl_info']);
     const playurl: Record<string, Object> | null = playurlInfo !== null ? asObj(playurlInfo['playurl']) : null;
     const streams = playurl !== null ? playurl['stream'] : undefined;
@@ -1066,7 +1067,8 @@ export class BiliVideoApi {
         currentQn: qn,
         qualities: [],
         candidates: [],
-        errorMsg: statusMsg
+        errorMsg: statusMsg,
+        ownerMid: ownerMid > 0 ? ownerMid : undefined
       };
     }
 
@@ -1245,7 +1247,8 @@ export class BiliVideoApi {
       currentQn: finalQn,
       qualities: qualities,
       candidates: ordered,
-      errorMsg: errText
+      errorMsg: errText,
+      ownerMid: ownerMid > 0 ? ownerMid : undefined
     };
   }
 

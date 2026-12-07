@@ -135,6 +135,8 @@ export interface OwnerCardStats {
   videos: number;
   following: boolean;
   hasFollowState: boolean;
+  name?: string;
+  face?: string;
 }
 
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
@@ -1609,16 +1611,32 @@ export class BiliUserApi {
     return res.ok;
   }
 
-  /** 拉取直播间基础信息（标题、封面、主播、分区与开播状态），用于补全本地直播历史记录 */
+  /** 拉取直播间基础信息（标题、封面、主播、分区与开播状态），用于直播间主播入口与本地历史补全 */
   static async fetchLiveRoomBrief(roomId: number): Promise<LiveRoomBrief | null> {
     if (roomId <= 0) {
       return null;
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(
+    await BiliHttp.ensureBuvid();
+    const liveHeaders: Record<string, string> = {
+      'referer': 'https://live.bilibili.com/' + String(roomId),
+      'origin': 'https://live.bilibili.com'
+    };
+    let res: HttpJsonResult = await BiliHttp.getJson(
       BILI_LIVE_BASE + '/xlive/web-room/v1/index/getInfoByRoom',
       { 'room_id': String(roomId) },
-      { 'referer': 'https://live.bilibili.com/' + String(roomId) }
+      liveHeaders
     );
+    if ((!res.ok || res.raw === null) && BiliHttp.hasLoginCookie()) {
+      res = await BiliHttp.getJson(
+        BILI_LIVE_BASE + '/xlive/web-room/v1/index/getInfoByRoom',
+        { 'room_id': String(roomId) },
+        {
+          'referer': 'https://live.bilibili.com/' + String(roomId),
+          'origin': 'https://live.bilibili.com',
+          '__guest__': '1'
+        }
+      );
+    }
     if (!res.ok || res.raw === null) {
       return null;
     }
@@ -2265,6 +2283,8 @@ export class BiliUserApi {
     let videos: number = -1;
     let following: boolean = false;
     let hasFollowState: boolean = false;
+    let name: string = '';
+    let face: string = '';
 
     const cardRes: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/web-interface/card',
@@ -2275,6 +2295,10 @@ export class BiliUserApi {
       const d: Record<string, Object> | null = asObj(cardRes.raw['data']);
       if (d !== null) {
         const cardObj: Record<string, Object> | null = asObj(d['card']);
+        if (cardObj !== null) {
+          name = asStr(cardObj['name']);
+          face = Format.imgUrl(asStr(cardObj['face']), 100);
+        }
         if (d['follower'] !== undefined && d['follower'] !== null) {
           fans = Math.max(0, Math.floor(asNum(d['follower'], -1)));
         } else if (cardObj !== null && cardObj['fans'] !== undefined && cardObj['fans'] !== null) {
@@ -2327,7 +2351,9 @@ export class BiliUserApi {
       fans: fans,
       videos: videos,
       following: following,
-      hasFollowState: hasFollowState
+      hasFollowState: hasFollowState,
+      name: name !== '' ? name : undefined,
+      face: face !== '' ? face : undefined
     };
   }
 
