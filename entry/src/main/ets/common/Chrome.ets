@@ -40,41 +40,228 @@ export class FloatingBarSpec {
     return opts;
   }
 
-  /** 可选顶部渐变玻璃遮罩总高（严格止步于胶囊底部且位于内容起始线之上，绝不向下延伸遮盖控件） */
+  /** 可选顶部渐变玻璃遮罩总高（对齐标题栏安全高度，在导航胶囊下方留出平滑羽化收尾带，绝不硬切） */
   static topMaskHeightVp(topInset: number, doubleRow: boolean = false): number {
-    return topInset + (doubleRow ? 90 : 52);
+    return topInset + (doubleRow ? FloatingBarSpec.DOUBLE_H : FloatingBarSpec.SINGLE_H);
   }
 
-  /** 顶部柔焦玻璃层高度（仅覆盖状态栏区域，避免在导航胶囊或下方卡片处形成横向分界/遮挡） */
-  static topMaskBlurHeightVp(topInset: number): number {
-    return Math.max(24, topInset + 4);
+  /** 顶部上层深柔焦核心带高度（平滑覆盖状态栏并向胶囊区渐弱，与外层柔焦叠出多级景深） */
+  static topMaskCoreBlurHeightVp(topInset: number, totalHeightVp: number, immersive: boolean = false): number {
+    const ratio: number = immersive ? 0.64 : 0.68;
+    return Math.min(totalHeightVp, Math.max(topInset + 18, Math.round(totalHeightVp * ratio)));
   }
 
-  /** 顶部栏目沉浸玻璃渐变遮罩色标（兼容浅色 / 深色 / AMOLED 纯黑，底部平滑衰减至完全透明） */
-  static topMaskGradientColors(themeDark: boolean, pureBlackDark: boolean): Array<[ResourceColor, number]> {
+  /** 顶部柔焦层外延渐隐遮罩色标（白→透明，通过 DST_IN 让模糊本身自上而下羽化消失，消除一刀切硬边） */
+  static topMaskOuterFadeStops(immersive: boolean = false): Array<[ResourceColor, number]> {
+    if (immersive) {
+      return [
+        ['#FFFFFFFF', 0.0],
+        ['#F7FFFFFF', 0.42],
+        ['#B8FFFFFF', 0.68],
+        ['#45FFFFFF', 0.86],
+        ['#00FFFFFF', 1.0]
+      ];
+    }
+    return [
+      ['#FFFFFFFF', 0.0],
+      ['#F0FFFFFF', 0.34],
+      ['#9EFFFFFF', 0.62],
+      ['#36FFFFFF', 0.84],
+      ['#00FFFFFF', 1.0]
+    ];
+  }
+
+  /** 顶部深柔焦核心带渐隐遮罩色标（状态栏区域饱满柔化，向胶囊中下部自然褪净） */
+  static topMaskCoreFadeStops(): Array<[ResourceColor, number]> {
+    return [
+      ['#FFFFFFFF', 0.0],
+      ['#D9FFFFFF', 0.38],
+      ['#59FFFFFF', 0.72],
+      ['#00FFFFFF', 1.0]
+    ];
+  }
+
+  /** 顶部通透大气渐变色标（多段低不透明度平滑衰减，保留底层内容色彩透出而非一片实白） */
+  static topMaskGradientColors(
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    blurActive: boolean = true,
+    immersive: boolean = false
+  ): Array<[ResourceColor, number]> {
     if (themeDark) {
       if (pureBlackDark) {
-        return [['#E6000000', 0.0], ['#B8000000', 0.46], ['#4D000000', 0.78], ['#00000000', 1.0]];
+        if (!blurActive) {
+          return [['#C4000000', 0.0], ['#8A000000', 0.28], ['#47000000', 0.58], ['#17000000', 0.82], ['#00000000', 1.0]];
+        }
+        if (immersive) {
+          return [['#A3000000', 0.0], ['#75000000', 0.28], ['#40000000', 0.56], ['#17000000', 0.80], ['#00000000', 1.0]];
+        }
+        return [['#91000000', 0.0], ['#63000000', 0.26], ['#33000000', 0.54], ['#10000000', 0.80], ['#00000000', 1.0]];
       }
-      return [['#E60B0D12', 0.0], ['#B30B0D12', 0.46], ['#470B0D12', 0.78], ['#000B0D12', 1.0]];
+      if (!blurActive) {
+        return [['#BA0B0D12', 0.0], ['#820B0D12', 0.28], ['#420B0D12', 0.58], ['#140B0D12', 0.82], ['#000B0D12', 1.0]];
+      }
+      if (immersive) {
+        return [['#960B0D12', 0.0], ['#6B0B0D12', 0.28], ['#3B0B0D12', 0.56], ['#140B0D12', 0.80], ['#000B0D12', 1.0]];
+      }
+      return [['#870B0D12', 0.0], ['#5C0B0D12', 0.26], ['#2E0B0D12', 0.54], ['#0D0B0D12', 0.80], ['#000B0D12', 1.0]];
     }
-    return [['#EBF4F6F9', 0.0], ['#B8F4F6F9', 0.46], ['#4DF4F6F9', 0.78], ['#00F4F6F9', 1.0]];
+    if (!blurActive) {
+      return [['#B0F4F6F9', 0.0], ['#7AF4F6F9', 0.28], ['#3DF4F6F9', 0.58], ['#12F4F6F9', 0.82], ['#00F4F6F9', 1.0]];
+    }
+    if (immersive) {
+      return [['#82F4F6F9', 0.0], ['#5EF4F6F9', 0.28], ['#33F4F6F9', 0.56], ['#12F4F6F9', 0.80], ['#00F4F6F9', 1.0]];
+    }
+    return [['#73F4F6F9', 0.0], ['#4FF4F6F9', 0.26], ['#26F4F6F9', 0.54], ['#0AF4F6F9', 0.80], ['#00F4F6F9', 1.0]];
   }
 
-  /** 顶部状态栏带柔焦玻璃层配置（仅在开启遮罩、沉浸光感且非流畅档时生效） */
-  static topMaskBlurEffect(hdsOn: boolean, themeDark: boolean, pureBlackDark: boolean, quality: string = ''): BackgroundEffectOptions | undefined {
+  /** 外层通透柔焦玻璃配置（极低底色浓度 + 适度提饱，让底层封面色彩自然透亮漫射） */
+  static topMaskBlurEffect(
+    hdsOn: boolean,
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    quality: string = '',
+    immersive: boolean = false
+  ): BackgroundEffectOptions | undefined {
+    if (!immersive && (!hdsOn || quality === 'smooth')) {
+      return undefined;
+    }
+    const radius: number = immersive
+      ? (!hdsOn || quality === 'smooth' ? 12 : (quality === 'soft' ? 15 : 22))
+      : (quality === 'soft' ? 11 : 17);
+    const tint: string = themeDark
+      ? (pureBlackDark
+        ? (immersive ? '#21000000' : '#1A000000')
+        : (immersive ? '#1F0B0D12' : '#170B0D12'))
+      : (immersive ? '#17F4F6F9' : '#12F4F6F9');
+    return {
+      radius: radius,
+      saturation: themeDark ? (immersive ? 1.38 : 1.32) : (immersive ? 1.30 : 1.26),
+      brightness: themeDark ? 0.95 : 1.03,
+      color: tint,
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+  }
+
+  /** 上层核心深柔焦配置（仅在沉浸光感非流畅档启用，形成顶部深雾→中部轻雾→底部全透的渐进层次） */
+  static topMaskCoreBlurEffect(
+    hdsOn: boolean,
+    themeDark: boolean,
+    pureBlackDark: boolean,
+    quality: string = '',
+    immersive: boolean = false
+  ): BackgroundEffectOptions | undefined {
     if (!hdsOn || quality === 'smooth') {
       return undefined;
     }
+    const radius: number = immersive
+      ? (quality === 'soft' ? 22 : 34)
+      : (quality === 'soft' ? 18 : 28);
     const tint: string = themeDark
-      ? (pureBlackDark ? '#47000000' : '#470B0D12')
-      : '#52F4F6F9';
+      ? (pureBlackDark
+        ? (immersive ? '#26000000' : '#1F000000')
+        : (immersive ? '#240B0D12' : '#1C0B0D12'))
+      : (immersive ? '#1CF4F6F9' : '#14F4F6F9');
     return {
-      radius: quality === 'soft' ? 12 : 18,
-      saturation: 1.08,
-      brightness: themeDark ? 0.95 : 1.02,
-      color: tint
+      radius: radius,
+      saturation: themeDark ? (immersive ? 1.44 : 1.38) : (immersive ? 1.34 : 1.30),
+      brightness: themeDark ? 0.94 : 1.03,
+      color: tint,
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
+  }
+}
+
+/**
+ * 全站统一顶层渐进式羽化模糊背景（对标华为音乐 / HDS 沉浸光感渐变模糊）：
+ * - 通过 OFFSCREEN + DST_IN 线性渐隐蒙版对实时背景模糊本身做垂直羽化，彻底消除硬切横线；
+ * - 双层渐进模糊（上层深柔焦核心带 + 全高通透柔焦层）配合低不透明度多段大气渐变，底层色彩通透漫射而不泛实白；
+ * - 完整兼容浅色 / 深色 / AMOLED 纯黑、经典实色皮肤与精美/轻柔/流畅三档材质，全区域 HitTestMode.None 透传交互。
+ */
+@Component
+export struct TopGradientBlurBackdrop {
+  @Prop maskHeightVp: number = 96;
+  @Prop topInset: number = 40;
+  @Prop immersive: boolean = false;
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+
+  private outerBlurEffect(): BackgroundEffectOptions | undefined {
+    return FloatingBarSpec.topMaskBlurEffect(
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive
+    );
+  }
+
+  private coreBlurEffect(): BackgroundEffectOptions | undefined {
+    return FloatingBarSpec.topMaskCoreBlurEffect(
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive
+    );
+  }
+
+  private safeHeight(): number {
+    return Math.max(36, this.maskHeightVp);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      // 第一层：全高通透柔焦玻璃（经 OFFSCREEN + DST_IN 垂直羽化至完全透明，无任何底部硬边）
+      if (this.outerBlurEffect() !== undefined) {
+        Stack() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskOuterFadeStops(this.immersive)
+            })
+            .blendMode(BlendMode.DST_IN)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundEffect(this.outerBlurEffect())
+        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次）
+      if (this.coreBlurEffect() !== undefined) {
+        Stack() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: FloatingBarSpec.topMaskCoreFadeStops()
+            })
+            .blendMode(BlendMode.DST_IN)
+        }
+        .width('100%')
+        .height(FloatingBarSpec.topMaskCoreBlurHeightVp(this.topInset, this.safeHeight(), this.immersive))
+        .backgroundEffect(this.coreBlurEffect())
+        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+        .hitTestBehavior(HitTestMode.None)
+      }
+
+      // 第三层：低浓度通透大气渐变色罩（逐步降低不透明度至全透明，保证状态栏读数清晰同时底层色彩自然透出）
+      Row()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: FloatingBarSpec.topMaskGradientColors(
+            this.themeDark, this.pureBlackDark, this.outerBlurEffect() !== undefined, this.immersive
+          )
+        })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(this.safeHeight())
+    .hitTestBehavior(HitTestMode.None)
   }
 }
 
@@ -392,25 +579,12 @@ export struct SubPageHeader {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.topBarGlassMask) {
-        Stack({ alignContent: Alignment.Top }) {
-          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
-            Row()
-              .width('100%')
-              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
-              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
-          }
-          Row()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
-            })
-        }
-        .width('100%')
-        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, false))
-        .zIndex(0)
-        .hitTestBehavior(HitTestMode.None)
+        TopGradientBlurBackdrop({
+          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
+          topInset: this.topInset,
+          immersive: false
+        })
+          .zIndex(0)
       }
 
       Row({ space: 10 }) {

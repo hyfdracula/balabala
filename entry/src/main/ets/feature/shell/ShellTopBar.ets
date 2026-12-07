@@ -1,5 +1,5 @@
 import { BREAKPOINT_MD_END, resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
-import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton } from '../../common/Chrome';
+import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
@@ -687,28 +687,15 @@ export struct ShellTopBar {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.topBarGlassMask) {
-        Stack({ alignContent: Alignment.Top }) {
-          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
-            Row()
-              .width('100%')
-              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
-              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
-          }
-          Row()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
-            })
-        }
-        .width('100%')
-        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()))
-        .zIndex(0)
-        .hitTestBehavior(HitTestMode.None)
-        .animation(null)
-        .opacity(this.isTopBarCollapsed() ? 0 : 1)
-        .animation(this.topBarHideAnim())
+        TopGradientBlurBackdrop({
+          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()),
+          topInset: this.topInset,
+          immersive: false
+        })
+          .zIndex(0)
+          .animation(null)
+          .opacity(this.isTopBarCollapsed() ? 0 : 1)
+          .animation(this.topBarHideAnim())
       }
 
       Column() {

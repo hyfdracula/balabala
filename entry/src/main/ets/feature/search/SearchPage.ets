@@ -1,5 +1,5 @@
 import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
-import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton } from '../../common/Chrome';
+import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
@@ -959,19 +959,6 @@ export struct SearchPage {
     return Tokens.surface2;
   }
 
-  private immersiveHeaderEffect(): BackgroundEffectOptions {
-    return {
-      radius: 32,
-      saturation: this.themeDark ? 1.48 : 1.38,
-      brightness: this.themeDark ? 0.92 : 1.03,
-      color: this.themeDark
-        ? (this.pureBlackDark ? '#8C000000' : '#8210141E')
-        : '#99F4F6F9',
-      adaptiveColor: AdaptiveColor.DEFAULT,
-      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
-    };
-  }
-
   @Builder
   searchResultHeaderContent() {
     Column({ space: 0 }) {
@@ -1474,43 +1461,13 @@ export struct SearchPage {
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.isResultImmersiveActive()) {
-        Row()
-          .width('100%')
-          .height('100%')
-          .backgroundEffect(this.immersiveHeaderEffect())
-          .border({
-            width: { bottom: 0.5 },
-            color: this.themeDark ? '#26FFFFFF' : '#18000000'
-          })
-          .shadow({
-            radius: 16,
-            color: this.themeDark ? '#42000000' : '#14000000',
-            offsetX: 0,
-            offsetY: 4
-          })
+      if (this.isResultImmersiveActive() || this.topBarGlassMask) {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.searchTitleH(),
+          topInset: this.topInset,
+          immersive: this.isResultImmersiveActive()
+        })
           .zIndex(0)
-          .hitTestBehavior(HitTestMode.None)
-      } else if (this.topBarGlassMask) {
-        Stack({ alignContent: Alignment.Top }) {
-          if (FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality) !== undefined) {
-            Row()
-              .width('100%')
-              .height(FloatingBarSpec.topMaskBlurHeightVp(this.topInset))
-              .backgroundEffect(FloatingBarSpec.topMaskBlurEffect(this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality))
-          }
-          Row()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              direction: GradientDirection.Bottom,
-              colors: FloatingBarSpec.topMaskGradientColors(this.themeDark, this.pureBlackDark)
-            })
-        }
-        .width('100%')
-        .height(FloatingBarSpec.topMaskHeightVp(this.topInset, false))
-        .zIndex(0)
-        .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 8 }) {
