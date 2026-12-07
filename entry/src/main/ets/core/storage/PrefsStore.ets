@@ -305,6 +305,7 @@ export interface AppSettings {
   swapSearchStoryBtn: boolean;
   autoStoryForPortraitVideo: boolean; // 竖屏视频直进 Story 沉浸连刷
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
+  storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   homeFilter: HomeFilterConfig;
 
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
@@ -566,6 +567,7 @@ export function defaultAppSettings(): AppSettings {
     swapSearchStoryBtn: false,
     autoStoryForPortraitVideo: false,
     storyDanmakuOn: false,
+    storyCommentExpandMode: 'auto',
     homeFilter: defaultHomeFilterConfig(),
 
     dynLayout: '',
@@ -1458,6 +1460,10 @@ export class PrefsStore {
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
         out.autoStoryForPortraitVideo = mergeBool('autoStoryForPortraitVideo', def.autoStoryForPortraitVideo);
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
+        const rawStoryCmtExp: string = mergeStr('storyCommentExpandMode', def.storyCommentExpandMode);
+        out.storyCommentExpandMode = (rawStoryCmtExp === 'full' || rawStoryCmtExp === 'half')
+          ? rawStoryCmtExp
+          : 'auto';
 
         const rawFilter = parsed['homeFilter'];
         if (rawFilter !== undefined && rawFilter !== null && typeof rawFilter === 'object') {

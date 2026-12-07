@@ -271,6 +271,7 @@ export struct StoryPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -1582,10 +1583,10 @@ export struct StoryPage {
     if (maxShiftUp <= 0) {
       return 0;
     }
-    // 顶部返回键底边约 topInset + 38，底部信息区 + 进度条 + 精简弹幕栏约 bottomInset + 194
+    // 顶部返回键底边约 topInset + 38，底部信息区 + 合并单排发弹幕与进度条约 bottomInset + 156
     const topReserve: number = topSafeMin + 40;
     const bottomSafe: number = Math.max(0, Number.isFinite(this.bottomInset) ? this.bottomInset : 0);
-    const bottomReserve: number = bottomSafe + 194;
+    const bottomReserve: number = bottomSafe + 156;
     const rawShiftUp: number = (bottomReserve - topReserve) * 0.5;
     if (rawShiftUp <= 0) {
       return 0;
@@ -2330,9 +2331,84 @@ export struct StoryPage {
     return this.isSquareOrWideCommentMode() && this.storyViewportHeight() <= 460;
   }
 
+  private resolveRememberedStoryCommentExpanded(): boolean {
+    const mode: string = PrefsStore.settings().storyCommentExpandMode;
+    if (mode === 'full') {
+      return true;
+    }
+    if (mode === 'half') {
+      return false;
+    }
+    return this.isSquareOrWideCommentMode();
+  }
+
+  private toggleStoryCommentExpanded(): void {
+    Haptics.tick();
+    const next: boolean = !this.commentSheetExpanded;
+    this.commentSheetExpanded = next;
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.storyCommentExpandMode = next ? 'full' : 'half';
+    PrefsStore.saveSettings(cfg);
+  }
+
+  private storyCommentSheetBg(): ResourceColor {
+    if (!this.hdsOn) {
+      return Tokens.bg;
+    }
+    // 叠加于原生 ImmersiveMaterial / Rosen 玻璃之上的校色薄纱：
+    // 浅色下防止纯黑视频舞台将玻璃压灰导致深字对比度不足；深色下防止高亮视频画面冲淡次级信息，同时保留动态光感透射。
+    return this.themeDark ? '#4D0F131C' : '#B8F6F8FC';
+  }
+
+  private storyCommentDimColor(): string {
+    if (!this.hdsOn) {
+      return Tokens.dim;
+    }
+    return this.themeDark ? '#C8D0DE' : '#454C59';
+  }
+
+  private storyCommentDim2Color(): string {
+    if (!this.hdsOn) {
+      return Tokens.dim2;
+    }
+    return this.themeDark ? '#B0BCCE' : '#555D6C';
+  }
+
+  private storyCommentCtrlBg(): ResourceColor {
+    if (!this.hdsOn) {
+      return Tokens.surface2;
+    }
+    return this.themeDark ? '#24FFFFFF' : '#9EFFFFFF';
+  }
+
+  private storyCommentCardBg(): ResourceColor {
+    if (!this.hdsOn) {
+      return Tokens.surface2;
+    }
+    return this.themeDark ? '#1AFFFFFF' : '#85FFFFFF';
+  }
+
+  private storyCommentDividerColor(): ResourceColor {
+    if (!this.hdsOn) {
+      return Tokens.lineSoft;
+    }
+    return this.themeDark ? '#26FFFFFF' : '#240F172A';
+  }
+
+  private storyCommentGlassBorder(): BorderOptions {
+    if (!this.hdsOn) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    const rim: BorderOptions = {
+      width: 0.5,
+      color: this.themeDark ? '#26FFFFFF' : '#CCFFFFFF'
+    };
+    return rim;
+  }
+
   private storyCommentSheetOpts(): SheetOptions {
-    const canFullExpand: boolean = this.isSquareOrWideCommentMode();
-    const expandedFull: boolean = canFullExpand && this.commentSheetExpanded;
+    const expandedFull: boolean = this.commentSheetExpanded;
     const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : '74%';
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetHeight, () => {
       this.commentSheetOpen = false;
@@ -2349,7 +2425,8 @@ export struct StoryPage {
         opts.width = vpW;
       }
       const r: number = this.isCompactStoryCommentSheet() ? 16 : 20;
-      opts.radius = { topLeft: r, topRight: r, bottomLeft: r, bottomRight: r };
+      const bottomR: number = this.isSquareOrWideCommentMode() ? r : 0;
+      opts.radius = { topLeft: r, topRight: r, bottomLeft: bottomR, bottomRight: bottomR };
       opts.keyboardAvoidMode = SheetKeyboardAvoidMode.TRANSLATE_AND_RESIZE;
     }
     opts.onWillDismiss = (action: DismissSheetAction) => {
@@ -2769,6 +2846,7 @@ export struct StoryPage {
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.syncDanmakuFromPrefs();
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
+    this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
     // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
     AvPlayerController.warmPool();
 
@@ -3176,7 +3254,7 @@ export struct StoryPage {
     this.subReplyPics = [];
     this.subEmoteOpen = false;
     this.commentsLoading = true;
-    this.commentSheetExpanded = this.isSquareOrWideCommentMode();
+    this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
     this.commentSheetOpen = true;
     void this.loadStoryComments(true);
   }
@@ -3893,7 +3971,7 @@ export struct StoryPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.storyCommentSheetBg())
   }
 
   @Builder
@@ -3910,7 +3988,8 @@ export struct StoryPage {
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.storyCommentCtrlBg())
+          .border(this.storyCommentGlassBorder())
           .onClick(() => {
             Haptics.tick();
             this.closeStorySubReplies();
@@ -3925,38 +4004,38 @@ export struct StoryPage {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
               .fontSize(11.5)
-              .fontColor(Tokens.dim2)
+              .fontColor(this.storyCommentDim2Color())
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
 
-          if (this.isSquareOrWideCommentMode()) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph(this.commentSheetExpanded
-                ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
-                : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                .fontSize(14.5)
-                .fontColor([this.commentSheetExpanded ? Tokens.accent : Tokens.dim])
-            }
-            .width(32)
-            .height(32)
-            .borderRadius(16)
-            .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              this.commentSheetExpanded = !this.commentSheetExpanded;
-            })
-          }
-
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(15)
-              .fontColor([Tokens.dim])
+            SymbolGlyph(this.commentSheetExpanded
+              ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+              : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+              .fontSize(14.5)
+              .fontColor([this.commentSheetExpanded ? Tokens.accent : this.storyCommentDimColor()])
           }
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : this.storyCommentCtrlBg())
+          .border(this.commentSheetExpanded ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
+          .accessibilityText(this.commentSheetExpanded ? '还原评论区' : '铺满评论区')
+          .onClick(() => {
+            this.toggleStoryCommentExpanded();
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(15)
+              .fontColor([this.storyCommentDimColor()])
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(this.storyCommentCtrlBg())
+          .border(this.storyCommentGlassBorder())
           .onClick(() => {
             this.subRoot = null;
             this.subReplyTarget = null;
@@ -3973,7 +4052,7 @@ export struct StoryPage {
           top: this.isCompactStoryCommentSheet() ? 10 : 18,
           bottom: this.isCompactStoryCommentSheet() ? 8 : 10
         })
-        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+        .border({ width: { bottom: 0.5 }, color: this.storyCommentDividerColor() })
 
         if (this.subLoading && this.subReplies.length === 0) {
           Column() {
@@ -3984,7 +4063,7 @@ export struct StoryPage {
           .justifyContent(FlexAlign.Center)
         } else if (this.subReplies.length === 0) {
           Column() {
-            Text('暂无回复，来抢个沙发吧').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+            Text('暂无回复，来抢个沙发吧').fontSize(Tokens.fsFoot).fontColor(this.storyCommentDim2Color())
           }
           .layoutWeight(1)
           .width('100%')
@@ -4036,7 +4115,7 @@ export struct StoryPage {
                 }
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 8, bottom: 10 })
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.storyCommentCardBg())
                 .alignItems(VerticalAlign.Top)
               }
             }
@@ -4079,7 +4158,7 @@ export struct StoryPage {
                         Text(PrefsStore.formatUpName(sc.mid, sc.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.storyCommentDimColor())
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
@@ -4118,7 +4197,7 @@ export struct StoryPage {
                       .layoutWeight(1)
                       Text(Format.relativeTime(sc.ctime))
                         .fontSize(10.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.storyCommentDim2Color())
                         .maxLines(1)
                         .flexShrink(0)
                     }
@@ -4154,17 +4233,17 @@ export struct StoryPage {
                       Row({ space: 4 }) {
                         SymbolGlyph(sc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(13)
-                          .fontColor([sc.isLiked ? Tokens.accent : Tokens.dim2])
+                          .fontColor([sc.isLiked ? Tokens.accent : this.storyCommentDim2Color()])
                         Text(sc.likeCount > 0 ? Format.count(sc.likeCount) : '赞')
                           .fontSize(11)
-                          .fontColor(sc.isLiked ? Tokens.accent : Tokens.dim2)
+                          .fontColor(sc.isLiked ? Tokens.accent : this.storyCommentDim2Color())
                       }
                       .padding({ top: 3, bottom: 3, right: 6 })
                       .onClick(() => { this.toggleStorySubReplyLike(sc, sIdx); })
 
                       Text('回复')
                         .fontSize(11)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.storyCommentDim2Color())
                         .padding({ top: 3, bottom: 3, left: 2, right: 6 })
                         .onClick(() => {
                           Haptics.tap();
@@ -4174,7 +4253,7 @@ export struct StoryPage {
                       if (sc.location !== '') {
                         Text(sc.location.replace('IP属地：', ''))
                           .fontSize(10.5)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.storyCommentDim2Color())
                       }
                     }
                     .width('100%')
@@ -4195,9 +4274,9 @@ export struct StoryPage {
                 if (this.subLoadingMore) {
                   LoadingProgress().width(18).height(18).color(Tokens.accent)
                 } else if (!this.subHasMore) {
-                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                  Text('已显示全部回复').fontSize(11).fontColor(this.storyCommentDim2Color())
                 } else {
-                  Text('上滑加载更多回复').fontSize(11).fontColor(Tokens.dim2)
+                  Text('上滑加载更多回复').fontSize(11).fontColor(this.storyCommentDim2Color())
                 }
               }
               .width('100%')
@@ -4231,7 +4310,7 @@ export struct StoryPage {
               Blank()
               Text('取消')
                 .fontSize(11.5)
-                .fontColor(Tokens.dim2)
+                .fontColor(this.storyCommentDim2Color())
                 .onClick(() => { this.subReplyTarget = null; })
             }
             .width('100%')
@@ -4257,12 +4336,13 @@ export struct StoryPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.picture_on_square'))
                 .fontSize(17)
-                .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+                .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : this.storyCommentDimColor()])
             }
             .width(34)
             .height(34)
             .borderRadius(17)
-            .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.storyCommentCtrlBg())
+            .border(this.subReplyPics.length > 0 ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
             .onClick(() => {
               Haptics.tap();
               void this.pickStorySubPics();
@@ -4271,12 +4351,13 @@ export struct StoryPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.face'))
                 .fontSize(17)
-                .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+                .fontColor([this.subEmoteOpen ? Tokens.accent : this.storyCommentDimColor()])
             }
             .width(34)
             .height(34)
             .borderRadius(17)
-            .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.subEmoteOpen ? Tokens.accentSoft : this.storyCommentCtrlBg())
+            .border(this.subEmoteOpen ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
             .onClick(() => {
               Haptics.tick();
               this.subEmoteOpen = !this.subEmoteOpen;
@@ -4290,8 +4371,9 @@ export struct StoryPage {
               .height(38)
               .fontSize(Tokens.fsBody)
               .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
+              .placeholderColor(this.storyCommentDim2Color())
+              .backgroundColor(this.storyCommentCtrlBg())
+              .border(this.storyCommentGlassBorder())
               .borderRadius(Tokens.rPill)
               .padding({ left: 14, right: 14 })
               .onChange((v: string) => { this.subReplyDraft = v; })
@@ -4314,12 +4396,12 @@ export struct StoryPage {
           top: 6,
           bottom: this.isCompactStoryCommentSheet() ? 10 : 18
         })
-        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        .border({ width: { top: 0.5 }, color: this.storyCommentDividerColor() })
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .backgroundColor(this.storyCommentSheetBg())
   }
 
   @Builder
@@ -4338,7 +4420,7 @@ export struct StoryPage {
             Text('按热度')
               .fontSize(11.5)
               .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+              .fontColor(this.commentSortMode === 3 ? Tokens.accent : this.storyCommentDim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Color.Transparent)
@@ -4346,7 +4428,7 @@ export struct StoryPage {
             Text('按时间')
               .fontSize(11.5)
               .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+              .fontColor(this.commentSortMode === 2 ? Tokens.accent : this.storyCommentDim2Color())
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Color.Transparent)
@@ -4354,32 +4436,32 @@ export struct StoryPage {
           }
 
           Blank()
-          if (this.isSquareOrWideCommentMode()) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph(this.commentSheetExpanded
-                ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
-                : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                .fontSize(14.5)
-                .fontColor([this.commentSheetExpanded ? Tokens.accent : Tokens.dim])
-            }
-            .width(32)
-            .height(32)
-            .borderRadius(16)
-            .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              this.commentSheetExpanded = !this.commentSheetExpanded;
-            })
-          }
           Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(15)
-              .fontColor([Tokens.dim])
+            SymbolGlyph(this.commentSheetExpanded
+              ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+              : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+              .fontSize(14.5)
+              .fontColor([this.commentSheetExpanded ? Tokens.accent : this.storyCommentDimColor()])
           }
           .width(32)
           .height(32)
           .borderRadius(16)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.commentSheetExpanded ? Tokens.accentSoft : this.storyCommentCtrlBg())
+          .border(this.commentSheetExpanded ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
+          .accessibilityText(this.commentSheetExpanded ? '还原评论区' : '铺满评论区')
+          .onClick(() => {
+            this.toggleStoryCommentExpanded();
+          })
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(15)
+              .fontColor([this.storyCommentDimColor()])
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(this.storyCommentCtrlBg())
+          .border(this.storyCommentGlassBorder())
           .onClick(() => {
             this.commentSheetOpen = false;
           })
@@ -4391,7 +4473,7 @@ export struct StoryPage {
           top: this.isCompactStoryCommentSheet() ? 10 : 18,
           bottom: this.isCompactStoryCommentSheet() ? 8 : 10
         })
-        .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+        .border({ width: { bottom: 0.5 }, color: this.storyCommentDividerColor() })
 
         if (this.commentOid !== '') {
           Row() {
@@ -4426,11 +4508,11 @@ export struct StoryPage {
         } else if (this.comments.length === 0) {
           Column({ space: 10 }) {
             if (this.commentClosed) {
-              Text('该视频已关闭评论区').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+              Text('该视频已关闭评论区').fontSize(Tokens.fsFoot).fontColor(this.storyCommentDim2Color())
             } else if (this.commentLoadError !== '') {
               Text('评论加载失败：' + this.commentLoadError)
                 .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.dim)
+                .fontColor(this.storyCommentDimColor())
                 .textAlign(TextAlign.Center)
                 .padding({ left: 24, right: 24 })
               Text('重新加载')
@@ -4448,7 +4530,7 @@ export struct StoryPage {
             } else if (this.commentFilteredOutCount > 0) {
               Text('当前页 ' + this.commentFilteredOutCount + ' 条评论已被筛选规则隐藏')
                 .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.dim)
+                .fontColor(this.storyCommentDimColor())
                 .textAlign(TextAlign.Center)
                 .padding({ left: 24, right: 24 })
               Row({ space: 10 }) {
@@ -4481,7 +4563,7 @@ export struct StoryPage {
                   })
               }
             } else {
-              Text('暂无评论，来抢个沙发').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
+              Text('暂无评论，来抢个沙发').fontSize(Tokens.fsFoot).fontColor(this.storyCommentDim2Color())
               if (this.commentServerTotal > 0) {
                 Text('刷新评论')
                   .fontSize(12)
@@ -4541,7 +4623,7 @@ export struct StoryPage {
                         Text(PrefsStore.formatUpName(c.mid, c.uname))
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.dim)
+                          .fontColor(this.storyCommentDimColor())
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
@@ -4590,7 +4672,7 @@ export struct StoryPage {
                       .layoutWeight(1)
                       Text(Format.relativeTime(c.ctime))
                         .fontSize(10.5)
-                        .fontColor(Tokens.dim2)
+                        .fontColor(this.storyCommentDim2Color())
                         .maxLines(1)
                         .flexShrink(0)
                     }
@@ -4626,10 +4708,10 @@ export struct StoryPage {
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                           .fontSize(13.5)
-                          .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                          .fontColor([c.isLiked ? Tokens.accent : this.storyCommentDim2Color()])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
                           .fontSize(11)
-                          .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                          .fontColor(c.isLiked ? Tokens.accent : this.storyCommentDim2Color())
                       }
                       .padding({ top: 3, bottom: 3, right: 6 })
                       .onClick(() => { this.toggleStoryCommentLike(c, cIdx); })
@@ -4637,10 +4719,10 @@ export struct StoryPage {
                       Row({ space: 4 }) {
                         SymbolGlyph($r('sys.symbol.message'))
                           .fontSize(13)
-                          .fontColor([Tokens.dim2])
+                          .fontColor([this.storyCommentDim2Color()])
                         Text(c.replyCount > 0 ? String(c.replyCount) : '回复')
                           .fontSize(11)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.storyCommentDim2Color())
                       }
                       .padding({ top: 3, bottom: 3, left: 2, right: 6 })
                       .onClick(() => { this.openStorySubReplies(c); })
@@ -4648,7 +4730,7 @@ export struct StoryPage {
                       if (c.location !== '') {
                         Text(c.location.replace('IP属地：', ''))
                           .fontSize(10.5)
-                          .fontColor(Tokens.dim2)
+                          .fontColor(this.storyCommentDim2Color())
                       }
                     }
                     .width('100%')
@@ -4663,7 +4745,7 @@ export struct StoryPage {
                               ? ('已折叠大肥鱼回复（' + (sr.aiBotReason ?? '命中大肥鱼规则') + '）')
                               : ('已折叠疑似 AI 回复（' + (sr.aiBotReason ?? '疑似AI特征') + ' · ' + Math.round(sr.aiBotScore ?? 0) + '%）'))
                               .fontSize(11.5)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(this.storyCommentDim2Color())
                               .maxLines(1)
                               .textOverflow({ overflow: TextOverflow.Ellipsis })
                               .width('100%')
@@ -4684,7 +4766,7 @@ export struct StoryPage {
                               RichEmoteText({
                                 content: PrefsStore.formatUpName(sr.mid, sr.uname) + '：' + sr.content,
                                 fontSizeVal: 12,
-                                fontColorVal: Tokens.dim,
+                                fontColorVal: this.storyCommentDimColor(),
                                 lineHeightVal: 17,
                                 maxLinesVal: 2
                               })
@@ -4712,7 +4794,8 @@ export struct StoryPage {
                       .padding({ left: 10, right: 10, top: 8, bottom: 8 })
                       .margin({ top: 2 })
                       .borderRadius(Tokens.rMd)
-                      .backgroundColor(Tokens.surface2)
+                      .backgroundColor(this.storyCommentCardBg())
+                      .border(this.storyCommentGlassBorder())
                       .alignItems(HorizontalAlign.Start)
                       .onClick(() => { this.openStorySubReplies(c); })
                     }
@@ -4732,9 +4815,9 @@ export struct StoryPage {
                 if (this.commentsLoadingMore) {
                   LoadingProgress().width(18).height(18).color(Tokens.accent)
                 } else if (!this.commentsHasMore) {
-                  Text('已加载全部评论').fontSize(11).fontColor(Tokens.dim2)
+                  Text('已加载全部评论').fontSize(11).fontColor(this.storyCommentDim2Color())
                 } else {
-                  Text('上滑加载更多评论').fontSize(11).fontColor(Tokens.dim2)
+                  Text('上滑加载更多评论').fontSize(11).fontColor(this.storyCommentDim2Color())
                 }
               }
               .width('100%')
@@ -4783,12 +4866,13 @@ export struct StoryPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.picture_on_square'))
                 .fontSize(17)
-                .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+                .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : this.storyCommentDimColor()])
             }
             .width(34)
             .height(34)
             .borderRadius(17)
-            .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : this.storyCommentCtrlBg())
+            .border(this.commentPics.length > 0 ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
             .onClick(() => {
               Haptics.tap();
               void this.pickStoryCommentPics();
@@ -4797,12 +4881,13 @@ export struct StoryPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.face'))
                 .fontSize(17)
-                .fontColor([this.commentEmoteOpen ? Tokens.accent : Tokens.dim])
+                .fontColor([this.commentEmoteOpen ? Tokens.accent : this.storyCommentDimColor()])
             }
             .width(34)
             .height(34)
             .borderRadius(17)
-            .backgroundColor(this.commentEmoteOpen ? Tokens.accentSoft : Tokens.surface2)
+            .backgroundColor(this.commentEmoteOpen ? Tokens.accentSoft : this.storyCommentCtrlBg())
+            .border(this.commentEmoteOpen ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
             .onClick(() => {
               Haptics.tick();
               this.commentEmoteOpen = !this.commentEmoteOpen;
@@ -4813,8 +4898,9 @@ export struct StoryPage {
               .height(38)
               .fontSize(Tokens.fsBody)
               .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
+              .placeholderColor(this.storyCommentDim2Color())
+              .backgroundColor(this.storyCommentCtrlBg())
+              .border(this.storyCommentGlassBorder())
               .borderRadius(Tokens.rPill)
               .padding({ left: 14, right: 14 })
               .onChange((v: string) => { this.commentDraft = v; })
@@ -4837,7 +4923,7 @@ export struct StoryPage {
           top: 6,
           bottom: this.isCompactStoryCommentSheet() ? 10 : 18
         })
-        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        .border({ width: { top: 0.5 }, color: this.storyCommentDividerColor() })
     }
     .width('100%')
     .height('100%')
@@ -5469,12 +5555,37 @@ export struct StoryPage {
                   .alignItems(VerticalAlign.Bottom)
                   .hitTestBehavior(HitTestMode.Transparent)
 
-                  // 底部可拖动进度条
-                  if (idx === this.currentIndex && this.durationMs > 0) {
-                    Row({ space: 8 }) {
+                  // 底部单排控条（参考横屏全屏布局：发弹幕胶囊与进度条同一排，减少底部画面遮挡）
+                  Row({ space: 6 }) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(12)
+                        .fontColor(['#E6FFFFFF'])
+                      Text('发弹幕')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#E6FFFFFF')
+                        .maxLines(1)
+                    }
+                    .height(28)
+                    .padding({ left: 9, right: 10 })
+                    .borderRadius(14)
+                    .backgroundColor('#2EFFFFFF')
+                    .border({ width: 0.5, color: '#26FFFFFF' })
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.dmComposeOpen = true;
+                    })
+
+                    if (idx === this.currentIndex && this.durationMs > 0) {
                       Text(Format.durationMs((this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs))
                         .fontSize(10.5)
                         .fontColor('#CCFFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
                       Slider({
                         value: (this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs,
                         min: 0,
@@ -5482,7 +5593,9 @@ export struct StoryPage {
                         style: SliderStyle.OutSet
                       })
                         .layoutWeight(1)
+                        .height(28)
                         .trackThickness(2.5)
+                        .blockSize({ width: 12, height: 12 })
                         .trackColor('#4DFFFFFF')
                         .selectedColor(Tokens.accent)
                         .blockColor('#FFFFFF')
@@ -5503,87 +5616,15 @@ export struct StoryPage {
                       Text(Format.durationMs(this.durationMs))
                         .fontSize(10.5)
                         .fontColor('#CCFFFFFF')
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-                  }
-
-                  // 精简底部弹幕栏与设置控件 + 纯净沉浸模式入口（缩短宽度，视觉更克制）
-                  Row({ space: 6 }) {
-                    Row({ space: 4 }) {
-                      Text('发弹幕')
-                        .fontSize(11.5)
-                        .fontColor('#B8FFFFFF')
                         .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .layoutWeight(1)
-                      Text(this.storyDanmakuOn ? '弹' : '关')
-                        .fontSize(10.5)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(this.storyDanmakuOn ? Tokens.accent : '#A6FFFFFF')
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.storyDanmakuOn ? '#33FB7299' : '#26FFFFFF')
-                        .onClick(() => {
-                          this.toggleStoryDanmaku();
-                        })
-                        .gesture(
-                          LongPressGesture({ repeat: false, duration: 350 })
-                            .onAction(() => {
-                              Haptics.tap();
-                              this.dmSettingsSheetOpen = true;
-                            })
-                        )
-                      Stack({ alignContent: Alignment.Center }) {
-                        SymbolGlyph($r('sys.symbol.gearshape'))
-                          .fontSize(12)
-                          .fontColor(['#CCFFFFFF'])
-                      }
-                      .width(22)
-                      .height(22)
-                      .borderRadius(11)
-                      .backgroundColor('#26FFFFFF')
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.dmSettingsSheetOpen = true;
-                      })
+                        .flexShrink(0)
+                    } else {
+                      Blank()
                     }
-                    .width(136)
-                    .height(30)
-                    .padding({ left: 10, right: 4 })
-                    .borderRadius(15)
-                    .backgroundColor('#2EFFFFFF')
-                    .border({ width: 0.5, color: '#26FFFFFF' })
-                    .alignItems(VerticalAlign.Center)
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.dmComposeOpen = true;
-                    })
-
-                    Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.eye_slash'))
-                        .fontSize(12)
-                        .fontColor(['#E6FFFFFF'])
-                      Text('纯净')
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#E6FFFFFF')
-                        .maxLines(1)
-                    }
-                    .height(30)
-                    .padding({ left: 9, right: 10 })
-                    .borderRadius(15)
-                    .backgroundColor('#2EFFFFFF')
-                    .border({ width: 0.5, color: '#26FFFFFF' })
-                    .alignItems(VerticalAlign.Center)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-                    .onClick(() => {
-                      this.setPureImmersiveMode(true);
-                    })
                   }
                   .width('100%')
-                  .justifyContent(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide) ? FlexAlign.End : FlexAlign.Start)
-                  .padding({ top: 2 })
+                  .height(32)
+                  .alignItems(VerticalAlign.Center)
                 }
                 .width('100%')
                 .padding({ left: 14, right: 12, top: 36, bottom: this.bottomInset + 8 })
@@ -5809,10 +5850,10 @@ export struct StoryPage {
           .hitTestBehavior(HitTestMode.None)
         }
 
-        // 顶部返回按钮与右上角清晰度/全景/纯净切换胶囊（纯净沉浸播放态完全隐藏，暂停/错误态显示返回与退出纯净入口）
+        // 顶部返回按钮与右上角弹幕设置/清晰度/纯净沉浸控制栏（纯净沉浸播放态完全隐藏，暂停/错误态显示返回与退出纯净入口）
         if (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '') {
         Column({ space: 6 }) {
-          Row({ space: 8 }) {
+          Row({ space: 6 }) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.chevron_left'))
                 .fontSize(19)
@@ -5822,6 +5863,7 @@ export struct StoryPage {
             .height(34)
             .borderRadius(17)
             .backgroundColor('#59000000')
+            .flexShrink(0)
             .onClick(() => {
               if (this.popCommitted) {
                 return;
@@ -5883,10 +5925,54 @@ export struct StoryPage {
                   .backgroundColor(this.activeSlideVrOn ? '#CCFB7299' : '#59000000')
                   .border({ width: 0.5, color: this.activeSlideVrOn ? '#E6FB7299' : '#33FFFFFF' })
                   .textAlign(TextAlign.Center)
+                  .flexShrink(0)
                   .onClick(() => {
                     this.toggleCurrentVrMode();
                   })
               }
+
+              // 二合一弹幕开关与样式设置胶囊（置于清晰度控件前方，对齐横屏全屏布局）
+              Row({ space: 0 }) {
+                Text(this.storyDanmakuOn ? '弹' : '弹关')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.storyDanmakuOn ? Tokens.accent : '#CCFFFFFF')
+                  .maxLines(1)
+                  .padding({ left: 9, right: 6, top: 4, bottom: 4 })
+                  .onClick(() => {
+                    this.toggleStoryDanmaku();
+                  })
+                  .gesture(
+                    LongPressGesture({ repeat: false, duration: 350 })
+                      .onAction(() => {
+                        Haptics.tap();
+                        this.dmSettingsSheetOpen = true;
+                      })
+                  )
+                Row()
+                  .width(0.5)
+                  .height(12)
+                  .backgroundColor('#38FFFFFF')
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.gearshape'))
+                    .fontSize(12.5)
+                    .fontColor(['#E6FFFFFF'])
+                }
+                .width(26)
+                .height(30)
+                .padding({ right: 2 })
+                .accessibilityText('弹幕设置')
+                .onClick(() => {
+                  Haptics.tap();
+                  this.dmSettingsSheetOpen = true;
+                })
+              }
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor('#59000000')
+              .border({ width: 0.5, color: '#33FFFFFF' })
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
 
               Row({ space: 4 }) {
                 Text(this.activeQuality > 0
@@ -5895,18 +5981,38 @@ export struct StoryPage {
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FFFFFF')
+                  .maxLines(1)
                 SymbolGlyph($r('sys.symbol.chevron_down'))
                   .fontSize(10.5)
                   .fontColor(['#CCFFFFFF'])
               }
               .height(30)
-              .padding({ left: 11, right: 9 })
+              .padding({ left: 10, right: 8 })
               .borderRadius(15)
               .backgroundColor('#59000000')
               .border({ width: 0.5, color: '#33FFFFFF' })
+              .flexShrink(0)
               .onClick(() => {
                 Haptics.tap();
                 this.qualitySheetOpen = true;
+              })
+
+              // 纯净沉浸图标按钮（仅保留眼睛图标，置于清晰度后方）
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.eye_slash'))
+                  .fontSize(14)
+                  .fontColor(['#E6FFFFFF'])
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor('#59000000')
+              .border({ width: 0.5, color: '#33FFFFFF' })
+              .flexShrink(0)
+              .accessibilityText('纯净沉浸模式')
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                this.setPureImmersiveMode(true);
               })
             }
           }
