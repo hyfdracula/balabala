@@ -14,6 +14,8 @@ export struct RichEmoteText {
   @Prop fontColorVal: string = Tokens.fg;
   @Prop lineHeightVal: number = 21;
   @Prop maxLinesVal: number = 0;
+  @Prop fillWidth: boolean = true;
+  @Prop maxWidthVal: number = 0;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
 
   aboutToAppear(): void {
@@ -48,7 +50,9 @@ export struct RichEmoteText {
     .lineHeight(this.lineHeightVal)
     .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)
     .textOverflow({ overflow: TextOverflow.Ellipsis })
-    .width('100%')
+    .wordBreak(WordBreak.BREAK_WORD)
+    .width(this.fillWidth ? '100%' : undefined)
+    .constraintSize(this.maxWidthVal > 0 ? { maxWidth: this.maxWidthVal } : {})
   }
 }
 

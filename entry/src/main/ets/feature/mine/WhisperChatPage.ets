@@ -1,3 +1,4 @@
+import { resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -24,6 +25,7 @@ export struct WhisperChatPage {
   @Prop param: WhisperChatRouteParam = { talkerId: 0, uname: '', face: '' };
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
@@ -32,6 +34,7 @@ export struct WhisperChatPage {
   @State private sending: boolean = false;
   @State private draft: string = '';
   @State private emoteOpen: boolean = false;
+  @State private listWidthVp: number = 0;
 
   private myMid: number = 0;
   private scroller: Scroller = new Scroller();
@@ -88,6 +91,32 @@ export struct WhisperChatPage {
     });
   }
 
+  private containerWidth(): number {
+    if (this.listWidthVp > 100) {
+      return this.listWidthVp;
+    }
+    return this.winWidthVp > 100 ? this.winWidthVp : 390;
+  }
+
+  private pagePad(): number {
+    return resolvePagePad(this.containerWidth());
+  }
+
+  private bubbleMaxWidth(hasAvatar: boolean): number {
+    const containerW: number = this.containerWidth();
+    const pad: number = resolvePagePad(containerW);
+    const rowW: number = Math.max(160, containerW - pad * 2);
+    const avatarReserve: number = hasAvatar ? 42 : 0;
+    const avail: number = Math.max(120, rowW - avatarReserve - 16);
+    const ratioCap: number = Math.floor(rowW * 0.74);
+    const largeCap: number = 520;
+    return Math.max(120, Math.min(avail, ratioCap, largeCap));
+  }
+
+  private bubbleContentMaxWidth(hasAvatar: boolean): number {
+    return Math.max(94, this.bubbleMaxWidth(hasAvatar) - 26);
+  }
+
   @Builder
   pageTopBar() {
     SubPageHeader({
@@ -141,17 +170,23 @@ export struct WhisperChatPage {
                         content: msg.content,
                         fontSizeVal: Tokens.fsBody,
                         fontColorVal: Tokens.accentInk,
-                        lineHeightVal: 20
+                        lineHeightVal: 20,
+                        fillWidth: false,
+                        maxWidthVal: this.bubbleContentMaxWidth(false)
                       })
                       Text(Format.relativeTime(msg.timestamp) + ' · 长按可撤回')
                         .fontSize(9.5)
                         .fontColor('#CCFFFFFF')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: this.bubbleContentMaxWidth(false) })
                     }
-                    .constraintSize({ maxWidth: '74%' })
+                    .constraintSize({ maxWidth: this.bubbleMaxWidth(false) })
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Tokens.accent)
                     .alignItems(HorizontalAlign.End)
+                    .clip(true)
                     .gesture(
                       LongPressGesture({ repeat: false, duration: 420 })
                         .onAction(() => {
@@ -170,6 +205,7 @@ export struct WhisperChatPage {
                         .borderRadius(17)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
+                        .flexShrink(0)
                         .onClick(() => {
                           if (this.param.talkerId > 0) {
                             Haptics.tap();
@@ -183,18 +219,24 @@ export struct WhisperChatPage {
                         content: msg.content,
                         fontSizeVal: Tokens.fsBody,
                         fontColorVal: Tokens.fg,
-                        lineHeightVal: 20
+                        lineHeightVal: 20,
+                        fillWidth: false,
+                        maxWidthVal: this.bubbleContentMaxWidth(this.param.face !== '')
                       })
                       Text(Format.relativeTime(msg.timestamp))
                         .fontSize(9.5)
                         .fontColor(Tokens.dim2)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: this.bubbleContentMaxWidth(this.param.face !== '') })
                     }
-                    .constraintSize({ maxWidth: '74%' })
+                    .constraintSize({ maxWidth: this.bubbleMaxWidth(this.param.face !== '') })
                     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
                     .alignItems(HorizontalAlign.Start)
+                    .clip(true)
                     Blank()
                   }
                   .width('100%')
@@ -205,7 +247,7 @@ export struct WhisperChatPage {
           }
           .layoutWeight(1)
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 12 })
+          .padding({ left: this.pagePad(), right: this.pagePad(), top: 6, bottom: 12 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
         }
@@ -257,13 +299,19 @@ export struct WhisperChatPage {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 8, bottom: this.bottomInset + 12 })
+        .padding({ left: this.pagePad(), right: this.pagePad(), top: 8, bottom: this.bottomInset + 12 })
         .backgroundColor(Tokens.bg)
         .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
       }
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const w: number = Number(newArea.width);
+        if (Number.isFinite(w) && w > 100 && Math.abs(w - this.listWidthVp) >= 1) {
+          this.listWidthVp = w;
+        }
+      })
     }
     .title(
       { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },

@@ -2570,6 +2570,7 @@ export struct MessagesPage {
                         .fontColor(Tokens.dim)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
                     }
                     .layoutWeight(1)
                     .alignItems(HorizontalAlign.Start)
@@ -2667,6 +2668,8 @@ export struct MessagesPage {
                         .fontColor(Tokens.dim)
                         .maxLines(3)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .wordBreak(WordBreak.BREAK_WORD)
+                        .width('100%')
                     }
                   }
                   .layoutWeight(1)
