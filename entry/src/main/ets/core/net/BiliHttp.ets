@@ -48,6 +48,7 @@ export class BiliHttp {
   private static wbiPending: Promise<string> | null = null;
   private static buvidBootstrapped: boolean = false;
   private static buvidPending: Promise<void> | null = null;
+  private static cachedAppBuvid: string = '';
 
   private static ensureSession(): rcp.Session {
     if (BiliHttp.session === null) {
@@ -170,6 +171,60 @@ export class BiliHttp {
   static buvid3(): string {
     BiliHttp.initCookies();
     return BiliHttp.cookies.get('buvid3') ?? '';
+  }
+
+  /** 生成或读取持久化的 App 端设备标识（XY + 3位校验 + 32位大写十六进制，共37字符） */
+  static appBuvid(): string {
+    if (BiliHttp.cachedAppBuvid !== '') {
+      return BiliHttp.cachedAppBuvid;
+    }
+    if (PrefsStore.isInitialized()) {
+      const saved: string = PrefsStore.loadAppBuvid();
+      if (saved.length === 37 && saved.startsWith('XY')) {
+        BiliHttp.cachedAppBuvid = saved;
+        return saved;
+      }
+    }
+    const seed: string = String(Date.now()) + '_' + String(Math.random()) + '_' + String(Math.random());
+    const h: string = md5Hex(seed).toUpperCase();
+    const generated: string = 'XY' + h.charAt(2) + h.charAt(12) + h.charAt(22) + h;
+    BiliHttp.cachedAppBuvid = generated;
+    if (PrefsStore.isInitialized()) {
+      PrefsStore.saveAppBuvid(generated);
+    }
+    return generated;
+  }
+
+  /** 按 B 站 App 网关规则计算登录态 x-bili-aurora-eid（mid ASCII 异或密钥后无填充 Base64） */
+  static auroraEid(mid: number): string {
+    if (!Number.isFinite(mid) || mid <= 0) {
+      return '';
+    }
+    const midStr: string = String(Math.floor(mid));
+    const key: string = 'ad1va46a7lza';
+    const bytes: number[] = [];
+    for (let i = 0; i < midStr.length; i++) {
+      bytes.push((midStr.charCodeAt(i) ^ key.charCodeAt(i % key.length)) & 0xFF);
+    }
+    const alpha: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    let out: string = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+      const b0: number = bytes[i];
+      const hasB1: boolean = i + 1 < bytes.length;
+      const hasB2: boolean = i + 2 < bytes.length;
+      const b1: number = hasB1 ? bytes[i + 1] : 0;
+      const b2: number = hasB2 ? bytes[i + 2] : 0;
+      const trip: number = (b0 << 16) | (b1 << 8) | b2;
+      out += alpha.charAt((trip >> 18) & 0x3F);
+      out += alpha.charAt((trip >> 12) & 0x3F);
+      if (hasB1) {
+        out += alpha.charAt((trip >> 6) & 0x3F);
+      }
+      if (hasB2) {
+        out += alpha.charAt(trip & 0x3F);
+      }
+    }
+    return out;
   }
 
   static cookieHeader(): string {
@@ -570,21 +625,33 @@ export class BiliHttp {
     return parts.join('; ');
   }
 
-  private static buildHeaders(extra?: Record<string, string>, guestMode: boolean = false): rcp.RequestHeaders {
-    const headers: rcp.RequestHeaders = {
-      'user-agent': BILI_WEB_UA,
-      'referer': BILI_REFERER,
-      'accept': 'application/json, text/plain, */*',
-      'accept-language': 'zh-CN,zh;q=0.9'
-    };
-    const ck: string = guestMode ? BiliHttp.guestCookieHeader() : BiliHttp.cookieHeader();
-    if (ck !== '') {
-      headers['cookie'] = ck;
+  private static buildHeaders(
+    extra?: Record<string, string>,
+    guestMode: boolean = false,
+    noCookie: boolean = false
+  ): rcp.RequestHeaders {
+    const headers: rcp.RequestHeaders = noCookie
+      ? {
+          'user-agent': BILI_WEB_UA,
+          'accept': 'application/json, text/plain, */*',
+          'accept-language': 'zh-CN,zh;q=0.9'
+        }
+      : {
+          'user-agent': BILI_WEB_UA,
+          'referer': BILI_REFERER,
+          'accept': 'application/json, text/plain, */*',
+          'accept-language': 'zh-CN,zh;q=0.9'
+        };
+    if (!noCookie) {
+      const ck: string = guestMode ? BiliHttp.guestCookieHeader() : BiliHttp.cookieHeader();
+      if (ck !== '') {
+        headers['cookie'] = ck;
+      }
     }
     if (extra !== undefined) {
       const keys: string[] = Object.keys(extra);
       for (let i = 0; i < keys.length; i++) {
-        if (keys[i] !== '__guest__') {
+        if (keys[i] !== '__guest__' && keys[i] !== '__no_cookie__') {
           headers[keys[i].toLowerCase()] = extra[keys[i]];
         }
       }
@@ -669,11 +736,12 @@ export class BiliHttp {
   ): Promise<HttpJsonResult> {
     BiliHttp.initCookies();
     const guestMode: boolean = extraHeaders !== undefined && extraHeaders['__guest__'] === '1';
+    const noCookie: boolean = extraHeaders !== undefined && extraHeaders['__no_cookie__'] === '1';
     const url: string = BiliHttp.fullUrl(urlOrPath, params);
     try {
-      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders, guestMode));
+      const req: rcp.Request = new rcp.Request(url, 'GET', BiliHttp.buildHeaders(extraHeaders, guestMode, noCookie));
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      if (!guestMode) {
+      if (!guestMode && !noCookie) {
         BiliHttp.captureResponseCookies(res, url);
       }
       const txt: string = BiliHttp.decodeResponseText(res);
@@ -725,6 +793,7 @@ export class BiliHttp {
     extraHeaders?: Record<string, string>
   ): Promise<HttpJsonResult> {
     BiliHttp.initCookies();
+    const noCookie: boolean = extraHeaders !== undefined && extraHeaders['__no_cookie__'] === '1';
     const url: string = BiliHttp.fullUrl(urlOrPath, queryParams);
     const body: string = BiliHttp.buildQuery(formParams);
     const merged: Record<string, string> = {
@@ -737,9 +806,11 @@ export class BiliHttp {
       }
     }
     try {
-      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged), body);
+      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged, false, noCookie), body);
       const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
-      BiliHttp.captureResponseCookies(res, url);
+      if (!noCookie) {
+        BiliHttp.captureResponseCookies(res, url);
+      }
       const txt: string = BiliHttp.decodeResponseText(res);
       if (txt === '') {
         DiagLog.record('NET', 'POST(form) ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');

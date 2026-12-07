@@ -2167,18 +2167,42 @@ export class PrefsStore {
     return PrefsStore.getAuthStr('bili_app_ak', '').trim();
   }
 
-  static saveAppAccessKey(mid: number, accessKey: string): void {
+  static loadAppAccessKeyIssuer(mid: number): string {
+    if (mid <= 0) {
+      return '';
+    }
+    const savedMid: string = PrefsStore.getAuthStr('bili_app_ak_mid', '');
+    if (savedMid !== String(mid)) {
+      return '';
+    }
+    return PrefsStore.getAuthStr('bili_app_ak_appkey', '').trim();
+  }
+
+  static saveAppAccessKey(mid: number, accessKey: string, issuerAppKey: string = ''): void {
     const clean: string = accessKey.trim();
     if (mid <= 0 || clean === '') {
       return;
     }
     PrefsStore.putAuthStr('bili_app_ak_mid', String(mid));
     PrefsStore.putAuthStr('bili_app_ak', clean);
+    PrefsStore.putAuthStr('bili_app_ak_appkey', issuerAppKey.trim());
   }
 
   static clearAppAccessKey(): void {
     PrefsStore.putAuthStr('bili_app_ak_mid', '');
     PrefsStore.putAuthStr('bili_app_ak', '');
+    PrefsStore.putAuthStr('bili_app_ak_appkey', '');
+  }
+
+  static loadAppBuvid(): string {
+    return PrefsStore.getStr('bili_app_buvid_v1', '').trim();
+  }
+
+  static saveAppBuvid(buvid: string): void {
+    const clean: string = buvid.trim();
+    if (clean !== '') {
+      PrefsStore.putStr('bili_app_buvid_v1', clean);
+    }
   }
 
   static loadWbiKey(): string {

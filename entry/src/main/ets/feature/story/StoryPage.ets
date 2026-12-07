@@ -419,6 +419,9 @@ export struct StoryPage {
   @State private heroPopFrozen: boolean = false;
   @State private heroPopSnap: image.PixelMap | null = null;
   private sessionQualityOverride: number = 0;
+  private storyEntrySeedAid: number = 0;
+  private storyEntrySeedBvid: string = '';
+  private storySessionPage: number = 0;
   private navDestId: string = '';
   private heroSource: HeroSearchSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
@@ -1100,7 +1103,7 @@ export struct StoryPage {
             this.activateSlide(nextIdx, false);
           }
         } else {
-          void this.loadMoreFeed(0, '', false);
+          void this.loadMoreFeed(this.storyEntrySeedAid, this.storyEntrySeedBvid, false);
           Toast.info('正在加载更多视频');
         }
       },
@@ -1933,7 +1936,8 @@ export struct StoryPage {
     });
 
     if (idx >= this.items.length - 4) {
-      void this.loadMoreFeed(targetItem.aid, this.resolveItemBvid(targetItem), false);
+      // 翻页沿用进入本次 Story 会话时的原始种子（悬浮球直进时为 0），不把刚划过的任意条变成新种子污染后续推荐
+      void this.loadMoreFeed(this.storyEntrySeedAid, this.storyEntrySeedBvid, false);
     }
 
     if (existingSlot === undefined || this.effectiveSlotSurfaceId(existingSlot) === '') {
@@ -2857,6 +2861,9 @@ export struct StoryPage {
     this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
     // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
     AvPlayerController.warmPool();
+    this.storySessionPage = 0;
+    this.storyEntrySeedAid = 0;
+    this.storyEntrySeedBvid = '';
 
     if (this.param.initialItems !== undefined && this.param.initialItems.length > 0) {
       const initList: VideoCardItem[] = this.param.initialItems.slice();
@@ -2874,6 +2881,8 @@ export struct StoryPage {
       }
       // 进页瞬间不等 XComponent 挂载即启动首条 playurl + 首段 RAM 预热；若首条缺少作者头像/播放量，顺带并发补齐
       const firstBv: string = this.resolveItemBvid(first);
+      this.storyEntrySeedAid = first.aid;
+      this.storyEntrySeedBvid = firstBv;
       const needFirstMeta: boolean = first.ownerFace === '' || first.viewCount <= 0;
       if (firstBv !== '') {
         const warmFirst: WarmVideoEntry | null = PlayPreloadCache.warmVideo(
@@ -2936,7 +2945,9 @@ export struct StoryPage {
       return;
     }
     this.loadingFeed = true;
-    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated);
+    this.storySessionPage += 1;
+    const reqPage: number = this.storySessionPage;
+    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated, reqPage);
     this.loadingFeed = false;
     if (res.sourceLabel !== undefined && res.sourceLabel !== '') {
       this.storyFeedSourceLabel = res.sourceLabel;
