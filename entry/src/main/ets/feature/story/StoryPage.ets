@@ -2407,6 +2407,14 @@ export struct StoryPage {
     return rim;
   }
 
+  private isCompactStoryViewport(): boolean {
+    return this.storyViewportHeight() <= 460;
+  }
+
+  private isUltraShortStoryViewport(): boolean {
+    return this.storyViewportHeight() <= 380;
+  }
+
   private storyCommentSheetOpts(): SheetOptions {
     const expandedFull: boolean = this.commentSheetExpanded;
     const targetHeight: SheetSize | Length = expandedFull ? SheetSize.LARGE : '74%';
@@ -3896,62 +3904,70 @@ export struct StoryPage {
 
   @Builder
   storyActionRail(item: VideoCardItem) {
-    Column({ space: 10 }) {
-      Column({ space: 2.5 }) {
+    Column({ space: this.isUltraShortStoryViewport() ? 5 : (this.isCompactStoryViewport() ? 7 : 10) }) {
+      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
-            .fontSize(20)
+            .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
             .fontColor([this.isLiked(item) ? Tokens.accent : '#FFFFFF'])
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
+        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
         .backgroundColor('#59000000')
-        Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
-          .fontSize(11)
-          .fontColor('#FFFFFF')
+        if (!this.isUltraShortStoryViewport() || item.likeCount > 0) {
+          Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
+            .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontColor('#FFFFFF')
+        }
       }
       .onClick(() => { this.toggleLikeCurrent(false); })
 
-      Column({ space: 2.5 }) {
+      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.message_fill'))
-            .fontSize(18.5)
+            .fontSize(this.isUltraShortStoryViewport() ? 15.5 : (this.isCompactStoryViewport() ? 17 : 18.5))
             .fontColor(['#FFFFFF'])
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
+        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
         .backgroundColor('#59000000')
-        Text('评论').fontSize(11).fontColor('#FFFFFF')
+        if (!this.isUltraShortStoryViewport()) {
+          Text('评论').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+        }
       }
       .onClick(() => { this.openCommentsCurrent(); })
 
-      Column({ space: 2.5 }) {
+      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.star_fill'))
-            .fontSize(20)
+            .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
             .fontColor([this.isFaved(item) ? Tokens.accent : '#FFFFFF'])
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
+        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
         .backgroundColor('#59000000')
-        Text('收藏').fontSize(11).fontColor('#FFFFFF')
+        if (!this.isUltraShortStoryViewport()) {
+          Text('收藏').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+        }
       }
       .onClick(() => { void this.openFavCurrent(); })
 
-      Column({ space: 2.5 }) {
+      Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
-            .fontSize(19.5)
+            .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 17.5 : 19.5))
             .fontColor(['#FFFFFF'])
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
+        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
+        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
         .backgroundColor('#59000000')
-        Text('详情').fontSize(11).fontColor('#FFFFFF')
+        if (!this.isUltraShortStoryViewport()) {
+          Text('详情').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+        }
       }
       .onClick(() => { this.openDetailCurrent(); })
     }
@@ -5483,7 +5499,7 @@ export struct StoryPage {
 
                 // 底部渐变信息 + 可拖动进度条 + 精简底栏（发弹幕 / 弹幕开关 / 样式设置 / 纯净沉浸切换）
                 if (!this.pureImmersiveMode) {
-                Column({ space: 6 }) {
+                Column({ space: this.isUltraShortStoryViewport() ? 4 : 6 }) {
                   Row({ space: 12 }) {
                     if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
                       this.storyActionRail(item)
@@ -5533,11 +5549,11 @@ export struct StoryPage {
                       })
 
                       Text(item.title)
-                        .fontSize(Tokens.fsSub)
+                        .fontSize(this.isUltraShortStoryViewport() ? Tokens.fsFoot : Tokens.fsSub)
                         .fontColor('#F2FFFFFF')
-                        .maxLines(2)
+                        .maxLines(this.isUltraShortStoryViewport() ? 1 : 2)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .lineHeight(20)
+                        .lineHeight(this.isUltraShortStoryViewport() ? 18 : 20)
 
                       Text((this.slideViewCount(item, this.itemMetaRev) > 0 ? (Format.count(this.slideViewCount(item, this.itemMetaRev)) + '播放 · ') : '') + Format.duration(item.duration))
                         .fontSize(11.5)
@@ -5627,7 +5643,12 @@ export struct StoryPage {
                   .alignItems(VerticalAlign.Center)
                 }
                 .width('100%')
-                .padding({ left: 14, right: 12, top: 36, bottom: this.bottomInset + 8 })
+                .padding({
+                  left: this.isUltraShortStoryViewport() ? 12 : 14,
+                  right: this.isUltraShortStoryViewport() ? 10 : 12,
+                  top: this.isUltraShortStoryViewport() ? 14 : (this.isCompactStoryViewport() ? 22 : 36),
+                  bottom: this.isCompactStoryViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 8)
+                })
                 .linearGradient({
                   angle: 180,
                   colors: [['#00000000', 0.0], ['#CC000000', 1.0]]

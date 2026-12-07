@@ -274,8 +274,11 @@ export struct ShellTopBar {
 
   private subBarSizePreset(): string {
     const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'compact' || mode === 'mini') {
-      return mode;
+    if (mode === 'mini' || (this.winWidthVp > 100 && this.winWidthVp < 340)) {
+      return 'mini';
+    }
+    if (mode === 'compact' || (this.winWidthVp > 100 && this.winWidthVp < 360)) {
+      return 'compact';
     }
     return '';
   }

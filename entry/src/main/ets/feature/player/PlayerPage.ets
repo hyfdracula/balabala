@@ -2,7 +2,7 @@ import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { AVCastPicker, AVCastPickerStyle, avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
-import { Adaptive, BREAKPOINT_SM_END, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { DiagLog } from '../../common/DiagLog';
@@ -2297,7 +2297,23 @@ export struct PlayerPage {
   }
 
   private isCompactSplitPanel(): boolean {
-    return this.isWideSplitLayout() && (this.winWidthVp - this.splitStageWidth()) < 360;
+    if (this.isWideSplitLayout()) {
+      return (this.winWidthVp - this.splitStageWidth()) < 360;
+    }
+    return isCompactWidth(this.winWidthVp);
+  }
+
+  private estimatedPortraitPanelHeight(): number {
+    if (this.isWideSplitLayout()) {
+      return this.winHeightVp > 100 ? this.winHeightVp : 760;
+    }
+    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
+    return Math.max(0, h - this.topInset - this.portraitStageHeight());
+  }
+
+  /** 下半区信息面板高度局促（小折叠 1:1 外屏 / 半高分屏等）：收起悬浮大圆钮并允许评论区头部随列表滚动，避免遮挡与零可视区 */
+  private isCompactPanelHeight(): boolean {
+    return !this.isFullscreen && !this.isWideSplitLayout() && this.estimatedPortraitPanelHeight() < 240;
   }
 
   private relatedGridCols(): number {
@@ -2318,9 +2334,15 @@ export struct PlayerPage {
 
   private portraitStageHeight(): number {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
     const byRatio: number = Math.round(w / 1.777);
-    const maxRatio: number = (w >= BREAKPOINT_SM_END && this.winHeightVp >= BREAKPOINT_SM_END) ? 0.50 : 0.44;
-    const maxH: number = Math.max(200, Math.round(this.winHeightVp * maxRatio));
+    if (isCompactHeight(h)) {
+      const availH: number = Math.max(200, h - this.topInset);
+      const shortMaxH: number = Math.max(126, Math.round(availH * 0.48));
+      return Math.max(120, Math.min(byRatio, shortMaxH));
+    }
+    const maxRatio: number = (w >= BREAKPOINT_SM_END && h >= BREAKPOINT_SM_END) ? 0.50 : 0.44;
+    const maxH: number = Math.max(200, Math.round(h * maxRatio));
     return Math.max(180, Math.min(byRatio, maxH));
   }
 
@@ -8940,9 +8962,11 @@ export struct PlayerPage {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
     const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
-    const portraitHeightVp: number = w < 600 && w > h
+    const portraitHeightVp: number = h < 460
       ? Math.max(220, Math.round(h * 0.86))
-      : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio)));
+      : (w < 600 && w > h
+        ? Math.max(220, Math.round(h * 0.86))
+        : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio))));
     const sheetH: SheetSize | Length = landscapeSide ? SheetSize.LARGE : portraitHeightVp;
     const hasTitle: boolean = titleText !== undefined && titleText !== '';
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide);
@@ -8990,7 +9014,9 @@ export struct PlayerPage {
     const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
     const targetH: SheetSize | Length = landscapeSide
       ? SheetSize.LARGE
-      : Math.max(300, Math.min(640, Math.round(h * portraitRatio)));
+      : (h < 460
+        ? Math.max(220, Math.round(h * 0.86))
+        : Math.max(300, Math.min(640, Math.round(h * portraitRatio))));
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide);
     if (landscapeSide) {
       opts.height = undefined;
@@ -9930,6 +9956,110 @@ export struct PlayerPage {
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 26 })
+  }
+
+  @Builder
+  commentSortBar(insideList: boolean) {
+    Row({ space: 6 }) {
+      Text('评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
+        ? Format.count(this.detail.replyCount)
+        : (this.commentsLoading ? '' : String(this.comments.length))))
+        .fontSize(this.isCompactPanelHeight() ? 12.5 : Tokens.fsFoot)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      Row({ space: this.isCompactSplitPanel() ? 4 : 6 }) {
+        if (this.isCompactPanelHeight()) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(11.5)
+              .fontColor([Tokens.accent])
+            Text('写评论')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .maxLines(1)
+          }
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .flexShrink(0)
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.commentComposeOpen = true;
+          })
+        }
+
+        Text('按热度')
+          .fontSize(this.isCompactSplitPanel() ? 11 : 11.5)
+          .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+          .padding({ left: this.isCompactSplitPanel() ? 8 : 10, right: this.isCompactSplitPanel() ? 8 : 10, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
+          .flexShrink(0)
+          .onClick(() => {
+            if (this.commentSortMode !== 3) {
+              Haptics.tick();
+              void this.reloadComments(3);
+            }
+          })
+        Text('按时间')
+          .fontSize(this.isCompactSplitPanel() ? 11 : 11.5)
+          .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+          .padding({ left: this.isCompactSplitPanel() ? 8 : 10, right: this.isCompactSplitPanel() ? 8 : 10, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
+          .flexShrink(0)
+          .onClick(() => {
+            if (this.commentSortMode !== 2) {
+              Haptics.tick();
+              void this.reloadComments(2);
+            }
+          })
+      }
+      .flexShrink(0)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding(insideList
+      ? { left: 0, right: 0, top: 2, bottom: 2 }
+      : {
+          left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+          right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+          top: this.isCompactPanelHeight() ? 5 : 8,
+          bottom: 4
+        })
+  }
+
+  @Builder
+  commentDafeiyuBar(insideList: boolean) {
+    Row() {
+      DafeiyuCommentBanner({
+        oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
+        commentType: 1,
+        inSheet: false,
+        compact: this.isCompactSplitPanel() || this.isCompactPanelHeight(),
+        onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
+        onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+      })
+    }
+    .width('100%')
+    .padding(insideList
+      ? { left: 0, right: 0, top: 0, bottom: 2 }
+      : {
+          left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+          right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+          top: 2,
+          bottom: 4
+        })
   }
 
   build() {
@@ -11192,7 +11322,7 @@ export struct PlayerPage {
             .padding({ left: 14, right: 14, top: 8, bottom: 8 })
             .borderRadius(Tokens.rPill)
             .backgroundColor('#CC10B981')
-            .position({ x: 14, y: this.isFullscreen ? '72%' : 140 })
+            .position({ x: 14, y: this.isFullscreen ? '72%' : Math.max(44, Math.min(140, Math.round(this.stageH - 44))) })
             .transition(Motion.pillFloatTransition())
             .onClick(() => {
               if (this.activeSponsorSeg !== null) {
@@ -11235,7 +11365,7 @@ export struct PlayerPage {
             Column() {
               // 顶部条（返回键与顶栏适度上移紧贴安全区，展示实时观看人数胶囊并拆分「弹幕开关 + 样式设置」直达入口）
               Column({ space: this.isFullscreen ? 6 : 4 }) {
-                Row({ space: this.isWideFullscreenBar() ? 10 : (this.isFullscreen ? 6 : (this.stageW < 420 ? 4 : 6)) }) {
+                Row({ space: this.isWideFullscreenBar() ? 10 : (this.isFullscreen ? 6 : (this.stageW < 360 ? 3 : (this.stageW < 420 ? 4 : 6))) }) {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.chevron_left'))
                       .fontSize(this.ctrlTopBackIcon())
@@ -11407,7 +11537,12 @@ export struct PlayerPage {
                       .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
                       .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                      .padding({
+                        left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                        right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                        top: this.ctrlTopPillPadV(),
+                        bottom: this.ctrlTopPillPadV()
+                      })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#66000000')
                       .flexShrink(0)
@@ -11421,7 +11556,12 @@ export struct PlayerPage {
                       .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                      .padding({
+                        left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                        right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                        top: this.ctrlTopPillPadV(),
+                        bottom: this.ctrlTopPillPadV()
+                      })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#66000000')
                       .flexShrink(0)
@@ -11449,12 +11589,12 @@ export struct PlayerPage {
                   // 顶栏投屏按钮
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.TV_tv'))
-                      .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : 15))
+                      .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
                       .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : '#FFFFFF'])
                   }
-                  .width(this.ctrlTopActionSize())
-                  .height(this.ctrlTopActionSize())
-                  .borderRadius(this.ctrlTopActionSize() / 2)
+                  .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                  .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                  .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
                   .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : '#55000000')
                   .flexShrink(0)
                   .onClick(() => {
@@ -11464,12 +11604,12 @@ export struct PlayerPage {
                   // 播放器「更多工具箱」
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                      .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : 16))
+                      .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : (this.stageW < 360 ? 15 : 16)))
                       .fontColor(['#FFFFFF'])
                   }
-                  .width(this.ctrlTopActionSize())
-                  .height(this.ctrlTopActionSize())
-                  .borderRadius(this.ctrlTopActionSize() / 2)
+                  .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                  .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                  .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
                   .backgroundColor('#55000000')
                   .flexShrink(0)
                   .onClick(() => {
@@ -12024,7 +12164,7 @@ export struct PlayerPage {
                   : { direction: GradientDirection.Bottom, colors: [['#38000000', 0.0], ['#00000000', 1.0]] })
             }
             // 直播间顶部状态与快捷栏（人气 / 连接态 / 弹幕设置 / 粉丝牌 / 应用内小窗）
-            Row({ space: 6 }) {
+            Row({ space: this.isCompactSplitPanel() ? 4 : 6 }) {
               Row({ space: 5 }) {
                 Row()
                   .width(7)
@@ -12040,10 +12180,10 @@ export struct PlayerPage {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .padding({ left: this.isCompactSplitPanel() ? 8 : 10, right: this.isCompactSplitPanel() ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.surface2)
-              .constraintSize({ maxWidth: 160 })
+              .constraintSize({ maxWidth: this.isCompactSplitPanel() ? 112 : 160 })
               .onClick(() => {
                 if (!this.liveWsConnected) {
                   const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
@@ -12060,14 +12200,15 @@ export struct PlayerPage {
                 SymbolGlyph($r('sys.symbol.gearshape'))
                   .fontSize(12)
                   .fontColor([Tokens.accent])
-                Text('弹幕设置')
+                Text(this.isCompactSplitPanel() ? '弹幕' : '弹幕设置')
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
               }
-              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .padding({ left: this.isCompactSplitPanel() ? 7 : 9, right: this.isCompactSplitPanel() ? 7 : 9, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accentSoft)
+              .flexShrink(0)
               .onClick(() => {
                 Haptics.tap();
                 this.dmSettingsSheetOpen = true;
@@ -12077,9 +12218,10 @@ export struct PlayerPage {
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
-                .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                .padding({ left: this.isCompactSplitPanel() ? 7 : 9, right: this.isCompactSplitPanel() ? 7 : 9, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Tokens.surface2)
+                .flexShrink(0)
                 .onClick(() => { this.openFansMedalSheet(); })
 
               if (PrefsStore.settings().inAppPipEnabled) {
@@ -12087,14 +12229,20 @@ export struct PlayerPage {
                   .fontSize(11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.fg)
-                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                  .padding({ left: this.isCompactSplitPanel() ? 7 : 9, right: this.isCompactSplitPanel() ? 7 : 9, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
+                  .flexShrink(0)
                   .onClick(() => { void this.openInAppMiniWindow(); })
               }
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: 8 })
+            .padding({
+              left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              top: this.isCompactPanelHeight() ? 6 : 10,
+              bottom: this.isCompactPanelHeight() ? 6 : 8
+            })
             .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
             // 醒目留言 (SuperChat) 横滑条
@@ -12468,7 +12616,12 @@ export struct PlayerPage {
               .width('100%')
             }
             .width('100%')
-            .padding({ left: 12, right: 12, top: 8, bottom: this.bottomInset + 10 })
+            .padding({
+              left: this.isCompactSplitPanel() ? 10 : 12,
+              right: this.isCompactSplitPanel() ? 10 : 12,
+              top: this.isCompactPanelHeight() ? 5 : 8,
+              bottom: this.isCompactPanelHeight() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10)
+            })
             .backgroundColor(Tokens.bg)
             .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
           }
@@ -12497,6 +12650,7 @@ export struct PlayerPage {
                   selected: this.activeTab,
                   compact: true,
                   scrollable: this.isCompactSplitPanel(),
+                  sizePreset: this.isCompactSplitPanel() ? 'compact' : '',
                   onSelect: (id: string) => {
                     this.selectPanelTab(id, true);
                   }
@@ -12518,6 +12672,7 @@ export struct PlayerPage {
                   .height(28)
                   .borderRadius(14)
                   .backgroundColor(Tokens.accentSoft)
+                  .accessibilityText('离线缓存')
                   .onClick(() => {
                     this.openDownloadSheet();
                   })
@@ -12541,15 +12696,22 @@ export struct PlayerPage {
                     : { left: 10, right: 10, top: 6, bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.accentSoft)
+                  .accessibilityText('记笔记')
                   .onClick(() => {
                     Haptics.tap();
                     this.noteSheetOpen = true;
                   })
                 }
+                .flexShrink(0)
               }
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: 8 })
+            .padding({
+              left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+              top: this.isCompactPanelHeight() ? 6 : 10,
+              bottom: this.isCompactPanelHeight() ? 6 : 8
+            })
             .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
             Swiper(this.panelSwiperCtrl) {
@@ -13159,59 +13321,11 @@ export struct PlayerPage {
               })
             } else if (tab.id === 'comments') {
               Column() {
-                // 评论排序栏（按热度 / 按时间，对齐 PiliPlus）
-                Row() {
-                  Text('评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
-                    ? Format.count(this.detail.replyCount)
-                    : (this.commentsLoading ? '' : String(this.comments.length))))
-                    .fontSize(Tokens.fsFoot)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                  Blank()
-                  Row({ space: 6 }) {
-                    Text('按热度')
-                      .fontSize(11.5)
-                      .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
-                      .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
-                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
-                      .onClick(() => {
-                        if (this.commentSortMode !== 3) {
-                          Haptics.tick();
-                          void this.reloadComments(3);
-                        }
-                      })
-                    Text('按时间')
-                      .fontSize(11.5)
-                      .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
-                      .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
-                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
-                      .onClick(() => {
-                        if (this.commentSortMode !== 2) {
-                          Haptics.tick();
-                          void this.reloadComments(2);
-                        }
-                      })
-                  }
+                // 常规屏固定排序栏与大肥鱼净化条；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动，释放全部阅读可视区
+                if (!this.isCompactPanelHeight() || this.commentsLoading || this.comments.length === 0) {
+                  this.commentSortBar(false)
+                  this.commentDafeiyuBar(false)
                 }
-                .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
-
-                // 大肥鱼 Pro 净化统计与快捷筛选切换条
-                Row() {
-                  DafeiyuCommentBanner({
-                    oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
-                    commentType: 1,
-                    inSheet: false,
-                    onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
-                    onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
-                  })
-                }
-                .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 4 })
 
                 if (this.commentsLoading) {
                   Column() {
@@ -13303,7 +13417,16 @@ export struct PlayerPage {
                   .justifyContent(FlexAlign.Center)
                   .alignItems(HorizontalAlign.Center)
                 } else {
-                  List({ space: 10 }) {
+                  List({ space: this.isCompactPanelHeight() ? 8 : 10 }) {
+                    if (this.isCompactPanelHeight()) {
+                      ListItem() {
+                        Column({ space: 4 }) {
+                          this.commentSortBar(true)
+                          this.commentDafeiyuBar(true)
+                        }
+                        .width('100%')
+                      }
+                    }
                     ForEach(this.comments, (c: CommentItem, cIdx: number) => {
                       ListItem() {
                         if (this.isAiFolded(c, c.rpid)) {
@@ -13611,14 +13734,19 @@ export struct PlayerPage {
                         }
                       }
                       .width('100%')
-                      .height(this.bottomInset + 86)
+                      .height(this.isCompactPanelHeight() ? Math.max(16, this.bottomInset + 12) : (this.bottomInset + 86))
                       .padding({ top: 10 })
                       .alignItems(HorizontalAlign.Center)
                     }
                   }
                   .layoutWeight(1)
                   .width('100%')
-                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 0 })
+                  .padding({
+                    left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    top: this.isCompactPanelHeight() ? 4 : 8,
+                    bottom: 0
+                  })
                   .scrollBar(BarState.Off)
                   .edgeEffect(EdgeEffect.Spring)
                   .onReachEnd(() => {
@@ -13713,7 +13841,9 @@ export struct PlayerPage {
                             Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
                           }
                           .width('100%')
-                          .padding({ top: 56, bottom: 56, left: 20, right: 20 })
+                          .padding(this.isCompactPanelHeight()
+                            ? { top: 16, bottom: 16, left: 16, right: 16 }
+                            : { top: 56, bottom: 56, left: 20, right: 20 })
                           .alignItems(HorizontalAlign.Center)
                         }
                         .width('100%')
@@ -13812,7 +13942,9 @@ export struct PlayerPage {
                             })
                         }
                         .width('100%')
-                        .padding({ top: 64, bottom: 64, left: 24, right: 24 })
+                        .padding(this.isCompactPanelHeight()
+                          ? { top: 16, bottom: 16, left: 16, right: 16 }
+                          : { top: 64, bottom: 64, left: 24, right: 24 })
                         .alignItems(HorizontalAlign.Center)
                       }
                       Blank().height(this.bottomInset + 24)
@@ -13875,8 +14007,8 @@ export struct PlayerPage {
           .height('100%')
           .backgroundColor(Tokens.bg)
 
-          // 评论页：悬浮液态玻璃圆形发评论键（与首页搜索圆钮完全一致，不占底部评论行，并随智感握姿左右切换）
-          if (this.activeTab === 'comments' && this.param.isLive !== true) {
+          // 评论页：悬浮液态玻璃圆形发评论键（与首页搜索圆钮完全一致，不占底部评论行，并随智感握姿左右切换；小折叠外屏/矮屏已收至排序栏内联按钮避免遮挡）
+          if (this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight()) {
             if (this.isGripLeft()) {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
@@ -13918,7 +14050,7 @@ export struct PlayerPage {
                 this.commentComposeOpen = true;
               })
             }
-          } else if (this.activeTab !== 'comments' && this.param.isLive !== true && this.smartGripOn && this.introScrolled) {
+          } else if (this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled) {
             // 简介页开启智感握姿且下滑离顶栏较远时，大拇指侧浮现同款液态玻璃圆钮一键直达评论区
             if (this.isGripLeft()) {
               Stack({ alignContent: Alignment.Center }) {

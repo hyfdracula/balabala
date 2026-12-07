@@ -1,4 +1,4 @@
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { isCompactWidth, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -54,6 +54,7 @@ export struct DynamicDetailPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1859,6 +1860,7 @@ export struct DynamicDetailPage {
                 oid: this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id,
                 commentType: this.dyn.commentType > 0 ? this.dyn.commentType : 17,
                 inSheet: false,
+                compact: isCompactWidth(this.winWidthVp),
                 onBatchBlock: (mids: number[]) => { this.batchBlockDynAiMids(mids); },
                 onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
               })
@@ -2057,22 +2059,25 @@ export struct DynamicDetailPage {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
 
-        // 悬浮液态玻璃圆形发评论键（与首页搜索圆钮同款，随智感握姿左右切换）
+        // 悬浮液态玻璃圆形发评论键（与首页搜索圆钮同款，随智感握姿左右切换；矮屏/外屏自动收小尺寸与底边距）
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-              .fontSize(21)
+              .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
               .fontColor([Tokens.fg])
           }
-          .width(56)
-          .height(56)
-          .borderRadius(28)
+          .width((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
+          .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
+          .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
           .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
           .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
           .border(Mat.glassRimBorder(this.hdsOn))
           .shadow(Mat.glassFloatShadow(this.hdsOn))
           .align(Alignment.Center)
-          .position({ left: 16, bottom: this.bottomInset + 16 })
+          .position({
+            left: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,
+            bottom: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? Math.max(10, this.bottomInset + 8) : (this.bottomInset + 16)
+          })
           .transition(SmartGrip.edgeTransition(true))
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
@@ -2083,18 +2088,21 @@ export struct DynamicDetailPage {
         } else {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-              .fontSize(21)
+              .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
               .fontColor([Tokens.fg])
           }
-          .width(56)
-          .height(56)
-          .borderRadius(28)
+          .width((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
+          .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
+          .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
           .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
           .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
           .border(Mat.glassRimBorder(this.hdsOn))
           .shadow(Mat.glassFloatShadow(this.hdsOn))
           .align(Alignment.Center)
-          .position({ right: 16, bottom: this.bottomInset + 16 })
+          .position({
+            right: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,
+            bottom: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? Math.max(10, this.bottomInset + 8) : (this.bottomInset + 16)
+          })
           .transition(SmartGrip.edgeTransition(false))
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {

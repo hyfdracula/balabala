@@ -1,4 +1,4 @@
-import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
+import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
@@ -23,6 +23,7 @@ export struct ShellPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -85,36 +86,47 @@ export struct ShellPage {
     setTopBarHidden(false);
   }
 
+  private isCompactViewport(): boolean {
+    return isCompactWidth(this.winWidthVp) || (this.winHeightVp > 100 && this.winHeightVp < 460);
+  }
+
+  private dockGap(): number {
+    return this.isCompactViewport() ? 8 : 10;
+  }
+
+  private dockBottomMargin(): number {
+    return this.isCompactViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10);
+  }
+
   private resolvedCapsuleWidth(): number {
-    let raw: number;
+    let desired: number;
     if (this.dockWidth === 'standard') {
-      raw = 248;
+      desired = 248;
     } else if (this.dockWidth === 'compact') {
-      raw = 212;
+      desired = 212;
     } else if (this.dockWidth === 'mini') {
-      raw = 182;
+      desired = 182;
     } else {
       const base: number = this.storyEntryOn ? 204 : 236;
       if (this.winWidthVp >= BREAKPOINT_SM_END) {
-        raw = this.storyEntryOn ? 220 : 256;
+        desired = this.storyEntryOn ? 220 : 256;
       } else {
-        raw = this.winWidthVp < 370 ? base - 16 : base;
+        desired = this.winWidthVp < 370 ? base - 16 : base;
       }
     }
-    // 防止大界面缩放导致窄逻辑视口下底部胶囊与快捷圆钮横向溢出屏幕
-    const pad: number = resolvePagePad(this.winWidthVp);
-    const orb: number = this.orbSize();
-    const extraOrbs: number = this.storyEntryOn ? 2 : 1;
-    const maxAvail: number = Math.max(152, Math.floor(this.winWidthVp - pad * 2 - extraOrbs * (orb + 10)));
-    return Math.min(raw, maxAvail);
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    const sidePad: number = this.dockLayout === 'split' ? resolvePagePad(winW) : 12;
+    const orbCount: number = this.storyEntryOn ? 2 : 1;
+    const maxAvail: number = Math.max(150, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
+    return Math.min(desired, maxAvail);
   }
 
   private orbSize(): number {
-    return this.dockWidth === 'mini' ? 50 : 58;
+    return (this.dockWidth === 'mini' || this.isCompactViewport()) ? 50 : 58;
   }
 
   private dockBarHeight(): number {
-    return this.orbSize() + this.bottomInset + 24;
+    return this.orbSize() + this.dockBottomMargin() + 14;
   }
 
   private tabSymbol(i: number, active: boolean): Resource {
@@ -185,9 +197,9 @@ export struct ShellPage {
 
   @Builder
   dockTabButton(i: number, label: string) {
-    Column({ space: this.dockWidth === 'mini' ? 1 : 3 }) {
+    Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
       SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
-        .fontSize(this.dockWidth === 'mini' ? 19 : 21)
+        .fontSize((this.dockWidth === 'mini' || this.isCompactViewport()) ? 19 : 21)
         .maxFontScale(1.15)
         .fontColor([this.tabIdx === i
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
@@ -195,7 +207,7 @@ export struct ShellPage {
         .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
       if (this.dockWidth !== 'mini') {
         Text(label)
-          .fontSize(10.5)
+          .fontSize(this.isCompactViewport() ? 9.5 : 10.5)
           .maxFontScale(1.15)
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
@@ -294,7 +306,7 @@ export struct ShellPage {
   @Builder
   floatingDockBar() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Row({ space: 10 }) {
+      Row({ space: this.dockGap() }) {
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
           // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
           if (this.storyEntryOn) {
@@ -345,7 +357,7 @@ export struct ShellPage {
       .width(this.dockLayout === 'split' ? '100%' : undefined)
       .constraintSize(this.dockLayout === 'split' && this.winWidthVp >= BREAKPOINT_SM_END ? { maxWidth: 680 } : {})
       .padding(this.dockLayout === 'split' ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) } : 0)
-      .margin({ bottom: this.bottomInset + 10 })
+      .margin({ bottom: this.dockBottomMargin() })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
       .animation(Motion.baseElastic())

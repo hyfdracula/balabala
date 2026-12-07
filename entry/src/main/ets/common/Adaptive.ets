@@ -228,6 +228,20 @@ export function isSquareOrWideScreen(widthVp: number, heightVp: number): boolean
   return longEdge > 0 && (shortEdge / longEdge) >= 0.57;
 }
 
+/**
+ * 判定当前视口宽度是否属于小屏 / 折叠外屏 / 窄悬浮窗（< 360vp，如 Pura X 326vp 1:1 外屏）。
+ */
+export function isCompactWidth(widthVp: number): boolean {
+  return Number.isFinite(widthVp) && widthVp > 100 && widthVp < 360;
+}
+
+/**
+ * 判定当前视口高度是否属于矮屏 / 折叠外屏 / 半高分屏（< 520vp，如 326×326vp 方形外屏）。
+ */
+export function isCompactHeight(heightVp: number): boolean {
+  return Number.isFinite(heightVp) && heightVp > 100 && heightVp < 520;
+}
+
 /** 生成 ArkUI Grid 的 `1fr 1fr ...` 等分列模板字符串 */
 export function columnsTemplateOf(cols: number): string {
   const safe: number = cols < 1 ? 1 : (cols > 6 ? 6 : Math.floor(cols));
