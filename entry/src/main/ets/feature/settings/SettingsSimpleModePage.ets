@@ -97,6 +97,7 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'incognito', title: '无痕观看模式' },
       { id: 'webdav', title: 'WebDAV 云同步与配置备份' },
+      { id: 'mine_modules', title: '我的页显示模块' },
       { id: 'mine_wl_preview', title: '我的页显示稍后再看预览' },
       { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接' },
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },

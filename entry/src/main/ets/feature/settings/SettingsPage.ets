@@ -11,7 +11,13 @@ import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
-import { AppSettings, gesturePresetDisplayName, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  ALL_MINE_MODULES,
+  AppSettings,
+  DEFAULT_MINE_MODULES,
+  gesturePresetDisplayName,
+  PrefsStore
+} from '../../core/storage/PrefsStore';
 import {
   AnchorPopupOptions,
   OptionSheetContent,
@@ -50,6 +56,7 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist', basic: false, simpleId: 'blacklist' },
   { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav', basic: false, simpleId: 'webdav' },
   { title: '搜索结果页沉浸效果（顶部栏玻璃模糊沉浸层，默认关闭）', keywords: '搜索 二级 界面 沉浸 观感 玻璃 模糊 磨砂 功耗 搜索结果 筛选', group: '搜索与过滤', route: '__search_immersive__', basic: true, simpleId: 'search_result_immersive' },
+  { title: '我的页显示模块（自定义底部展示模块与排序）', keywords: '我的 界面 模块 自定义 稍后再看 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示', group: '通用', route: '__mine_modules__', basic: true, simpleId: 'mine_modules' },
   { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', simpleTitle: '问题反馈与建议（提交问题或功能建议）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback', basic: true, simpleId: 'feedback' },
   { title: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', simpleTitle: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 自定义 显示项 菜单 我的 设置 勾选 隐藏 进阶 折腾', group: '显示模式', route: 'settings_simple_mode', basic: true }
 ];
@@ -102,6 +109,7 @@ export struct SettingsPage {
   @State private rcmdSourceSheetOpen: boolean = false;
   @State private aboutSheetOpen: boolean = false;
   @State private backupSheetOpen: boolean = false;
+  @State private mineModulesSheetOpen: boolean = false;
   @State private backupJsonInput: string = '';
   @State private entered: boolean = true;
 
@@ -251,6 +259,7 @@ export struct SettingsPage {
     this.cacheSheetOpen = false;
     this.rcmdSourceSheetOpen = false;
     this.backupSheetOpen = false;
+    this.mineModulesSheetOpen = false;
     this.getUIContext().animateTo(Motion.readingOpts(), () => {
       this.simpleSettingsMode = v;
     });
@@ -321,6 +330,141 @@ export struct SettingsPage {
         Toast.ok(normalized === MOTION_VIVID ? '已切换至「灵动」交互动效' : '已切换至「经典」交互动效');
       }
     })
+  }
+
+  private mineModuleName(id: string): string {
+    if (id === 'watch_later') { return '稍后再看'; }
+    if (id === 'favorites') { return '我的收藏'; }
+    if (id === 'history') { return '历史记录'; }
+    if (id === 'bangumi') { return '追番 · 影视'; }
+    if (id === 'offline') { return '离线缓存'; }
+    if (id === 'ai_summary') { return 'AI 总结'; }
+    if (id === 'notes') { return '视频笔记'; }
+    return id;
+  }
+
+  private orderedMineModuleIds(): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < this.cfg.mineModules.length; i++) {
+      const id: string = this.cfg.mineModules[i];
+      if (ALL_MINE_MODULES.indexOf(id) >= 0 && out.indexOf(id) < 0) {
+        out.push(id);
+      }
+    }
+    for (let i = 0; i < ALL_MINE_MODULES.length; i++) {
+      const id: string = ALL_MINE_MODULES[i];
+      if (out.indexOf(id) < 0) {
+        out.push(id);
+      }
+    }
+    return out;
+  }
+
+  private toggleMineModule(modId: string, enable: boolean): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = c.mineModules.filter((x: string) => x !== modId);
+      if (enable) {
+        next.push(modId);
+        if (c.simpleSettingsMode) {
+          if (modId === 'watch_later' && c.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
+            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_watch_later']);
+          } else if (modId === 'favorites' && c.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
+            c.simpleMineVisibleIds = c.simpleMineVisibleIds.concat(['mine_favorites']);
+          }
+        }
+      }
+      c.mineModules = next;
+    });
+  }
+
+  private moveMineModule(modId: string, delta: number): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = c.mineModules.slice();
+      const idx: number = next.indexOf(modId);
+      const target: number = idx + delta;
+      if (idx >= 0 && target >= 0 && target < next.length) {
+        const tmp: string = next[idx];
+        next[idx] = next[target];
+        next[target] = tmp;
+        c.mineModules = next;
+      }
+    });
+  }
+
+  @Builder
+  mineModulesSheet() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('我的页显示模块')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+        Blank()
+        Text('恢复默认')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.accent)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            Haptics.tick();
+            this.save((c: AppSettings) => { c.mineModules = DEFAULT_MINE_MODULES.slice(); });
+            Toast.info('已恢复默认模块');
+          })
+      }
+      .width('100%')
+
+      Text('开启或关闭底部展示模块，点击上下箭头调整顺序：')
+        .fontSize(Tokens.fsCaption)
+        .fontColor(Tokens.dim2)
+        .width('100%')
+
+      ForEach(this.orderedMineModuleIds(), (modId: string) => {
+        Row({ space: 10 }) {
+          Text(this.mineModuleName(modId))
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+
+          if (this.cfg.mineModules.indexOf(modId) >= 0 && this.cfg.mineModules.length > 1) {
+            SymbolGlyph($r('sys.symbol.chevron_up'))
+              .fontSize(16)
+              .fontColor([this.cfg.mineModules.indexOf(modId) > 0 ? Tokens.dim : Tokens.line])
+              .padding(6)
+              .onClick(() => {
+                if (this.cfg.mineModules.indexOf(modId) > 0) {
+                  Haptics.tick();
+                  this.moveMineModule(modId, -1);
+                }
+              })
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(16)
+              .fontColor([this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1 ? Tokens.dim : Tokens.line])
+              .padding(6)
+              .onClick(() => {
+                if (this.cfg.mineModules.indexOf(modId) < this.cfg.mineModules.length - 1) {
+                  Haptics.tick();
+                  this.moveMineModule(modId, 1);
+                }
+              })
+          }
+
+          Toggle({ type: ToggleType.Switch, isOn: this.cfg.mineModules.indexOf(modId) >= 0 })
+            .selectedColor(Tokens.accent)
+            .onChange((val: boolean) => {
+              Haptics.toggle(val);
+              this.toggleMineModule(modId, val);
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+      }, (modId: string) => 'smm_' + modId + '_' + this.cfg.mineModules.join(','))
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
   }
 
   @Builder
@@ -562,6 +706,8 @@ export struct SettingsPage {
                           const nextVal: boolean = !this.cfg.searchResultImmersive;
                           this.save((c: AppSettings) => { c.searchResultImmersive = nextVal; });
                           Toast.info(nextVal ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
+                        } else if (it.route === '__mine_modules__') {
+                          this.mineModulesSheetOpen = true;
                         } else if (it.route === '__search_display__') {
                           if (this.scrollBottomTimer >= 0) {
                             clearTimeout(this.scrollBottomTimer);
@@ -1303,7 +1449,7 @@ export struct SettingsPage {
 
               // 5. 通用（不含云空间）
               if (this.anyRowVis([
-                'incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
+                'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
                 'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge'
               ])) {
                 SettingsGroupTitle({ label: '通用' })
@@ -1334,8 +1480,23 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('mine_wl_preview')) {
+                  if (this.isRowVis('mine_modules')) {
                     if (this.anyRowVis(['incognito', 'webdav'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.slider_horizontal_2'),
+                      title: '我的页显示模块',
+                      subtitle: '自定义「我的」界面下方展示模块与先后顺序',
+                      valueText: this.cfg.mineModules.length > 0 ? ('已选 ' + this.cfg.mineModules.length + ' 项') : '已全部隐藏',
+                      showArrow: false,
+                      onTap: () => {
+                        this.mineModulesSheetOpen = true;
+                      }
+                    })
+                  }
+                  if (this.isRowVis('mine_wl_preview')) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1348,7 +1509,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('open_bili_links')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1361,7 +1522,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('wifi_download')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1374,7 +1535,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('cache_quality')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1387,7 +1548,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('blacklist')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1400,7 +1561,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('clear_cache')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1416,7 +1577,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('quick_fav')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1430,7 +1591,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('hide_message_entry')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache', 'quick_fav'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache', 'quick_fav'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1444,7 +1605,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('show_vip_badge')) {
-                    if (this.anyRowVis(['incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry'])) {
+                    if (this.anyRowVis(['incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download', 'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1614,6 +1775,13 @@ export struct SettingsPage {
           .height(0)
           .bindSheet($$this.rcmdSourceSheetOpen, this.rcmdSourceSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.rcmdSourceSheetOpen = false;
+          }))
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.mineModulesSheetOpen, this.mineModulesSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.mineModulesSheetOpen = false;
           }))
       }
       .width('100%')

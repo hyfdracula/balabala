@@ -148,7 +148,8 @@ const DBL_TAP_OPTS: PickOption[] = [
 ];
 
 const SEEK_RANGE_OPTS: PickOption[] = [
-  { id: 'full', label: '整段时长', desc: '横滑一屏对应视频完整时长' },
+  { id: 'full', label: '自适应阻尼（默认）', desc: '按视频时长平滑阻尼自适应，小幅微调细腻、长视频不易过冲' },
+  { id: '30', label: '30 秒', desc: '超精细微调，横滑一屏 ±30 秒' },
   { id: '60', label: '60 秒', desc: '精细微调，横滑一屏 ±60 秒' },
   { id: '90', label: '90 秒', desc: '横滑一屏 ±90 秒' },
   { id: '180', label: '180 秒', desc: '长视频适用，横滑一屏 ±3 分钟' }

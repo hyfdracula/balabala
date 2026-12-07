@@ -319,7 +319,7 @@ const HISTORY_FILTER_TABS: SegmentOption[] = [
   { id: 'live', label: '直播' }
 ];
 
-/** 观看历史页（支持视频/直播分类筛选、历史搜索、单条删除与一键清空，对齐 PiliPlus） */
+/** 观看历史页（支持横向滑动切换全部/视频/直播、历史搜索、单条删除与一键清空，对齐 PiliPlus） */
 @Component
 export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
@@ -329,18 +329,149 @@ export struct HistoryPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
 
-  @State private items: VideoCardItem[] = [];
+  @State private allItems: VideoCardItem[] = [];
+  @State private archiveItems: VideoCardItem[] = [];
+  @State private liveItems: VideoCardItem[] = [];
+  @State private allLoading: boolean = true;
+  @State private archiveLoading: boolean = false;
+  @State private liveLoading: boolean = false;
+  @State private allHasMore: boolean = false;
+  @State private archiveHasMore: boolean = false;
+  @State private liveHasMore: boolean = false;
   @State private keyword: string = '';
-  @State private loading: boolean = true;
   @State private historyTab: string = 'all';
-  private nextMax: number = 0;
-  private nextViewAt: number = 0;
-  private nextBusiness: string = '';
-  private hasMore: boolean = false;
-  private loadSeq: number = 0;
+  @State private dragProgress: number = -1;
+
+  private tabSwiperCtrl: SwiperController = new SwiperController();
+  private tabSwiperInitIdx: number = 0;
+  private programmaticTargetIdx: number = -1;
+  private gestureSwipeActive: boolean = false;
+  private lastDragProg: number = -1;
+  private tabLoaded: Record<string, boolean> = { 'all': false, 'archive': false, 'live': false };
+  private tabNextMax: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabNextViewAt: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabNextBusiness: Record<string, string> = { 'all': '', 'archive': '', 'live': '' };
+  private tabLoadSeq: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
 
   aboutToAppear(): void {
-    void this.load(true);
+    void this.loadTab('all', true);
+  }
+
+  private tabIndexOf(tabId: string): number {
+    for (let i = 0; i < HISTORY_FILTER_TABS.length; i++) {
+      if (HISTORY_FILTER_TABS[i].id === tabId) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private tabIdAt(idx: number): string {
+    if (idx < 0 || idx >= HISTORY_FILTER_TABS.length) {
+      return 'all';
+    }
+    return HISTORY_FILTER_TABS[idx].id;
+  }
+
+  private itemsOf(tab: string): VideoCardItem[] {
+    if (tab === 'archive') {
+      return this.archiveItems;
+    }
+    if (tab === 'live') {
+      return this.liveItems;
+    }
+    return this.allItems;
+  }
+
+  private setItemsOf(tab: string, list: VideoCardItem[]): void {
+    if (tab === 'archive') {
+      this.archiveItems = list;
+    } else if (tab === 'live') {
+      this.liveItems = list;
+    } else {
+      this.allItems = list;
+    }
+  }
+
+  private loadingOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveLoading;
+    }
+    if (tab === 'live') {
+      return this.liveLoading;
+    }
+    return this.allLoading;
+  }
+
+  private setLoadingOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveLoading = v;
+    } else if (tab === 'live') {
+      this.liveLoading = v;
+    } else {
+      this.allLoading = v;
+    }
+  }
+
+  private hasMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveHasMore;
+    }
+    if (tab === 'live') {
+      return this.liveHasMore;
+    }
+    return this.allHasMore;
+  }
+
+  private setHasMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveHasMore = v;
+    } else if (tab === 'live') {
+      this.liveHasMore = v;
+    } else {
+      this.allHasMore = v;
+    }
+  }
+
+  private hasAnyItems(): boolean {
+    return this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0;
+  }
+
+  private ensureTabLoaded(tab: string): void {
+    if (!this.tabLoaded[tab] && !this.loadingOf(tab)) {
+      void this.loadTab(tab, true);
+    }
+  }
+
+  private commitTabIndex(idx: number, playHaptic: boolean): void {
+    const safeIdx: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, idx));
+    const targetTab: string = this.tabIdAt(safeIdx);
+    this.tabSwiperInitIdx = safeIdx;
+    if (this.historyTab !== targetTab) {
+      this.historyTab = targetTab;
+      if (playHaptic) {
+        Haptics.tick();
+      }
+    }
+    this.ensureTabLoaded(targetTab);
+  }
+
+  private selectTabById(id: string): void {
+    const targetIdx: number = this.tabIndexOf(id);
+    if (id === this.historyTab) {
+      return;
+    }
+    this.programmaticTargetIdx = targetIdx;
+    this.dragProgress = -1;
+    this.lastDragProg = -1;
+    this.historyTab = id;
+    this.tabSwiperInitIdx = targetIdx;
+    this.ensureTabLoaded(id);
+    try {
+      this.tabSwiperCtrl.changeIndex(targetIdx, SwiperAnimationMode.DEFAULT_ANIMATION);
+    } catch (_e) {
+      this.programmaticTargetIdx = -1;
+    }
   }
 
   private historyKeyOf(it: VideoCardItem): string {
@@ -390,34 +521,34 @@ export struct HistoryPage {
     return combined;
   }
 
-  private async load(reset: boolean): Promise<void> {
-    const seq: number = ++this.loadSeq;
-    const activeTab: string = this.historyTab;
+  private async loadTab(tab: string, reset: boolean): Promise<void> {
+    const seq: number = (this.tabLoadSeq[tab] ?? 0) + 1;
+    this.tabLoadSeq[tab] = seq;
     if (reset) {
-      this.loading = true;
-      this.nextMax = 0;
-      this.nextViewAt = 0;
-      this.nextBusiness = '';
+      this.setLoadingOf(tab, true);
+      this.tabNextMax[tab] = 0;
+      this.tabNextViewAt[tab] = 0;
+      this.tabNextBusiness[tab] = '';
     }
     if (BiliHttp.hasLoginCookie()) {
       const res: HistoryPageResult = await BiliUserApi.fetchHistory(
-        this.nextMax,
-        this.nextViewAt,
+        this.tabNextMax[tab] ?? 0,
+        this.tabNextViewAt[tab] ?? 0,
         20,
-        activeTab,
-        this.nextBusiness
+        tab,
+        this.tabNextBusiness[tab] ?? ''
       );
-      if (seq !== this.loadSeq) {
+      if (seq !== this.tabLoadSeq[tab]) {
         return;
       }
-      this.nextMax = res.nextMax;
-      this.nextViewAt = res.nextViewAt;
-      this.nextBusiness = res.nextBusiness;
-      this.hasMore = res.hasMore;
+      this.tabNextMax[tab] = res.nextMax;
+      this.tabNextViewAt[tab] = res.nextViewAt;
+      this.tabNextBusiness[tab] = res.nextBusiness;
+      this.setHasMoreOf(tab, res.hasMore);
       if (reset) {
-        this.items = this.mergeFirstPageWithLocal(res.items, activeTab);
+        this.setItemsOf(tab, this.mergeFirstPageWithLocal(res.items, tab));
       } else {
-        const merged: VideoCardItem[] = this.items.slice();
+        const merged: VideoCardItem[] = this.itemsOf(tab).slice();
         const seen: Set<string> = new Set<string>();
         for (let i = 0; i < merged.length; i++) {
           seen.add(this.historyKeyOf(merged[i]));
@@ -429,23 +560,24 @@ export struct HistoryPage {
             merged.push(res.items[i]);
           }
         }
-        this.items = merged;
+        this.setItemsOf(tab, merged);
       }
     } else {
-      this.items = this.localHistoryForTab(activeTab);
-      this.hasMore = false;
+      this.setItemsOf(tab, this.localHistoryForTab(tab));
+      this.setHasMoreOf(tab, false);
     }
-    this.loading = false;
+    this.tabLoaded[tab] = true;
+    this.setLoadingOf(tab, false);
   }
 
-  private refreshVisibleProgress(): void {
-    if (this.items.length === 0) {
-      return;
+  private refreshProgressInList(list: VideoCardItem[]): VideoCardItem[] | null {
+    if (list.length === 0) {
+      return null;
     }
     let changed: boolean = false;
     const next: VideoCardItem[] = [];
-    for (let i = 0; i < this.items.length; i++) {
-      const cur: VideoCardItem = this.items[i];
+    for (let i = 0; i < list.length; i++) {
+      const cur: VideoCardItem = list[i];
       if (!cur.isLive && cur.bvid !== '') {
         const savedSec: number = PrefsStore.loadProgressSec(cur.bvid);
         if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
@@ -471,19 +603,29 @@ export struct HistoryPage {
       }
       next.push(cur);
     }
-    if (changed) {
-      this.items = next;
+    return changed ? next : null;
+  }
+
+  private refreshVisibleProgress(): void {
+    const nextAll: VideoCardItem[] | null = this.refreshProgressInList(this.allItems);
+    if (nextAll !== null) {
+      this.allItems = nextAll;
+    }
+    const nextArc: VideoCardItem[] | null = this.refreshProgressInList(this.archiveItems);
+    if (nextArc !== null) {
+      this.archiveItems = nextArc;
     }
   }
 
-  private filteredItems(): VideoCardItem[] {
+  private filteredItemsOf(tab: string): VideoCardItem[] {
+    const src: VideoCardItem[] = this.itemsOf(tab);
     const q: string = this.keyword.trim().toLowerCase();
     if (q === '') {
-      return this.items;
+      return src;
     }
     const out: VideoCardItem[] = [];
-    for (let i = 0; i < this.items.length; i++) {
-      const it: VideoCardItem = this.items[i];
+    for (let i = 0; i < src.length; i++) {
+      const it: VideoCardItem = src[i];
       if (it.title.toLowerCase().indexOf(q) >= 0 || it.ownerName.toLowerCase().indexOf(q) >= 0) {
         out.push(it);
       }
@@ -495,7 +637,9 @@ export struct HistoryPage {
     Haptics.soft();
     const targetKey: string = this.historyKeyOf(item);
     PrefsStore.deleteLocalHistoryEntry(item);
-    this.items = this.items.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     const oid: number = item.isLive ? (item.roomId > 0 ? item.roomId : item.aid) : item.aid;
     const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
       ? item.historyBusiness
@@ -509,8 +653,12 @@ export struct HistoryPage {
   private clearAll(): void {
     Haptics.warn();
     PrefsStore.clearLocalHistory();
-    this.items = [];
-    this.hasMore = false;
+    this.allItems = [];
+    this.archiveItems = [];
+    this.liveItems = [];
+    this.allHasMore = false;
+    this.archiveHasMore = false;
+    this.liveHasMore = false;
     if (BiliHttp.hasLoginCookie()) {
       void BiliUserApi.clearHistory();
     }
@@ -518,9 +666,9 @@ export struct HistoryPage {
   }
 
   @Builder
-  historyLoadMoreFooter() {
+  historyLoadMoreFooter(tab: string) {
     Column() {
-      if (this.hasMore && this.keyword.trim() === '') {
+      if (this.hasMoreOf(tab) && this.keyword.trim() === '') {
         Row() {
           Text('加载更早记录')
             .fontSize(Tokens.fsCaption)
@@ -529,7 +677,7 @@ export struct HistoryPage {
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
-              void this.load(false);
+              void this.loadTab(tab, false);
             })
         }
         .width('100%')
@@ -538,6 +686,78 @@ export struct HistoryPage {
       }
     }
     .width('100%')
+  }
+
+  @Builder
+  historyTabPane(tab: string) {
+    Column() {
+      if (this.loadingOf(tab)) {
+        Column() {
+          LoadingProgress().width(32).height(32).color(Tokens.accent)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.filteredItemsOf(tab).length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.play_circle'),
+            title: this.itemsOf(tab).length === 0
+              ? (tab === 'live' ? '暂无直播观看历史' : (tab === 'archive' ? '暂无视频观看历史' : '暂无观看历史'))
+              : '没有匹配的历史记录',
+            desc: ''
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          ListItemGroup({ space: 10, footer: () => { this.historyLoadMoreFooter(tab); } }) {
+            ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+              ListItem() {
+                Row({ space: 8 }) {
+                  Column() {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                      entered: true,
+                      onOpen: (v: VideoCardItem) => {
+                        pushVideoFromCard(this.stack, v);
+                      }
+                    })
+                  }
+                  .layoutWeight(1)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.trash'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(16)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    this.deleteOne(item);
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+              }
+            }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec)
+          }
+        }
+        .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -560,19 +780,17 @@ export struct HistoryPage {
           SlidingSegment({
             options: HISTORY_FILTER_TABS,
             selected: this.historyTab,
+            dragProgress: this.dragProgress,
             compact: true,
             onSelect: (id: string) => {
-              if (id !== this.historyTab) {
-                this.historyTab = id;
-                void this.load(true);
-              }
+              this.selectTabById(id);
             }
           })
         }
         .width('100%')
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
 
-        if (this.items.length > 0 || this.keyword !== '') {
+        if (this.hasAnyItems() || this.keyword !== '') {
           Row({ space: 8 }) {
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -611,64 +829,83 @@ export struct HistoryPage {
           .alignItems(VerticalAlign.Center)
         }
 
-        if (this.loading) {
-          Column() {
-            LoadingProgress().width(32).height(32).color(Tokens.accent)
-          }
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-        } else if (this.filteredItems().length === 0) {
-          EmptyStateView({
-            symbol: $r('sys.symbol.play_circle'),
-            title: this.items.length === 0
-              ? (this.historyTab === 'live' ? '暂无直播观看历史' : (this.historyTab === 'archive' ? '暂无视频观看历史' : '暂无观看历史'))
-              : '没有匹配的历史记录',
-            desc: ''
-          })
-        } else {
-          List({ space: 10 }) {
-            ListItemGroup({ space: 10, footer: () => { this.historyLoadMoreFooter(); } }) {
-              ForEach(this.filteredItems(), (item: VideoCardItem) => {
-                ListItem() {
-                  Row({ space: 8 }) {
-                    Column() {
-                      VideoCardView({
-                        item: item,
-                        columns: 1,
-                        compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
-                        entered: true,
-                        onOpen: (v: VideoCardItem) => {
-                          pushVideoFromCard(this.stack, v);
-                        }
-                      })
-                    }
-                    .layoutWeight(1)
-
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.trash'))
-                        .fontSize(15)
-                        .fontColor([Tokens.dim2])
-                    }
-                    .width(32)
-                    .height(32)
-                    .borderRadius(16)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      this.deleteOne(item);
-                    })
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center)
-                }
-              }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
+        Swiper(this.tabSwiperCtrl) {
+          this.historyTabPane('all')
+          this.historyTabPane('archive')
+          this.historyTabPane('live')
+        }
+        .index(this.tabSwiperInitIdx)
+        .loop(false)
+        .indicator(false)
+        .cachedCount(2)
+        .effectMode(EdgeEffect.Spring)
+        .duration(260)
+        .curve(Curve.FastOutSlowIn)
+        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+          if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+            if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+              const startX: number = event.fingerList[0].globalX;
+              if (startX < 24 || startX > (this.winWidthVp - 24)) {
+                return GestureJudgeResult.REJECT;
+              }
+            }
+            const panEvt: PanGestureEvent = event as PanGestureEvent;
+            const absX: number = Math.abs(panEvt.offsetX);
+            const absY: number = Math.abs(panEvt.offsetY);
+            if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
+              return GestureJudgeResult.REJECT;
             }
           }
-          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
-          .layoutWeight(1)
-          .width('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
-          .scrollBar(BarState.Off)
-        }
+          return GestureJudgeResult.CONTINUE;
+        })
+        .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+          this.programmaticTargetIdx = -1;
+          this.gestureSwipeActive = true;
+          const off: number = extraInfo.currentOffset;
+          const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+          const rawProg: number = index - (off / width);
+          const clampedProg: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, rawProg));
+          if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
+            this.lastDragProg = clampedProg;
+            this.dragProgress = clampedProg;
+          }
+          if (off < -6 && (index + 1) < HISTORY_FILTER_TABS.length) {
+            this.ensureTabLoaded(this.tabIdAt(index + 1));
+          } else if (off > 6 && (index - 1) >= 0) {
+            this.ensureTabLoaded(this.tabIdAt(index - 1));
+          }
+        })
+        .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+          this.dragProgress = -1;
+          this.lastDragProg = -1;
+          if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+            return;
+          }
+          this.commitTabIndex(targetIdx, this.gestureSwipeActive);
+        })
+        .onAnimationEnd((idx: number) => {
+          this.gestureSwipeActive = false;
+          this.dragProgress = -1;
+          this.lastDragProg = -1;
+          if (this.programmaticTargetIdx >= 0) {
+            if (idx !== this.programmaticTargetIdx) {
+              return;
+            }
+            this.programmaticTargetIdx = -1;
+          }
+          this.commitTabIndex(idx, false);
+        })
+        .onChange((idx: number) => {
+          if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+            return;
+          }
+          if (idx === this.programmaticTargetIdx) {
+            this.programmaticTargetIdx = -1;
+          }
+          this.commitTabIndex(idx, true);
+        })
+        .layoutWeight(1)
+        .width('100%')
       }
       .width('100%')
       .height('100%')

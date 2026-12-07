@@ -105,7 +105,7 @@ const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
 const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1'];
 const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
-const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60];
+const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60, 120];
 // 双指缩放范围：0.25x（缩小 4 倍 / -4x）~ 4.0x（放大 4 倍 / +4x）
 const VIDEO_SCALE_MIN: number = 0.25;
 const VIDEO_SCALE_MAX: number = 4.0;
@@ -447,8 +447,10 @@ export struct PlayerPage {
   @State private screenLocked: boolean = false;
   @State private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
-  @State private sleepModeMin: number = 0; // 0 关闭 | -1 播完当前集 | 15/30/60 分钟
+  @State private sleepModeMin: number = 0; // 0 关闭 | -1 播完当前集 | 15/30/60/120 或自定义分钟
   @State private sleepRemainSec: number = 0;
+  @State private sleepCustomEditorOpen: boolean = false;
+  @State private sleepCustomInput: string = '';
   @State private videoScale: number = 1.0;
   @State private videoPanX: number = 0;
   @State private videoPanY: number = 0;
@@ -675,6 +677,7 @@ export struct PlayerPage {
   private loadedDmSegments: Set<number> = new Set<number>();
   private speedBeforeBoost: number = 1.0;
   private gestureStartMs: number = 0;
+  private seekPanStartOffsetX: number = 0;
   private brightnessVal: number = 0.5;
   private hasCustomBrightness: boolean = false;
   private gestureStartBright: number = 0.5;
@@ -2260,6 +2263,124 @@ export struct PlayerPage {
     return this.isFullscreen && this.stageW >= 520;
   }
 
+  private isWideFullscreenBar(): boolean {
+    return this.isFullscreen && this.stageW >= 520;
+  }
+
+  private ctrlTopBackSize(): number {
+    return this.isWideFullscreenBar() ? 42 : (this.isFullscreen ? 36 : 32);
+  }
+
+  private ctrlTopBackIcon(): number {
+    return this.isWideFullscreenBar() ? 23 : (this.isFullscreen ? 21 : 19);
+  }
+
+  private ctrlTopActionSize(): number {
+    return this.isWideFullscreenBar() ? 40 : (this.isFullscreen ? 35 : 30);
+  }
+
+  private ctrlTopTitleFont(): number {
+    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14.5 : Tokens.fsFoot);
+  }
+
+  private ctrlTopPillFont(): number {
+    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
+  }
+
+  private ctrlTopPillPadH(): number {
+    return this.isWideFullscreenBar() ? 11 : (this.isFullscreen ? 9 : 7);
+  }
+
+  private ctrlTopPillPadV(): number {
+    return this.isWideFullscreenBar() ? 7 : (this.isFullscreen ? 5.5 : 4);
+  }
+
+  private ctrlTopGearSize(): number {
+    return this.isWideFullscreenBar() ? 34 : (this.isFullscreen ? 28 : 24);
+  }
+
+  private ctrlTopGearIcon(): number {
+    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14 : 12.5);
+  }
+
+  private ctrlBotTimeFont(): number {
+    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
+  }
+
+  private ctrlBotPlaySize(): number {
+    return this.isWideFullscreenBar() ? 44 : (this.isFullscreen ? 40 : 32);
+  }
+
+  private ctrlBotPlayIcon(): number {
+    return this.isWideFullscreenBar() ? 25 : (this.isFullscreen ? 23 : 19);
+  }
+
+  private ctrlBotEpBtnSize(): number {
+    return this.isWideFullscreenBar() ? 40 : (this.isFullscreen ? 36 : 30);
+  }
+
+  private ctrlBotEpIcon(): number {
+    return this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 18 : 16);
+  }
+
+  private ctrlBotFsSize(): number {
+    return this.isWideFullscreenBar() ? 44 : (this.isFullscreen ? 42 : 40);
+  }
+
+  private ctrlBotFsIcon(): number {
+    return this.isWideFullscreenBar() ? 23 : (this.isFullscreen ? 21 : 18);
+  }
+
+  private ctrlBotPillFont(): number {
+    return this.isWideFullscreenBar() ? 14 : (this.isFullscreen ? 13 : 11);
+  }
+
+  private ctrlBotPillIcon(): number {
+    return this.isWideFullscreenBar() ? 16 : (this.isFullscreen ? 14.5 : 12);
+  }
+
+  private ctrlBotPillPadH(): number {
+    return this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 10 : 8);
+  }
+
+  private ctrlBotPillPadV(): number {
+    return this.isWideFullscreenBar() ? 7.5 : (this.isFullscreen ? 6.5 : 5);
+  }
+
+  /**
+   * 滑动快进/快退低加速度平滑映射：
+   * - 扣除起手阈值偏移，避免刚触发横滑时时间突然跳变；
+   * - 以不低于 520vp 的参考宽度归一化，消除竖屏灵敏度翻倍；
+   * - 默认自适应模式按时长平方根阻尼封顶，并采用低加速渐进曲线，微调细腻易控。
+   */
+  private computeSlideSeekDeltaMs(offsetX: number, rangeCfg: string): number {
+    if (this.durationMs <= 0) {
+      return 0;
+    }
+    const dx: number = offsetX - this.seekPanStartOffsetX;
+    if (dx === 0) {
+      return 0;
+    }
+    const refW: number = Math.max(520, this.stageW);
+    let spanMs: number = 0;
+    if (rangeCfg === '30') {
+      spanMs = 30000;
+    } else if (rangeCfg === '60') {
+      spanMs = 60000;
+    } else if (rangeCfg === '90') {
+      spanMs = 90000;
+    } else if (rangeCfg === '180') {
+      spanMs = 180000;
+    } else {
+      const durSec: number = this.durationMs / 1000;
+      const adaptiveSec: number = Math.min(durSec * 0.6, 20 + Math.sqrt(durSec) * 2.0);
+      spanMs = Math.min(this.durationMs, Math.max(15000, Math.round(adaptiveSec * 1000)));
+    }
+    const absU: number = Math.abs(dx) / refW;
+    const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
+    return (dx >= 0 ? 1 : -1) * curvedU * spanMs;
+  }
+
   private shouldShowOnlineWatching(): boolean {
     return this.settingsRev >= 0 &&
       this.param.isLive !== true &&
@@ -2538,6 +2659,29 @@ export struct PlayerPage {
       return '播完本集';
     }
     return min + ' 分钟';
+  }
+
+  private isCustomSleepActive(): boolean {
+    return this.sleepModeMin > 0 && SLEEP_MINUTES.indexOf(this.sleepModeMin) < 0;
+  }
+
+  private adjustCustomSleepDraft(delta: number): void {
+    const parsed: number = parseInt(this.sleepCustomInput.trim(), 10);
+    const base: number = Number.isFinite(parsed) && parsed > 0 ? parsed : 45;
+    const next: number = Math.max(1, Math.min(1440, base + delta));
+    this.sleepCustomInput = String(next);
+    Haptics.tick();
+  }
+
+  private applyCustomSleepTimer(): void {
+    const raw: string = this.sleepCustomInput.trim();
+    const mins: number = parseInt(raw, 10);
+    if (!/^\d+$/.test(raw) || !Number.isFinite(mins) || mins < 1 || mins > 1440) {
+      Toast.info('请输入 1 ~ 1440 分钟的整数');
+      return;
+    }
+    this.sleepCustomEditorOpen = false;
+    this.setSleepTimer(mins);
   }
 
   private async toggleAudioOnlyMode(): Promise<void> {
@@ -3663,7 +3807,8 @@ export struct PlayerPage {
   }
 
   private shouldShowHighEnergyBar(): boolean {
-    return this.isDraggingSlider &&
+    return this.settingsRev >= 0 &&
+      (this.controlsVisible || this.isDraggingSlider) &&
       PrefsStore.settings().danmakuHighEnergyMode !== 'off' &&
       this.highEnergyBars.length >= 2 &&
       this.param.isLive !== true;
@@ -3716,6 +3861,13 @@ export struct PlayerPage {
     }
     const neededSegs: number = Math.max(1, Math.ceil(durSec / 360));
     if (this.loadedDmSegments.size < neededSegs) {
+      if (neededSegs <= 5 && this.currentCid > 0 && !this.pageDisposed) {
+        for (let s = 1; s <= neededSegs; s++) {
+          if (!this.loadedDmSegments.has(s)) {
+            void this.loadDanmakuSegment(this.currentCid, s);
+          }
+        }
+      }
       return;
     }
     const localCurve: VideoHighEnergy | null = BiliDanmakuApi.computeGaussianHighEnergy(this.danmakus, durSec);
@@ -8753,9 +8905,86 @@ export struct PlayerPage {
               .margin({ right: 8, bottom: 8 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.sleepModeMin === sm ? Tokens.accent : Tokens.surface2)
-              .onClick(() => { this.setSleepTimer(sm); })
+              .onClick(() => {
+                this.sleepCustomEditorOpen = false;
+                this.setSleepTimer(sm);
+              })
           }, (sm: number) => String(sm) + '_' + (this.sleepModeMin === sm ? '1' : '0'))
+          Text(this.isCustomSleepActive() ? ('自定义 · ' + this.sleepModeMin + ' 分钟') : '自定义')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight((this.sleepCustomEditorOpen || this.isCustomSleepActive()) ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor((this.sleepCustomEditorOpen || this.isCustomSleepActive()) ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+            .margin({ right: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor((this.sleepCustomEditorOpen || this.isCustomSleepActive()) ? Tokens.accent : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tap();
+              this.sleepCustomEditorOpen = !this.sleepCustomEditorOpen;
+              if (this.sleepCustomEditorOpen) {
+                if (this.isCustomSleepActive()) {
+                  this.sleepCustomInput = String(this.sleepModeMin);
+                } else if (this.sleepCustomInput.trim() === '') {
+                  this.sleepCustomInput = '45';
+                }
+              }
+            })
         }.width('100%')
+
+        if (this.sleepCustomEditorOpen) {
+          Row({ space: 8 }) {
+            Text('-15')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                this.adjustCustomSleepDraft(-15);
+              })
+            TextInput({ text: this.sleepCustomInput, placeholder: '1~1440 分钟' })
+              .type(InputType.Number)
+              .maxLength(4)
+              .enterKeyType(EnterKeyType.Done)
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rMd)
+              .padding({ left: 12, right: 12 })
+              .onChange((v: string) => {
+                this.sleepCustomInput = v.replace(/[^\d]/g, '');
+              })
+              .onSubmit(() => {
+                this.applyCustomSleepTimer();
+              })
+            Text('+15')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .onClick(() => {
+                this.adjustCustomSleepDraft(15);
+              })
+            Text('确定')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                this.applyCustomSleepTimer();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
       }.width('100%')
     }
     .width('100%')
@@ -8765,15 +8994,15 @@ export struct PlayerPage {
 
   @Builder
   onlineWatchingPill(allowShrink: boolean) {
-    Row({ space: 4 }) {
+    Row({ space: this.isWideFullscreenBar() ? 5 : 4 }) {
       Row()
-        .width(5)
-        .height(5)
-        .borderRadius(2.5)
+        .width(this.isWideFullscreenBar() ? 6 : 5)
+        .height(this.isWideFullscreenBar() ? 6 : 5)
+        .borderRadius(this.isWideFullscreenBar() ? 3 : 2.5)
         .backgroundColor('#34D399')
         .flexShrink(0)
       Text(this.onlineTotal.trim() + '人在看')
-        .fontSize(10.5)
+        .fontSize(this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 12 : 10.5))
         .fontWeight(FontWeight.Medium)
         .fontColor('#E6FFFFFF')
         .maxLines(1)
@@ -8781,11 +9010,16 @@ export struct PlayerPage {
         .constraintSize({ minWidth: 0 })
         .flexShrink(allowShrink ? 1 : 0)
     }
-    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+    .padding({
+      left: this.isWideFullscreenBar() ? 10 : 7,
+      right: this.isWideFullscreenBar() ? 10 : 7,
+      top: this.isWideFullscreenBar() ? 5 : 3,
+      bottom: this.isWideFullscreenBar() ? 5 : 3
+    })
     .borderRadius(Tokens.rPill)
     .backgroundColor('#55000000')
     .alignItems(VerticalAlign.Center)
-    .constraintSize({ minWidth: 0, maxWidth: 112 })
+    .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 152 : 112 })
     .flexShrink(allowShrink ? 1 : 0)
   }
 
@@ -9048,7 +9282,13 @@ export struct PlayerPage {
             }
             .width('100%')
             .height('100%')
-            .padding({ bottom: this.controlsVisible ? (this.shouldShowHighEnergyBar() ? 60 : 52) : 14 })
+            .padding({
+              bottom: this.controlsVisible
+                ? ((this.isFullscreen
+                  ? (this.shouldShowHighEnergyBar() ? 80 : 70)
+                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + (this.canSwitchEpisodeList() ? 24 : 0))
+                : 14
+            })
             .alignItems(HorizontalAlign.Center)
             .opacity(this.heroPopFrozen ? 0 : this.heroOverlayOpacity)
             .hitTestBehavior(HitTestMode.None)
@@ -9262,6 +9502,7 @@ export struct PlayerPage {
                       if (Math.abs(e.offsetX) >= Math.abs(e.offsetY)) {
                         if (cfg.slideSeekOn && this.param.isLive !== true && this.durationMs > 0) {
                           this.dragMode = 'seek';
+                          this.seekPanStartOffsetX = e.offsetX;
                           this.isDraggingSlider = true;
                           this.dragPreviewMs = this.currentMs;
                           this.syncDragPreviewFrame(this.dragPreviewMs);
@@ -9375,10 +9616,7 @@ export struct PlayerPage {
                           }
                         }
                         if (!this.seekCancelArmed) {
-                          const rangeCfg: string = cfg.slideSeekRange;
-                          const spanMs: number = rangeCfg === '60' ? 60000
-                            : (rangeCfg === '90' ? 90000 : (rangeCfg === '180' ? 180000 : this.durationMs));
-                          const deltaMs: number = (e.offsetX / Math.max(200, this.stageW)) * spanMs;
+                          const deltaMs: number = this.computeSlideSeekDeltaMs(e.offsetX, cfg.slideSeekRange);
                           this.dragPreviewMs = Math.max(0, Math.min(this.durationMs, this.gestureStartMs + deltaMs));
                           this.syncDragPreviewFrame(this.dragPreviewMs);
                         }
@@ -10087,14 +10325,14 @@ export struct PlayerPage {
           if (this.isFullscreen && this.controlsVisible && PrefsStore.settings().showFullscreenLockBtn) {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
-                .fontSize(18)
+                .fontSize(22)
                 .fontColor([this.screenLocked ? Tokens.accent : '#FFFFFF'])
             }
-            .width(38)
-            .height(38)
-            .borderRadius(19)
+            .width(46)
+            .height(46)
+            .borderRadius(23)
             .backgroundColor('#73000000')
-            .position({ x: 16, y: '44%' })
+            .position({ x: 18, y: '43%' })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
             .onClick(() => {
               this.toggleScreenLock();
@@ -10103,15 +10341,15 @@ export struct PlayerPage {
             if (PrefsStore.settings().fullscreenRightLock) {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
-                  .fontSize(18)
+                  .fontSize(22)
                   .fontColor([this.screenLocked ? Tokens.accent : '#FFFFFF'])
               }
-              .width(38)
-              .height(38)
-              .borderRadius(19)
+              .width(46)
+              .height(46)
+              .borderRadius(23)
               .backgroundColor('#73000000')
-              .position({ x: '100%', y: '44%' })
-              .translate({ x: -54 })
+              .position({ x: '100%', y: '43%' })
+              .translate({ x: -64 })
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 this.toggleScreenLock();
@@ -10175,16 +10413,16 @@ export struct PlayerPage {
           if (this.controlsVisible && !this.screenLocked) {
             Column() {
               // 顶部条（返回键与顶栏适度上移紧贴安全区，展示实时观看人数胶囊并拆分「弹幕开关 + 样式设置」直达入口）
-              Column({ space: 4 }) {
-                Row({ space: this.stageW < 420 ? 4 : 6 }) {
+              Column({ space: this.isFullscreen ? 6 : 4 }) {
+                Row({ space: this.isWideFullscreenBar() ? 10 : (this.isFullscreen ? 6 : (this.stageW < 420 ? 4 : 6)) }) {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.chevron_left'))
-                      .fontSize(19)
+                      .fontSize(this.ctrlTopBackIcon())
                       .fontColor(['#FFFFFF'])
                   }
-                  .width(32)
-                  .height(32)
-                  .borderRadius(16)
+                  .width(this.ctrlTopBackSize())
+                  .height(this.ctrlTopBackSize())
+                  .borderRadius(this.ctrlTopBackSize() / 2)
                   .backgroundColor('#55000000')
                   .flexShrink(0)
                   .onClick(() => {
@@ -10193,8 +10431,8 @@ export struct PlayerPage {
 
                   if (this.showTopBarTitle()) {
                     Text(this.detail !== null ? this.detail.title : this.param.title)
-                      .fontSize(Tokens.fsFoot)
-                      .fontWeight(FontWeight.Medium)
+                      .fontSize(this.ctrlTopTitleFont())
+                      .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -10212,10 +10450,10 @@ export struct PlayerPage {
 
                   if (this.showWideFullscreenPills() && this.param.isLive !== true && this.danmakus.length > 0) {
                     Text(Format.count(this.danmakus.length) + ' 弹幕')
-                      .fontSize(10.5)
-                      .fontColor('#D9FFFFFF')
+                      .fontSize(13)
+                      .fontColor('#E6FFFFFF')
                       .maxLines(1)
-                      .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#55000000')
                       .flexShrink(0)
@@ -10239,11 +10477,16 @@ export struct PlayerPage {
                   // 二合一弹幕开关 + 直达样式设置胶囊（点击「弹」开关，点击设置图标直开自定义面板）
                   Row({ space: 0 }) {
                     Text(this.danmakuOn ? '弹' : '弹关')
-                      .fontSize(11)
+                      .fontSize(this.ctrlTopPillFont())
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
                       .maxLines(1)
-                      .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+                      .padding({
+                        left: this.ctrlTopPillPadH() + 1,
+                        right: this.isWideFullscreenBar() ? 9 : 6,
+                        top: this.ctrlTopPillPadV(),
+                        bottom: this.ctrlTopPillPadV()
+                      })
                       .onClick(() => {
                         this.danmakuOn = !this.danmakuOn;
                         Haptics.toggle(this.danmakuOn);
@@ -10266,15 +10509,15 @@ export struct PlayerPage {
                       )
                     Row()
                       .width(0.5)
-                      .height(12)
+                      .height(this.isWideFullscreenBar() ? 16 : 12)
                       .backgroundColor('#38FFFFFF')
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.gearshape'))
-                        .fontSize(12.5)
+                        .fontSize(this.ctrlTopGearIcon())
                         .fontColor(['#E6FFFFFF'])
                     }
-                    .width(24)
-                    .height(24)
+                    .width(this.ctrlTopGearSize())
+                    .height(this.ctrlTopGearSize())
                     .padding({ right: 2 })
                     .onClick(() => {
                       Haptics.tap();
@@ -10288,10 +10531,11 @@ export struct PlayerPage {
 
                   if (this.param.isLive === true) {
                     Text(this.liveQualityBadgeText())
-                      .fontSize(11)
+                      .fontSize(this.ctrlTopPillFont())
+                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#66000000')
                       .flexShrink(0)
@@ -10302,11 +10546,11 @@ export struct PlayerPage {
                   } else {
                     if (this.isVrVideo || this.vrModeActive) {
                       Text('360°')
-                        .fontSize(11)
-                        .fontWeight(this.vrModeActive ? FontWeight.Bold : FontWeight.Normal)
+                        .fontSize(this.ctrlTopPillFont())
+                        .fontWeight(this.vrModeActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
                         .fontColor('#FFFFFF')
                         .maxLines(1)
-                        .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                        .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(this.vrModeActive ? '#CCFB7299' : '#66000000')
                         .flexShrink(0)
@@ -10316,11 +10560,11 @@ export struct PlayerPage {
                     }
 
                     Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
-                      .fontSize(11)
-                      .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Normal)
+                      .fontSize(this.ctrlTopPillFont())
+                      .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
                       .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#66000000')
                       .flexShrink(0)
@@ -10330,10 +10574,11 @@ export struct PlayerPage {
                       })
 
                     Text(this.playbackSpeed + 'x')
-                      .fontSize(11)
+                      .fontSize(this.ctrlTopPillFont())
+                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
-                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#66000000')
                       .flexShrink(0)
@@ -10344,10 +10589,11 @@ export struct PlayerPage {
 
                     if (this.showWideFullscreenPills() && !this.vrModeActive) {
                       Text(this.aspectLabel())
-                        .fontSize(11)
+                        .fontSize(this.ctrlTopPillFont())
+                        .fontWeight(FontWeight.Medium)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
-                        .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                        .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor('#66000000')
                         .flexShrink(0)
@@ -10360,12 +10606,12 @@ export struct PlayerPage {
                   // 顶栏投屏按钮
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.TV_tv'))
-                      .fontSize(15)
+                      .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : 15))
                       .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : '#FFFFFF'])
                   }
-                  .width(30)
-                  .height(30)
-                  .borderRadius(15)
+                  .width(this.ctrlTopActionSize())
+                  .height(this.ctrlTopActionSize())
+                  .borderRadius(this.ctrlTopActionSize() / 2)
                   .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : '#55000000')
                   .flexShrink(0)
                   .onClick(() => {
@@ -10375,12 +10621,12 @@ export struct PlayerPage {
                   // 播放器「更多工具箱」
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-                      .fontSize(16)
+                      .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : 16))
                       .fontColor(['#FFFFFF'])
                   }
-                  .width(30)
-                  .height(30)
-                  .borderRadius(15)
+                  .width(this.ctrlTopActionSize())
+                  .height(this.ctrlTopActionSize())
+                  .borderRadius(this.ctrlTopActionSize() / 2)
                   .backgroundColor('#55000000')
                   .flexShrink(0)
                   .onClick(() => {
@@ -10397,28 +10643,28 @@ export struct PlayerPage {
 
                 // 360° 全景快捷操控条（切换投影 / 陀螺仪 / 视角回正，紧凑玻璃胶囊不遮挡画面中心）
                 if (this.vrModeActive && !this.audioOnlyMode) {
-                  Row({ space: 6 }) {
+                  Row({ space: this.isFullscreen ? 8 : 6 }) {
                     Text(vrProjectionLabel(this.vrProjectionMode))
-                      .fontSize(11)
+                      .fontSize(this.isFullscreen ? 13.5 : 11)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
-                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .padding({ left: this.isFullscreen ? 12 : 9, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#80000000')
                       .border({ width: 0.5, color: '#38FFFFFF' })
                       .onClick(() => {
                         this.setVrProjection((this.vrProjectionMode + 1) % 3);
                       })
-                    Row({ space: 4 }) {
+                    Row({ space: 5 }) {
                       Circle()
-                        .width(6)
-                        .height(6)
+                        .width(this.isFullscreen ? 7 : 6)
+                        .height(this.isFullscreen ? 7 : 6)
                         .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
                       Text('陀螺仪')
-                        .fontSize(11)
+                        .fontSize(this.isFullscreen ? 13.5 : 11)
                         .fontColor('#FFFFFF')
                     }
-                    .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                    .padding({ left: this.isFullscreen ? 11 : 8, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(this.vrGyroOn ? '#73FB7299' : '#80000000')
                     .border({ width: 0.5, color: this.vrGyroOn ? '#99FB7299' : '#38FFFFFF' })
@@ -10426,15 +10672,15 @@ export struct PlayerPage {
                     .onClick(() => {
                       this.toggleVrGyro();
                     })
-                    Row({ space: 4 }) {
+                    Row({ space: 5 }) {
                       SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                        .fontSize(11)
+                        .fontSize(this.isFullscreen ? 13.5 : 11)
                         .fontColor(['#FFFFFF'])
                       Text('回正')
-                        .fontSize(11)
+                        .fontSize(this.isFullscreen ? 13.5 : 11)
                         .fontColor('#FFFFFF')
                     }
-                    .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+                    .padding({ left: this.isFullscreen ? 11 : 8, right: this.isFullscreen ? 12 : 9, top: this.isFullscreen ? 6 : 4, bottom: this.isFullscreen ? 6 : 4 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#80000000')
                     .border({ width: 0.5, color: '#38FFFFFF' })
@@ -10449,10 +10695,10 @@ export struct PlayerPage {
               .width('100%')
               .alignItems(HorizontalAlign.Start)
               .padding({
-                left: this.isLandscapeFullscreen() ? 16 : 10,
-                right: this.isLandscapeFullscreen() ? 16 : 10,
-                top: this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 6 : 4),
-                bottom: 10
+                left: this.isLandscapeFullscreen() ? 22 : 10,
+                right: this.isLandscapeFullscreen() ? 22 : 10,
+                top: this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 10 : 4),
+                bottom: this.isFullscreen ? 14 : 10
               })
               .linearGradient({
                 angle: 180,
@@ -10460,12 +10706,13 @@ export struct PlayerPage {
               })
 
               // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐；多分 P / 合集剧集自动升级为双行控条，提供上一 P / 下一 P 与直达选集入口）
-              Column({ space: 0 }) {
+              Column({ space: this.isFullscreen && this.canSwitchEpisodeList() ? 4 : 0 }) {
                 if (this.canSwitchEpisodeList()) {
                   // Row 1：全宽进度条与时间轴（含高能波形）
-                  Row({ space: 8 }) {
+                  Row({ space: this.isFullscreen ? 10 : 8 }) {
                     Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
-                      .fontSize(11)
+                      .fontSize(this.ctrlBotTimeFont())
+                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
                       .flexShrink(0)
@@ -10480,7 +10727,7 @@ export struct PlayerPage {
                           })
                         }
                         .width('100%')
-                        .height(19)
+                        .height(this.isFullscreen ? 21 : 19)
                         .padding({ left: 6, right: 6 })
                         .position({ x: 0, y: 0 })
                         .hitTestBehavior(HitTestMode.None)
@@ -10496,8 +10743,8 @@ export struct PlayerPage {
                         .trackColor('#59FFFFFF')
                         .selectedColor(Tokens.accent)
                         .blockColor('#FFFFFF')
-                        .trackThickness(3)
-                        .blockSize({ width: 12, height: 12 })
+                        .trackThickness(this.isFullscreen ? 4 : 3)
+                        .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
                         .onChange((val: number, mode: SliderChangeMode) => {
                           if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
                             if (mode === SliderChangeMode.Begin) {
@@ -10514,11 +10761,12 @@ export struct PlayerPage {
                         })
                     }
                     .layoutWeight(1)
-                    .height(this.shouldShowHighEnergyBar() ? 34 : 26)
+                    .height(this.isFullscreen ? (this.shouldShowHighEnergyBar() ? 46 : 34) : (this.shouldShowHighEnergyBar() ? 40 : 28))
                     .clip(false)
 
                     Text(Format.durationMs(this.durationMs))
-                      .fontSize(11)
+                      .fontSize(this.ctrlBotTimeFont())
+                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                       .fontColor('#CCFFFFFF')
                       .maxLines(1)
                       .flexShrink(0)
@@ -10527,14 +10775,14 @@ export struct PlayerPage {
                   .alignItems(VerticalAlign.Center)
 
                   // Row 2：播放/暂停 + 上一P + 下一P + 全屏发弹幕 + 选集胶囊 + 全屏切换
-                  Row({ space: 6 }) {
+                  Row({ space: this.isWideFullscreenBar() ? 10 : 6 }) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                        .fontSize(19)
+                        .fontSize(this.ctrlBotPlayIcon())
                         .fontColor(['#FFFFFF'])
                     }
-                    .width(32)
-                    .height(32)
+                    .width(this.ctrlBotPlaySize())
+                    .height(this.ctrlBotPlaySize())
                     .flexShrink(0)
                     .onClick(() => {
                       Haptics.tap();
@@ -10544,12 +10792,12 @@ export struct PlayerPage {
 
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.backward_end_fill'))
-                        .fontSize(16)
+                        .fontSize(this.ctrlBotEpIcon())
                         .fontColor([this.hasPrevPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
                     }
-                    .width(30)
-                    .height(30)
-                    .borderRadius(15)
+                    .width(this.ctrlBotEpBtnSize())
+                    .height(this.ctrlBotEpBtnSize())
+                    .borderRadius(this.ctrlBotEpBtnSize() / 2)
                     .backgroundColor('#38000000')
                     .flexShrink(0)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
@@ -10559,12 +10807,12 @@ export struct PlayerPage {
 
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                        .fontSize(16)
+                        .fontSize(this.ctrlBotEpIcon())
                         .fontColor([this.hasNextPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
                     }
-                    .width(30)
-                    .height(30)
-                    .borderRadius(15)
+                    .width(this.ctrlBotEpBtnSize())
+                    .height(this.ctrlBotEpBtnSize())
+                    .borderRadius(this.ctrlBotEpBtnSize() / 2)
                     .backgroundColor('#38000000')
                     .flexShrink(0)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
@@ -10573,18 +10821,19 @@ export struct PlayerPage {
                     })
 
                     if (this.isFullscreen) {
-                      Row({ space: 4 }) {
+                      Row({ space: 6 }) {
                         SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(12)
+                          .fontSize(this.ctrlBotPillIcon())
                           .fontColor(['#E6FFFFFF'])
                         if (this.stageW >= 520) {
                           Text('发弹幕')
-                            .fontSize(11)
+                            .fontSize(this.ctrlBotPillFont())
+                            .fontWeight(FontWeight.Medium)
                             .fontColor('#E6FFFFFF')
                             .maxLines(1)
                         }
                       }
-                      .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                      .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#55000000')
                       .flexShrink(0)
@@ -10596,17 +10845,17 @@ export struct PlayerPage {
 
                     Blank()
 
-                    Row({ space: 4 }) {
+                    Row({ space: this.isFullscreen ? 6 : 4 }) {
                       SymbolGlyph($r('sys.symbol.rectangle_stack'))
-                        .fontSize(12)
+                        .fontSize(this.ctrlBotPillIcon())
                         .fontColor(['#FFFFFF'])
                       Text(this.episodePickerBadgeText())
-                        .fontSize(11)
+                        .fontSize(this.ctrlBotPillFont())
                         .fontWeight(FontWeight.Medium)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
                     }
-                    .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                    .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor('#66000000')
                     .border({ width: 0.5, color: '#33FFFFFF' })
@@ -10620,12 +10869,12 @@ export struct PlayerPage {
                       SymbolGlyph(this.isFullscreen
                         ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
                         : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                        .fontSize(18)
+                        .fontSize(this.ctrlBotFsIcon())
                         .fontColor(['#FFFFFF'])
                     }
-                    .width(36)
-                    .height(34)
-                    .borderRadius(17)
+                    .width(this.ctrlBotFsSize())
+                    .height(this.isFullscreen ? 42 : 34)
+                    .borderRadius(this.isFullscreen ? 21 : 17)
                     .flexShrink(0)
                     .onClick(() => {
                       this.toggleFullscreen();
@@ -10634,14 +10883,14 @@ export struct PlayerPage {
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
                 } else {
-                  Row({ space: 8 }) {
+                  Row({ space: this.isWideFullscreenBar() ? 10 : 8 }) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                        .fontSize(19)
+                        .fontSize(this.ctrlBotPlayIcon())
                         .fontColor(['#FFFFFF'])
                     }
-                    .width(32)
-                    .height(32)
+                    .width(this.ctrlBotPlaySize())
+                    .height(this.ctrlBotPlaySize())
                     .flexShrink(0)
                     .onClick(() => {
                       Haptics.tap();
@@ -10651,18 +10900,20 @@ export struct PlayerPage {
 
                     if (this.param.isLive === true) {
                       Text('直播中')
-                        .fontSize(11.5)
+                        .fontSize(this.isFullscreen ? 14 : 11.5)
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
-                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .padding({ left: this.isFullscreen ? 12 : 8, right: this.isFullscreen ? 12 : 8, top: this.isFullscreen ? 6 : 3, bottom: this.isFullscreen ? 6 : 3 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(Tokens.accent)
                         .flexShrink(0)
                       Text('刷新')
-                        .fontSize(11)
+                        .fontSize(this.isFullscreen ? 14 : 11)
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#E6FFFFFF')
                         .maxLines(1)
-                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                        .padding({ left: this.isFullscreen ? 12 : 8, right: this.isFullscreen ? 12 : 8, top: this.isFullscreen ? 6 : 3, bottom: this.isFullscreen ? 6 : 3 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor('#55000000')
                         .flexShrink(0)
@@ -10675,16 +10926,17 @@ export struct PlayerPage {
                           }
                         })
                       if (this.isFullscreen) {
-                        Row({ space: 4 }) {
+                        Row({ space: 6 }) {
                           SymbolGlyph($r('sys.symbol.message'))
-                            .fontSize(12)
+                            .fontSize(this.ctrlBotPillIcon())
                             .fontColor(['#E6FFFFFF'])
                           Text('发弹幕')
-                            .fontSize(11)
+                            .fontSize(this.ctrlBotPillFont())
+                            .fontWeight(FontWeight.Medium)
                             .fontColor('#E6FFFFFF')
                             .maxLines(1)
                         }
-                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor('#55000000')
                         .flexShrink(0)
@@ -10696,18 +10948,19 @@ export struct PlayerPage {
                       Blank()
                     } else {
                       if (this.isFullscreen) {
-                        Row({ space: 4 }) {
+                        Row({ space: 6 }) {
                           SymbolGlyph($r('sys.symbol.message'))
-                            .fontSize(12)
+                            .fontSize(this.ctrlBotPillIcon())
                             .fontColor(['#E6FFFFFF'])
                           if (this.stageW >= 520) {
                             Text('发弹幕')
-                              .fontSize(11)
+                              .fontSize(this.ctrlBotPillFont())
+                              .fontWeight(FontWeight.Medium)
                               .fontColor('#E6FFFFFF')
                               .maxLines(1)
                           }
                         }
-                        .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                        .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor('#55000000')
                         .flexShrink(0)
@@ -10717,13 +10970,14 @@ export struct PlayerPage {
                         })
                       }
                       Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
-                        .fontSize(11)
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
                         .flexShrink(0)
 
                       Stack({ alignContent: Alignment.Center }) {
-                        // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿（y=18.5vp），左右 6vp 缩进与滑轨严格同宽
+                        // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿，左右 6vp 缩进与滑轨严格同宽
                         if (this.shouldShowHighEnergyBar()) {
                           Row() {
                             HighEnergyWaveView({
@@ -10733,7 +10987,7 @@ export struct PlayerPage {
                             })
                           }
                           .width('100%')
-                          .height(19)
+                          .height(this.isFullscreen ? 21 : 19)
                           .padding({ left: 6, right: 6 })
                           .position({ x: 0, y: 0 })
                           .hitTestBehavior(HitTestMode.None)
@@ -10749,8 +11003,8 @@ export struct PlayerPage {
                           .trackColor('#59FFFFFF')
                           .selectedColor(Tokens.accent)
                           .blockColor('#FFFFFF')
-                          .trackThickness(3)
-                          .blockSize({ width: 12, height: 12 })
+                          .trackThickness(this.isFullscreen ? 4 : 3)
+                          .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
                           .onChange((val: number, mode: SliderChangeMode) => {
                             if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
                               if (mode === SliderChangeMode.Begin) {
@@ -10767,11 +11021,12 @@ export struct PlayerPage {
                           })
                       }
                       .layoutWeight(1)
-                      .height(40)
+                      .height(this.isFullscreen ? 46 : 40)
                       .clip(false)
 
                       Text(Format.durationMs(this.durationMs))
-                        .fontSize(11)
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#CCFFFFFF')
                         .maxLines(1)
                         .flexShrink(0)
@@ -10781,12 +11036,12 @@ export struct PlayerPage {
                       SymbolGlyph(this.isFullscreen
                         ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
                         : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                        .fontSize(18)
+                        .fontSize(this.ctrlBotFsIcon())
                         .fontColor(['#FFFFFF'])
                     }
-                    .width(40)
-                    .height(40)
-                    .borderRadius(20)
+                    .width(this.ctrlBotFsSize())
+                    .height(this.ctrlBotFsSize())
+                    .borderRadius(this.ctrlBotFsSize() / 2)
                     .flexShrink(0)
                     .onClick(() => {
                       this.toggleFullscreen();
@@ -10798,10 +11053,10 @@ export struct PlayerPage {
               }
               .width('100%')
               .padding({
-                left: this.isLandscapeFullscreen() ? 18 : 10,
-                right: this.isLandscapeFullscreen() ? 18 : 10,
+                left: this.isLandscapeFullscreen() ? 22 : 10,
+                right: this.isLandscapeFullscreen() ? 22 : 10,
                 top: this.canSwitchEpisodeList() ? 10 : 14,
-                bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 8) : 8
+                bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 10) : (this.isLandscapeFullscreen() ? 14 : 8)
               })
               .linearGradient({
                 angle: 180,
@@ -10845,7 +11100,7 @@ export struct PlayerPage {
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
-            .position({ x: 0, y: this.topOverlaySafePad() + ((this.controlsVisible || this.speedLockedBySlide) ? 46 : 8) })
+            .position({ x: 0, y: this.topOverlaySafePad() + ((this.controlsVisible || this.speedLockedBySlide) ? (this.isFullscreen ? 62 : 46) : 8) })
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
@@ -12938,6 +13193,7 @@ export struct PlayerPage {
         Row().width(0).height(0)
           .bindSheet($$this.moreSheetOpen, this.moreOptionsSheet(), this.toolSheetOpts(() => {
             this.moreSheetOpen = false;
+            this.sleepCustomEditorOpen = false;
           }, '播放工具箱', 520, 0.66))
         Row().width(0).height(0)
           .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.modalFitSheetOpts(() => {

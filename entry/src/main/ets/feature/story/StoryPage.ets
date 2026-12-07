@@ -477,6 +477,7 @@ export struct StoryPage {
   private longPressBaseIdx: number = 2;
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
+  private panSeekStartOffsetX: number = 0;
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
 
@@ -4979,7 +4980,7 @@ export struct StoryPage {
                           }
                         }),
                       PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
-                        .onActionStart(() => {
+                        .onActionStart((e: GestureEvent) => {
                           if (this.longPressBoosting || this.vrPinching) {
                             return;
                           }
@@ -5001,6 +5002,7 @@ export struct StoryPage {
                           this.isPanSeeking = true;
                           this.panSeekCancelArmed = false;
                           this.panStartMs = this.currentMs;
+                          this.panSeekStartOffsetX = e.offsetX;
                           this.seekPreviewMs = this.currentMs;
                         })
                         .onActionUpdate((e: GestureEvent) => {
@@ -5024,8 +5026,12 @@ export struct StoryPage {
                             Haptics.tick();
                           }
                           if (!this.panSeekCancelArmed) {
-                            const spanMs: number = Math.min(this.durationMs, 90000);
-                            const deltaMs: number = (e.offsetX / Math.max(200, this.stageW)) * spanMs;
+                            const dx: number = e.offsetX - this.panSeekStartOffsetX;
+                            const refW: number = Math.max(520, this.stageW);
+                            const spanMs: number = Math.min(this.durationMs, 60000);
+                            const absU: number = Math.abs(dx) / refW;
+                            const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
+                            const deltaMs: number = (dx >= 0 ? 1 : -1) * curvedU * spanMs;
                             this.seekPreviewMs = Math.max(0, Math.min(this.durationMs, this.panStartMs + deltaMs));
                           }
                         })

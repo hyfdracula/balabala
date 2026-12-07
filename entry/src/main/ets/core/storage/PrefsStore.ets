@@ -45,7 +45,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'story_entry', 'swap_search_story', 'auto_story_portrait',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
   'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive',
-  'incognito', 'webdav', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
+  'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
   'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge',
   'about', 'feedback', 'qq_group'
 ];
@@ -70,6 +70,21 @@ export const ALL_SIMPLE_MINE_ITEMS: string[] = [
   'mine_notes',
   'mine_watch_later',
   'mine_favorites'
+];
+
+export const DEFAULT_MINE_MODULES: string[] = [
+  'watch_later',
+  'favorites'
+];
+
+export const ALL_MINE_MODULES: string[] = [
+  'watch_later',
+  'favorites',
+  'history',
+  'bangumi',
+  'offline',
+  'ai_summary',
+  'notes'
 ];
 
 interface AuthBackupPayload {
@@ -338,6 +353,7 @@ export interface AppSettings {
   // 我的页自定义
   mineShowWatchLaterPreview: boolean;
   mineCardOrder: string[]; // ['bento', 'history', 'watch_later', 'favorites']
+  mineModules: string[]; // subset & order of ALL_MINE_MODULES（默认 ['watch_later', 'favorites']）
 
   // 搜索与过滤
   hideSearchDiscover: boolean;
@@ -594,6 +610,7 @@ export function defaultAppSettings(): AppSettings {
 
     mineShowWatchLaterPreview: true,
     mineCardOrder: ['bento', 'history', 'watch_later', 'favorites'],
+    mineModules: DEFAULT_MINE_MODULES.slice(),
 
     hideSearchDiscover: false,
     hideSearchHot: false,
@@ -1589,6 +1606,17 @@ export class PrefsStore {
             }
           }
           out.mineCardOrder = validOrder;
+        }
+        const rawMineModules = parsed['mineModules'];
+        if (Array.isArray(rawMineModules)) {
+          const cleanMods: string[] = [];
+          for (let i = 0; i < rawMineModules.length; i++) {
+            const mId: string = String(rawMineModules[i] ?? '').trim();
+            if (mId !== '' && ALL_MINE_MODULES.indexOf(mId) >= 0 && cleanMods.indexOf(mId) < 0) {
+              cleanMods.push(mId);
+            }
+          }
+          out.mineModules = cleanMods;
         }
 
         out.hideSearchDiscover = mergeBool('hideSearchDiscover', def.hideSearchDiscover);
