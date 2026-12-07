@@ -808,22 +808,221 @@ export class BiliFeedApi {
     };
   }
 
-  /** 拉取搜索「发现」推荐词 */
-  static async fetchSearchDiscover(): Promise<string[]> {
+  private static discoverPool: string[] = [];
+
+  /** 从 B 站 App 搜索广场接口拉取实时「搜索发现」推荐词（支持登录态个性化与游客态兜底） */
+  private static async fetchAppSearchDiscoverRaw(
+    fromIdx: number,
+    isRefresh: boolean,
+    allowAccessKey: boolean = true
+  ): Promise<string[]> {
+    await BiliHttp.ensureBuvid();
+    const guestOnly: boolean = PrefsStore.settings().guestRcmdMode;
+    const accessKey: string = (allowAccessKey && !guestOnly && BiliHttp.hasLoginCookie())
+      ? await BiliAuthApi.ensureAppAccessKey()
+      : '';
+    const baseParams: Record<string, string> = {
+      'from': String(fromIdx >= 0 ? fromIdx : 0),
+      'limit': '20'
+    };
+    if (isRefresh) {
+      baseParams['is_refresh'] = '1';
+    }
+    if (accessKey !== '') {
+      baseParams['access_key'] = accessKey;
+    }
+    const reqParams: Record<string, string> = signLiveAppParams(baseParams);
+    const headers: Record<string, string> = {
+      'user-agent': LIVE_APP_UA
+    };
+    const b3: string = BiliHttp.buvid3();
+    if (b3 !== '') {
+      headers['buvid'] = b3;
+    }
+    if (guestOnly) {
+      headers['__guest__'] = '1';
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      'https://app.bilibili.com/x/v2/search/square',
+      reqParams,
+      headers
+    );
+    if (!res.ok || res.raw === null) {
+      if (res.code === -101 && accessKey !== '') {
+        PrefsStore.clearAppAccessKey();
+        return await BiliFeedApi.fetchAppSearchDiscoverRaw(fromIdx, isRefresh, false);
+      }
+      return [];
+    }
+    const data = res.raw['data'];
+    if (!Array.isArray(data)) {
+      return [];
+    }
     const out: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < data.length; i++) {
+      const block: Record<string, Object> | null = asObj(data[i] as Object);
+      if (block === null || asStr(block['type']) !== 'recommend') {
+        continue;
+      }
+      const sub: Record<string, Object> | null = asObj(block['data']);
+      const rawList = sub !== null ? sub['list'] : undefined;
+      if (!Array.isArray(rawList)) {
+        continue;
+      }
+      for (let j = 0; j < rawList.length; j++) {
+        const item: Record<string, Object> | null = asObj(rawList[j] as Object);
+        if (item === null) {
+          continue;
+        }
+        if (asNum(item['is_commercial']) > 0 || asStr(item['business']).toLowerCase() === 'ad') {
+          continue;
+        }
+        let kw: string = asStr(item['show_name']).trim();
+        if (kw === '') {
+          kw = asStr(item['keyword']).trim();
+        }
+        if (kw === '') {
+          kw = asStr(item['title']).trim();
+        }
+        if (kw === '') {
+          continue;
+        }
+        const norm: string = kw.toLowerCase();
+        if (!seen.has(norm)) {
+          seen.add(norm);
+          out.push(kw);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 拉取搜索「发现」推荐词（优先 App 搜索广场实时词，支持手动换一换避重与离线轮换兜底） */
+  static async fetchSearchDiscover(refreshIdx: number = 0, excludeWords: string[] = []): Promise<string[]> {
+    const targetCount: number = 8;
+    const isRefresh: boolean = refreshIdx > 0;
+    const prevSet: Set<string> = new Set<string>();
+    for (let i = 0; i < excludeWords.length; i++) {
+      const norm: string = excludeWords[i].trim().toLowerCase();
+      if (norm !== '') {
+        prevSet.add(norm);
+      }
+    }
+
+    let live: string[] = await BiliFeedApi.fetchAppSearchDiscoverRaw(refreshIdx, isRefresh);
+    // 手动换一换时若服务端相邻分桶返回词重叠较多，切换分桶序号补拉一次提升换新率
+    if (isRefresh && live.length > 0 && prevSet.size > 0) {
+      let freshCount: number = 0;
+      for (let i = 0; i < live.length; i++) {
+        if (!prevSet.has(live[i].toLowerCase())) {
+          freshCount++;
+        }
+      }
+      if (freshCount < 4) {
+        const retryLive: string[] = await BiliFeedApi.fetchAppSearchDiscoverRaw(refreshIdx + 7, true);
+        if (retryLive.length > 0) {
+          const mergedSeen: Set<string> = new Set<string>();
+          const merged: string[] = [];
+          for (let i = 0; i < retryLive.length; i++) {
+            const norm: string = retryLive[i].toLowerCase();
+            if (!mergedSeen.has(norm)) {
+              mergedSeen.add(norm);
+              merged.push(retryLive[i]);
+            }
+          }
+          for (let i = 0; i < live.length; i++) {
+            const norm: string = live[i].toLowerCase();
+            if (!mergedSeen.has(norm)) {
+              mergedSeen.add(norm);
+              merged.push(live[i]);
+            }
+          }
+          live = merged;
+        }
+      }
+    }
+
+    // 合并最新在线词到会话候选池（最新优先，最多保留 48 条），供弱网或重复桶时平滑轮换
+    if (live.length > 0) {
+      const poolSeen: Set<string> = new Set<string>();
+      const nextPool: string[] = [];
+      for (let i = 0; i < live.length; i++) {
+        const norm: string = live[i].toLowerCase();
+        if (!poolSeen.has(norm)) {
+          poolSeen.add(norm);
+          nextPool.push(live[i]);
+        }
+      }
+      for (let i = 0; i < BiliFeedApi.discoverPool.length && nextPool.length < 48; i++) {
+        const norm: string = BiliFeedApi.discoverPool[i].toLowerCase();
+        if (!poolSeen.has(norm)) {
+          poolSeen.add(norm);
+          nextPool.push(BiliFeedApi.discoverPool[i]);
+        }
+      }
+      BiliFeedApi.discoverPool = nextPool;
+    }
+
+    const out: string[] = [];
+    const outSeen: Set<string> = new Set<string>();
+    const tryPush = (word: string, skipPrev: boolean): void => {
+      if (out.length >= targetCount) {
+        return;
+      }
+      const clean: string = word.trim();
+      if (clean === '') {
+        return;
+      }
+      const norm: string = clean.toLowerCase();
+      if (outSeen.has(norm)) {
+        return;
+      }
+      if (skipPrev && prevSet.has(norm)) {
+        return;
+      }
+      outSeen.add(norm);
+      out.push(clean);
+    };
+
+    // 1. 优先填入本轮在线新词（避开当前已展示词）
+    for (let i = 0; i < live.length && out.length < targetCount; i++) {
+      tryPush(live[i], true);
+    }
+    // 2. 不足时从会话在线词池按刷新次数偏移轮换补齐（仍尽量避开上一屏）
+    if (out.length < targetCount && BiliFeedApi.discoverPool.length > 0) {
+      const poolLen: number = BiliFeedApi.discoverPool.length;
+      const start: number = (refreshIdx * targetCount) % poolLen;
+      for (let i = 0; i < poolLen && out.length < targetCount; i++) {
+        tryPush(BiliFeedApi.discoverPool[(start + i) % poolLen], true);
+      }
+    }
+    // 3. 若在线词总数较少导致避重后不足，再回填在线词，优先保证实时内容
+    for (let i = 0; i < live.length && out.length < targetCount; i++) {
+      tryPush(live[i], false);
+    }
+    if (out.length >= targetCount) {
+      return out;
+    }
+
+    // 4. 兜底链路：App 广场接口不可用时回退 Web 搜索默认词 + 分批轮换精选词池
     const defRes: HttpJsonResult = await BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/default', {});
     if (defRes.ok && defRes.raw !== null) {
       const d: Record<string, Object> | null = asObj(defRes.raw['data']);
       const show: string = d !== null ? asStr(d['show_name']) : '';
-      if (show !== '') {
-        out.push(show);
-      }
+      tryPush(show, isRefresh);
     }
-    const presets: string[] = ['鸿蒙 HarmonyOS', '科技数码评测', '影视飓风', '罗翔说刑法', '原神', '4K HDR 演示', '独立游戏', '纪录片'];
-    for (let i = 0; i < presets.length && out.length < 8; i++) {
-      if (out.indexOf(presets[i]) < 0) {
-        out.push(presets[i]);
-      }
+    const presets: string[] = [
+      '鸿蒙 HarmonyOS', '科技数码评测', '影视飓风', '罗翔说刑法', '原神', '4K HDR 演示', '独立游戏', '纪录片',
+      '番剧推荐', 'AI 大模型', '黑神话悟空', '装机教程', '美食探店', '极客湾', '哔哩哔哩精选', '手工制作',
+      '游戏实况', '数码开箱', '科普冷知识', '音乐现场', '摄影后期', '动漫混剪', '历史人文', '健身教学'
+    ];
+    const presetStart: number = (refreshIdx * targetCount) % presets.length;
+    for (let i = 0; i < presets.length && out.length < targetCount; i++) {
+      tryPush(presets[(presetStart + i) % presets.length], true);
+    }
+    for (let i = 0; i < presets.length && out.length < targetCount; i++) {
+      tryPush(presets[(presetStart + i) % presets.length], false);
     }
     return out;
   }

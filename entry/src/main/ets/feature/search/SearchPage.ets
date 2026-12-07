@@ -84,6 +84,8 @@ export struct SearchPage {
   @State private videoDuration: number = 0;
   @State private suggestions: string[] = [];
   @State private discoverWords: string[] = [];
+  @State private discoverRefreshing: boolean = false;
+  @State private discoverSpinAngle: number = 0;
   @State private hotWords: string[] = [];
   @State private displaySheetOpen: boolean = false;
   @State private autoFocusInput: boolean = false;
@@ -132,6 +134,9 @@ export struct SearchPage {
   private backPopTimer: number = -1;
   private pendingBackPop: boolean = false;
   private pageShown: boolean = false;
+  private pageDisposed: boolean = false;
+  private discoverRefreshIdx: number = 0;
+  private discoverReqSeq: number = 0;
   private focusAfterHero: boolean = false;
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
@@ -141,6 +146,7 @@ export struct SearchPage {
   private focusFallbackTimer: number = -1;
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     const cfg = PrefsStore.settings();
     this.hideDiscover = cfg.hideSearchDiscover;
     this.hideHot = cfg.hideSearchHot;
@@ -161,6 +167,7 @@ export struct SearchPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     this.clearHeroTimers();
     this.clearBackPopTimer();
     this.pendingBackPop = false;
@@ -605,8 +612,36 @@ export struct SearchPage {
     Toast.ok(hidden ? '已关闭「B 站热搜」，可在搜索显示设置中重新开启' : '已开启「B 站热搜」');
   }
 
-  private async loadDiscoverWords(): Promise<void> {
-    this.discoverWords = await BiliFeedApi.fetchSearchDiscover();
+  private async loadDiscoverWords(manualRefresh: boolean = false): Promise<void> {
+    if (manualRefresh && this.discoverRefreshing) {
+      return;
+    }
+    const reqSeq: number = ++this.discoverReqSeq;
+    const prevWords: string[] = manualRefresh ? this.discoverWords.slice() : [];
+    if (manualRefresh) {
+      this.discoverRefreshing = true;
+      this.discoverRefreshIdx += 1;
+      this.discoverSpinAngle += 360;
+    }
+    try {
+      const list: string[] = await BiliFeedApi.fetchSearchDiscover(this.discoverRefreshIdx, prevWords);
+      if (this.pageDisposed || reqSeq !== this.discoverReqSeq) {
+        return;
+      }
+      if (list.length > 0) {
+        this.discoverWords = list;
+      } else if (manualRefresh) {
+        Toast.info('暂时无法刷新搜索发现，请稍后再试');
+      }
+    } catch (_e) {
+      if (!this.pageDisposed && reqSeq === this.discoverReqSeq && manualRefresh) {
+        Toast.info('暂时无法刷新搜索发现，请稍后再试');
+      }
+    } finally {
+      if (!this.pageDisposed && reqSeq === this.discoverReqSeq) {
+        this.discoverRefreshing = false;
+      }
+    }
   }
 
   private async loadHotWords(): Promise<void> {
@@ -1881,21 +1916,53 @@ export struct SearchPage {
                         .fontWeight(FontWeight.Bold)
                         .fontColor(Tokens.fg)
                       Blank()
-                      Row({ space: 3 }) {
-                        SymbolGlyph($r('sys.symbol.eye_slash'))
-                          .fontSize(12)
-                          .fontColor([Tokens.dim2])
-                        Text('隐藏')
-                          .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
+                      Row({ space: 2 }) {
+                        Row({ space: 3 }) {
+                          SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                            .fontSize(12)
+                            .fontColor([this.discoverRefreshing
+                              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                              : (this.themeDark ? Tokens.dim : Tokens.dim)])
+                            .rotate({ angle: this.discoverSpinAngle })
+                            .animation({ duration: 420, curve: Curve.EaseOut })
+                          Text(this.discoverRefreshing ? '刷新中' : '换一换')
+                            .fontSize(Tokens.fsCaption)
+                            .fontColor(this.discoverRefreshing
+                              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                              : (this.themeDark ? Tokens.dim : Tokens.dim))
+                        }
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .enabled(!this.discoverRefreshing)
+                        .opacity(this.discoverRefreshing ? 0.8 : 1)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          Haptics.tick();
+                          void this.loadDiscoverWords(true);
+                        })
+
+                        Row()
+                          .width(0.5)
+                          .height(10)
+                          .backgroundColor(this.themeDark ? Tokens.line : Tokens.line)
+
+                        Row({ space: 3 }) {
+                          SymbolGlyph($r('sys.symbol.eye_slash'))
+                            .fontSize(12)
+                            .fontColor([this.themeDark ? Tokens.dim2 : Tokens.dim2])
+                          Text('隐藏')
+                            .fontSize(Tokens.fsCaption)
+                            .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
+                        }
+                        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          Haptics.soft();
+                          this.setHideDiscover(true);
+                        })
                       }
-                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        Haptics.soft();
-                        this.setHideDiscover(true);
-                      })
+                      .alignItems(VerticalAlign.Center)
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
@@ -1905,6 +1972,9 @@ export struct SearchPage {
                         Text(kw)
                           .fontSize(Tokens.fsFoot)
                           .fontColor(Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: '100%' })
                           .padding({ left: 13, right: 13, top: 7, bottom: 7 })
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Mat.cardBg(this.hdsOn))
@@ -1915,7 +1985,7 @@ export struct SearchPage {
                             Haptics.tap();
                             void this.doSearch(kw, true);
                           })
-                      }, (kw: string) => 'disc_' + kw)
+                      }, (kw: string, idx: number) => 'disc_' + idx + '_' + kw)
                     }
                     .width('100%')
                   }
