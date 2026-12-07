@@ -27,6 +27,7 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
+  SettingsSplitToggleRow,
   SettingsToggleRow
 } from './SettingsWidgets';
 
@@ -58,7 +59,8 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '搜索结果页沉浸效果（顶部栏玻璃模糊沉浸层，默认关闭）', keywords: '搜索 二级 界面 沉浸 观感 玻璃 模糊 磨砂 功耗 搜索结果 筛选', group: '搜索与过滤', route: '__search_immersive__', basic: true, simpleId: 'search_result_immersive' },
   { title: '我的页显示模块（自定义底部展示模块与排序）', keywords: '我的 界面 模块 自定义 稍后再看 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示', group: '通用', route: '__mine_modules__', basic: true, simpleId: 'mine_modules' },
   { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', simpleTitle: '问题反馈与建议（提交问题或功能建议）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback', basic: true, simpleId: 'feedback' },
-  { title: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', simpleTitle: '简洁模式（开关简洁模式与自定义设置页/「我的」页显示项）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 自定义 显示项 菜单 我的 设置 勾选 隐藏 进阶 折腾', group: '显示模式', route: 'settings_simple_mode', basic: true }
+  { title: '简洁模式（一级菜单开关，隐藏未勾选界面项且不影响已配置参数）', simpleTitle: '简洁模式（一级菜单开关，隐藏未勾选界面项）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 开关 隐藏 进阶 折腾 设置', group: '显示模式', route: '__simple_mode__', basic: true },
+  { title: '简洁模式显示项（自定义设置页与「我的」页展示项目）', simpleTitle: '简洁模式显示项（自定义设置页与「我的」页展示项目）', keywords: '简洁 自定义 显示项 菜单 我的 设置 勾选 隐藏 纯净', group: '显示模式', route: 'settings_simple_mode', basic: true }
 ];
 
 const RCMD_SOURCE_OPTIONS: PickOption[] = [
@@ -1679,20 +1681,21 @@ export struct SettingsPage {
                 .clip(true)
               }
 
-              // 7. 显示模式（底部固定入口：合并开关与自定义显示项至统一「简洁模式」入口）
+              // 7. 显示模式（底部固定入口：一级菜单直接开关简洁模式，点击左侧自定义显示项）
               SettingsGroupTitle({ label: '显示模式' })
               Column() {
-                SettingsLinkRow({
+                SettingsSplitToggleRow({
                   icon: $r('sys.symbol.slider_horizontal_2'),
                   title: '简洁模式',
                   subtitle: this.simpleSettingsMode
-                    ? '已开启并隐藏未勾选界面项，点击管理开关或调整显示项'
-                    : '精简设置页与「我的」页展示项，不影响已配置好的功能参数',
-                  valueText: this.simpleSettingsMode
-                    ? ('已开启 · 设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' · 我的 ' + this.cfg.simpleMineVisibleIds.length)
-                    : '已关闭',
+                    ? ('设置 ' + this.cfg.simpleSettingsVisibleIds.length + ' 项 · 我的 ' + this.cfg.simpleMineVisibleIds.length + ' 项 · 点击自定义')
+                    : '精简设置与「我的」页入口，不影响已配置参数 · 点击自定义',
+                  isOn: this.simpleSettingsMode,
                   onTap: () => {
                     this.stack.pushPathByName('settings_simple_mode', null);
+                  },
+                  onChanged: (v: boolean) => {
+                    this.setSimpleSettingsMode(v, true);
                   }
                 })
               }

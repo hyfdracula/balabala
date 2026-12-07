@@ -395,6 +395,93 @@ export struct SettingsToggleRow {
   }
 }
 
+/** 左侧点击进入二级页、右侧独立开关的双热区设置行 */
+@Component
+export struct SettingsSplitToggleRow {
+  @Prop icon?: Resource = undefined;
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop isOn: boolean = false;
+  @Prop disabled: boolean = false;
+  @Prop entered: boolean = true;
+  @Prop cardDelay: number = 0;
+  onTap: () => void = () => {};
+  onChanged: (on: boolean) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Row() {
+      Row({ space: 12 }) {
+        if (this.icon !== undefined) {
+          VividSpinIcon({
+            symbol: this.icon,
+            entered: this.entered,
+            cardDelay: this.cardDelay,
+            glyphSize: 22,
+            slotSize: 24,
+            danger: false
+          })
+        }
+
+        Column({ space: 3 }) {
+          Text(this.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+          if (this.subtitle !== '') {
+            Text(this.subtitle)
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .lineHeight(16)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(13)
+          .fontColor([Tokens.dim2])
+      }
+      .layoutWeight(1)
+      .padding({ left: 14, right: 10, top: 13, bottom: 13 })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        if (this.disabled) {
+          return;
+        }
+        Haptics.tap();
+        this.onTap();
+      })
+
+      Row()
+        .width(0.8)
+        .height(26)
+        .backgroundColor(Tokens.line)
+
+      Row() {
+        Toggle({ type: ToggleType.Switch, isOn: this.isOn })
+          .selectedColor(Tokens.accent)
+          .enabled(!this.disabled)
+          .onChange((val: boolean) => {
+            if (this.disabled || val === this.isOn) {
+              return;
+            }
+            Haptics.toggle(val);
+            this.onChanged(val);
+          })
+      }
+      .padding({ left: 12, right: 14, top: 11, bottom: 11 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .opacity(this.disabled ? 0.42 : 1.0)
+    .alignItems(VerticalAlign.Center)
+  }
+}
+
 /**
  * 锚点液态玻璃多选一下拉卡内容（用于 bindPopup + springSnappy 轻弹 + 勾选形变 + 刻度触感）。
  */

@@ -172,13 +172,6 @@ export struct SettingsSimpleModePage {
     PrefsStore.saveSettings(cfg);
   }
 
-  private toggleSimpleMaster(on: boolean): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    cfg.simpleSettingsMode = on;
-    PrefsStore.saveSettings(cfg);
-    Toast.ok(on ? '已开启简洁模式（已配置参数保持生效）' : '已关闭简洁模式，恢复完整界面');
-  }
-
   private isSettingsChecked(id: string): boolean {
     return this.settingsIds.indexOf(id) >= 0;
   }
@@ -230,7 +223,8 @@ export struct SettingsSimpleModePage {
   @Builder
   pageTopBar() {
     SettingsHeader({
-      title: '简洁模式',
+      title: '简洁模式显示项',
+      topInset: this.topInset,
       onBack: () => {
         this.stack.pop();
       }
@@ -243,23 +237,6 @@ export struct SettingsSimpleModePage {
         Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-
-            // 顶栏说明与简洁模式总开关
-            Column() {
-              SettingsToggleRow({
-                title: '启用简洁模式',
-                subtitle: '仅控制设置页与「我的」页显示哪些入口，不影响已配置好的功能参数',
-                isOn: this.simpleSettingsMode,
-                onChanged: (v: boolean) => {
-                  this.toggleSimpleMaster(v);
-                }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
 
             Row({ space: 8 }) {
               SlidingSegment({
@@ -295,9 +272,13 @@ export struct SettingsSimpleModePage {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
-            Text(this.activeTab === 'settings'
-              ? ('已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项 · 取消勾选仅隐藏设置入口，原有参数继续生效；「显示模式」始终保留。')
-              : ('已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项 · 取消勾选仅在简洁模式下隐藏「我的」页对应模块，不影响已开启的参数与数据。'))
+            Text(this.simpleSettingsMode
+              ? (this.activeTab === 'settings'
+                ? ('已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项 · 取消勾选仅隐藏设置入口，原有参数继续生效；「显示模式」始终保留。')
+                : ('已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项 · 取消勾选仅在简洁模式下隐藏「我的」页对应模块，不影响已开启的参数与数据。'))
+              : (this.activeTab === 'settings'
+                ? ('简洁模式未开启（返回设置页开启后生效）· 已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项，取消勾选仅隐藏入口不影响参数。')
+                : ('简洁模式未开启（返回设置页开启后生效）· 已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项，取消勾选仅隐藏对应模块。')))
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
               .lineHeight(17)
