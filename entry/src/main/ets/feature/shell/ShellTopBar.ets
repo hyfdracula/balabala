@@ -58,6 +58,98 @@ const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'article', label: '专栏' }
 ];
 
+export function setTopBarHidden(hidden: boolean): void {
+  const cur: boolean | undefined = AppStorage.get<boolean>('topBarHidden');
+  if (cur !== hidden) {
+    AppStorage.setOrCreate('topBarHidden', hidden);
+  }
+}
+
+/**
+ * 顶栏滚动显隐状态追踪器（供首页各频道与动态页共用）：
+ * - 按连续同向累计位移判定显隐，兼容 60/120Hz 高刷屏慢速拖拽与惯性甩滑；
+ * - 靠近顶部自动显露，不足一屏短列表与触底回弹区防误触发；
+ * - 布局切换/窗口尺寸变化触发的程序化定位滚动自动静默，避免误隐藏。
+ */
+export class TopBarScrollTracker {
+  private lastY: number = 0;
+  private dirAccum: number = 0;
+  private suppressUntil: number = 0;
+
+  reset(currentY: number = 0): void {
+    this.lastY = Number.isFinite(currentY) && currentY > 0 ? currentY : 0;
+    this.dirAccum = 0;
+  }
+
+  resetAccum(): void {
+    this.dirAccum = 0;
+  }
+
+  suppress(durationMs: number = 520): void {
+    this.suppressUntil = Date.now() + durationMs;
+    this.dirAccum = 0;
+  }
+
+  /** 返回值：1 = 隐藏顶栏，-1 = 恢复顶栏，0 = 保持不变 */
+  onScroll(y: number, viewportH: number, contentH: number, scrollState: ScrollState): number {
+    const safeY: number = Number.isFinite(y) ? y : 0;
+    const prevY: number = this.lastY;
+    const dy: number = safeY - prevY;
+    this.lastY = safeY;
+
+    if (safeY <= 20) {
+      this.dirAccum = 0;
+      return -1;
+    }
+
+    if (Date.now() < this.suppressUntil) {
+      this.dirAccum = 0;
+      return 0;
+    }
+
+    if (scrollState === ScrollState.Idle) {
+      return 0;
+    }
+
+    if (viewportH > 120 && contentH > 120) {
+      const maxScrollY: number = Math.max(0, contentH - viewportH);
+      if (maxScrollY < 72) {
+        this.dirAccum = 0;
+        return -1;
+      }
+      if (safeY > maxScrollY + 4 || prevY > maxScrollY + 4) {
+        this.dirAccum = 0;
+        return 0;
+      }
+    }
+
+    if (Math.abs(dy) < 0.5) {
+      return 0;
+    }
+
+    if (dy > 0) {
+      if (this.dirAccum < 0) {
+        this.dirAccum = 0;
+      }
+      this.dirAccum += dy;
+      if (this.dirAccum >= 24 && safeY > 56) {
+        this.dirAccum = 0;
+        return 1;
+      }
+    } else {
+      if (this.dirAccum > 0) {
+        this.dirAccum = 0;
+      }
+      this.dirAccum += dy;
+      if (this.dirAccum <= -18) {
+        this.dirAccum = 0;
+        return -1;
+      }
+    }
+    return 0;
+  }
+}
+
 /**
  * 主外壳三页签完全悬浮顶栏（挂载于根 Navigation.title(..., BarStyle.STACK) 作用域内）：
  * - 彻底零顶部遮罩/模糊条/底边线，首页/动态/我的列表内容直接滚动穿透悬浮胶囊与状态栏下方；
@@ -76,6 +168,8 @@ export struct ShellTopBar {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarWidth') topBarWidth: string = 'standard';
+  @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
+  @StorageLink('topBarHidden') topBarHidden: boolean = false;
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
@@ -121,6 +215,7 @@ export struct ShellTopBar {
   }
 
   private onTabSwitch(): void {
+    setTopBarHidden(false);
     this.triggerSweep();
   }
 
@@ -571,6 +666,21 @@ export struct ShellTopBar {
     return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
   }
 
+  private isTopBarCollapsed(): boolean {
+    return (this.shellTab === 0 || this.shellTab === 1) && this.topBarAutoHide && this.topBarHidden;
+  }
+
+  private topBarHideAnim(): AnimateParam {
+    if (this.isTopBarCollapsed()) {
+      return Motion.isFlagship(this.motionMode)
+        ? Motion.flagshipSpring()
+        : Motion.readingOpts();
+    }
+    return Motion.isFlagship(this.motionMode)
+      ? Motion.baseElastic()
+      : Motion.flagshipSnappy();
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.topBarGlassMask) {
@@ -593,6 +703,9 @@ export struct ShellTopBar {
         .height(FloatingBarSpec.topMaskHeightVp(this.topInset, this.hasActiveSubRow()))
         .zIndex(0)
         .hitTestBehavior(HitTestMode.None)
+        .animation(null)
+        .opacity(this.isTopBarCollapsed() ? 0 : 1)
+        .animation(this.topBarHideAnim())
       }
 
       Column() {
@@ -614,6 +727,10 @@ export struct ShellTopBar {
       .backgroundColor(Color.Transparent)
       .zIndex(1)
       .hitTestBehavior(HitTestMode.Transparent)
+      .animation(null)
+      .translate({ y: this.isTopBarCollapsed() ? -20 : 0 })
+      .opacity(this.isTopBarCollapsed() ? 0 : 1)
+      .animation(this.topBarHideAnim())
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)

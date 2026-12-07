@@ -17,6 +17,7 @@ import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import {
   applyVideoNotInterested,
   CardRect,
@@ -93,6 +94,8 @@ struct HomeChannelPane {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
+  @StorageLink('shellTab') shellTab: number = 0;
+  @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
 
   @State private subIdStr: string = 'popular';
@@ -132,6 +135,7 @@ struct HomeChannelPane {
   private scrollContentH: number = 0;
   private autoFillKey: string = '';
   private lastScrollY: number = 0;
+  private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private lastHeroSwipeAt: number = 0;
   private pendingMorphScrollY: number = -1;
   private pendingMorphShouldScroll: boolean = false;
@@ -186,6 +190,8 @@ struct HomeChannelPane {
       this.ensureLoaded(triggerBloom);
     };
     this.bridge.scrollToTop = (andRefresh: boolean) => {
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.scroller.scrollTo({
         xOffset: 0,
         yOffset: 0,
@@ -426,6 +432,8 @@ struct HomeChannelPane {
     this.hasLoadedOnce = true;
     this.clearRefreshFinishTimer();
     const applyNext = (): void => {
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.scroller.scrollEdge(Edge.Top);
       const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
       if (cached !== undefined && cached.length > 0) {
@@ -456,6 +464,8 @@ struct HomeChannelPane {
     this.hasLoadedOnce = true;
     this.clearRefreshFinishTimer();
     const applyNext = (): void => {
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.scroller.scrollEdge(Edge.Top);
       if (this.tabId === 'bangumi') {
         const cachedBgm: BangumiCardItem[] | undefined = this.sharedBangumiCache.get(this.subIdNum);
@@ -543,6 +553,7 @@ struct HomeChannelPane {
       const curHeroOff: number = this.heroOffsetVp();
       const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
       const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
+      this.topBarTracker.suppress(520);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
     };
     syncAnchor();
@@ -597,6 +608,7 @@ struct HomeChannelPane {
     const targetY: number = this.pendingMorphScrollY;
     this.pendingMorphShouldScroll = false;
     this.pendingMorphScrollY = -1;
+    this.topBarTracker.suppress(520);
     this.scroller.scrollTo({
       xOffset: 0,
       yOffset: targetY,
@@ -1599,15 +1611,31 @@ struct HomeChannelPane {
         }
         return { offsetRemain: offset };
       })
-      .onDidScroll(() => {
+      .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
         const y: number = this.scroller.currentOffset().yOffset;
         const dy: number = y - this.lastScrollY;
-        if (this.isActive && this.dockAutoHide) {
+        if (this.isActive && this.shellTab === 0 && this.dockAutoHide) {
           if (dy > 14 && y > 60) {
             AppStorage.setOrCreate('dockHidden', true);
           } else if (dy < -10 || y <= 16) {
             AppStorage.setOrCreate('dockHidden', false);
           }
+        }
+        if (this.isActive && this.shellTab === 0 && this.topBarAutoHide) {
+          const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
+          if (!hasData) {
+            this.topBarTracker.reset(0);
+            setTopBarHidden(false);
+          } else {
+            const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+            if (act > 0) {
+              setTopBarHidden(true);
+            } else if (act < 0) {
+              setTopBarHidden(false);
+            }
+          }
+        } else {
+          this.topBarTracker.reset(y);
         }
         if (y > this.lastScrollY) {
           this.maybeTriggerBottomLoadMore(y, false);
@@ -1617,9 +1645,18 @@ struct HomeChannelPane {
       })
       .onScrollStop(() => {
         const y: number = this.scroller.currentOffset().yOffset;
+        this.topBarTracker.resetAccum();
+        if (this.isActive && this.shellTab === 0 && y <= 20) {
+          setTopBarHidden(false);
+        }
         this.maybeTriggerBottomLoadMore(y, false);
       })
       .onScrollEdge((edge: Edge) => {
+        if (edge === Edge.Top && this.isActive && this.shellTab === 0) {
+          this.topBarTracker.reset(0);
+          setTopBarHidden(false);
+          return;
+        }
         const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
         if (edge === Edge.Bottom && !this.loadingMore && !this.loading && hasData && this.supportsLoadMore()) {
           void this.loadChannel(false, false);
@@ -1628,6 +1665,8 @@ struct HomeChannelPane {
     }
     .onRefreshing(() => {
       Haptics.soft();
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       void this.loadChannel(true, false);
     })
     .width('100%')
@@ -1808,6 +1847,7 @@ export struct HomeTabPage {
         this.syncedHomeTab = nextId;
       }
       AppStorage.setOrCreate('dockHidden', false);
+      setTopBarHidden(false);
     }
     this.ensureTabLoadedByIndex(targetIdx, false);
   }
@@ -1834,6 +1874,7 @@ export struct HomeTabPage {
       this.syncedHomeTab = resolvedId;
     }
     AppStorage.setOrCreate('dockHidden', false);
+    setTopBarHidden(false);
     this.ensureTabLoadedByIndex(targetIdx, false);
 
     this.clearProgrammaticTimer();
@@ -1912,6 +1953,7 @@ export struct HomeTabPage {
         activeBridge.scrollToTop(PrefsStore.settings().tapCurrentTabRefresh);
       }
       AppStorage.setOrCreate('dockHidden', false);
+      setTopBarHidden(false);
     }
   }
 

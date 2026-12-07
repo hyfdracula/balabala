@@ -95,6 +95,8 @@ struct Index {
   @StorageLink('winHeightVp') @Watch('onBigImgViewportChange') winHeightVp: number = 844;
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('homeActiveTab') homeActiveTab: string = 'rcmd';
+  @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
+  @StorageLink('topBarHidden') topBarHidden: boolean = false;
   @StorageLink('bigImg') @Watch('onBigImgChange') bigImg: string = '';
   @StorageLink('bigImgGeoId') bigImgGeoId: string = '';
   @StorageLink('bigImgOpenTick') @Watch('onBigImgOpenTick') bigImgOpenTick: number = 0;
@@ -1573,6 +1575,10 @@ struct Index {
     return this.shellTab === 0;
   }
 
+  private isShellTopBarCollapsed(): boolean {
+    return (this.shellTab === 0 || this.shellTab === 1) && this.topBarAutoHide && this.topBarHidden;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Navigation(this.stack) {
@@ -1701,6 +1707,7 @@ struct Index {
         },
         FloatingBarSpec.titleOpts()
       )
+      .hideTitleBar(this.isShellTopBarCollapsed(), true)
       .hideBackButton(true)
       .hideToolBar(true)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

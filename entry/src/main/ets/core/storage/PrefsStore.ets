@@ -169,6 +169,7 @@ export interface AppSettings {
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
   topBarWidth: string; // 'fill' | 'standard' | 'compact' | 'mini'
+  topBarAutoHide: boolean; // 首页与动态顶部悬浮栏上滑自动隐藏
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
@@ -432,6 +433,7 @@ export function defaultAppSettings(): AppSettings {
     homeLayout: 'grid2',
     homeColumns: 2,
     topBarWidth: 'standard',
+    topBarAutoHide: false,
     dockWidth: 'auto',
     dockLayout: 'center',
     dockAutoHide: false,
@@ -1263,6 +1265,7 @@ export class PrefsStore {
         out.topBarWidth = (rawTopBarW === 'fill' || rawTopBarW === 'standard' || rawTopBarW === 'compact' || rawTopBarW === 'mini')
           ? rawTopBarW
           : def.topBarWidth;
+        out.topBarAutoHide = mergeBool('topBarAutoHide', def.topBarAutoHide);
         out.dockWidth = mergeStr('dockWidth', def.dockWidth);
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
@@ -1765,6 +1768,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
     AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);
     AppStorage.setOrCreate('topBarWidth', cfg.topBarWidth);
+    AppStorage.setOrCreate('topBarAutoHide', cfg.topBarAutoHide);
+    if (!cfg.topBarAutoHide) {
+      AppStorage.setOrCreate('topBarHidden', false);
+    }
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);

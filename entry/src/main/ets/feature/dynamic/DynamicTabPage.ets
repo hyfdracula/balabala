@@ -36,6 +36,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 
 /**
@@ -56,6 +57,7 @@ export struct DynamicTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dynLayout') @Watch('onExternalDynLayout') dynLayout: string = '';
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
+  @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
@@ -122,6 +124,9 @@ export struct DynamicTabPage {
 
   private scroller: Scroller = new Scroller();
   private upListScroller: ListScroller = new ListScroller();
+  private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
+  private scrollViewportH: number = 0;
+  private scrollContentH: number = 0;
   private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private indexById: Map<string, number> = new Map<string, number>();
   private estMaxColH: number = 0;
@@ -393,9 +398,11 @@ export struct DynamicTabPage {
         clearTimeout(this.layoutScrollTimer);
       }
       const scrollTarget: number = targetScrollY;
+      this.topBarTracker.suppress(520);
       this.layoutScrollTimer = setTimeout(() => {
         this.layoutScrollTimer = -1;
         try {
+          this.topBarTracker.suppress(520);
           this.scroller.scrollTo({
             xOffset: 0,
             yOffset: scrollTarget,
@@ -460,6 +467,8 @@ export struct DynamicTabPage {
   private onExternalFilterType(): void {
     if (this.syncedFilterType !== '' && this.syncedFilterType !== this.filterType) {
       this.filterType = this.syncedFilterType;
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.setDynamicItems([]);
       this.feedPaneKey = 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now();
       void this.loadFeed(true);
@@ -497,6 +506,8 @@ export struct DynamicTabPage {
 
   private onTabReselect(): void {
     if (this.tabReselectTick.startsWith('1|')) {
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.scroller.scrollTo({
         xOffset: 0,
         yOffset: 0,
@@ -574,6 +585,8 @@ export struct DynamicTabPage {
     this.loggedIn = BiliHttp.hasLoginCookie();
     this.syncTopBarState();
     if (!this.loggedIn) {
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.feedReqSeq += 1;
       this.liveUps = [];
       this.upList = [];
@@ -733,6 +746,8 @@ export struct DynamicTabPage {
     if (nextIdx === this.selectedUpIdx) {
       // 再次点击当前已选 UP：将其重新居中并平滑回顶
       Haptics.soft();
+      this.topBarTracker.reset(0);
+      setTopBarHidden(false);
       this.centerSelectedUp(nextIdx, true);
       this.scroller.scrollTo({
         xOffset: 0,
@@ -758,6 +773,8 @@ export struct DynamicTabPage {
     });
     this.centerSelectedUp(nextIdx, true);
     this.syncTopBarState();
+    this.topBarTracker.reset(0);
+    setTopBarHidden(false);
     this.scroller.scrollEdge(Edge.Top);
     void this.loadFeed(true);
   }
@@ -1983,20 +2000,59 @@ export struct DynamicTabPage {
               Blank().height(this.bottomInset + Tokens.dockReserve + 18)
             }
             .width('100%')
+            .onAreaChange((_o: Area, n: Area) => {
+              const h: number = Number(n.height);
+              if (Number.isFinite(h) && h > 0) {
+                this.scrollContentH = h;
+              }
+            })
           }
           .width('100%')
           .height('100%')
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
-          .onDidScroll(() => {
+          .onAreaChange((_o: Area, n: Area) => {
+            const h: number = Number(n.height);
+            if (Number.isFinite(h) && h > 160) {
+              this.scrollViewportH = h;
+            }
+          })
+          .onDidScroll((_xOffset: number, _yOffset: number, scrollState: ScrollState) => {
             const y: number = this.scroller.currentOffset().yOffset;
             const isSc: boolean = y > 10;
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;
             }
+            if (this.shellTab === 1 && this.topBarAutoHide) {
+              if (this.items.length === 0) {
+                this.topBarTracker.reset(0);
+                setTopBarHidden(false);
+              } else {
+                const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+                if (act > 0) {
+                  setTopBarHidden(true);
+                } else if (act < 0) {
+                  setTopBarHidden(false);
+                }
+              }
+            } else {
+              this.topBarTracker.reset(y);
+            }
+          })
+          .onScrollStop(() => {
+            const y: number = this.scroller.currentOffset().yOffset;
+            this.topBarTracker.resetAccum();
+            if (this.shellTab === 1 && y <= 20) {
+              setTopBarHidden(false);
+            }
           })
           .onScrollEdge((edge: Edge) => {
+            if (edge === Edge.Top && this.shellTab === 1) {
+              this.topBarTracker.reset(0);
+              setTopBarHidden(false);
+              return;
+            }
             if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0) {
               void this.loadFeed(false);
             }
@@ -2004,6 +2060,8 @@ export struct DynamicTabPage {
         }
         .onRefreshing(() => {
           Haptics.soft();
+          this.topBarTracker.reset(0);
+          setTopBarHidden(false);
           void this.refreshPortalAndFeed();
         })
         .width('100%')

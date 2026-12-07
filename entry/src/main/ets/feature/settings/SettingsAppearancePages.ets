@@ -724,6 +724,18 @@ export struct SettingsAppearancePage {
                   })
                   SettingsDivider()
                   SettingsToggleRow({
+                    title: '顶栏滚动隐藏',
+                    subtitle: '首页与动态上滑隐藏顶部悬浮栏，下滑恢复',
+                    isOn: this.cfg.topBarAutoHide,
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.topBarAutoHide = v; });
+                      if (!v) {
+                        AppStorage.setOrCreate('topBarHidden', false);
+                      }
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsToggleRow({
                     title: '底栏滚动隐藏',
                     subtitle: '上滑隐藏悬浮页签栏，下滑恢复',
                     isOn: this.cfg.dockAutoHide,

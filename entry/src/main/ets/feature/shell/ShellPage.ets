@@ -10,6 +10,7 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
+import { setTopBarHidden } from './ShellTopBar';
 
 /**
  * 主外壳（首页 / 动态 / 我的 + 独立悬浮圆形搜索键 + 可选 Story 竖屏连刷入口）：
@@ -66,6 +67,7 @@ export struct ShellPage {
   private onExternalShellTab(): void {
     if (this.externalShellTab >= 0 && this.externalShellTab <= 2 && this.externalShellTab !== this.tabIdx) {
       this.tabIdx = this.externalShellTab;
+      setTopBarHidden(false);
     }
   }
 
@@ -80,6 +82,7 @@ export struct ShellPage {
     this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
     AppStorage.setOrCreate('shellTab', i);
     AppStorage.setOrCreate('dockHidden', false);
+    setTopBarHidden(false);
   }
 
   private resolvedCapsuleWidth(): number {
