@@ -458,12 +458,29 @@ export struct DynamicFeedCard {
     return item.text;
   }
 
+  private hasVideoStat(raw: string | undefined): boolean {
+    if (raw === undefined) {
+      return false;
+    }
+    const s: string = raw.trim();
+    return s !== '' && s !== '-' && s !== '0';
+  }
+
   private listSecondaryLine(item: DynamicFeedItem, kind: string): string {
     if (kind === 'video') {
       if (item.text !== '' && item.text !== item.videoTitle) {
         return item.text;
       }
-      return item.videoPlayText;
+      const parts: string[] = [];
+      if (this.hasVideoStat(item.videoPlayText)) {
+        const playTxt: string = item.videoPlayText.trim();
+        parts.push((playTxt.indexOf('播放') >= 0 || playTxt.indexOf('观看') >= 0) ? playTxt : (playTxt + '播放'));
+      }
+      if (this.hasVideoStat(item.videoDanmakuText)) {
+        const dmTxt: string = (item.videoDanmakuText ?? '').trim();
+        parts.push(dmTxt.indexOf('弹幕') >= 0 ? dmTxt : (dmTxt + '弹幕'));
+      }
+      return parts.join(' · ');
     }
     if (kind === 'live') {
       return item.liveArea ?? '';
@@ -952,7 +969,7 @@ export struct DynamicFeedCard {
       // 视频动态卡片
       if (item.videoBvid !== '' && item.videoCover !== '') {
         Column({ space: dense ? 4 : 6 }) {
-          Stack({ alignContent: Alignment.TopStart }) {
+          Stack({ alignContent: Alignment.BottomStart }) {
             Image(item.videoCover)
               .id(this.heroPrefix + '_v')
               .width('100%')
@@ -970,6 +987,18 @@ export struct DynamicFeedCard {
                 .hitTestBehavior(HitTestMode.None)
             }
 
+            if (!dense && (this.hasVideoStat(item.videoPlayText) || this.hasVideoStat(item.videoDanmakuText))) {
+              Row()
+                .width('100%')
+                .height(34)
+                .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                .linearGradient({
+                  angle: 180,
+                  colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                })
+                .hitTestBehavior(HitTestMode.None)
+            }
+
             Column() {
               Row() {
                 Blank()
@@ -983,17 +1012,60 @@ export struct DynamicFeedCard {
 
               Blank()
 
-              if (item.videoDurationText !== '') {
+              if (item.videoDurationText !== '' ||
+                (!dense && (this.hasVideoStat(item.videoPlayText) || this.hasVideoStat(item.videoDanmakuText)))) {
                 Row() {
-                  Blank()
-                  Text(item.videoDurationText)
-                    .fontSize(dense ? 9 : 10.5)
-                    .fontColor('#FFFFFF')
-                    .padding({ left: dense ? 4 : 6, right: dense ? 4 : 6, top: 1.5, bottom: 1.5 })
-                    .borderRadius(dense ? 4 : 6)
-                    .backgroundColor('#99000000')
+                  Row({ space: isLarge ? 10 : 7 }) {
+                    if (!dense && this.hasVideoStat(item.videoPlayText)) {
+                      Row({ space: 2.5 }) {
+                        SymbolGlyph($r('sys.symbol.play_circle'))
+                          .fontSize(compact ? 10 : 11)
+                          .maxFontScale(1.15)
+                          .fontColor(['#F2FFFFFF'])
+                        Text(item.videoPlayText)
+                          .fontSize(compact ? 9.5 : 10.5)
+                          .maxFontScale(1.15)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                    }
+                    if (!dense && this.hasVideoStat(item.videoDanmakuText)) {
+                      Row({ space: 2.5 }) {
+                        SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                          .fontSize(compact ? 10 : 11)
+                          .maxFontScale(1.15)
+                          .fontColor(['#F2FFFFFF'])
+                        Text(item.videoDanmakuText ?? '')
+                          .fontSize(compact ? 9.5 : 10.5)
+                          .maxFontScale(1.15)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .margin({ right: 4 })
+                  .alignItems(VerticalAlign.Center)
+                  .clip(true)
+
+                  if (item.videoDurationText !== '') {
+                    Text(item.videoDurationText)
+                      .fontSize(dense ? 9 : 10.5)
+                      .maxFontScale(1.15)
+                      .fontColor('#FFFFFF')
+                      .maxLines(1)
+                      .padding({ left: dense ? 4 : 6, right: dense ? 4 : 6, top: 1.5, bottom: 1.5 })
+                      .borderRadius(dense ? 4 : 6)
+                      .backgroundColor('#99000000')
+                      .flexShrink(0)
+                  }
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
                 .hitTestBehavior(HitTestMode.None)
               }
             }

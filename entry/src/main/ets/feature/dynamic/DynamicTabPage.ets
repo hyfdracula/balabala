@@ -1136,6 +1136,7 @@ export struct DynamicTabPage {
             videoCover: cur.videoCover,
             videoDurationText: cur.videoDurationText,
             videoPlayText: cur.videoPlayText,
+            videoDanmakuText: cur.videoDanmakuText,
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             commentCount: cur.commentCount,
             forwardCount: cur.forwardCount,

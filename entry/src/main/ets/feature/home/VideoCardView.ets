@@ -823,6 +823,21 @@ export struct MorphVideoCard {
     return this.currentRect().w < 340 ? 124 : 148;
   }
 
+  private coverWidthVp(): number {
+    return this.layoutMode === 'list' ? this.listCoverW() : this.currentRect().w;
+  }
+
+  private isCompactCoverOverlay(): boolean {
+    return this.layoutMode !== 'large' && this.coverWidthVp() < 156;
+  }
+
+  private showCoverDanmaku(): boolean {
+    if (this.item.isLive || this.item.danmakuCount <= 0) {
+      return false;
+    }
+    return this.layoutMode === 'grid2' || this.layoutMode === 'large';
+  }
+
   private visibleRank(): number {
     const idx: number = this.currentIndex();
     const diff: number = idx - this.morphAnchorIdx;
@@ -1154,30 +1169,67 @@ export struct MorphVideoCard {
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accent)
-            } else if (this.item.viewCount > 0) {
-              Row({ space: 3 }) {
-                SymbolGlyph($r('sys.symbol.play_circle'))
-                  .fontSize(11)
-                  .maxFontScale(1.18)
-                  .fontColor(['#F2FFFFFF'])
-                Text(Format.count(this.item.viewCount))
-                  .fontSize(10.5)
-                  .maxFontScale(1.18)
-                  .fontColor('#F2FFFFFF')
+              Blank()
+            } else {
+              Row() {
+                if (this.item.viewCount > 0 || this.showCoverDanmaku()) {
+                  Row({ space: this.layoutMode === 'large' ? 10 : (this.isCompactCoverOverlay() ? 5 : 7) }) {
+                    if (this.item.viewCount > 0) {
+                      Row({ space: this.isCompactCoverOverlay() ? 2 : 2.5 }) {
+                        SymbolGlyph($r('sys.symbol.play_circle'))
+                          .fontSize(this.isCompactCoverOverlay() ? 10 : 11)
+                          .maxFontScale(1.15)
+                          .fontColor(['#F2FFFFFF'])
+                        Text(Format.count(this.item.viewCount))
+                          .fontSize(this.isCompactCoverOverlay() ? 9.5 : 10.5)
+                          .maxFontScale(1.15)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                    }
+                    if (this.showCoverDanmaku()) {
+                      Row({ space: this.isCompactCoverOverlay() ? 2 : 2.5 }) {
+                        SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                          .fontSize(this.isCompactCoverOverlay() ? 10 : 11)
+                          .maxFontScale(1.15)
+                          .fontColor(['#F2FFFFFF'])
+                        Text(Format.count(this.item.danmakuCount))
+                          .fontSize(this.isCompactCoverOverlay() ? 9.5 : 10.5)
+                          .maxFontScale(1.15)
+                          .fontColor('#F2FFFFFF')
+                          .maxLines(1)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      .flexShrink(0)
+                    }
+                  }
+                  .alignItems(VerticalAlign.Center)
+                  .opacity(this.layoutMode === 'grid3' ? 0 : 1)
+                  .animation(Motion.fadeOpts())
+                }
               }
-              .visibility(this.layoutMode === 'grid3' ? Visibility.None : Visibility.Visible)
-              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-              .animation(Motion.fadeOpts())
+              .layoutWeight(1)
+              .margin({ right: 4 })
+              .alignItems(VerticalAlign.Center)
+              .clip(true)
             }
-            Blank()
             if (!this.item.isLive && this.item.duration > 0) {
               Text(Format.duration(this.item.duration))
-                .fontSize(this.layoutMode === 'grid3' ? 9.5 : 10.5)
-                .maxFontScale(1.18)
+                .fontSize(this.layoutMode === 'grid3' ? 9.5 : (this.isCompactCoverOverlay() ? 9.5 : 10.5))
+                .maxFontScale(1.15)
                 .fontColor('#FFFFFF')
-                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .maxLines(1)
+                .padding({
+                  left: this.isCompactCoverOverlay() ? 4 : 5,
+                  right: this.isCompactCoverOverlay() ? 4 : 5,
+                  top: 1.5,
+                  bottom: 1.5
+                })
                 .borderRadius(5)
                 .backgroundColor('#80000000')
+                .flexShrink(0)
             }
           }
           .width('100%')
@@ -1300,6 +1352,7 @@ export struct MorphVideoCard {
                 this.layoutMode === 'large'
                   ? (this.ownerDisplayName()
                     + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
+                    + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
                     + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : ''))
                   : (this.layoutMode === 'grid2' && !this.item.isLive && this.item.pubdate > 0
                     ? (this.ownerDisplayName() + ' · ' + Format.relativeTime(this.item.pubdate))
@@ -1311,20 +1364,61 @@ export struct MorphVideoCard {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
 
-              if (this.layoutMode === 'list' && !this.item.isLive) {
-                if (this.item.pubdate > 0) {
-                  Text(Format.relativeTime(this.item.pubdate))
-                    .fontSize(11)
-                    .fontColor(Tokens.dim2)
-                } else if (this.item.viewCount > 0) {
-                  Text(Format.count(this.item.viewCount) + '播放')
-                    .fontSize(11)
-                    .fontColor(Tokens.dim2)
-                }
+              if (this.layoutMode === 'list' && !this.item.isLive && this.item.viewCount <= 0 && this.item.danmakuCount <= 0 && this.item.pubdate > 0) {
+                Text(Format.relativeTime(this.item.pubdate))
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
               }
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
+
+            if (this.layoutMode === 'list' && !this.item.isLive && (this.item.viewCount > 0 || this.item.danmakuCount > 0)) {
+              Row({ space: 8 }) {
+                if (this.item.viewCount > 0) {
+                  Row({ space: 2.5 }) {
+                    SymbolGlyph($r('sys.symbol.play_circle'))
+                      .fontSize(11)
+                      .maxFontScale(1.18)
+                      .fontColor([Tokens.dim2])
+                    Text(Format.count(this.item.viewCount))
+                      .fontSize(11)
+                      .maxFontScale(1.18)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                }
+                if (this.item.danmakuCount > 0) {
+                  Row({ space: 2.5 }) {
+                    SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                      .fontSize(11)
+                      .maxFontScale(1.18)
+                      .fontColor([Tokens.dim2])
+                    Text(Format.count(this.item.danmakuCount))
+                      .fontSize(11)
+                      .maxFontScale(1.18)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                }
+                if (this.item.pubdate > 0) {
+                  Text(Format.relativeTime(this.item.pubdate))
+                    .fontSize(11)
+                    .maxFontScale(1.18)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .textAlign(TextAlign.End)
+                    .layoutWeight(1)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
           }
           .layoutWeight(1)
           .height('100%')
@@ -1563,20 +1657,35 @@ export struct VideoCardView {
     return this.narrowList ? 78 : 92;
   }
 
+  private showCoverDanmaku(): boolean {
+    if (this.item.isLive || this.item.danmakuCount <= 0) {
+      return false;
+    }
+    return this.largeCover || this.columns === 2;
+  }
+
   private listMetaText(): string {
     const parts: string[] = [];
-    if (this.item.pubdate > 0) {
-      parts.push(Format.relativeTime(this.item.pubdate));
-    }
     if (this.item.isLive) {
+      if (this.item.pubdate > 0) {
+        parts.push(Format.relativeTime(this.item.pubdate));
+      }
       if (this.item.tname !== '') {
         parts.push(this.item.tname);
       }
       if (this.item.liveStatus === 1 && this.item.viewCount > 0) {
         parts.push(Format.count(this.item.viewCount) + '人气');
       }
-    } else if (this.item.viewCount > 0) {
-      parts.push(Format.count(this.item.viewCount) + '播放');
+    } else {
+      if (this.item.viewCount > 0) {
+        parts.push(Format.count(this.item.viewCount) + '播放');
+      }
+      if (this.item.danmakuCount > 0) {
+        parts.push(Format.count(this.item.danmakuCount) + '弹幕');
+      }
+      if (this.item.pubdate > 0) {
+        parts.push(Format.relativeTime(this.item.pubdate));
+      }
     }
     return parts.join(' · ');
   }
@@ -1887,6 +1996,7 @@ export struct VideoCardView {
           if (this.item.liveStatus === 0 || this.item.badgeText === '未开播') {
             Text(this.item.badgeText !== '' ? this.item.badgeText : '未开播')
               .fontSize(9.5)
+              .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
               .fontColor('#E6FFFFFF')
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -1895,6 +2005,7 @@ export struct VideoCardView {
           } else if (this.item.liveStatus === 2 || this.item.badgeText === '轮播中') {
             Text(this.item.badgeText !== '' ? this.item.badgeText : '轮播中')
               .fontSize(9.5)
+              .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFF4D6')
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -1909,6 +2020,7 @@ export struct VideoCardView {
                 .backgroundColor('#FFFFFF')
               Text(this.item.badgeText !== '' ? this.item.badgeText : '直播')
                 .fontSize(9.5)
+                .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
             }
@@ -1916,26 +2028,55 @@ export struct VideoCardView {
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.accent)
           }
-        } else if (this.columns < 3 && this.item.viewCount > 0) {
-          Row({ space: 3 }) {
-            SymbolGlyph($r('sys.symbol.play_circle'))
-              .fontSize(11)
-              .fontColor(['#F2FFFFFF'])
-            Text(Format.count(this.item.viewCount))
-              .fontSize(10.5)
-              .fontColor('#F2FFFFFF')
-              .maxLines(1)
+          Blank()
+        } else {
+          Row({ space: this.largeCover ? 10 : 7 }) {
+            if (this.columns < 3 && this.item.viewCount > 0) {
+              Row({ space: 2.5 }) {
+                SymbolGlyph($r('sys.symbol.play_circle'))
+                  .fontSize(11)
+                  .maxFontScale(1.15)
+                  .fontColor(['#F2FFFFFF'])
+                Text(Format.count(this.item.viewCount))
+                  .fontSize(10.5)
+                  .maxFontScale(1.15)
+                  .fontColor('#F2FFFFFF')
+                  .maxLines(1)
+              }
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+            }
+            if (this.showCoverDanmaku()) {
+              Row({ space: 2.5 }) {
+                SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                  .fontSize(11)
+                  .maxFontScale(1.15)
+                  .fontColor(['#F2FFFFFF'])
+                Text(Format.count(this.item.danmakuCount))
+                  .fontSize(10.5)
+                  .maxFontScale(1.15)
+                  .fontColor('#F2FFFFFF')
+                  .maxLines(1)
+              }
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+            }
           }
+          .layoutWeight(1)
+          .margin({ right: 4 })
+          .alignItems(VerticalAlign.Center)
+          .clip(true)
         }
-        Blank()
         if (!this.item.isLive && this.item.duration > 0) {
           Text(Format.duration(this.item.duration))
             .fontSize(this.columns >= 3 ? 9.5 : 10.5)
+            .maxFontScale(1.15)
             .fontColor('#FFFFFF')
             .maxLines(1)
             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
             .borderRadius(5)
             .backgroundColor('#80000000')
+            .flexShrink(0)
         }
       }
       .width('100%')
@@ -2048,6 +2189,7 @@ export struct VideoCardView {
               Text(
                 this.ownerDisplayName()
                   + (this.item.viewCount > 0 ? (' · ' + Format.count(this.item.viewCount) + '播放') : '')
+                  + (!this.item.isLive && this.item.danmakuCount > 0 ? (' · ' + Format.count(this.item.danmakuCount) + '弹幕') : '')
                   + (!this.item.isLive && this.item.pubdate > 0 ? (' · ' + Format.relativeTime(this.item.pubdate)) : '')
               )
                 .fontSize(Tokens.fsCaption)

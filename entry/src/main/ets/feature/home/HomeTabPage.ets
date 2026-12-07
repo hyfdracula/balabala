@@ -1469,7 +1469,11 @@ struct HomeFeedCanvas {
                               .borderRadius(4)
                               .backgroundColor('#CCFB7299')
                           }
-                          Text(hero.ownerName + ' · ' + Format.count(hero.viewCount) + '播放')
+                          Text(
+                            hero.ownerName
+                              + (hero.viewCount > 0 ? (' · ' + Format.count(hero.viewCount) + '播放') : '')
+                              + (!hero.isLive && hero.danmakuCount > 0 ? (' · ' + Format.count(hero.danmakuCount) + '弹幕') : '')
+                          )
                             .fontSize(11.5)
                             .fontColor('#D9FFFFFF')
                             .maxLines(1)

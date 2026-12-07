@@ -108,6 +108,14 @@ export struct DynamicDetailPage {
   @State private repostSheetOpen: boolean = false;
   @State private repostDraft: string = '';
 
+  private hasVideoStat(raw: string | undefined): boolean {
+    if (raw === undefined) {
+      return false;
+    }
+    const s: string = raw.trim();
+    return s !== '' && s !== '-' && s !== '0';
+  }
+
   private dynVideoCard(): VideoCardItem {
     return {
       id: 'dyndet_' + this.dyn.id + '_' + this.dyn.videoBvid,
@@ -275,6 +283,9 @@ export struct DynamicDetailPage {
           videoCover: full.videoCover !== '' ? full.videoCover : prev.videoCover,
           videoDurationText: full.videoDurationText !== '' ? full.videoDurationText : prev.videoDurationText,
           videoPlayText: full.videoPlayText !== '' ? full.videoPlayText : prev.videoPlayText,
+          videoDanmakuText: (full.videoDanmakuText !== undefined && full.videoDanmakuText !== '')
+            ? full.videoDanmakuText
+            : prev.videoDanmakuText,
           likeCount: Math.max(full.likeCount, prev.likeCount),
           commentCount: Math.max(full.commentCount, prev.commentCount),
           forwardCount: Math.max(full.forwardCount, prev.forwardCount),
@@ -578,6 +589,7 @@ export struct DynamicDetailPage {
           videoCover: cur.videoCover,
           videoDurationText: cur.videoDurationText,
           videoPlayText: cur.videoPlayText,
+          videoDanmakuText: cur.videoDanmakuText,
           likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
           commentCount: cur.commentCount,
           forwardCount: cur.forwardCount,
@@ -1495,7 +1507,7 @@ export struct DynamicDetailPage {
                 // 关联视频卡片
                 if (this.dyn.videoBvid !== '' && this.dyn.videoCover !== '') {
                   Column({ space: 8 }) {
-                    Stack({ alignContent: Alignment.TopStart }) {
+                    Stack({ alignContent: Alignment.BottomStart }) {
                       Image(this.dyn.videoCover)
                         .id('hl_dynd_v_' + this.dyn.id)
                         .width('100%')
@@ -1503,6 +1515,18 @@ export struct DynamicDetailPage {
                         .borderRadius(Tokens.rMd)
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
+
+                      if (this.hasVideoStat(this.dyn.videoPlayText) || this.hasVideoStat(this.dyn.videoDanmakuText)) {
+                        Row()
+                          .width('100%')
+                          .height(38)
+                          .borderRadius({ bottomLeft: Tokens.rMd, bottomRight: Tokens.rMd })
+                          .linearGradient({
+                            angle: 180,
+                            colors: [['#00000000', 0.0], ['#9E000000', 1.0]]
+                          })
+                          .hitTestBehavior(HitTestMode.None)
+                      }
 
                       Column() {
                         Row() {
@@ -1517,17 +1541,61 @@ export struct DynamicDetailPage {
 
                         Blank()
 
-                        if (this.dyn.videoDurationText !== '') {
+                        if (this.dyn.videoDurationText !== '' ||
+                          this.hasVideoStat(this.dyn.videoPlayText) ||
+                          this.hasVideoStat(this.dyn.videoDanmakuText)) {
                           Row() {
-                            Blank()
-                            Text(this.dyn.videoDurationText)
-                              .fontSize(10.5)
-                              .fontColor('#FFFFFF')
-                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                              .borderRadius(6)
-                              .backgroundColor('#99000000')
+                            Row({ space: 10 }) {
+                              if (this.hasVideoStat(this.dyn.videoPlayText)) {
+                                Row({ space: 2.5 }) {
+                                  SymbolGlyph($r('sys.symbol.play_circle'))
+                                    .fontSize(11.5)
+                                    .maxFontScale(1.15)
+                                    .fontColor(['#F2FFFFFF'])
+                                  Text(this.dyn.videoPlayText)
+                                    .fontSize(11)
+                                    .maxFontScale(1.15)
+                                    .fontColor('#F2FFFFFF')
+                                    .maxLines(1)
+                                }
+                                .alignItems(VerticalAlign.Center)
+                                .flexShrink(0)
+                              }
+                              if (this.hasVideoStat(this.dyn.videoDanmakuText)) {
+                                Row({ space: 2.5 }) {
+                                  SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                                    .fontSize(11.5)
+                                    .maxFontScale(1.15)
+                                    .fontColor(['#F2FFFFFF'])
+                                  Text(this.dyn.videoDanmakuText ?? '')
+                                    .fontSize(11)
+                                    .maxFontScale(1.15)
+                                    .fontColor('#F2FFFFFF')
+                                    .maxLines(1)
+                                }
+                                .alignItems(VerticalAlign.Center)
+                                .flexShrink(0)
+                              }
+                            }
+                            .layoutWeight(1)
+                            .margin({ right: 6 })
+                            .alignItems(VerticalAlign.Center)
+                            .clip(true)
+
+                            if (this.dyn.videoDurationText !== '') {
+                              Text(this.dyn.videoDurationText)
+                                .fontSize(10.5)
+                                .maxFontScale(1.15)
+                                .fontColor('#FFFFFF')
+                                .maxLines(1)
+                                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                                .borderRadius(6)
+                                .backgroundColor('#99000000')
+                                .flexShrink(0)
+                            }
                           }
                           .width('100%')
+                          .alignItems(VerticalAlign.Center)
                           .hitTestBehavior(HitTestMode.None)
                         }
                       }

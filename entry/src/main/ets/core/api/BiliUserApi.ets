@@ -323,6 +323,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
   let videoCover: string = '';
   let videoDurText: string = '';
   let videoPlayText: string = '';
+  let videoDanmakuText: string = '';
   let liveRoomId: number = 0;
   let liveTitle: string = '';
   let liveCover: string = '';
@@ -347,6 +348,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         const aStat: Record<string, Object> | null = asObj(archive['stat']);
         if (aStat !== null) {
           videoPlayText = asStr(aStat['play']);
+          videoDanmakuText = asStr(aStat['danmaku']);
         }
       }
       const ugcSeason: Record<string, Object> | null = asObj(major['ugc_season']);
@@ -359,6 +361,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         const uStat: Record<string, Object> | null = asObj(ugcSeason['stat']);
         if (uStat !== null) {
           videoPlayText = asStr(uStat['play']);
+          videoDanmakuText = asStr(uStat['danmaku']);
         }
       }
       const liveRcmd: Record<string, Object> | null = asObj(major['live_rcmd']);
@@ -571,6 +574,7 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     videoCover: videoCover,
     videoDurationText: videoDurText,
     videoPlayText: videoPlayText,
+    videoDanmakuText: videoDanmakuText,
     likeCount: likeObj !== null ? asNum(likeObj['count']) : 0,
     commentCount: cmtObj !== null ? asNum(cmtObj['count']) : 0,
     forwardCount: fwdObj !== null ? asNum(fwdObj['count']) : 0,

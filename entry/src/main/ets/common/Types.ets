@@ -206,6 +206,7 @@ export interface DynamicFeedItem {
   videoCover: string;
   videoDurationText: string;
   videoPlayText: string;
+  videoDanmakuText?: string;
   likeCount: number;
   commentCount: number;
   forwardCount: number;
