@@ -1,7 +1,7 @@
 import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
@@ -26,6 +26,7 @@ export struct ShellPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -203,7 +204,7 @@ export struct ShellPage {
         .maxFontScale(1.15)
         .fontColor([this.tabIdx === i
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          : Mat.dockTabIcon(this.themeDark)])
+          : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
         .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
       if (this.dockWidth !== 'mini') {
         Text(label)
@@ -212,7 +213,7 @@ export struct ShellPage {
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.dockTabFg(this.themeDark))
+            : Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
       }
     }
     .layoutWeight(1)
@@ -241,10 +242,10 @@ export struct ShellPage {
     .padding({ left: 5, right: 5, top: 4, bottom: 4 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.dockPartAnim(orderFromLeft))
@@ -256,17 +257,17 @@ export struct ShellPage {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(21)
         .maxFontScale(1.15)
-        .fontColor([Mat.dockIcon(this.themeDark)])
+        .fontColor([Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
     }
     .id(this.searchOrbNodeId)
     .width(this.orbSize())
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)
     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.dockPartAnim(orderFromLeft))
@@ -289,10 +290,10 @@ export struct ShellPage {
     .height(this.orbSize())
     .borderRadius(this.orbSize() / 2)
     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
     .animation(this.dockPartAnim(orderFromLeft))

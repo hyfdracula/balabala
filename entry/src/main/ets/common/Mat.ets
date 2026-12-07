@@ -3,6 +3,62 @@ import { hdsMaterial } from '@kit.UIDesignKit';
 import { BREAKPOINT_SM_END } from './Adaptive';
 import { Tokens } from './Tokens';
 
+export const DOCK_GLASS_STRENGTH_MIN: number = 0;
+export const DOCK_GLASS_STRENGTH_MAX: number = 100;
+export const DOCK_GLASS_STRENGTH_DEFAULT: number = 80;
+/** 底部沉浸光感开启系统自动随底色变深反色的强度阈值（≥60% 启用自动反色，<60% 采用固定高对比磨砂） */
+export const DOCK_GLASS_INVERT_THRESHOLD: number = 60;
+
+export interface DockGlassPreset {
+  strength: number;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}
+
+export const DOCK_GLASS_PRESETS: DockGlassPreset[] = [
+  { strength: 0, label: '磨砂清晰', shortLabel: '0%', desc: '厚磨砂固定高对比，弱化透底折射，文字图标最醒目' },
+  { strength: 25, label: '高对比', shortLabel: '25%', desc: '柔和半透底衬 + 固定前景色，兼顾质感与防误反色' },
+  { strength: 50, label: '柔和均衡', shortLabel: '50%', desc: '轻柔通透与稳定高对比并存，日常浏览舒适耐看' },
+  { strength: 80, label: '晶透光感', shortLabel: '80%', desc: '推荐默认：超薄液态玻璃 + 随底色自动变深与反色' },
+  { strength: 100, label: '极致通透', shortLabel: '100%', desc: '零赋色纯原生液态玻璃折射，还原最强沉浸光感' }
+];
+
+export function normalizeDockGlassStrength(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return DOCK_GLASS_STRENGTH_DEFAULT;
+  }
+  const clamped: number = Math.max(DOCK_GLASS_STRENGTH_MIN, Math.min(DOCK_GLASS_STRENGTH_MAX, raw));
+  return Math.round(clamped);
+}
+
+export function dockGlassStrengthTierLabel(raw: number): string {
+  const s: number = normalizeDockGlassStrength(raw);
+  for (let i = 0; i < DOCK_GLASS_PRESETS.length; i++) {
+    if (DOCK_GLASS_PRESETS[i].strength === s) {
+      return DOCK_GLASS_PRESETS[i].label;
+    }
+  }
+  if (s >= 90) {
+    return '极致通透';
+  }
+  if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+    return '晶透光感';
+  }
+  if (s >= 35) {
+    return '柔和均衡';
+  }
+  if (s >= 15) {
+    return '高对比';
+  }
+  return '磨砂清晰';
+}
+
+export function dockGlassStrengthSummary(raw: number): string {
+  const s: number = normalizeDockGlassStrength(raw);
+  return dockGlassStrengthTierLabel(s) + ' · ' + String(s) + '%';
+}
+
 /**
  * 双皮肤液态玻璃材质引擎（移植自 Agent Mobile）：
  * - hdsOn = true ：沉浸光感 · 液态玻璃（原生 API 26 ImmersiveMaterial + Rosen 实时玻璃模糊）
@@ -17,6 +73,7 @@ export class Mat {
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
   private static cachedDark: boolean = false;
+  private static cachedDockStrength: number = -1;
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
@@ -30,6 +87,21 @@ export class Mat {
     Mat.overlayCache = undefined;
     Mat.thickCache = undefined;
     Mat.cachedQuality = '';
+    Mat.cachedDockStrength = -1;
+  }
+
+  private static hexAlpha(alpha: number): string {
+    const clamped: number = Math.max(0, Math.min(255, Math.round(alpha)));
+    const hex: string = clamped.toString(16).toUpperCase();
+    return hex.length < 2 ? ('0' + hex) : hex;
+  }
+
+  static resolveDockGlassStrength(strength?: number): number {
+    if (strength !== undefined && Number.isFinite(strength)) {
+      return normalizeDockGlassStrength(strength);
+    }
+    const stored: number | undefined = AppStorage.get<number>('dockGlassStrength');
+    return stored !== undefined ? normalizeDockGlassStrength(stored) : DOCK_GLASS_STRENGTH_DEFAULT;
   }
 
   private static resolveQuality(quality: string = ''): string {
@@ -47,6 +119,7 @@ export class Mat {
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
       Mat.cachedDark = dark;
+      Mat.cachedDockStrength = -1;
     }
     return q;
   }
@@ -198,26 +271,88 @@ export class Mat {
     return Mat.titlePillCache as uiMaterial.Material;
   }
 
-  /** 底部悬浮主导航胶囊与底栏快捷圆钮（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感，叠加主题半透明磨砂赋色并固定高对比前景色，杜绝异质封面背景下的反色误判与发灰发暗） */
-  static dockCapsule(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、非低算力档且光感强度 ≥ 60%） */
+  static dockUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
+    if (!Mat.useNativeGlass(on, inScope, quality) || Mat.isLowComputeLevel()) {
+      return false;
+    }
+    return Mat.resolveDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD;
+  }
+
+  /**
+   * 底部悬浮主导航胶囊与底栏快捷圆钮（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感）：
+   * - 支持 0%~100% 底部沉浸光感强度实时无级调节；
+   * - ≥ 60%（默认 80%）：ULTRA_THIN/THIN 超薄液态玻璃 + 极轻/零赋色 + 系统自动随底色变深反色（100% 还原零赋色纯原生折射）；
+   * - < 60%：渐进增强半透明磨砂底衬并固定高对比前景色，兼顾可读性与防异质封面反色干扰。
+   */
+  static dockCapsule(
+    on: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
     const q: string = Mat.syncCache(dark, quality);
+    const s: number = Mat.resolveDockGlassStrength(strength);
+    if (s !== Mat.cachedDockStrength) {
+      Mat.dockCapsuleCache = undefined;
+      Mat.cachedDockStrength = s;
+    }
     if (Mat.dockCapsuleCache === undefined) {
       const isSoft: boolean = q === 'soft';
-      const tint: string = Mat.isLowComputeLevel()
-        ? (dark ? '#E0161B26' : '#E8FFFFFF')
-        : (isSoft
-          ? (dark ? '#BF141A26' : '#C7FFFFFF')
-          : (dark ? '#AD141A26' : '#A6FFFFFF'));
+      const invert: boolean = !Mat.isLowComputeLevel() && s >= DOCK_GLASS_INVERT_THRESHOLD;
+      let style: uiMaterial.ImmersiveStyle;
+      if (s >= 75) {
+        style = (isSoft && s < 90) ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN;
+      } else if (s >= 45) {
+        style = uiMaterial.ImmersiveStyle.THIN;
+      } else if (s >= 20) {
+        style = uiMaterial.ImmersiveStyle.REGULAR;
+      } else {
+        style = uiMaterial.ImmersiveStyle.THICK;
+      }
+
+      let tint: string | undefined = undefined;
+      if (Mat.isLowComputeLevel()) {
+        const tLow: number = s / 100;
+        const lowAlpha: number = dark
+          ? (0xE6 - tLow * (0xE6 - 0xB8))
+          : (0xEB - tLow * (0xEB - 0xC2));
+        tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
+      } else if (s < 95) {
+        if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+          const frac: number = (95 - s) / 35;
+          const baseAlpha: number = dark
+            ? (0x0A + frac * (0x3A - 0x0A))
+            : (0x0A + frac * (0x3D - 0x0A));
+          const softBoost: number = isSoft ? 0x10 : 0;
+          tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + (dark ? '141A26' : 'FFFFFF');
+        } else {
+          const frac: number = (DOCK_GLASS_INVERT_THRESHOLD - s) / DOCK_GLASS_INVERT_THRESHOLD;
+          const baseAlpha: number = dark
+            ? (0x66 + frac * (0xCC - 0x66))
+            : (0x64 + frac * (0xCC - 0x64));
+          const softBoost: number = isSoft ? 0x0C : 0;
+          tint = '#' + Mat.hexAlpha(Math.min(0xDC, baseAlpha + softBoost)) + (dark ? '141A26' : 'FFFFFF');
+        }
+      }
+
+      const t: number = s / 100;
+      const lightAlpha: number = dark
+        ? (0x47 + t * (0xB8 - 0x47))
+        : (0x80 + t * (0xFF - 0x80));
+      const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+
       Mat.dockCapsuleCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
+        style,
         tint,
         true,
         true,
-        dark ? '#99FFFFFF' : '#FFFFFFFF',
-        false
+        lightColor,
+        invert
       );
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
@@ -291,19 +426,91 @@ export class Mat {
     return dark ? '#A0A9B8' : '#61666D';
   }
 
-  /** 底部 Dock 栏主图标色（搜索等快捷圆钮，高对比主题纯色，不受异质封面误反色影响） */
-  static dockIcon(dark: boolean = Tokens.isDark): ResourceColor {
+  /** 底部 Dock 栏主图标色：高强度原生光感开启自动反色时跟随系统反色资源，低强度磨砂/实色下固定高对比主题纯色 */
+  static dockIcon(
+    dark: boolean = Tokens.isDark,
+    glass: boolean = true,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+      return $r('sys.color.icon_primary');
+    }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 底部 Dock 栏未选中页签图标色（兼顾清晰辨识度与选中态层级） */
-  static dockTabIcon(dark: boolean = Tokens.isDark): ResourceColor {
+  /** 底部 Dock 栏未选中页签图标色：高强度自动反色下采用高辨识 primary 反色资源，低强度下采用固定高对比色 */
+  static dockTabIcon(
+    dark: boolean = Tokens.isDark,
+    glass: boolean = true,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+      return $r('sys.color.icon_primary');
+    }
     return dark ? '#DCE2EC' : '#262A33';
   }
 
-  /** 底部 Dock 栏未选中页签文字色（兼顾清晰辨识度与选中态层级） */
-  static dockTabFg(dark: boolean = Tokens.isDark): ResourceColor {
+  /** 底部 Dock 栏未选中页签文字色：高强度自动反色下采用高辨识 primary 反色资源，低强度下采用固定高对比色 */
+  static dockTabFg(
+    dark: boolean = Tokens.isDark,
+    glass: boolean = true,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.dockUsesColorInvert(glass, true, quality, strength)) {
+      return $r('sys.color.font_primary');
+    }
     return dark ? '#DCE2EC' : '#262A33';
+  }
+
+  /** 底部 Dock 栏 Rosen GPU 模糊回退：原生沉浸光感开启时返回 undefined 严防双重模糊，非原生回退时同步响应 0%~100% 强度 */
+  static dockEffect(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(glass, inScope, quality)) {
+      return undefined;
+    }
+    if (!glass) {
+      return undefined;
+    }
+    const q: string = Mat.resolveQuality(quality);
+    if (q === 'smooth') {
+      return undefined;
+    }
+    return Mat.buildDockBlurEffect(dark, q === 'soft', Mat.resolveDockGlassStrength(strength));
+  }
+
+  /** 外观设置预览舞台专用底栏光感模糊参数（直观实时呈现不同强度档位的通透与磨砂变化） */
+  static dockPreviewEffect(dark: boolean, strength: number, quality: string = ''): BackgroundEffectOptions {
+    const q: string = Mat.resolveQuality(quality);
+    return Mat.buildDockBlurEffect(dark, q === 'soft', normalizeDockGlassStrength(strength));
+  }
+
+  private static buildDockBlurEffect(dark: boolean, isSoft: boolean, strength: number): BackgroundEffectOptions {
+    const t: number = normalizeDockGlassStrength(strength) / 100;
+    const radius: number = Math.round((isSoft ? 26 : 32) - t * (isSoft ? 10 : 15));
+    const saturation: number = Number(((isSoft ? 1.04 : 1.06) + t * (isSoft ? 0.24 : 0.46)).toFixed(2));
+    const brightness: number = dark
+      ? Number((0.98 - t * 0.05).toFixed(2))
+      : Number((1.00 + t * 0.03).toFixed(2));
+    const alpha: number = dark
+      ? Math.round(0xCC - t * (0xCC - 0x30))
+      : Math.round(0xD6 - t * (0xD6 - 0x36));
+    const opts: BackgroundEffectOptions = {
+      radius: radius,
+      saturation: saturation,
+      brightness: brightness,
+      color: '#' + Mat.hexAlpha(alpha) + (dark ? '141A26' : 'FFFFFF'),
+      adaptiveColor: AdaptiveColor.DEFAULT,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+    return opts;
   }
 
   /** 悬浮胶囊/圆钮底色：原生沉浸光感开启时必须完全透明，避免遮挡材质层 */

@@ -19,6 +19,7 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
+import { DOCK_GLASS_STRENGTH_DEFAULT, normalizeDockGlassStrength } from '../../common/Mat';
 import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
 import { DEFAULT_SPONSOR_SERVER, SponsorBlockApi, defaultSponsorActions, normalizeSponsorServer } from '../api/SponsorBlockApi';
@@ -185,6 +186,7 @@ export interface AppSettings {
   uiScale: number; // 0 跟随系统 | 0.75~1.25 界面显示缩放倍率
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
+  dockGlassStrength: number; // 0~100 底部导航栏沉浸光感强度（默认 80；≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
   motionMode: string; // 'vivid' | 'classic'
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'
@@ -459,6 +461,7 @@ export function defaultAppSettings(): AppSettings {
     uiScale: UI_SCALE_DEFAULT,
     hdsOn: true,
     materialQuality: 'exquisite',
+    dockGlassStrength: DOCK_GLASS_STRENGTH_DEFAULT,
     motionMode: MOTION_VIVID,
     longTakeTransitionOn: true,
     itemEnterAnim: 'scale',
@@ -1368,6 +1371,7 @@ export class PrefsStore {
         out.uiScale = normalizeUiScale(mergeNum('uiScale', def.uiScale));
         out.materialQuality = mergeStr('materialQuality', def.materialQuality);
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
+        out.dockGlassStrength = normalizeDockGlassStrength(mergeNum('dockGlassStrength', def.dockGlassStrength));
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
         out.reduceMotion = out.motionMode === MOTION_CLASSIC;
@@ -1894,6 +1898,7 @@ export class PrefsStore {
 
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
+    next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
     next.fontScale = normalizeFontScale(next.fontScale);
     next.uiScale = normalizeUiScale(next.uiScale);
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
@@ -1923,6 +1928,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('uiScale', cfg.uiScale);
     AppStorage.setOrCreate('hdsOn', cfg.hdsOn);
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
+    AppStorage.setOrCreate('dockGlassStrength', normalizeDockGlassStrength(cfg.dockGlassStrength));
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
     AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
     AppStorage.setOrCreate('itemEnterAnim', Motion.normalizeItemEnterAnim(cfg.itemEnterAnim));
