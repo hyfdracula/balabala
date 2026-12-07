@@ -47,6 +47,15 @@ export interface CommentFetchMeta {
   serverTotalCount: number;
 }
 
+export interface CommentThreadResult {
+  ok: boolean;
+  root: CommentItem | null;
+  replies: CommentItem[];
+  totalCount: number;
+  hasMore: boolean;
+  errorMsg: string;
+}
+
 interface CommentCursorState {
   source: string; // 'wbi_main' | 'main' | 'legacy'
   nextOffset: string;
@@ -1632,12 +1641,14 @@ export class BiliVideoApi {
     page: number = 1,
     sort: number = 2,
     fallbackUpMid: number = 0,
-    extraUpMids?: number[]
+    extraUpMids?: number[],
+    seekRpid: string = ''
   ): Promise<CommentItem[]> {
     const effectiveOid: string = normalizeReplyOid(oid);
     if (effectiveOid === '' || effectiveOid === '0') {
       return [];
     }
+    const cleanSeekRpid: string = seekRpid.trim();
     const mode: number = (sort === 2 || sort === 0) ? 2 : 3; // 3=按热度 2=按时间
     const metaKey: string = String(type) + '_' + effectiveOid;
     const cursorKey: string = metaKey + '_' + String(mode);
@@ -1666,7 +1677,7 @@ export class BiliVideoApi {
         'web_location': '1315875'
       };
       if (includeSeek) {
-        params['seek_rpid'] = '';
+        params['seek_rpid'] = cleanSeekRpid;
       }
       let res: HttpJsonResult = await BiliHttp.getWbiJson(
         BILI_API_BASE + '/x/v2/reply/wbi/main',
@@ -1698,15 +1709,19 @@ export class BiliVideoApi {
 
     const tryCursorMain = async (nextVal: number): Promise<ParsedCommentPage | null> => {
       await BiliHttp.ensureBuvid();
+      const cursorParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'mode': String(mode),
+        'next': String(nextVal),
+        'ps': '20'
+      };
+      if (isFirstPage && cleanSeekRpid !== '') {
+        cursorParams['seek_rpid'] = cleanSeekRpid;
+      }
       const res: HttpJsonResult = await BiliHttp.getJson(
         BILI_API_BASE + '/x/v2/reply/main',
-        {
-          'type': String(type),
-          'oid': effectiveOid,
-          'mode': String(mode),
-          'next': String(nextVal),
-          'ps': '20'
-        }
+        cursorParams
       );
       if (!res.ok) {
         if (BiliVideoApi.isCommentClosedCode(res.code)) {
@@ -1960,6 +1975,222 @@ export class BiliVideoApi {
       serverTotalCount: acceptedPage.serverTotal > 0 ? acceptedPage.serverTotal : (isFirstPage ? 0 : prevMeta2.serverTotalCount)
     });
     return outcome.items;
+  }
+
+  /** 按评论区 oid/type 与根评论/目标评论 rpid 精确定位评论楼层（供消息通知直达与回复） */
+  static async fetchCommentThread(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    targetRpid: string = '',
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[]
+  ): Promise<CommentThreadResult> {
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRoot: string = rootRpid.trim();
+    const cleanTarget: string = targetRpid.trim();
+    const seedRoot: string = cleanRoot !== '' ? cleanRoot : cleanTarget;
+    if (effectiveOid === '' || effectiveOid === '0' || seedRoot === '' || type <= 0) {
+      return { ok: false, root: null, replies: [], totalCount: 0, hasMore: false, errorMsg: '评论定位参数无效' };
+    }
+    await BiliHttp.ensureBuvid();
+
+    const hasRpid = (arr: CommentItem[], id: string): boolean => {
+      if (id === '') {
+        return false;
+      }
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i].rpid === id) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const parseReplyArray = (rawArr: Object | undefined, upMidSet: Set<string>): CommentItem[] => {
+      const out: CommentItem[] = [];
+      if (!Array.isArray(rawArr)) {
+        return out;
+      }
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < rawArr.length; i++) {
+        const obj: Record<string, Object> | null = asObj(rawArr[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const item: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+        if (item !== null && !seen.has(item.rpid)) {
+          seen.add(item.rpid);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+
+    const tryDetailApi = async (rId: string, anchorId: string): Promise<CommentThreadResult | null> => {
+      const params: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': rId,
+        'ps': '20'
+      };
+      if (anchorId !== '' && anchorId !== rId) {
+        params['rpid'] = anchorId;
+      }
+      const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/v2/reply/detail', params);
+      if (!res.ok || res.raw === null) {
+        return null;
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      if (data === null) {
+        return null;
+      }
+      const upperObj: Record<string, Object> | null = asObj(data['upper']);
+      const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+      const rootObj: Record<string, Object> | null = asObj(data['root']);
+      const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
+      if (rootItem === null) {
+        return null;
+      }
+      const subItems: CommentItem[] = parseReplyArray(rootObj !== null ? rootObj['replies'] : undefined, upMidSet);
+      const totalCnt: number = Math.max(rootItem.replyCount, subItems.length);
+      return {
+        ok: true,
+        root: rootItem,
+        replies: subItems,
+        totalCount: totalCnt,
+        hasMore: totalCnt > subItems.length,
+        errorMsg: ''
+      };
+    };
+
+    // 1. 若明确是楼中楼子回复，优先走 /x/v2/reply/detail + rpid 直接锚定目标子评论附近 20 条
+    if (cleanRoot !== '' && cleanTarget !== '' && cleanTarget !== cleanRoot) {
+      const detailRes: CommentThreadResult | null = await tryDetailApi(cleanRoot, cleanTarget);
+      if (detailRes !== null && (hasRpid(detailRes.replies, cleanTarget) || detailRes.replies.length > 0 || detailRes.totalCount === 0)) {
+        return detailRes;
+      }
+    }
+
+    // 2. 走 /x/v2/reply/reply 拉取根评论及子回复（一级评论无回复时也能完整返回 data.root）
+    let lastErrMsg: string = '';
+    const replyRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/reply',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': seedRoot,
+        'pn': '1',
+        'ps': '20'
+      }
+    );
+    if (replyRes.ok && replyRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(replyRes.raw['data']);
+      if (data !== null) {
+        const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+        const rootObj: Record<string, Object> | null = asObj(data['root']);
+        const rootItem: CommentItem | null = rootObj !== null ? parseCommentObj(rootObj, effectiveOid, type, false, upMidSet) : null;
+        if (rootItem !== null) {
+          let subItems: CommentItem[] = parseReplyArray(data['replies'], upMidSet);
+          const pageObj: Record<string, Object> | null = asObj(data['page']);
+          const pageCnt: number = pageObj !== null ? asNum(pageObj['count'], 0) : 0;
+          const totalCnt: number = Math.max(pageCnt, rootItem.replyCount, subItems.length);
+          // 若目标子回复在末页（新收到的回复常位于时间序末尾），自动补拉末页
+          if (cleanTarget !== '' && cleanTarget !== rootItem.rpid && !hasRpid(subItems, cleanTarget) && pageCnt > 20) {
+            const lastPn: number = Math.ceil(pageCnt / 20);
+            if (lastPn > 1) {
+              const tailRes: HttpJsonResult = await BiliHttp.getJson(
+                BILI_API_BASE + '/x/v2/reply/reply',
+                {
+                  'type': String(type),
+                  'oid': effectiveOid,
+                  'root': seedRoot,
+                  'pn': String(lastPn),
+                  'ps': '20'
+                }
+              );
+              if (tailRes.ok && tailRes.raw !== null) {
+                const tailData: Record<string, Object> | null = asObj(tailRes.raw['data']);
+                if (tailData !== null) {
+                  const tailSubs: CommentItem[] = parseReplyArray(tailData['replies'], upMidSet);
+                  if (hasRpid(tailSubs, cleanTarget)) {
+                    subItems = tailSubs;
+                  }
+                }
+              }
+            }
+          }
+          return {
+            ok: true,
+            root: rootItem,
+            replies: subItems,
+            totalCount: totalCnt,
+            hasMore: totalCnt > subItems.length,
+            errorMsg: ''
+          };
+        }
+      }
+    } else {
+      if (replyRes.code === 12022) {
+        lastErrMsg = '该评论可能已被删除';
+      } else if (BiliVideoApi.isCommentClosedCode(replyRes.code)) {
+        lastErrMsg = replyRes.message !== '' ? replyRes.message : '评论区已关闭';
+      } else if (replyRes.message !== '') {
+        lastErrMsg = replyRes.message;
+      }
+    }
+
+    // 3. 兜底：若通知仅含子评论 rpid 而缺失 root_id，借助 /x/v2/reply/main?seek_rpid 反查真实根评论
+    const seekId: string = cleanTarget !== '' ? cleanTarget : seedRoot;
+    const seekRes: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/main',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'mode': '3',
+        'seek_rpid': seekId,
+        'ps': '5'
+      }
+    );
+    if (seekRes.ok && seekRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(seekRes.raw['data']);
+      const replies = data !== null ? data['replies'] : undefined;
+      if (data !== null && Array.isArray(replies) && replies.length > 0) {
+        const firstObj: Record<string, Object> | null = asObj(replies[0] as Object);
+        const upperObj: Record<string, Object> | null = asObj(data['upper']);
+        const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+        const rootItem: CommentItem | null = firstObj !== null ? parseCommentObj(firstObj, effectiveOid, type, false, upMidSet) : null;
+        if (rootItem !== null) {
+          const previewSubs: CommentItem[] = parseReplyArray(firstObj !== null ? firstObj['replies'] : undefined, upMidSet);
+          if (rootItem.rpid === seedRoot || rootItem.rpid === cleanTarget || hasRpid(previewSubs, seekId)) {
+            if (rootItem.rpid !== seedRoot && rootItem.replyCount > previewSubs.length) {
+              const resolvedDetail: CommentThreadResult | null = await tryDetailApi(rootItem.rpid, seekId);
+              if (resolvedDetail !== null) {
+                return resolvedDetail;
+              }
+            }
+            return {
+              ok: true,
+              root: rootItem,
+              replies: previewSubs,
+              totalCount: Math.max(rootItem.replyCount, previewSubs.length),
+              hasMore: rootItem.replyCount > previewSubs.length,
+              errorMsg: ''
+            };
+          }
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      root: null,
+      replies: [],
+      totalCount: 0,
+      hasMore: false,
+      errorMsg: lastErrMsg !== '' ? lastErrMsg : '未找到对应评论，可能已被删除'
+    };
   }
 
   static async fetchSubComments(

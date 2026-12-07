@@ -26,6 +26,7 @@ import {
   AiOutlinePart,
   AiSummaryItem,
   CommentItem,
+  CommentJumpTarget,
   DanmakuItem,
   FansMedalItem,
   FavFolderItem,
@@ -55,7 +56,7 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi, OwnerCardStats } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentFetchMeta, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
@@ -651,6 +652,11 @@ export struct PlayerPage {
   @State private subReplyDraft: string = '';
   @State private subReplyPics: UploadedDynPic[] = [];
   @State private subReplyUploading: boolean = false;
+  @State private subForceShowRoot: boolean = false;
+  @State private highlightMainRpid: string = '';
+  @State private highlightSubRpid: string = '';
+  private pendingCommentJump: CommentJumpTarget | null = null;
+  private subListScroller: Scroller = new Scroller();
   @State private episodeSheetOpen: boolean = false;
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
   @State private danmakuLineHeight: number = 1.28;
@@ -1106,8 +1112,31 @@ export struct PlayerPage {
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
     }
     this.currentEpId = this.param.epId !== undefined ? this.param.epId : 0;
+    const hasCommentJump: boolean = this.param.commentJump !== undefined;
+    if (hasCommentJump && this.param.commentJump !== undefined) {
+      this.pendingCommentJump = this.param.commentJump;
+      this.highlightMainRpid = this.param.commentJump.rootId !== ''
+        ? this.param.commentJump.rootId
+        : this.param.commentJump.targetRpid;
+    }
     this.panelTabs = buildPlayerPanelTabs(cfg, this.param.isBangumi === true);
-    let initialTab: string = cfg.defaultVideoTab;
+    if (hasCommentJump || this.param.initialTab === 'comments') {
+      let hasCommentsTab: boolean = false;
+      for (let i = 0; i < this.panelTabs.length; i++) {
+        if (this.panelTabs[i].id === 'comments') {
+          hasCommentsTab = true;
+          break;
+        }
+      }
+      if (!hasCommentsTab) {
+        const nextTabs: SegmentOption[] = this.panelTabs.slice();
+        nextTabs.splice(Math.min(1, nextTabs.length), 0, { id: 'comments', label: '评论' });
+        this.panelTabs = nextTabs;
+      }
+    }
+    let initialTab: string = hasCommentJump
+      ? 'comments'
+      : ((this.param.initialTab !== undefined && this.param.initialTab !== '') ? this.param.initialTab : cfg.defaultVideoTab);
     let foundInitial: boolean = false;
     for (let i = 0; i < this.panelTabs.length; i++) {
       if (this.panelTabs[i].id === initialTab) {
@@ -1137,7 +1166,7 @@ export struct PlayerPage {
     this.foldTransitionSuppressUntil = 0;
     this.lastWinLandscape = this.winWidthVp > this.winHeightVp && this.winHeightVp > 0;
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
-    if (cfg.autoFullscreenOnEnter && !this.isFullscreen) {
+    if (cfg.autoFullscreenOnEnter && !hasCommentJump && !this.isFullscreen) {
       this.isFullscreen = true;
       this.infoPanelMounted = false;
       const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
@@ -3850,9 +3879,12 @@ export struct PlayerPage {
     }
     this.loadingCommentOid = cleanOid;
     this.commentsLoading = true;
+    const seekRpid: string = this.pendingCommentJump !== null
+      ? (this.pendingCommentJump.targetRpid !== '' ? this.pendingCommentJump.targetRpid : this.pendingCommentJump.rootId)
+      : '';
     try {
       const list: CommentItem[] = await BiliVideoApi.fetchComments(
-        cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+        cleanOid, 1, 1, mode, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids(), seekRpid
       );
       if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || reqSeq !== this.commentReqSeq || mode !== this.commentSortMode) {
         return;
@@ -3869,12 +3901,89 @@ export struct PlayerPage {
       this.loadingCommentOid = '';
       this.commentsLoading = false;
       this.scheduleMainAvatarScan(list, true);
+      if (this.pendingCommentJump !== null) {
+        void this.consumePendingCommentJump(cleanOid, sessionSeq);
+      }
     } catch (_e) {
       if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && reqSeq === this.commentReqSeq) {
         this.commentLoadError = '评论加载异常';
         this.loadingCommentOid = '';
         this.commentsLoading = false;
       }
+    }
+  }
+
+  private async consumePendingCommentJump(resolvedOid: string, sessionSeq: number): Promise<void> {
+    const jump: CommentJumpTarget | null = this.pendingCommentJump;
+    if (jump === null) {
+      return;
+    }
+    this.pendingCommentJump = null;
+    const oid: string = jump.oid !== '' ? jump.oid : resolvedOid;
+    const ctype: number = jump.type > 0 ? jump.type : 1;
+    const rootId: string = jump.rootId !== '' ? jump.rootId : jump.targetRpid;
+    const targetId: string = jump.targetRpid !== '' ? jump.targetRpid : rootId;
+    if (oid === '' || rootId === '') {
+      return;
+    }
+    const thread: CommentThreadResult = await BiliVideoApi.fetchCommentThread(
+      oid, ctype, rootId, targetId, this.resolveCurrentOwnerMid(), this.resolveCurrentStaffMids()
+    );
+    if (this.pageDisposed || !this.pageActive || sessionSeq !== this.videoSessionSeq) {
+      return;
+    }
+    if (!thread.ok || thread.root === null) {
+      Toast.info(thread.errorMsg !== '' ? thread.errorMsg : '未找到对应评论，可能已被删除');
+      return;
+    }
+    const rootItem: CommentItem = thread.root;
+    this.highlightMainRpid = rootItem.rpid;
+    this.highlightSubRpid = targetId;
+    // 确保主评论列表顶部也能看到该楼层
+    let existsInMain: boolean = false;
+    for (let i = 0; i < this.comments.length; i++) {
+      if (this.comments[i].rpid === rootItem.rpid) {
+        existsInMain = true;
+        break;
+      }
+    }
+    if (!existsInMain) {
+      this.comments = [rootItem].concat(this.comments);
+    }
+    this.subForceShowRoot = true;
+    this.subRoot = rootItem;
+    this.subReplies = thread.replies;
+    this.subPage = 1;
+    this.subHasMore = thread.hasMore;
+    this.subLoadingMore = false;
+    this.subLoading = false;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    let matchedIdx: number = -1;
+    let matchedSub: CommentItem | null = null;
+    if (targetId !== '' && targetId !== rootItem.rpid) {
+      for (let i = 0; i < thread.replies.length; i++) {
+        if (thread.replies[i].rpid === targetId) {
+          matchedIdx = i;
+          matchedSub = thread.replies[i];
+          break;
+        }
+      }
+    }
+    this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+    this.subSheetOpen = true;
+    if (matchedIdx >= 0) {
+      const targetListIdx: number = matchedIdx + 1; // 0 号位为楼主原评论卡片
+      setTimeout(() => {
+        if (!this.pageDisposed && this.subSheetOpen) {
+          try {
+            this.subListScroller.scrollToIndex(targetListIdx, true, ScrollAlign.CENTER);
+          } catch (_e) {
+          }
+        }
+      }, 150);
     }
   }
 
@@ -6229,6 +6338,10 @@ export struct PlayerPage {
     }
     this.switchedInPlace = true;
     this.suppressStoryAutoRedirect = true;
+    this.pendingCommentJump = null;
+    this.highlightMainRpid = '';
+    this.highlightSubRpid = '';
+    this.subForceShowRoot = false;
     HeroTransition.clearPendingPlayerSource();
     if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
       this.videoW = item.width;
@@ -7515,6 +7628,8 @@ export struct PlayerPage {
 
   private openSubReplies(c: CommentItem): void {
     Haptics.tap();
+    this.subForceShowRoot = false;
+    this.highlightSubRpid = '';
     this.subRoot = c;
     this.subReplyTarget = null;
     this.subReplyDraft = '';
@@ -8545,14 +8660,14 @@ export struct PlayerPage {
       .alignItems(VerticalAlign.Center)
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
-      if (this.subLoading && this.subReplies.length === 0) {
+      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
         Column() {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
-      } else if (this.subReplies.length === 0) {
+      } else if (this.subReplies.length === 0 && !(this.subRoot !== null && (this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot))) {
         Column() {
           Text('暂无回复，快来抢沙发吧')
             .fontSize(Tokens.fsFoot)
@@ -8562,8 +8677,8 @@ export struct PlayerPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12 }) {
-          if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
+        List({ space: 12, scroller: this.subListScroller }) {
+          if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.subRoot !== null) {
             ListItem() {
               Row({ space: 10 }) {
                 Image(this.subRoot.avatar)
@@ -8588,6 +8703,17 @@ export struct PlayerPage {
                         .margin({ left: 5 })
                         .flexShrink(0)
                     }
+                    if (this.highlightSubRpid !== '' && this.highlightSubRpid === this.subRoot.rpid) {
+                      Text('定位评论')
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accentSoft)
+                        .margin({ left: 5 })
+                        .flexShrink(0)
+                    }
                   }
                   .width('100%')
                   RichEmoteText({
@@ -8607,14 +8733,26 @@ export struct PlayerPage {
                 .layoutWeight(1).alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 18, right: 18, top: 8, bottom: 10 })
-              .backgroundColor(Tokens.surface2)
+              .padding({ left: 18, right: 18, top: 10, bottom: 12 })
+              .backgroundColor(this.highlightSubRpid !== '' && this.highlightSubRpid === this.subRoot.rpid ? Tokens.accentSoft : Tokens.surface2)
               .alignItems(VerticalAlign.Top)
+            }
+          }
+          if (this.subReplies.length === 0 && !this.subLoading) {
+            ListItem() {
+              Column() {
+                Text('暂无其他回复，在下方直接回复该评论')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
             }
           }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
-              if (this.isAiFolded(c, 'sub_' + c.rpid)) {
+              if (this.isAiFolded(c, 'sub_' + c.rpid) && c.rpid !== this.highlightSubRpid) {
                 Row() {
                   AiCommentFoldBar({
                     reason: c.aiBotReason ?? '',
@@ -8678,6 +8816,17 @@ export struct PlayerPage {
                       if (c.upLiked === true) {
                         Text('UP赞过')
                           .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid) {
+                        Text('定位回复')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
@@ -8784,7 +8933,8 @@ export struct PlayerPage {
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 18, right: 18, top: 4, bottom: 4 })
+              .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
               .parallelGesture(
                 LongPressGesture({ repeat: false, duration: 420 })
@@ -8797,7 +8947,7 @@ export struct PlayerPage {
               )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
 
           ListItem() {
             Row() {
@@ -13429,7 +13579,7 @@ export struct PlayerPage {
                     }
                     ForEach(this.comments, (c: CommentItem, cIdx: number) => {
                       ListItem() {
-                        if (this.isAiFolded(c, c.rpid)) {
+                        if (this.isAiFolded(c, c.rpid) && c.rpid !== this.highlightMainRpid) {
                           AiCommentFoldBar({
                             reason: c.aiBotReason ?? '',
                             score: c.aiBotScore ?? 0,
@@ -13498,6 +13648,17 @@ export struct PlayerPage {
                                 if (c.upLiked === true) {
                                   Text('UP赞过')
                                     .fontSize(9.5)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+                                  Text('定位评论')
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Medium)
                                     .fontColor(Tokens.accent)
                                     .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                     .borderRadius(4)
@@ -13712,7 +13873,9 @@ export struct PlayerPage {
                         .padding(12)
                         .borderRadius(Tokens.rCard)
                         .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
+                        .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
+                          ? { width: 1.2, color: Tokens.accent }
+                          : Mat.cardBorder(this.hdsOn))
                         .parallelGesture(
                           LongPressGesture({ repeat: false, duration: 420 })
                             .onAction(() => {
@@ -13724,7 +13887,7 @@ export struct PlayerPage {
                         )
                         }
                       }
-                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                     ListItem() {
                       Column({ space: 6 }) {
                         if (this.commentLoadingMore) {

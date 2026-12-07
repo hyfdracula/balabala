@@ -14,11 +14,12 @@ import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
+  CommentJumpTarget,
   UpSpaceRouteParam,
   UploadedDynPic
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
-import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { BILI_API_BASE, BiliHttp, HttpJsonResult } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -110,6 +111,23 @@ export struct ArticleDetailPage {
   @State private commentUploading: boolean = false;
   @State private emoteOpen: boolean = false;
   @State private unfoldedAiCommentIds: string[] = [];
+  @State private subSheetOpen: boolean = false;
+  @State private subTarget: CommentItem | null = null;
+  @State private subReplies: CommentItem[] = [];
+  @State private subLoading: boolean = false;
+  @State private subLoadingMore: boolean = false;
+  @State private subHasMore: boolean = true;
+  @State private subReplyTarget: CommentItem | null = null;
+  @State private subReplyDraft: string = '';
+  @State private subReplyPics: UploadedDynPic[] = [];
+  @State private subReplyUploading: boolean = false;
+  @State private subEmoteOpen: boolean = false;
+  @State private subForceShowRoot: boolean = false;
+  @State private highlightMainRpid: string = '';
+  @State private highlightSubRpid: string = '';
+  private subPage: number = 1;
+  private pendingCommentJump: CommentJumpTarget | null = null;
+  private subListScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
   private commentReqSeq: number = 0;
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
@@ -122,6 +140,12 @@ export struct ArticleDetailPage {
     this.authorName = this.param.authorName ?? '';
     this.authorMid = this.param.authorMid ?? 0;
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
+    if (this.param.commentJump !== undefined) {
+      this.pendingCommentJump = this.param.commentJump;
+      this.highlightMainRpid = this.param.commentJump.rootId !== ''
+        ? this.param.commentJump.rootId
+        : this.param.commentJump.targetRpid;
+    }
     void this.loadArticle();
   }
 
@@ -163,13 +187,18 @@ export struct ArticleDetailPage {
       return;
     }
     this.commentsLoading = true;
+    const seekRpid: string = this.pendingCommentJump !== null
+      ? (this.pendingCommentJump.targetRpid !== '' ? this.pendingCommentJump.targetRpid : this.pendingCommentJump.rootId)
+      : '';
     try {
       const list: CommentItem[] = await BiliVideoApi.fetchComments(
         targetOid,
         targetType,
         1,
         targetSort,
-        this.authorMid
+        this.authorMid,
+        undefined,
+        seekRpid
       );
       if (this.pageDisposed || reqSeq !== this.commentReqSeq || this.commentOid.trim() !== targetOid) {
         return;
@@ -177,10 +206,86 @@ export struct ArticleDetailPage {
       this.comments = list;
       this.commentsLoading = false;
       this.scheduleArticleAvatarScan(list, true);
+      if (this.pendingCommentJump !== null) {
+        void this.consumePendingCommentJump(targetOid, targetType);
+      }
     } catch (_e) {
       if (!this.pageDisposed && reqSeq === this.commentReqSeq) {
         this.commentsLoading = false;
       }
+    }
+  }
+
+  private async consumePendingCommentJump(resolvedOid: string, resolvedType: number): Promise<void> {
+    const jump: CommentJumpTarget | null = this.pendingCommentJump;
+    if (jump === null) {
+      return;
+    }
+    this.pendingCommentJump = null;
+    const oid: string = jump.oid !== '' ? jump.oid : resolvedOid;
+    const ctype: number = jump.type > 0 ? jump.type : (resolvedType > 0 ? resolvedType : 12);
+    const rootId: string = jump.rootId !== '' ? jump.rootId : jump.targetRpid;
+    const targetId: string = jump.targetRpid !== '' ? jump.targetRpid : rootId;
+    if (oid === '' || rootId === '') {
+      return;
+    }
+    const thread: CommentThreadResult = await BiliVideoApi.fetchCommentThread(
+      oid, ctype, rootId, targetId, this.authorMid
+    );
+    if (this.pageDisposed) {
+      return;
+    }
+    if (!thread.ok || thread.root === null) {
+      Toast.info(thread.errorMsg !== '' ? thread.errorMsg : '未找到对应评论，可能已被删除');
+      return;
+    }
+    const rootItem: CommentItem = thread.root;
+    this.highlightMainRpid = rootItem.rpid;
+    this.highlightSubRpid = targetId;
+    let existsInMain: boolean = false;
+    for (let i = 0; i < this.comments.length; i++) {
+      if (this.comments[i].rpid === rootItem.rpid) {
+        existsInMain = true;
+        break;
+      }
+    }
+    if (!existsInMain) {
+      this.comments = [rootItem].concat(this.comments);
+    }
+    this.subForceShowRoot = true;
+    this.subTarget = rootItem;
+    this.subReplies = thread.replies;
+    this.subPage = 1;
+    this.subHasMore = thread.hasMore;
+    this.subLoadingMore = false;
+    this.subLoading = false;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    let matchedIdx: number = -1;
+    let matchedSub: CommentItem | null = null;
+    if (targetId !== '' && targetId !== rootItem.rpid) {
+      for (let i = 0; i < thread.replies.length; i++) {
+        if (thread.replies[i].rpid === targetId) {
+          matchedIdx = i;
+          matchedSub = thread.replies[i];
+          break;
+        }
+      }
+    }
+    this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+    this.subSheetOpen = true;
+    if (matchedIdx >= 0) {
+      const targetListIdx: number = matchedIdx + 1;
+      setTimeout(() => {
+        if (!this.pageDisposed && this.subSheetOpen) {
+          try {
+            this.subListScroller.scrollToIndex(targetListIdx, true, ScrollAlign.CENTER);
+          } catch (_e) {
+          }
+        }
+      }, 150);
     }
   }
 
@@ -267,6 +372,12 @@ export struct ArticleDetailPage {
     }
     this.loading = false;
 
+    if (this.commentOid === '' && this.pendingCommentJump !== null && this.pendingCommentJump.oid !== '') {
+      this.commentOid = this.pendingCommentJump.oid;
+      if (this.pendingCommentJump.type > 0) {
+        this.commentType = this.pendingCommentJump.type;
+      }
+    }
     if (this.commentOid !== '') {
       await this.loadArticleComments(this.commentSortMode);
     }
@@ -505,6 +616,513 @@ export struct ArticleDetailPage {
     });
   }
 
+  private toggleCommentLike(c: CommentItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        const cloned: CommentItem[] = this.comments.slice();
+        if (idx >= 0 && idx < cloned.length) {
+          const cur: CommentItem = cloned[idx];
+          cloned[idx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
+          };
+          this.comments = cloned;
+        }
+      }
+    });
+  }
+
+  private toggleSubReplyLike(c: CommentItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        const cloned: CommentItem[] = this.subReplies.slice();
+        if (idx >= 0 && idx < cloned.length) {
+          const cur: CommentItem = cloned[idx];
+          cloned[idx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
+          };
+          this.subReplies = cloned;
+        }
+      } else {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private async pickArticleSubCommentPics(): Promise<void> {
+    if (this.subReplyUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.subReplyPics,
+      9,
+      (u: boolean) => { this.subReplyUploading = u; }
+    );
+    if (next !== null) {
+      this.subReplyPics = next;
+    }
+  }
+
+  private openSubReplies(c: CommentItem): void {
+    Haptics.tap();
+    this.subForceShowRoot = true;
+    this.highlightSubRpid = '';
+    this.subTarget = c;
+    this.subReplyTarget = null;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    this.subReplies = c.subReplies.slice();
+    this.subPage = 1;
+    this.subHasMore = true;
+    this.subLoadingMore = false;
+    this.subLoading = true;
+    this.subSheetOpen = true;
+    const targetRpid: string = c.rpid;
+    void BiliVideoApi.fetchSubComments(c.oid, c.type, c.rpid, 1, this.authorMid).then((list: CommentItem[]) => {
+      if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === targetRpid) {
+        if (list.length > 0) {
+          this.subReplies = list;
+        }
+        this.subHasMore = list.length >= 10;
+        this.subLoading = false;
+      }
+    });
+  }
+
+  private async loadMoreSubReplies(): Promise<void> {
+    if (this.subTarget === null || this.subLoading || this.subLoadingMore || !this.subHasMore) {
+      return;
+    }
+    const root: CommentItem = this.subTarget;
+    this.subLoadingMore = true;
+    const nextPage: number = this.subPage + 1;
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage, this.authorMid);
+    if (!this.pageDisposed && this.subTarget !== null && this.subTarget.rpid === root.rpid) {
+      if (more.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.subReplies.length; i++) {
+          seen.add(this.subReplies[i].rpid);
+        }
+        const merged: CommentItem[] = this.subReplies.slice();
+        let added: number = 0;
+        for (let i = 0; i < more.length; i++) {
+          if (!seen.has(more[i].rpid)) {
+            seen.add(more[i].rpid);
+            merged.push(more[i]);
+            added += 1;
+          }
+        }
+        this.subReplies = merged;
+        this.subPage = nextPage;
+        this.subHasMore = added > 0 && more.length >= 10;
+      } else {
+        this.subHasMore = false;
+      }
+    }
+    this.subLoadingMore = false;
+  }
+
+  private submitSubReplyNow(): void {
+    const raw: string = this.subReplyDraft.trim();
+    if ((raw === '' && this.subReplyPics.length === 0) || this.subTarget === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可回复评论');
+      return;
+    }
+    if (this.subReplyUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
+    const root: CommentItem = this.subTarget;
+    const childTarget: CommentItem | null = this.subReplyTarget;
+    const textPart: string = raw !== '' ? raw : '[图片]';
+    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
+    const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
+    const pics: UploadedDynPic[] = this.subReplyPics.slice();
+    Haptics.confirm();
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics).then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        this.subReplyDraft = '';
+        this.subReplyPics = [];
+        this.subReplyTarget = null;
+        this.subEmoteOpen = false;
+        Haptics.success();
+        Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.authorMid).then((list: CommentItem[]) => {
+          if (!this.pageDisposed && list.length > 0) {
+            this.subReplies = list;
+          }
+        });
+      } else {
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送回复失败');
+      }
+    });
+  }
+
+  @Builder
+  subReplyDrawer() {
+    Column({ space: 0 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text(this.subTarget !== null ? ('回复 @' + PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname)) : '全部回复')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.subTarget !== null) {
+            Text('共 ' + Math.max(this.subTarget.replyCount, this.subReplies.length) + ' 条回复')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.subSheetOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
+        Column() {
+          LoadingProgress().width(26).height(26).color(Tokens.accent)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 12, scroller: this.subListScroller }) {
+          if (this.subTarget !== null) {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(this.subTarget.avatar)
+                  .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                Column({ space: 4 }) {
+                  Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                    Text(PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname) + '（楼主）')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                    if (this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid) {
+                      Text('定位评论')
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accentSoft)
+                        .margin({ left: 5 })
+                        .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
+                  RichEmoteText({
+                    content: this.subTarget.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
+                  if (this.subTarget.images !== undefined && this.subTarget.images.length > 0) {
+                    CommentImageStrip({
+                      images: this.subTarget.images,
+                      thumbSize: 72,
+                      keyPrefix: 'asubr_' + this.subTarget.rpid
+                    })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 12 })
+              .backgroundColor(this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid ? Tokens.accentSoft : Tokens.surface2)
+              .alignItems(VerticalAlign.Top)
+            }
+          }
+          if (this.subReplies.length === 0 && !this.subLoading) {
+            ListItem() {
+              Column() {
+                Text('暂无其他回复，在下方直接回复该评论')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          }
+          ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(c.avatar)
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    if (c.mid > 0) {
+                      Haptics.tap();
+                      this.subSheetOpen = false;
+                      const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+                      this.stack.pushPathByName('up_space', up);
+                    }
+                  })
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid) {
+                        Text('定位回复')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                    }
+                    .layoutWeight(1)
+                    Text(Format.relativeTime(c.ctime))
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .flexShrink(0)
+                  }
+                  .width('100%')
+                  RichEmoteText({
+                    content: c.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20
+                  })
+                  if (c.images !== undefined && c.images.length > 0) {
+                    CommentImageStrip({
+                      images: c.images,
+                      thumbSize: 72,
+                      keyPrefix: 'asub_' + c.rpid
+                    })
+                  }
+                  Row({ space: 16 }) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                        .fontSize(13.5)
+                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                      Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                        .fontSize(11)
+                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                    }
+                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .onClick(() => {
+                      this.toggleSubReplyLike(c, sIdx);
+                    })
+
+                    Text('回复')
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .padding({ top: 4, bottom: 4, left: 4, right: 6 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.subReplyTarget = c;
+                      })
+                  }
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
+              .alignItems(VerticalAlign.Top)
+            }
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : ''))
+
+          if (this.subReplies.length > 0) {
+            ListItem() {
+              Row() {
+                if (this.subLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                } else if (!this.subHasMore) {
+                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+            }
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ top: 10, bottom: 8 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onReachEnd(() => {
+          void this.loadMoreSubReplies();
+        })
+      }
+
+      Column({ space: 6 }) {
+        if (this.subReplyTarget !== null) {
+          Row({ space: 6 }) {
+            Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
+              .fontSize(11.5)
+              .fontColor(Tokens.accent)
+            Blank()
+            Text('取消')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .onClick(() => { this.subReplyTarget = null; })
+          }
+          .width('100%')
+        }
+        CommentPicStrip({
+          pics: this.subReplyPics,
+          uploading: this.subReplyUploading,
+          onRemove: (idx: number) => {
+            const next: UploadedDynPic[] = this.subReplyPics.slice();
+            next.splice(idx, 1);
+            this.subReplyPics = next;
+          },
+          onAddMore: () => {
+            void this.pickArticleSubCommentPics();
+          }
+        })
+        if (this.subEmoteOpen) {
+          EmotePickerBar({
+            onPick: (tok: string) => {
+              this.subReplyDraft = this.subReplyDraft + tok;
+            }
+          })
+        }
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.face_smiling'))
+              .fontSize(18)
+              .fontColor([this.subEmoteOpen ? Tokens.accent : Tokens.dim])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            Haptics.tick();
+            this.subEmoteOpen = !this.subEmoteOpen;
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.picture_on_square'))
+              .fontSize(17)
+              .fontColor([(this.subReplyPics.length > 0 || this.subReplyUploading) ? Tokens.accent : Tokens.dim])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .onClick(() => {
+            Haptics.tap();
+            void this.pickArticleSubCommentPics();
+          })
+
+          TextInput({
+            text: this.subReplyDraft,
+            placeholder: this.subReplyTarget !== null
+              ? ('回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname) + '...')
+              : (this.subTarget !== null ? ('回复 @' + PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname) + '...') : '发表友善回复...')
+          })
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(Tokens.fsBody)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Tokens.surface2)
+            .borderRadius(Tokens.rPill)
+            .padding({ left: 12, right: 12 })
+            .onChange((v: string) => { this.subReplyDraft = v; })
+            .onSubmit(() => { this.submitSubReplyNow(); })
+
+          Text('发送')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => { this.submitSubReplyNow(); })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 14 })
+      .backgroundColor(Tokens.bg)
+      .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   @Builder
   pageTopBar() {
     SubPageHeader({
@@ -726,8 +1344,8 @@ export struct ArticleDetailPage {
                     })
                   } else {
                   Column({ space: 10 }) {
-                  ForEach(this.comments, (c: CommentItem) => {
-                    if (this.isAiFolded(c)) {
+                  ForEach(this.comments, (c: CommentItem, idx: number) => {
+                    if (this.isAiFolded(c) && c.rpid !== this.highlightMainRpid) {
                       AiCommentFoldBar({
                         reason: c.aiBotReason ?? '',
                         score: c.aiBotScore ?? 0,
@@ -796,6 +1414,17 @@ export struct ArticleDetailPage {
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
+                            if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+                              Text('定位评论')
+                                .fontSize(9.5)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                .borderRadius(4)
+                                .backgroundColor(Tokens.accentSoft)
+                                .margin({ left: 5 })
+                                .flexShrink(0)
+                            }
                           }
                           .layoutWeight(1)
                           Text(Format.relativeTime(c.ctime))
@@ -819,6 +1448,43 @@ export struct ArticleDetailPage {
                             keyPrefix: 'art_ci_' + c.rpid
                           })
                         }
+                        Row({ space: 14 }) {
+                          Row({ space: 4 }) {
+                            SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                              .fontSize(14)
+                              .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                            Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                              .fontSize(11)
+                              .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                          }
+                          .padding({ top: 4, bottom: 2, right: 4 })
+                          .onClick(() => {
+                            this.toggleCommentLike(c, idx);
+                          })
+
+                          Text('回复')
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                            .padding({ top: 4, bottom: 2, left: 2, right: 4 })
+                            .onClick(() => {
+                              this.openSubReplies(c);
+                            })
+
+                          if (c.replyCount > 0) {
+                            Row({ space: 2 }) {
+                              Text('共 ' + c.replyCount + ' 条回复')
+                                .fontSize(11.5)
+                                .fontColor(Tokens.accent)
+                              SymbolGlyph($r('sys.symbol.chevron_right'))
+                                .fontSize(11)
+                                .fontColor([Tokens.accent])
+                            }
+                            .padding({ top: 4, bottom: 2 })
+                            .onClick(() => {
+                              this.openSubReplies(c);
+                            })
+                          }
+                        }
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)
@@ -827,10 +1493,12 @@ export struct ArticleDetailPage {
                     .padding(10)
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
+                    .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
+                      ? { width: 1.2, color: Tokens.accent }
+                      : Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)
@@ -932,6 +1600,10 @@ export struct ArticleDetailPage {
             .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
           }
         }
+        Row().width(0).height(0)
+          .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+            this.subSheetOpen = false;
+          }))
       }
       .width('100%')
       .height('100%')

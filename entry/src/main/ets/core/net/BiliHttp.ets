@@ -606,10 +606,66 @@ export class BiliHttp {
     return base.indexOf('?') >= 0 ? (base + '&' + q) : (base + '?' + q);
   }
 
+  /** 将 JSON 中超出 JS 安全整数范围（>=16位）的纯数字字面量转为字符串，避免动态 ID / 评论 rpid 精度丢失 */
+  private static quoteUnsafeJsonInts(raw: string): string {
+    const len: number = raw.length;
+    let out: string = '';
+    let i: number = 0;
+    let inStr: boolean = false;
+    let escaped: boolean = false;
+    let segStart: number = 0;
+    while (i < len) {
+      const ch: number = raw.charCodeAt(i);
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === 92) { // '\\'
+          escaped = true;
+        } else if (ch === 34) { // '"'
+          inStr = false;
+        }
+        i += 1;
+        continue;
+      }
+      if (ch === 34) {
+        inStr = true;
+        i += 1;
+        continue;
+      }
+      if (ch >= 48 && ch <= 57) {
+        let j: number = i + 1;
+        while (j < len) {
+          const c2: number = raw.charCodeAt(j);
+          if (c2 >= 48 && c2 <= 57) {
+            j += 1;
+          } else {
+            break;
+          }
+        }
+        const nextCh: number = j < len ? raw.charCodeAt(j) : 0;
+        const prevCh: number = i > 0 ? raw.charCodeAt(i - 1) : 0;
+        const isFloatOrExp: boolean = nextCh === 46 || nextCh === 101 || nextCh === 69; // . e E
+        const isNeg: boolean = prevCh === 45; // -
+        if (!isFloatOrExp && !isNeg && (j - i) >= 16) {
+          out += raw.substring(segStart, i) + '"' + raw.substring(i, j) + '"';
+          segStart = j;
+        }
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    if (segStart === 0) {
+      return raw;
+    }
+    return out + raw.substring(segStart);
+  }
+
   static async getJson(
     urlOrPath: string,
     params?: Record<string, string>,
-    extraHeaders?: Record<string, string>
+    extraHeaders?: Record<string, string>,
+    preserveBigInt: boolean = false
   ): Promise<HttpJsonResult> {
     BiliHttp.initCookies();
     const guestMode: boolean = extraHeaders !== undefined && extraHeaders['__guest__'] === '1';
@@ -625,7 +681,8 @@ export class BiliHttp {
         DiagLog.record('NET', 'GET ' + DiagLog.cleanUrl(url) + ' http=' + String(res.statusCode) + ' empty');
         return { ok: false, statusCode: res.statusCode, code: -1, message: '空响应', raw: null };
       }
-      const parsed = JSON.parse(txt) as Record<string, Object>;
+      const safeTxt: string = preserveBigInt ? BiliHttp.quoteUnsafeJsonInts(txt) : txt;
+      const parsed = JSON.parse(safeTxt) as Record<string, Object>;
       const codeNum: number = typeof parsed['code'] === 'number' ? (parsed['code'] as number) : 0;
       const msg: string = String(parsed['message'] ?? parsed['msg'] ?? '');
       const ok: boolean = res.statusCode >= 200 && res.statusCode < 300 && codeNum === 0;

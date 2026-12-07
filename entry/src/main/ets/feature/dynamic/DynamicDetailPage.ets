@@ -16,6 +16,7 @@ import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
+  CommentJumpTarget,
   DynamicDetailRouteParam,
   DynamicFeedItem,
   PlayerRouteParam,
@@ -24,7 +25,7 @@ import {
   VideoCardItem
 } from '../../common/Types';
 import { BiliUserApi } from '../../core/api/BiliUserApi';
-import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
@@ -90,6 +91,11 @@ export struct DynamicDetailPage {
   @State private subEmoteOpen: boolean = false;
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
+  @State private subForceShowRoot: boolean = false;
+  @State private highlightMainRpid: string = '';
+  @State private highlightSubRpid: string = '';
+  private pendingCommentJump: CommentJumpTarget | null = null;
+  private subListScroller: Scroller = new Scroller();
   private subPage: number = 1;
   private commentReqSeq: number = 0;
   private pageDisposed: boolean = false;
@@ -130,6 +136,12 @@ export struct DynamicDetailPage {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
     this.dyn = this.param.item;
+    if (this.param.commentJump !== undefined) {
+      this.pendingCommentJump = this.param.commentJump;
+      this.highlightMainRpid = this.param.commentJump.rootId !== ''
+        ? this.param.commentJump.rootId
+        : this.param.commentJump.targetRpid;
+    }
     void this.loadFullDetailAndComments();
   }
 
@@ -302,6 +314,9 @@ export struct DynamicDetailPage {
     const ctype: number = this.dyn.commentType > 0 ? this.dyn.commentType : 17;
     if (oid === '') {
       this.commentsLoading = false;
+      if (this.pendingCommentJump !== null) {
+        void this.consumePendingCommentJump('', ctype);
+      }
       return;
     }
     const reqSeq: number = ++this.commentReqSeq;
@@ -309,13 +324,92 @@ export struct DynamicDetailPage {
     this.commentsLoading = true;
     this.unfoldedAiCommentIds = [];
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
-    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, reqSort, this.dyn.authorMid);
+    const seekRpid: string = this.pendingCommentJump !== null
+      ? (this.pendingCommentJump.targetRpid !== '' ? this.pendingCommentJump.targetRpid : this.pendingCommentJump.rootId)
+      : '';
+    const list: CommentItem[] = await BiliVideoApi.fetchComments(oid, ctype, 1, reqSort, this.dyn.authorMid, undefined, seekRpid);
     if (this.pageDisposed || reqSeq !== this.commentReqSeq || reqSort !== this.commentSortMode) {
       return;
     }
     this.comments = list;
     this.commentsLoading = false;
     this.scheduleMainAvatarScan(list, true);
+    if (this.pendingCommentJump !== null) {
+      void this.consumePendingCommentJump(oid, ctype);
+    }
+  }
+
+  private async consumePendingCommentJump(resolvedOid: string, resolvedType: number): Promise<void> {
+    const jump: CommentJumpTarget | null = this.pendingCommentJump;
+    if (jump === null) {
+      return;
+    }
+    this.pendingCommentJump = null;
+    const oid: string = jump.oid !== '' ? jump.oid : resolvedOid;
+    const ctype: number = jump.type > 0 ? jump.type : (resolvedType > 0 ? resolvedType : 17);
+    const rootId: string = jump.rootId !== '' ? jump.rootId : jump.targetRpid;
+    const targetId: string = jump.targetRpid !== '' ? jump.targetRpid : rootId;
+    if (oid === '' || rootId === '') {
+      return;
+    }
+    const thread: CommentThreadResult = await BiliVideoApi.fetchCommentThread(
+      oid, ctype, rootId, targetId, this.dyn.authorMid
+    );
+    if (this.pageDisposed) {
+      return;
+    }
+    if (!thread.ok || thread.root === null) {
+      Toast.info(thread.errorMsg !== '' ? thread.errorMsg : '未找到对应评论，可能已被删除');
+      return;
+    }
+    const rootItem: CommentItem = thread.root;
+    this.highlightMainRpid = rootItem.rpid;
+    this.highlightSubRpid = targetId;
+    let existsInMain: boolean = false;
+    for (let i = 0; i < this.comments.length; i++) {
+      if (this.comments[i].rpid === rootItem.rpid) {
+        existsInMain = true;
+        break;
+      }
+    }
+    if (!existsInMain) {
+      this.comments = [rootItem].concat(this.comments);
+    }
+    this.subForceShowRoot = true;
+    this.subTarget = rootItem;
+    this.subReplies = thread.replies;
+    this.subPage = 1;
+    this.subHasMore = thread.hasMore;
+    this.subLoadingMore = false;
+    this.subLoading = false;
+    this.subReplyDraft = '';
+    this.subReplyPics = [];
+    this.subReplyUploading = false;
+    this.subEmoteOpen = false;
+    let matchedIdx: number = -1;
+    let matchedSub: CommentItem | null = null;
+    if (targetId !== '' && targetId !== rootItem.rpid) {
+      for (let i = 0; i < thread.replies.length; i++) {
+        if (thread.replies[i].rpid === targetId) {
+          matchedIdx = i;
+          matchedSub = thread.replies[i];
+          break;
+        }
+      }
+    }
+    this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+    this.subSheetOpen = true;
+    if (matchedIdx >= 0) {
+      const targetListIdx: number = matchedIdx + 1;
+      setTimeout(() => {
+        if (!this.pageDisposed && this.subSheetOpen) {
+          try {
+            this.subListScroller.scrollToIndex(targetListIdx, true, ScrollAlign.CENTER);
+          } catch (_e) {
+          }
+        }
+      }, 150);
+    }
   }
 
   private gridImageCols(total: number): number {
@@ -725,6 +819,8 @@ export struct DynamicDetailPage {
 
   private openSubReplies(c: CommentItem): void {
     Haptics.tap();
+    this.subForceShowRoot = false;
+    this.highlightSubRpid = '';
     this.subTarget = c;
     this.subReplyTarget = null;
     this.subReplyDraft = '';
@@ -823,14 +919,14 @@ export struct DynamicDetailPage {
       .padding({ left: 16, right: 16, top: 20, bottom: 12 })
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
-      if (this.subLoading && this.subReplies.length === 0) {
+      if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
         Column() {
           LoadingProgress().width(26).height(26).color(Tokens.accent)
         }
         .layoutWeight(1)
         .width('100%')
         .justifyContent(FlexAlign.Center)
-      } else if (this.subReplies.length === 0) {
+      } else if (this.subReplies.length === 0 && !(this.subTarget !== null && (this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot))) {
         Column() {
           Text('暂无回复').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2)
         }
@@ -838,8 +934,8 @@ export struct DynamicDetailPage {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12 }) {
-          if (PrefsStore.settings().subReplyShowRoot && this.subTarget !== null) {
+        List({ space: 12, scroller: this.subListScroller }) {
+          if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.subTarget !== null) {
             ListItem() {
               Row({ space: 10 }) {
                 Image(this.subTarget.avatar)
@@ -864,6 +960,17 @@ export struct DynamicDetailPage {
                         .margin({ left: 5 })
                         .flexShrink(0)
                     }
+                    if (this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid) {
+                      Text('定位评论')
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(4)
+                        .backgroundColor(Tokens.accentSoft)
+                        .margin({ left: 5 })
+                        .flexShrink(0)
+                    }
                   }
                   .width('100%')
                   RichEmoteText({
@@ -883,14 +990,26 @@ export struct DynamicDetailPage {
                 .layoutWeight(1).alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 8, bottom: 10 })
-              .backgroundColor(Tokens.surface2)
+              .padding({ left: 16, right: 16, top: 10, bottom: 12 })
+              .backgroundColor(this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid ? Tokens.accentSoft : Tokens.surface2)
               .alignItems(VerticalAlign.Top)
+            }
+          }
+          if (this.subReplies.length === 0 && !this.subLoading) {
+            ListItem() {
+              Column() {
+                Text('暂无其他回复，在下方直接回复该评论')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
             }
           }
           ForEach(this.subReplies, (c: CommentItem, sIdx: number) => {
             ListItem() {
-              if (this.isAiFolded(c, 'dsub_' + c.rpid)) {
+              if (this.isAiFolded(c, 'dsub_' + c.rpid) && c.rpid !== this.highlightSubRpid) {
                 Row() {
                   AiCommentFoldBar({
                     reason: c.aiBotReason ?? '',
@@ -946,6 +1065,17 @@ export struct DynamicDetailPage {
                       if (c.upLiked === true) {
                         Text('UP赞过')
                           .fontSize(9.5)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                      if (this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid) {
+                        Text('定位回复')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
                           .fontColor(Tokens.accent)
                           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                           .borderRadius(4)
@@ -1016,11 +1146,12 @@ export struct DynamicDetailPage {
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+              .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('dsub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, 'dsub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
 
           ListItem() {
             Row() {
@@ -1881,7 +2012,7 @@ export struct DynamicDetailPage {
               } else {
                 Column({ space: 10 }) {
                   ForEach(this.comments, (c: CommentItem, idx: number) => {
-                    if (this.isAiFolded(c, c.rpid)) {
+                    if (this.isAiFolded(c, c.rpid) && c.rpid !== this.highlightMainRpid) {
                       AiCommentFoldBar({
                         reason: c.aiBotReason ?? '',
                         score: c.aiBotScore ?? 0,
@@ -1946,6 +2077,17 @@ export struct DynamicDetailPage {
                               if (c.upLiked === true) {
                                 Text('UP赞过')
                                   .fontSize(9.5)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+                                Text('定位评论')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Medium)
                                   .fontColor(Tokens.accent)
                                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                                   .borderRadius(4)
@@ -2040,9 +2182,11 @@ export struct DynamicDetailPage {
                     .padding(12)
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
+                    .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
+                      ? { width: 1.2, color: Tokens.accent }
+                      : Mat.cardBorder(this.hdsOn))
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                 }
                 .width('100%')
               }

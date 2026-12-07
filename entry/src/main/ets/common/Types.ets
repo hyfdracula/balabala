@@ -1,6 +1,18 @@
 /**
  * 导航路由参数与核心通用领域模型定义。
  */
+export interface CommentJumpTarget {
+  oid: string;
+  type: number;
+  rootId: string;
+  targetRpid: string;
+  autoReply?: boolean;
+  hintUserName?: string;
+  hintContent?: string;
+  hintUserMid?: number;
+  hintUserAvatar?: string;
+}
+
 export interface PlayerRouteParam {
   bvid: string;
   aid: number;
@@ -24,6 +36,8 @@ export interface PlayerRouteParam {
   videoWidth?: number;
   videoHeight?: number;
   is360?: boolean;
+  initialTab?: string;
+  commentJump?: CommentJumpTarget;
 }
 
 export interface StoryRouteParam {
@@ -70,6 +84,7 @@ export interface RelationsRouteParam {
 export interface DynamicDetailRouteParam {
   item: DynamicFeedItem;
   focusComment?: boolean;
+  commentJump?: CommentJumpTarget;
 }
 
 export interface VideoCardItem {
@@ -468,7 +483,18 @@ export interface MessageFeedItem {
   targetCover: string;
   bvid: string;
   timeSec: number;
+  itemType?: string;
+  businessId?: number;
+  business?: string;
+  subjectId?: string;
+  rootId?: string;
+  sourceId?: string;
+  targetId?: string;
+  itemId?: string;
+  quotedContent?: string;
   uri?: string;
+  nativeUri?: string;
+  likeCounts?: number;
 }
 
 export interface SearchUpItem {
@@ -629,6 +655,7 @@ export interface ArticleDetailRouteParam {
   cover?: string;
   authorName?: string;
   authorMid?: number;
+  commentJump?: CommentJumpTarget;
 }
 
 export interface FollowGroupItem {

@@ -1934,7 +1934,9 @@ export class BiliUserApi {
       : (kind === 'like' ? '/x/msgfeed/like' : '/x/msgfeed/reply');
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + path,
-      { 'platform': 'web', 'build': '0', 'mobi_app': 'web' }
+      { 'platform': 'web', 'build': '0', 'mobi_app': 'web' },
+      undefined,
+      true
     );
     if (!res.ok || res.raw === null) {
       return [];
@@ -1943,35 +1945,56 @@ export class BiliUserApi {
     if (data === null) {
       return [];
     }
-    const rawList: Object[] = [];
+    const rawItems: Object[] = [];
     if (kind === 'like') {
-      const latest: Record<string, Object> | null = asObj(data['latest']);
-      if (latest !== null && Array.isArray(latest['items'])) {
-        const lArr: Object[] = latest['items'] as Object[];
-        for (let i = 0; i < lArr.length; i++) {
-          rawList.push(lArr[i]);
+      const seenLikeIds: Set<string> = new Set<string>();
+      const appendLikeArr = (arr: Object | undefined): void => {
+        if (!Array.isArray(arr)) {
+          return;
         }
+        for (let k = 0; k < arr.length; k++) {
+          const o: Record<string, Object> | null = asObj(arr[k] as Object);
+          if (o === null) {
+            continue;
+          }
+          const oidStr: string = asStr(o['id']);
+          if (oidStr !== '' && seenLikeIds.has(oidStr)) {
+            continue;
+          }
+          if (oidStr !== '') {
+            seenLikeIds.add(oidStr);
+          }
+          rawItems.push(arr[k] as Object);
+        }
+      };
+      const latest: Record<string, Object> | null = asObj(data['latest']);
+      if (latest !== null) {
+        appendLikeArr(latest['items']);
       }
       const total: Record<string, Object> | null = asObj(data['total']);
-      if (total !== null && Array.isArray(total['items'])) {
-        const tArr: Object[] = total['items'] as Object[];
-        for (let i = 0; i < tArr.length; i++) {
-          rawList.push(tArr[i]);
-        }
+      if (total !== null) {
+        appendLikeArr(total['items']);
       }
     } else if (Array.isArray(data['items'])) {
-      const arr: Object[] = data['items'] as Object[];
-      for (let i = 0; i < arr.length; i++) {
-        rawList.push(arr[i]);
+      const listArr: Object[] = data['items'] as Object[];
+      for (let k = 0; k < listArr.length; k++) {
+        rawItems.push(listArr[k]);
       }
     }
-    if (rawList.length === 0) {
+    if (rawItems.length === 0) {
       return [];
     }
+    const normId = (v: Object | undefined | null): string => {
+      const s: string = asStr(v).trim();
+      if (s === '' || s === '0' || s === 'null' || s === 'undefined') {
+        return '';
+      }
+      return s;
+    };
     const seenIds: Set<string> = new Set<string>();
     const out: MessageFeedItem[] = [];
-    for (let i = 0; i < rawList.length; i++) {
-      const obj: Record<string, Object> | null = asObj(rawList[i]);
+    for (let i = 0; i < rawItems.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawItems[i]);
       if (obj === null) {
         continue;
       }
@@ -1986,16 +2009,24 @@ export class BiliUserApi {
         user = asObj((obj['users'] as Object[])[0]);
       }
       const itemObj: Record<string, Object> | null = asObj(obj['item']);
-      const srcContent: string = itemObj !== null ? asStr(itemObj['source_content']).trim() : '';
-      const itemTitle: string = itemObj !== null ? asStr(itemObj['title']).trim() : '';
-      const itemBiz: string = itemObj !== null ? asStr(itemObj['business']).trim() : '';
       const uriStr: string = itemObj !== null ? asStr(itemObj['uri']).trim() : '';
-      let bvidStr: string = itemObj !== null ? asStr(itemObj['bvid']).trim() : '';
-      if (bvidStr === '' && uriStr !== '') {
-        const bvMatch: RegExpMatchArray | null = uriStr.match(/(BV[0-9A-Za-z]{10})/);
-        if (bvMatch !== null && bvMatch.length > 1) {
-          bvidStr = bvMatch[1];
+      const nativeUriStr: string = itemObj !== null ? asStr(itemObj['native_uri']).trim() : '';
+      let parsedBvid: string = itemObj !== null ? asStr(itemObj['bvid']).trim() : '';
+      if (parsedBvid === '') {
+        const bvMatch = (uriStr + ' ' + nativeUriStr).match(/BV1[0-9A-Za-z]{9}/);
+        if (bvMatch !== null && bvMatch.length > 0) {
+          parsedBvid = bvMatch[0];
         }
+      }
+      const sourceContent: string = itemObj !== null ? asStr(itemObj['source_content']).trim() : '';
+      const itemTitle: string = itemObj !== null ? asStr(itemObj['title']).trim() : '';
+      const targetReplyContent: string = itemObj !== null ? asStr(itemObj['target_reply_content']).trim() : '';
+      const rootReplyContent: string = itemObj !== null ? asStr(itemObj['root_reply_content']).trim() : '';
+      const businessStr: string = itemObj !== null ? asStr(itemObj['business']).trim() : '';
+      const summaryText: string = sourceContent !== '' ? sourceContent : itemTitle;
+      let quotedText: string = targetReplyContent !== '' ? targetReplyContent : rootReplyContent;
+      if (quotedText === '' && sourceContent !== '' && itemTitle !== '' && itemTitle !== sourceContent) {
+        quotedText = itemTitle;
       }
       out.push({
         id: itemKey,
@@ -2004,12 +2035,23 @@ export class BiliUserApi {
         userName: user !== null && asStr(user['nickname']).trim() !== '' ? asStr(user['nickname']) : '用户',
         userAvatar: user !== null ? Format.imgUrl(asStr(user['avatar']), 100) : '',
         userMid: user !== null ? asNum(user['mid']) : 0,
-        summary: srcContent !== '' ? srcContent : itemTitle,
-        targetTitle: itemTitle !== '' ? itemTitle : itemBiz,
+        summary: summaryText,
+        targetTitle: itemTitle !== '' ? itemTitle : businessStr,
         targetCover: itemObj !== null ? Format.imgUrl(asStr(itemObj['image']), 240) : '',
-        bvid: bvidStr,
+        bvid: parsedBvid,
         timeSec: asNum(obj['reply_time'] ?? obj['at_time'] ?? obj['like_time']),
-        uri: uriStr
+        itemType: itemObj !== null ? asStr(itemObj['type']).trim() : '',
+        businessId: itemObj !== null ? Math.floor(asNum(itemObj['business_id'], 0)) : 0,
+        business: businessStr,
+        subjectId: itemObj !== null ? normId(itemObj['subject_id']) : '',
+        rootId: itemObj !== null ? normId(itemObj['root_id'] ?? itemObj['pid']) : '',
+        sourceId: itemObj !== null ? normId(itemObj['source_id']) : '',
+        targetId: itemObj !== null ? normId(itemObj['target_id']) : '',
+        itemId: itemObj !== null ? normId(itemObj['item_id']) : '',
+        quotedContent: quotedText,
+        uri: uriStr,
+        nativeUri: nativeUriStr,
+        likeCounts: Math.max(0, Math.floor(asNum(obj['counts'], 0)))
       });
     }
     return out;
