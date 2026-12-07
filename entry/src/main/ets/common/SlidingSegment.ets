@@ -322,7 +322,7 @@ export struct SlidingSegment {
               Haptics.tick();
               this.onSelect(opt.id);
             })
-        }, (opt: SegmentOption) => opt.id)
+        }, (opt: SegmentOption) => opt.id + '|' + opt.label)
       }
       .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
       .alignItems(VerticalAlign.Center)

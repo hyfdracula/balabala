@@ -189,9 +189,9 @@ export struct PlayerPage {
 
   // 播放状态
   @State private currentBvid: string = '';
-  @State private currentAid: number = 0;
+  @State @Watch('syncCommentTabLabel') private currentAid: number = 0;
   @State private currentCid: number = 0;
-  @State private detail: VideoDetailModel | null = null;
+  @State @Watch('syncCommentTabLabel') private detail: VideoDetailModel | null = null;
   @State private related: VideoCardItem[] = [];
   @State private streamBundle: PlayStreamBundle | null = null;
   @State private currentQuality: number = 80;
@@ -298,7 +298,12 @@ export struct PlayerPage {
   @State private volPanelMounted: boolean = false;
   @State private dataSaverHold: boolean = false;
   @State private cellularConfirmHold: boolean = false;
-  @State private panelTabs: SegmentOption[] = [
+  @State @Watch('syncCommentTabLabel') private panelTabs: SegmentOption[] = [
+    { id: 'intro', label: '简介' },
+    { id: 'comments', label: '评论' },
+    { id: 'ai', label: 'AI 总结' }
+  ];
+  @State private panelTabDisplay: SegmentOption[] = [
     { id: 'intro', label: '简介' },
     { id: 'comments', label: '评论' },
     { id: 'ai', label: 'AI 总结' }
@@ -422,13 +427,14 @@ export struct PlayerPage {
   @State private coined: boolean = false;
   @State private faved: boolean = false;
   @State private likeCount: number = 0;
-  @State private comments: CommentItem[] = [];
+  @State @Watch('syncCommentTabLabel') private comments: CommentItem[] = [];
+  @State @Watch('syncCommentTabLabel') private commentServerTotal: number = 0;
   @State private commentSortMode: number = 3; // 3 按热度 | 2 按时间
-  @State private commentsLoading: boolean = false;
+  @State @Watch('syncCommentTabLabel') private commentsLoading: boolean = false;
   @State private commentLoadingMore: boolean = false;
   @State private commentHasMore: boolean = true;
   @State private commentLoadError: string = '';
-  @State private commentClosed: boolean = false;
+  @State @Watch('syncCommentTabLabel') private commentClosed: boolean = false;
   @State private commentFilteredOutCount: number = 0;
   @State private expandedCommentIds: string[] = [];
   @State private unfoldedAiCommentIds: string[] = [];
@@ -952,6 +958,7 @@ export struct PlayerPage {
         this.panelTabs = nextTabs;
       }
     }
+    this.syncCommentTabLabel();
     let initialTab: string = hasCommentJump
       ? 'comments'
       : ((this.param.initialTab !== undefined && this.param.initialTab !== '') ? this.param.initialTab : cfg.defaultVideoTab);
@@ -3662,6 +3669,7 @@ export struct PlayerPage {
     this.loadedCommentOid = '';
     this.loadingCommentOid = '';
     this.comments = [];
+    this.commentServerTotal = 0;
     this.commentPage = 1;
     this.commentHasMore = true;
     this.commentLoadingMore = false;
@@ -3824,6 +3832,7 @@ export struct PlayerPage {
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     if (cleanOid === '' || cleanOid === '0') {
       this.comments = [];
+      this.commentServerTotal = 0;
       this.commentHasMore = false;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
@@ -3850,6 +3859,7 @@ export struct PlayerPage {
         : 0;
       this.commentHasMore = meta.ok && !meta.closed && meta.hasMore;
       this.loadedCommentOid = cleanOid;
+      this.commentServerTotal = meta.serverTotalCount;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
       this.scheduleMainAvatarScan(list, true);
@@ -9068,40 +9078,7 @@ export struct PlayerPage {
   @Builder
   commentSortBar(insideList: boolean) {
     Row({ space: 6 }) {
-      Text('评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
-        ? Format.count(this.detail.replyCount)
-        : (this.commentsLoading ? '' : String(this.comments.length))))
-        .fontSize(this.isCompactPanelHeight() ? 12.5 : Tokens.fsFoot)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-
       Row({ space: this.isCompactSplitPanel() ? 4 : 6 }) {
-        if (this.isCompactPanelHeight()) {
-          Row({ space: 3 }) {
-            SymbolGlyph($r('sys.symbol.square_and_pencil'))
-              .fontSize(11.5)
-              .fontColor([Tokens.accent])
-            Text('写评论')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accent)
-              .maxLines(1)
-          }
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .flexShrink(0)
-          .alignItems(VerticalAlign.Center)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.commentComposeOpen = true;
-          })
-        }
-
         Text('按热度')
           .fontSize(this.isCompactSplitPanel() ? 11 : 11.5)
           .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
@@ -9133,6 +9110,31 @@ export struct PlayerPage {
       }
       .flexShrink(0)
       .alignItems(VerticalAlign.Center)
+
+      Blank()
+
+      if (this.isCompactPanelHeight()) {
+        Row({ space: 3 }) {
+          SymbolGlyph($r('sys.symbol.square_and_pencil'))
+            .fontSize(11.5)
+            .fontColor([Tokens.accent])
+          Text('写评论')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+        }
+        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accentSoft)
+        .flexShrink(0)
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          Haptics.tap();
+          this.commentComposeOpen = true;
+        })
+      }
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
@@ -9189,10 +9191,69 @@ export struct PlayerPage {
     return AiCommentGuard.getScopeSnapshot(oid, 1).totalCount > 0;
   }
 
-  private commentCountLabel(): string {
-    return '评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
-      ? Format.count(this.detail.replyCount)
-      : (this.commentsLoading ? '' : String(this.comments.length)));
+  private commentTabLabel(): string {
+    if (this.commentClosed) {
+      return '评论';
+    }
+    let count: number = 0;
+    const loadedMatchesCurrent: boolean = this.loadedCommentOid !== ''
+      && (this.currentAid <= 0 || this.loadedCommentOid === String(this.currentAid));
+    if (loadedMatchesCurrent && this.commentServerTotal > 0) {
+      count = this.commentServerTotal;
+    } else if (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0) {
+      count = this.detail.replyCount;
+    } else if (loadedMatchesCurrent && !this.commentsLoading && this.comments.length > 0) {
+      count = this.comments.length;
+    }
+    return count > 0 ? ('评论 ' + Format.count(count)) : '评论';
+  }
+
+  private syncCommentTabLabel(): void {
+    const label: string = this.commentTabLabel();
+    let changed: boolean = this.panelTabDisplay.length !== this.panelTabs.length;
+    if (!changed) {
+      for (let i = 0; i < this.panelTabs.length; i++) {
+        const expectedLabel: string = this.panelTabs[i].id === 'comments' ? label : this.panelTabs[i].label;
+        if (this.panelTabDisplay[i].id !== this.panelTabs[i].id || this.panelTabDisplay[i].label !== expectedLabel) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    const next: SegmentOption[] = [];
+    for (let i = 0; i < this.panelTabs.length; i++) {
+      const t: SegmentOption = this.panelTabs[i];
+      if (t.id === 'comments') {
+        next.push({ id: t.id, label: label });
+      } else {
+        next.push(t);
+      }
+    }
+    this.panelTabDisplay = next;
+  }
+
+  private isCommentComposeFabVisible(): boolean {
+    return this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight();
+  }
+
+  private isQuickCommentsFabVisible(): boolean {
+    return this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled;
+  }
+
+  private hasPlayerBottomFab(): boolean {
+    return this.isCommentComposeFabVisible() || this.isQuickCommentsFabVisible();
+  }
+
+  private playerBottomFabOrbSize(): number {
+    return this.isCommentComposeFabVisible() ? 56 : 52;
+  }
+
+  /** 角标沉浸光感 Tabs 容器边长：为原生 ImmersiveMaterial 环形阴影预留四周余量，同时将热区严格限定在右下/左下角 */
+  private playerBottomFabHostSize(): number {
+    return this.playerBottomFabOrbSize() + 30;
   }
 
   private playerPanelHeaderTopPad(): number {
@@ -9224,10 +9285,6 @@ export struct PlayerPage {
     return topPad + 50;
   }
 
-  private playerFabBarHeight(): number {
-    return 56 + this.bottomInset + 32;
-  }
-
   /**
    * 播放页信息区悬浮沉浸光感顶栏（挂载于局部 Navigation.title BarStyle.STACK 作用域内）：
    * - 100% 激活 API 26 原生硬件 ImmersiveMaterial 实时折射光感（与一级界面完全一致）；
@@ -9248,16 +9305,17 @@ export struct PlayerPage {
       }
 
       Column({ space: 8 }) {
-        // 第一行：简介 / 评论 / AI 总结 分段胶囊 + 下载圆钮 + 记笔记胶囊
+        // 第一行：简介 / 评论（附数量） / AI 总结 分段胶囊 + 下载圆钮 + 记笔记胶囊
         Row({ space: 6 }) {
           Row() {
             SlidingSegment({
-              options: this.panelTabs,
+              options: this.panelTabDisplay,
               selected: this.activeTab,
               compact: true,
               floatingGlass: true,
               inMaterialScope: true,
-              scrollable: this.isCompactSplitPanel() || this.panelTabs.length >= 4,
+              scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
+              sizePreset: (this.isCompactSplitPanel() || (this.winWidthVp < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
               onSelect: (id: string) => {
                 this.selectPanelTab(id, true);
               }
@@ -9329,29 +9387,9 @@ export struct PlayerPage {
         .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
 
-        // 评论页第二行 & 第三行：评论数胶囊 + 按热度/按时间分段胶囊 + 大肥鱼净化悬浮胶囊条
+        // 评论页第二行 & 第三行：按热度/按时间分段胶囊 + 大肥鱼净化悬浮胶囊条（评论数已整合至顶部选项栏）
         if (this.activeTab === 'comments') {
           Row({ space: 8 }) {
-            Row() {
-              Text(this.commentCountLabel())
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .maxLines(1)
-            }
-            .height(33)
-            .padding({ left: 12, right: 12 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.titlePill(this.hdsOn, false, true, this.themeDark, this.materialQuality))
-            .alignItems(VerticalAlign.Center)
-
-            Blank()
-              .hitTestBehavior(HitTestMode.None)
-
             SlidingSegment({
               options: COMMENT_SORT_TABS,
               selected: String(this.commentSortMode),
@@ -9366,6 +9404,36 @@ export struct PlayerPage {
                 }
               }
             })
+
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
+
+            if (this.isCompactPanelHeight()) {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                  .fontSize(12)
+                  .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                Text('写评论')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .maxLines(1)
+              }
+              .height(33)
+              .padding({ left: 10, right: 10 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                this.commentComposeOpen = true;
+              })
+            }
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -9444,7 +9512,7 @@ export struct PlayerPage {
   /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮 */
   @Builder
   playerBottomFabOrb(immersive: boolean) {
-    if (this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight()) {
+    if (this.isCommentComposeFabVisible()) {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
           .fontSize(21)
@@ -9470,14 +9538,13 @@ export struct PlayerPage {
       .systemMaterial(immersive
         ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
         : Mat.empty())
-      .transition(SmartGrip.edgeTransition(this.isGripLeft()))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .accessibilityText('发表评论')
       .onClick(() => {
         Haptics.tap();
         this.commentComposeOpen = true;
       })
-    } else if (this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled) {
+    } else if (this.isQuickCommentsFabVisible()) {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.message_fill'))
           .fontSize(21)
@@ -9501,7 +9568,6 @@ export struct PlayerPage {
       .systemMaterial(immersive
         ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
         : Mat.empty())
-      .transition(SmartGrip.edgeTransition(this.isGripLeft()))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .accessibilityText('直达评论区')
       .onClick(() => {
@@ -9511,29 +9577,19 @@ export struct PlayerPage {
     }
   }
 
-  /** 横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮发布圆钮（100% 激活 API 26 原生 ImmersiveMaterial） */
+  /** 角标尺寸横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮发布圆钮（激活 API 26 原生 ImmersiveMaterial 且热区严格收束在角标区域） */
   @Builder
   playerPanelBottomFabBar() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Row() {
-        if (this.isGripLeft()) {
-          this.playerBottomFabOrb(true)
-          Blank().hitTestBehavior(HitTestMode.None)
-        } else {
-          Blank().hitTestBehavior(HitTestMode.None)
-          this.playerBottomFabOrb(true)
-        }
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16 })
-      .margin({ bottom: this.bottomInset + 16 })
-      .alignItems(VerticalAlign.Center)
-      .hitTestBehavior(HitTestMode.Transparent)
+    Stack({ alignContent: Alignment.Center }) {
+      this.playerBottomFabOrb(true)
     }
     .width('100%')
     .height('100%')
+    .padding(this.isGripLeft()
+      ? { left: 16, right: 14, top: 14, bottom: 16 }
+      : { left: 14, right: 16, top: 14, bottom: 16 })
+    .clip(false)
     .backgroundColor(Color.Transparent)
-    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   @Builder
@@ -13876,25 +13932,9 @@ export struct PlayerPage {
           .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
         } else if (!this.isFullscreen || this.infoPanelMounted) {
           if (this.isPlayerPanelImmersiveActive()) {
-            Stack() {
+            Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Navigation(this.panelNavStack) {
-                Tabs({ barPosition: BarPosition.End }) {
-                  TabContent() {
-                    this.playerPanelSwiper(true)
-                  }
-                  .tabBar(this.playerPanelBottomFabBar())
-                }
-                .vertical(false)
-                .scrollable(false)
-                .barOverlap(true)
-                .barBackgroundColor(Color.Transparent)
-                .barBackgroundBlurStyle(BlurStyle.NONE)
-                .barWidth('100%')
-                .barHeight(this.playerFabBarHeight())
-                .divider(null)
-                .width('100%')
-                .height('100%')
-                .backgroundColor(Tokens.bg)
+                this.playerPanelSwiper(true)
               }
               .mode(NavigationMode.Stack)
               .title(
@@ -13912,6 +13952,34 @@ export struct PlayerPage {
               .width('100%')
               .height('100%')
               .backgroundColor(Tokens.bg)
+
+              // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，同时彻底杜绝整行横向拦截评论交互键
+              if (this.hasPlayerBottomFab()) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerPanelBottomFabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(this.playerBottomFabHostSize())
+                .height(this.playerBottomFabHostSize())
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .margin({ bottom: this.bottomInset })
+                .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+              }
             }
             .layoutWeight(1)
             .width('100%')
@@ -13933,11 +14001,11 @@ export struct PlayerPage {
                 Row({ space: 6 }) {
                   Row() {
                     SlidingSegment({
-                      options: this.panelTabs,
+                      options: this.panelTabDisplay,
                       selected: this.activeTab,
                       compact: true,
-                      scrollable: this.isCompactSplitPanel(),
-                      sizePreset: this.isCompactSplitPanel() ? 'compact' : '',
+                      scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
+                      sizePreset: (this.isCompactSplitPanel() || (this.winWidthVp < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
                       onSelect: (id: string) => {
                         this.selectPanelTab(id, true);
                       }
@@ -14008,12 +14076,16 @@ export struct PlayerPage {
               .backgroundColor(Tokens.bg)
 
               // 评论页：悬浮液态玻璃圆形发评论键（默认非沉浸态保持轻量高斯模糊，并随智感握姿左右切换）
-              Row() {
-                this.playerBottomFabOrb(false)
+              if (this.hasPlayerBottomFab()) {
+                Row() {
+                  this.playerBottomFabOrb(false)
+                }
+                .hitTestBehavior(HitTestMode.Transparent)
+                .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+                .margin(this.isGripLeft()
+                  ? { left: 16, bottom: this.bottomInset + 16 }
+                  : { right: 16, bottom: this.bottomInset + 16 })
               }
-              .margin(this.isGripLeft()
-                ? { left: 16, bottom: this.bottomInset + 16 }
-                : { right: 16, bottom: this.bottomInset + 16 })
             }
             .layoutWeight(1)
             .width('100%')
