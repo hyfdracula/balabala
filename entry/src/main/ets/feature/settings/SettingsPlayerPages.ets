@@ -274,7 +274,7 @@ function panelTabLabel(id: string): string {
 }
 
 /**
- * 播放设置二级页（完整覆盖播放行为、窗口与接续、画质、引擎与线路）。
+ * 播放设置二级页（完整覆盖播放行为、画面全屏与详情页、窗口与接续、画质、引擎与线路）。
  */
 @Component
 export struct SettingsPlayerPage {
@@ -752,8 +752,71 @@ export struct SettingsPlayerPage {
                 showArrow: false,
                 onTap: () => { this.openSheet('defSpeed'); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '竖屏视频自动进 Story 连刷',
+                subtitle: '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
+                isOn: this.cfg.storyAutoVertical,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '流量播放提醒',
+                subtitle: '移动数据下打开视频先确认再加载，不自动预载',
+                isOn: this.cfg.cellularWarn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.cellularWarn = v; }); }
+              })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
+                SettingsToggleRow({
+                  title: '省流量阅读模式',
+                  subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
+                  isOn: this.cfg.dataSaverReadMode,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播完循环模式',
+                  subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
+                  valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('loopMode'); }
+                })
+              }
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '播完自动连播',
+                subtitle: '视频结束后自动播放下一个相关推荐',
+                isOn: this.cfg.autoPlayNext,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
+              })
+              if (!this.simpleSettingsMode) {
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '切换视频重置倍速为 1.0x',
+                  subtitle: '切换新视频自动恢复原速',
+                  isOn: this.cfg.speedResetPerVideo,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '自动跳过番剧片头/片尾',
+                  subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
+                  isOn: this.cfg.skipBangumiOpEd,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
+                })
+              }
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+
+            if (!this.simpleSettingsMode) {
+              // 2. 画面、全屏与详情页
+              SettingsGroupTitle({ label: '画面、全屏与详情页' })
+              Column() {
                 SettingsToggleRow({
                   title: '进入视频页自动全屏',
                   isOn: this.cfg.autoFullscreenOnEnter,
@@ -765,6 +828,72 @@ export struct SettingsPlayerPage {
                   valueText: optLabel(FS_ORIENT_OPTS, this.cfg.fullscreenOrientation),
                   showArrow: false,
                   onTap: () => { this.openSheet('fsOrient'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '播放页自动旋转',
+                  subtitle: '手机未开启系统旋转锁定时，横置自动进入全屏，竖置自动退出全屏',
+                  isOn: this.cfg.autoRotatePlayer,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏播完自动退出全屏',
+                  isOn: this.cfg.exitFullscreenOnComplete,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏显示锁屏按钮',
+                  subtitle: '全屏状态下显示防误触锁定按钮',
+                  isOn: this.cfg.showFullscreenLockBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '全屏右侧也显示锁屏按钮',
+                  subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
+                  isOn: this.cfg.fullscreenRightLock,
+                  disabled: !this.cfg.showFullscreenLockBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '延长播放控件显示时间',
+                  subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
+                  isOn: this.cfg.extendControlsDuration,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '默认画面比例',
+                  subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
+                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('aspect'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '锁定画面比例',
+                  subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
+                  isOn: this.cfg.lockAspectRatio,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '进入视频页默认页面',
+                  subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
+                  valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('defaultTab'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '信息面板标签页',
+                  subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
+                  valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
+                  showArrow: false,
+                  onTap: () => { this.openSheet('panelTabs'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
@@ -785,164 +914,39 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.showOnlineWatching,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showOnlineWatching = v; }); }
                 })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '延长播放控件显示时间',
-                  subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
-                  isOn: this.cfg.extendControlsDuration,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.extendControlsDuration = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: 'Story 视频自动竖屏连刷',
-                  subtitle: '打开 B 站竖屏视频自动进入上下滑连刷，关闭后保持详情页版式',
-                  isOn: this.cfg.storyAutoVertical,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
-                })
               }
-              SettingsDivider()
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+            }
+
+            // 3. 窗口与接续（简洁模式下保留「返回自动小窗」）
+            SettingsGroupTitle({ label: this.simpleSettingsMode ? '小窗' : '窗口与接续' })
+            Column() {
+              if (!this.simpleSettingsMode) {
+                SettingsToggleRow({
+                  title: '启用应用内悬浮小窗',
+                  subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
+                  isOn: this.cfg.inAppPipEnabled,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
+                })
+                SettingsDivider()
+              }
               SettingsToggleRow({
-                title: '流量播放提醒',
-                subtitle: '移动数据下打开视频先确认再加载，不自动预载',
-                isOn: this.cfg.cellularWarn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.cellularWarn = v; }); }
+                title: '返回自动小窗',
+                subtitle: '播放中返回时自动切入应用内悬浮小窗',
+                isOn: this.cfg.autoPip,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
                 SettingsToggleRow({
-                  title: '省流量阅读模式',
-                  subtitle: '移动数据下进入视频页不加载视频与弹幕，评论、字幕、AI总结可正常浏览',
-                  isOn: this.cfg.dataSaverReadMode,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dataSaverReadMode = v; }); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '进入视频页默认页面',
-                  subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
-                  valueText: optLabel(DEFAULT_TAB_OPTS, this.cfg.defaultVideoTab),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('defaultTab'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '信息面板标签页',
-                  subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
-                  valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
-                  showArrow: false,
-                  onTap: () => { this.openSheet('panelTabs'); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '播放页自动旋转',
-                  subtitle: '手机未开启系统旋转锁定时，横置自动进入全屏，竖置自动退出全屏',
-                  isOn: this.cfg.autoRotatePlayer,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '全屏播完自动退出全屏',
-                  isOn: this.cfg.exitFullscreenOnComplete,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exitFullscreenOnComplete = v; }); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '默认画面比例',
-                  subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
-                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('aspect'); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '锁定画面比例',
-                  subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
-                  isOn: this.cfg.lockAspectRatio,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: '播完循环模式',
-                  subtitle: '播完暂停 / 单集循环 / 顺序 / 倒序 / 随机',
-                  valueText: optLabel(LOOP_MODE_OPTS, this.cfg.playLoopMode),
-                  showArrow: false,
-                  onTap: () => { this.openSheet('loopMode'); }
-                })
-              }
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '默认开启 CC / AI 字幕',
-                subtitle: '视频存在官方或 AI 字幕轨时自动挂载渲染',
-                isOn: this.cfg.subtitleOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
-              })
-              if (!this.simpleSettingsMode) {
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '自动跳过番剧片头/片尾',
-                  subtitle: '搭配空降助手在番剧与正片中自动略过 OP / ED',
-                  isOn: this.cfg.skipBangumiOpEd,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
-                })
-              }
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '播完自动连播',
-                subtitle: '视频结束后自动播放下一个相关推荐',
-                isOn: this.cfg.autoPlayNext,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayNext = v; }); }
-              })
-              if (!this.simpleSettingsMode) {
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '切换视频重置倍速为 1.0x',
-                  subtitle: '切换新视频自动恢复原速',
-                  isOn: this.cfg.speedResetPerVideo,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.speedResetPerVideo = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '长按倍速上滑锁定',
-                  subtitle: '长按加速期间手指上滑即可锁定当前倍速，松手不恢复原速',
-                  isOn: this.cfg.longPressSlideUpLock,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '全屏显示锁屏按钮',
-                  subtitle: '全屏状态下显示防误触锁定按钮',
-                  isOn: this.cfg.showFullscreenLockBtn,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.showFullscreenLockBtn = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '全屏右侧也显示锁屏按钮',
-                  subtitle: '全屏时在屏幕左右两侧同时展示防误触锁屏键，方便单手操作',
-                  isOn: this.cfg.fullscreenRightLock,
-                  disabled: !this.cfg.showFullscreenLockBtn,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '本地高斯核高能进度条',
-                  subtitle: '当 B 站官方高能曲线缺失时，根据弹幕时间密度自动生成高能波纹',
-                  isOn: this.cfg.danmakuGaussianCurve,
-                  onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => {
-                      c.danmakuGaussianCurve = v;
-                      if (v && c.danmakuHighEnergyMode === 'off') {
-                        c.danmakuHighEnergyMode = 'auto';
-                      } else if (!v && c.danmakuHighEnergyMode === 'gaussian') {
-                        c.danmakuHighEnergyMode = 'official';
-                      }
-                    });
-                  }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '手动拖入空降片段时自动跳过',
-                  subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
-                  isOn: this.cfg.sponsorSeekAutoSkip,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
+                  title: '应用接续',
+                  subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
+                  isOn: this.cfg.appContinueOn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
                 })
               }
             }
@@ -952,45 +956,7 @@ export struct SettingsPlayerPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            if (!this.simpleSettingsMode) {
-              // 2. 窗口与接续
-              SettingsGroupTitle({ label: '窗口与接续' })
-              Column() {
-                SettingsToggleRow({
-                  title: '启用应用内悬浮小窗',
-                  subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
-                  isOn: this.cfg.inAppPipEnabled,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '返回自动小窗',
-                  subtitle: '播放中返回时自动切入应用内悬浮小窗',
-                  isOn: this.cfg.autoPip,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '减弱动态效果',
-                  isOn: this.cfg.reduceMotion,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.reduceMotion = v; }); }
-                })
-                SettingsDivider()
-                SettingsToggleRow({
-                  title: '应用接续',
-                  subtitle: '跨设备接续播放（手机 / 平板流转），接续后从断点续播',
-                  isOn: this.cfg.appContinueOn,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.appContinueOn = v; }); }
-                })
-              }
-              .width('100%')
-              .borderRadius(Tokens.rLg)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .clip(true)
-            }
-
-            // 3. 画质
+            // 4. 画质
             SettingsGroupTitle({ label: '画质' })
             Column() {
               if (!this.simpleSettingsMode) {
@@ -1189,7 +1155,7 @@ export struct SettingsPlayerPage {
             }
 
             if (this.simpleSettingsMode) {
-              Text('当前处于简洁模式，已隐藏编码、缓冲与线路等进阶项；可在设置底部关闭「简洁模式」查看全部。')
+              Text('当前处于简洁模式，已隐藏全屏排版、编码、缓冲与线路等进阶项；可在设置底部关闭「简洁模式」查看全部。')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .lineHeight(17)
@@ -1746,6 +1712,14 @@ export struct SettingsSponsorPage {
                 title: '启用空降助手',
                 isOn: this.cfg.sponsorBlockOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorBlockOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '手动拖入空降片段时自动跳过',
+                subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
+                isOn: this.cfg.sponsorSeekAutoSkip,
+                disabled: !this.cfg.sponsorBlockOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
               })
 
               ForEach(SPONSOR_CATEGORIES, (cat: SponsorCategoryMeta) => {

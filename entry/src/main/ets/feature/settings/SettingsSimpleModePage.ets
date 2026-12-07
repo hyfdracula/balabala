@@ -40,23 +40,17 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '外观',
     items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、皮肤与布局' },
-      { id: 'motion', title: '交互动效', subtitle: '灵动 / 经典双档动效' },
-      { id: 'long_take', title: '一镜到底转场' },
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、交互动效、皮肤与布局' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与桌面图标样式配色自由定制' }
     ]
   },
   {
     title: '播放与手势',
     items: [
-      { id: 'data_saver', title: '省流阅读模式' },
-      { id: 'play_settings', title: '播放设置', subtitle: '分辨率、倍速、音画与线路' },
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、Story 连刷、小窗、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕' },
       { id: 'gesture', title: '手势操控' },
-      { id: 'sponsor', title: '空降助手' },
-      { id: 'bg_play', title: '后台播放' },
-      { id: 'auto_play', title: '进入视频页自动播放' },
-      { id: 'auto_pip', title: '返回自动小窗' }
+      { id: 'sponsor', title: '空降助手' }
     ]
   },
   {
@@ -72,9 +66,8 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'tap_tab_refresh', title: '重复点击底栏回顶并刷新' },
       { id: 'immersive_cover', title: '首页沉浸封面推荐' },
       { id: 'immersive_autoplay', title: '沉浸封面自动轮播' },
-      { id: 'story_entry', title: '首页Story模式入口' },
-      { id: 'swap_search_story', title: '搜索与Story按钮位置互换' },
-      { id: 'auto_story_portrait', title: '竖屏视频直进 Story 沉浸刷' }
+      { id: 'story_entry', title: '首页 Story 快捷入口' },
+      { id: 'swap_search_story', title: '搜索与 Story 按钮互换' }
     ]
   },
   {

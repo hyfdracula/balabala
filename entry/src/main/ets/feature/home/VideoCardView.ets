@@ -546,7 +546,6 @@ export struct MorphVideoCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
-  @StorageLink('autoStoryForPortraitVideo') autoStoryPortrait: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -720,8 +719,7 @@ export struct MorphVideoCard {
   }
 
   private portraitTagText(): string {
-    const storyHint: boolean = this.autoStoryPortrait || this.storyAutoVertical;
-    if (storyHint && (this.layoutMode === 'large' || this.layoutMode === 'list')) {
+    if (this.storyAutoVertical && (this.layoutMode === 'large' || this.layoutMode === 'list')) {
       return '竖屏·Story';
     }
     return '竖屏';
@@ -1386,7 +1384,6 @@ export struct VideoCardView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
-  @StorageLink('autoStoryForPortraitVideo') autoStoryPortrait: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -1474,8 +1471,7 @@ export struct VideoCardView {
   }
 
   private portraitTagText(compact: boolean): string {
-    const storyHint: boolean = this.autoStoryPortrait || this.storyAutoVertical;
-    if (storyHint && !compact) {
+    if (this.storyAutoVertical && !compact) {
       return '竖屏·Story';
     }
     return '竖屏';

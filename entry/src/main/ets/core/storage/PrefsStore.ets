@@ -26,9 +26,6 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'app_icon',
   'play_settings',
   'danmaku',
-  'bg_play',
-  'auto_play',
-  'auto_pip',
   'incognito',
   'open_bili_links',
   'wifi_download',
@@ -39,11 +36,11 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
 ];
 
 export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
-  'appearance', 'motion', 'long_take', 'app_icon',
-  'data_saver', 'play_settings', 'danmaku', 'gesture', 'sponsor', 'bg_play', 'auto_play', 'auto_pip',
+  'appearance', 'app_icon',
+  'play_settings', 'danmaku', 'gesture', 'sponsor',
   'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
   'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
-  'story_entry', 'swap_search_story', 'auto_story_portrait',
+  'story_entry', 'swap_search_story',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
   'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive',
   'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
@@ -304,7 +301,7 @@ export interface AppSettings {
   immersiveCoverAutoPlay: boolean;
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
-  autoStoryForPortraitVideo: boolean; // 竖屏视频直进 Story 沉浸连刷
+  autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   homeFilter: HomeFilterConfig;
@@ -566,7 +563,7 @@ export function defaultAppSettings(): AppSettings {
     immersiveCoverAutoPlay: false,
     storyEntryOn: false,
     swapSearchStoryBtn: false,
-    autoStoryForPortraitVideo: false,
+    autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
     storyCommentExpandMode: 'auto',
     homeFilter: defaultHomeFilterConfig(),
@@ -1293,6 +1290,7 @@ export class PrefsStore {
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
+        out.reduceMotion = out.motionMode === MOTION_CLASSIC;
         out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
         out.itemEnterAnim = mergeStr('itemEnterAnim', def.itemEnterAnim);
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
@@ -1459,7 +1457,17 @@ export class PrefsStore {
         out.immersiveCoverAutoPlay = mergeBool('immersiveCoverAutoPlay', def.immersiveCoverAutoPlay);
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
-        out.autoStoryForPortraitVideo = mergeBool('autoStoryForPortraitVideo', def.autoStoryForPortraitVideo);
+        // 统一「竖屏视频直进 Story 沉浸刷」与「Story 视频自动竖屏连刷」为单一配置源 storyAutoVertical，
+        // 兼容旧版两处独立配置：若旧版仅存 autoStoryForPortraitVideo 或曾单独开启过该项，则平滑继承并双向同步。
+        const hasStoryAutoKey: boolean = typeof parsed['storyAutoVertical'] === 'boolean';
+        const hasLegacyPortraitKey: boolean = typeof parsed['autoStoryForPortraitVideo'] === 'boolean';
+        const legacyPortraitVal: boolean = mergeBool('autoStoryForPortraitVideo', false);
+        if (!hasStoryAutoKey && hasLegacyPortraitKey) {
+          out.storyAutoVertical = legacyPortraitVal;
+        } else if (hasStoryAutoKey && hasLegacyPortraitKey && !out.storyAutoVertical && legacyPortraitVal) {
+          out.storyAutoVertical = true;
+        }
+        out.autoStoryForPortraitVideo = out.storyAutoVertical;
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
         const rawStoryCmtExp: string = mergeStr('storyCommentExpandMode', def.storyCommentExpandMode);
         out.storyCommentExpandMode = (rawStoryCmtExp === 'full' || rawStoryCmtExp === 'half')
@@ -1800,7 +1808,8 @@ export class PrefsStore {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
-    next.motionMode = next.reduceMotion ? MOTION_CLASSIC : next.motionMode;
+    next.reduceMotion = next.motionMode === MOTION_CLASSIC;
+    next.autoStoryForPortraitVideo = next.storyAutoVertical;
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     PrefsStore.cachedSettings = next;
@@ -1843,7 +1852,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
-    AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.autoStoryForPortraitVideo);
+    AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);

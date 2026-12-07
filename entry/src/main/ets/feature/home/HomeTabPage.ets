@@ -15,6 +15,7 @@ import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
+import { NetUtil } from '../../core/net/NetUtil';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
@@ -160,6 +161,7 @@ struct HomeFeedCanvas {
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
+  @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
 
   @State private subIdStr: string = 'popular';
@@ -1148,8 +1150,13 @@ struct HomeFeedCanvas {
     if (!item.isLive && item.bvid !== '') {
       PlayPreloadCache.warmVideo(item.bvid, item.cid);
     }
-    // 折叠屏展开态 / 平板宽屏保留在播放页采用左视频+右简介评论分栏排版，不强制跳转全屏 Story
-    if (PrefsStore.settings().autoStoryForPortraitVideo &&
+    // 统一受「竖屏视频自动进 Story 连刷」总开关控制：
+    // - 蜂窝网络开启省流阅读/流量提醒时仍走播放页确认拦截；
+    // - 折叠屏展开态 / 平板宽屏保留在播放页采用左视频+右简介评论分栏排版，不强制跳转全屏 Story。
+    const openCfg: AppSettings = PrefsStore.settings();
+    const holdOnCellular: boolean = NetUtil.isCellular() && (openCfg.dataSaverReadMode || openCfg.cellularWarn);
+    if (openCfg.storyAutoVertical &&
+      !holdOnCellular &&
       this.winWidthVp < BREAKPOINT_SM_END &&
       isPortraitVideoCard(item)) {
       HeroTransition.clearPendingPlayerSource();
@@ -1384,7 +1391,7 @@ struct HomeFeedCanvas {
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         Row({ space: 6 }) {
                           if (isPortraitVideoCard(hero)) {
-                            Text((PrefsStore.settings().autoStoryForPortraitVideo || PrefsStore.settings().storyAutoVertical) ? '竖屏·Story' : '竖屏')
+                            Text(this.storyAutoVertical ? '竖屏·Story' : '竖屏')
                               .fontSize(10)
                               .fontWeight(FontWeight.Medium)
                               .fontColor('#FFFFFF')
