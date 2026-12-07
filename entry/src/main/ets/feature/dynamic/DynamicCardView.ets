@@ -261,6 +261,7 @@ export struct DynamicFeedCard {
   onToggleLike: (item: DynamicFeedItem, idx: number) => void = () => {};
   onOpenRepost: (item: DynamicFeedItem) => void = () => {};
   onDelete: (item: DynamicFeedItem) => void = () => {};
+  isSwipeClickBlocked: () => boolean = () => false;
 
   @Consume('dynLayoutMode') layoutMode: string;
   @Consume('dynCardWidthVp') cardWidthVp: number;
@@ -686,6 +687,9 @@ export struct DynamicFeedCard {
             }
           })
           .onClick(() => {
+            if (this.isSwipeClickBlocked()) {
+              return;
+            }
             const kind: string = this.listMediaKind(item);
             if (kind === 'video') {
               Haptics.tap();
@@ -1120,6 +1124,9 @@ export struct DynamicFeedCard {
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
+              if (this.isSwipeClickBlocked()) {
+                return;
+              }
               Haptics.tap();
               HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rSm);
             })
@@ -1132,6 +1139,9 @@ export struct DynamicFeedCard {
             .objectFit(ImageFit.Cover)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
+              if (this.isSwipeClickBlocked()) {
+                return;
+              }
               Haptics.tap();
               HeroTransition.openBigImage(this.getUIContext(), item.images[0], this.heroPrefix + '_i0', Tokens.rMd);
             })
@@ -1157,6 +1167,9 @@ export struct DynamicFeedCard {
           }
           .width('100%')
           .onClick(() => {
+            if (this.isSwipeClickBlocked()) {
+              return;
+            }
             Haptics.tap();
             HeroTransition.openBigImageGallery(
               this.getUIContext(),
@@ -1194,6 +1207,9 @@ export struct DynamicFeedCard {
                   }
                   .layoutWeight(1)
                   .onClick(() => {
+                    if (this.isSwipeClickBlocked()) {
+                      return;
+                    }
                     if (item.images.length > 4 && rIdx === 1 && cIdx === 1) {
                       this.onOpenDetail(item, false);
                     } else {
@@ -1229,6 +1245,9 @@ export struct DynamicFeedCard {
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
+                      if (this.isSwipeClickBlocked()) {
+                        return;
+                      }
                       Haptics.tap();
                       HeroTransition.openBigImageGallery(
                         this.getUIContext(),

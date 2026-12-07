@@ -39,10 +39,18 @@ import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 
+interface DynFeedCacheEntry {
+  items: DynamicFeedItem[];
+  offset: string;
+  hasMore: boolean;
+  pageNum: number;
+  savedAt: number;
+}
+
 /**
  * 动态页主视图：
  * - 顶部关注 UP 主横滑头像栏（带未读圆点与高亮选中环）；
- * - 左右切换 UP 主（点击头像或左右轻扫手势）采用 Motion.horizontalSlide 方向性弹簧视差过渡，告别生硬直刷；
+ * - 支持在动态内容区左右跟手滑屏切换 UP 主（带边界弹性阻尼、边缘液态玻璃目标预览与会话内缓存秒切），采用 Motion.horizontalSlide 方向性弹簧视差过渡；
  * - 图片支持全屏 geometryTransition 一镜到底查看，评论支持液态玻璃高帧率半模态。
  */
 @Component
@@ -52,6 +60,7 @@ export struct DynamicTabPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -95,6 +104,11 @@ export struct DynamicTabPage {
   @State private slideForward: boolean = true;
   @State private feedPaneKey: string = 'dyn_0_all';
   @State private hdrEntered: boolean = true;
+  @State private dragOffsetX: number = 0;
+  @State private exitingDragX: number = 0;
+  @State private dragActive: boolean = false;
+  @State private dragDirection: number = 0; // 1 = 左滑切下一位 UP，-1 = 右滑切上一位 UP
+  @State private dragArmed: boolean = false;
 
   // 动态评论浮层
   @State private commentSheetOpen: boolean = false;
@@ -129,6 +143,11 @@ export struct DynamicTabPage {
   private scrollContentH: number = 0;
   private itemById: Map<string, DynamicFeedItem> = new Map<string, DynamicFeedItem>();
   private indexById: Map<string, number> = new Map<string, number>();
+  private feedCache: Map<string, DynFeedCacheEntry> = new Map<string, DynFeedCacheEntry>();
+  private horizBarTouchActive: boolean = false;
+  private lastHorizBarTouchAt: number = 0;
+  private lastHorizSwipeEndAt: number = 0;
+  private lastRawDragX: number = 0;
   private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
@@ -464,14 +483,239 @@ export struct DynamicTabPage {
     this.syncedFilterType = this.filterType;
   }
 
+  private feedCacheKey(mid: number, fType: string): string {
+    return mid > 0 ? (String(mid) + '_all') : ('0_' + fType);
+  }
+
+  private saveFeedToCache(mid: number, fType: string, list: DynamicFeedItem[], offset: string, hasMore: boolean, pageNum: number): void {
+    const key: string = this.feedCacheKey(mid, fType);
+    if (list.length === 0) {
+      this.feedCache.delete(key);
+      return;
+    }
+    if (!this.feedCache.has(key) && this.feedCache.size >= 24) {
+      let oldestKey: string = '';
+      let oldestAt: number = Number.MAX_SAFE_INTEGER;
+      this.feedCache.forEach((v: DynFeedCacheEntry, k: string) => {
+        if (v.savedAt < oldestAt) {
+          oldestAt = v.savedAt;
+          oldestKey = k;
+        }
+      });
+      if (oldestKey !== '') {
+        this.feedCache.delete(oldestKey);
+      }
+    }
+    this.feedCache.set(key, {
+      items: list.slice(),
+      offset: offset,
+      hasMore: hasMore,
+      pageNum: pageNum,
+      savedAt: Date.now()
+    });
+  }
+
+  private saveCurrentFeedToCache(): void {
+    if (this.loading || this.items.length === 0) {
+      return;
+    }
+    this.saveFeedToCache(
+      this.selectedMid,
+      this.selectedMid > 0 ? 'all' : this.filterType,
+      this.items,
+      this.nextOffset,
+      this.hasMore,
+      this.pageNum
+    );
+  }
+
+  private resetDragVisualState(): void {
+    this.dragActive = false;
+    this.dragArmed = false;
+    this.dragDirection = 0;
+    this.dragOffsetX = 0;
+    this.exitingDragX = 0;
+    this.horizBarTouchActive = false;
+  }
+
+  private isSwipeClickBlocked(): boolean {
+    return this.dragActive || (Date.now() - this.lastHorizSwipeEndAt) < 220;
+  }
+
+  private markHorizBarTouch(ev: TouchEvent): void {
+    const now: number = Date.now();
+    if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+      this.horizBarTouchActive = true;
+      this.lastHorizBarTouchAt = now;
+    } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.horizBarTouchActive = false;
+      this.lastHorizBarTouchAt = now;
+    }
+  }
+
+  private swipeCommitThresholdVp(): number {
+    return Math.min(82, Math.max(54, this.winWidthVp * 0.17));
+  }
+
+  private targetIndexForDragDir(dir: number): number {
+    if (dir > 0) {
+      return this.selectedUpIdx < this.upList.length ? (this.selectedUpIdx + 1) : -1;
+    }
+    if (dir < 0) {
+      return this.selectedUpIdx > 0 ? (this.selectedUpIdx - 1) : -1;
+    }
+    return -1;
+  }
+
+  private dragPaneOpacity(): number {
+    if (!this.dragActive) {
+      return 1;
+    }
+    const targetIdx: number = this.targetIndexForDragDir(this.dragDirection);
+    if (targetIdx < 0) {
+      return 1;
+    }
+    return Math.max(0.74, 1 - Math.abs(this.dragOffsetX) / 480);
+  }
+
+  private canJudgeHorizUpSwipe(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    if (!current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+      if (!this.loggedIn || this.upList.length === 0 || this.commentSheetOpen || this.composeSheetOpen || this.refreshing) {
+        return GestureJudgeResult.REJECT;
+      }
+      if (this.horizBarTouchActive || (Date.now() - this.lastHorizBarTouchAt) < 60) {
+        return GestureJudgeResult.REJECT;
+      }
+      if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+        const startX: number = event.fingerList[0].globalX;
+        if (Number.isFinite(startX) && (startX < 24 || startX > (this.winWidthVp - 24))) {
+          return GestureJudgeResult.REJECT;
+        }
+      }
+      const panEvt: PanGestureEvent = event as PanGestureEvent;
+      const absX: number = Math.abs(panEvt.offsetX);
+      const absY: number = Math.abs(panEvt.offsetY);
+      if ((absX > 0 || absY > 0) && absX < absY * 1.25) {
+        return GestureJudgeResult.REJECT;
+      }
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
+
+  private handleHorizSwipeStart(ev: GestureEvent): void {
+    if (!this.loggedIn || this.upList.length === 0 || this.horizBarTouchActive || this.commentSheetOpen || this.composeSheetOpen) {
+      return;
+    }
+    this.dragActive = true;
+    this.dragArmed = false;
+    this.lastRawDragX = Number.isFinite(ev.offsetX) ? ev.offsetX : 0;
+    this.updateHorizSwipeDrag(this.lastRawDragX);
+  }
+
+  private updateHorizSwipeDrag(rawX: number): void {
+    if (!this.dragActive) {
+      return;
+    }
+    const safeX: number = Number.isFinite(rawX) ? rawX : 0;
+    this.lastRawDragX = safeX;
+    if (Math.abs(safeX) < 3) {
+      this.dragDirection = 0;
+      this.dragOffsetX = 0;
+      this.dragArmed = false;
+      return;
+    }
+    const dir: number = safeX < 0 ? 1 : -1;
+    this.dragDirection = dir;
+    const targetIdx: number = this.targetIndexForDragDir(dir);
+    if (targetIdx >= 0) {
+      const absX: number = Math.abs(safeX);
+      const damped: number = absX <= 120
+        ? (absX * 0.78)
+        : (93.6 + Math.min(64, (absX - 120) * 0.34));
+      this.dragOffsetX = safeX < 0 ? -damped : damped;
+      const armedNow: boolean = absX >= this.swipeCommitThresholdVp();
+      if (armedNow !== this.dragArmed) {
+        this.dragArmed = armedNow;
+        if (armedNow) {
+          Haptics.soft();
+        }
+      }
+      if (dir > 0 && this.upHasMore && !this.loadingMoreUps && targetIdx >= Math.max(1, this.upList.length - 3)) {
+        void this.loadMoreUps();
+      }
+    } else {
+      const rubber: number = Math.min(34, Math.abs(safeX) * 0.22);
+      this.dragOffsetX = safeX < 0 ? -rubber : rubber;
+      this.dragArmed = false;
+      if (dir > 0 && this.upHasMore && !this.loadingMoreUps) {
+        void this.loadMoreUps();
+      }
+    }
+  }
+
+  private handleHorizSwipeEnd(ev: GestureEvent | null): void {
+    if (!this.dragActive) {
+      return;
+    }
+    const rawX: number = ev !== null && Number.isFinite(ev.offsetX) ? ev.offsetX : this.lastRawDragX;
+    const vx: number = ev !== null && Number.isFinite(ev.velocityX) ? ev.velocityX : 0;
+    const curDragX: number = this.dragOffsetX;
+    const prevDir: number = this.dragDirection;
+    this.dragActive = false;
+    this.dragArmed = false;
+    this.lastHorizSwipeEndAt = Date.now();
+
+    const dir: number = rawX < -4 ? 1 : (rawX > 4 ? -1 : prevDir);
+    const targetIdx: number = this.targetIndexForDragDir(dir);
+    const reversedFlick: boolean = (dir > 0 && vx > 260) || (dir < 0 && vx < -260);
+    const distHit: boolean = Math.abs(rawX) >= this.swipeCommitThresholdVp() && !reversedFlick;
+    const sameDirFlick: boolean = (dir > 0 && vx <= -300 && rawX <= -20) || (dir < 0 && vx >= 300 && rawX >= 20);
+
+    if (ev !== null && targetIdx >= 0 && (distHit || sameDirFlick)) {
+      this.dragDirection = 0;
+      this.selectUpIndex(targetIdx, curDragX);
+      return;
+    }
+
+    try {
+      this.getUIContext().animateTo(Motion.flagshipSpring(), () => {
+        this.dragOffsetX = 0;
+        this.dragDirection = 0;
+      });
+    } catch (_e) {
+      this.dragOffsetX = 0;
+      this.dragDirection = 0;
+    }
+  }
+
   private onExternalFilterType(): void {
     if (this.syncedFilterType !== '' && this.syncedFilterType !== this.filterType) {
+      this.saveCurrentFeedToCache();
       this.filterType = this.syncedFilterType;
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
-      this.setDynamicItems([]);
+      const nextKey: string = this.feedCacheKey(this.selectedMid, this.filterType);
+      const cached: DynFeedCacheEntry | undefined = this.feedCache.get(nextKey);
+      const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+      this.feedReqSeq += 1;
+      if (cacheFresh && cached !== undefined) {
+        this.loading = false;
+        this.refreshing = false;
+        this.loadingMore = false;
+        this.errorMsg = '';
+        this.nextOffset = cached.offset;
+        this.hasMore = cached.hasMore;
+        this.pageNum = cached.pageNum;
+        this.setDynamicItems(cached.items.slice());
+      } else {
+        this.setDynamicItems([]);
+      }
+      this.exitingDragX = 0;
+      this.dragOffsetX = 0;
       this.feedPaneKey = 'dyn_' + this.selectedMid + '_' + this.filterType + '_' + Date.now();
-      void this.loadFeed(true);
+      if (!cacheFresh) {
+        void this.loadFeed(true);
+      }
     }
   }
 
@@ -489,6 +733,7 @@ export struct DynamicTabPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.resetDragVisualState();
     AiCommentGuard.invalidateScope(this.aiCmtScopeKey);
     if (this.hdrTimer >= 0) {
       clearTimeout(this.hdrTimer);
@@ -522,6 +767,10 @@ export struct DynamicTabPage {
   }
 
   private onShellTabChange(): void {
+    if (this.shellTab !== 1) {
+      this.resetDragVisualState();
+      return;
+    }
     if (this.shellTab === 1) {
       this.triggerHeaderSweep();
       const nowLogged: boolean = BiliHttp.hasLoginCookie();
@@ -577,6 +826,8 @@ export struct DynamicTabPage {
   }
 
   private onAuthRefresh(): void {
+    this.feedCache.clear();
+    this.resetDragVisualState();
     this.loggedIn = BiliHttp.hasLoginCookie();
     void this.initLoad();
   }
@@ -587,6 +838,8 @@ export struct DynamicTabPage {
     if (!this.loggedIn) {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      this.feedCache.clear();
+      this.resetDragVisualState();
       this.feedReqSeq += 1;
       this.liveUps = [];
       this.upList = [];
@@ -629,6 +882,7 @@ export struct DynamicTabPage {
       this.refreshing = false;
       return;
     }
+    this.feedCache.clear();
     this.portalLoading = true;
     try {
       const pair = await Promise.all([
@@ -652,7 +906,7 @@ export struct DynamicTabPage {
   }
 
   private openLiveRoom(roomId: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
-    if (roomId <= 0) {
+    if (this.isSwipeClickBlocked() || roomId <= 0) {
       return;
     }
     Haptics.tap();
@@ -723,6 +977,9 @@ export struct DynamicTabPage {
     this.errorMsg = page.error;
     if (reset) {
       this.setDynamicItems(page.items);
+      if (page.error === '') {
+        this.saveFeedToCache(targetMid, targetType, page.items, this.nextOffset, this.hasMore, this.pageNum);
+      }
       if (targetMid === 0 && this.upList.length === 0 && page.items.length > 0) {
         this.seedUpsFromFeedIfEmpty(page.items);
       }
@@ -734,11 +991,14 @@ export struct DynamicTabPage {
         }
       }
       this.setDynamicItems(merged);
+      if (page.error === '') {
+        this.saveFeedToCache(targetMid, targetType, merged, this.nextOffset, this.hasMore, this.pageNum);
+      }
     }
   }
 
-  /** 带方向性弹簧视差过渡与顶部选中自动居中的 UP 主切换 */
-  private selectUpIndex(nextIdx: number): void {
+  /** 带方向性弹簧视差过渡、会话内缓存秒切与顶部选中自动居中的 UP 主切换 */
+  private selectUpIndex(nextIdx: number, fromDragX: number = 0): void {
     const total: number = this.upList.length + 1;
     if (nextIdx < 0 || nextIdx >= total) {
       return;
@@ -756,6 +1016,7 @@ export struct DynamicTabPage {
       });
       return;
     }
+    this.saveCurrentFeedToCache();
     const forward: boolean = nextIdx > this.selectedUpIdx;
     Haptics.tick();
     const nextMid: number = nextIdx === 0 ? 0 : this.upList[nextIdx - 1].mid;
@@ -764,23 +1025,64 @@ export struct DynamicTabPage {
       this.readUpMids = this.readUpMids.concat([nextMid]);
     }
 
-    this.getUIContext().animateTo(Motion.flagshipParallax(), () => {
+    const nextType: string = nextMid > 0 ? 'all' : this.filterType;
+    const cacheKey: string = this.feedCacheKey(nextMid, nextType);
+    const cached: DynFeedCacheEntry | undefined = this.feedCache.get(cacheKey);
+    const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
+
+    this.dragActive = false;
+    this.dragArmed = false;
+    this.dragDirection = 0;
+    this.exitingDragX = fromDragX;
+    this.feedReqSeq += 1;
+
+    const applySwitch = (): void => {
+      this.dragOffsetX = 0;
       this.slideForward = forward;
       this.selectedUpIdx = nextIdx;
       this.selectedMid = nextMid;
-      this.setDynamicItems([]);
-      this.feedPaneKey = 'dyn_' + nextMid + '_' + (nextMid > 0 ? 'all' : this.filterType) + '_' + Date.now();
-    });
+      this.errorMsg = '';
+      this.refreshing = false;
+      this.loadingMore = false;
+      if (cacheFresh && cached !== undefined) {
+        this.loading = false;
+        this.nextOffset = cached.offset;
+        this.hasMore = cached.hasMore;
+        this.pageNum = cached.pageNum;
+        this.setDynamicItems(cached.items.slice());
+      } else {
+        this.loading = true;
+        this.nextOffset = '';
+        this.hasMore = false;
+        this.pageNum = 1;
+        this.setDynamicItems([]);
+      }
+      this.feedPaneKey = 'dyn_' + nextMid + '_' + nextType + '_' + Date.now();
+    };
+
+    try {
+      this.getUIContext().animateTo(Motion.flagshipParallax(), () => {
+        applySwitch();
+      });
+    } catch (_e) {
+      applySwitch();
+    }
     this.centerSelectedUp(nextIdx, true);
     this.syncTopBarState();
     this.topBarTracker.reset(0);
     setTopBarHidden(false);
+    AppStorage.setOrCreate('dockHidden', false);
     this.scroller.scrollEdge(Edge.Top);
-    void this.loadFeed(true);
+    if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
+      void this.loadMoreUps();
+    }
+    if (!cacheFresh) {
+      void this.loadFeed(true);
+    }
   }
 
   private openVideoCard(bvid: string, aid: number, title: string, cover: string, upName: string, upMid: number, upFace: string): void {
-    if (bvid === '') {
+    if (this.isSwipeClickBlocked() || bvid === '') {
       return;
     }
     PlayPreloadCache.warmVideo(bvid, 0);
@@ -800,11 +1102,17 @@ export struct DynamicTabPage {
   }
 
   private openBigImage(url: string, geoId: string): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     Haptics.tap();
     HeroTransition.openBigImage(this.getUIContext(), url, geoId, Tokens.rSm);
   }
 
   private toggleLike(item: DynamicFeedItem, idx: number): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     const nextLiked: boolean = !item.isLiked;
     Haptics.tap();
     void BiliUserApi.thumbDynamic(item.id, nextLiked).then((ok: boolean) => {
@@ -854,6 +1162,7 @@ export struct DynamicTabPage {
           this.items = cloned;
           this.itemById.set(updated.id, updated);
           this.dynItemRev += 1;
+          this.saveCurrentFeedToCache();
         }
       } else {
         Toast.err('点赞操作失败');
@@ -862,6 +1171,9 @@ export struct DynamicTabPage {
   }
 
   private openDynamicDetail(item: DynamicFeedItem, focusComment: boolean = false): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     Haptics.tap();
     if (!focusComment && item.type === 'DYNAMIC_TYPE_ARTICLE' && item.id !== '') {
       const ap: ArticleDetailRouteParam = {
@@ -895,6 +1207,7 @@ export struct DynamicTabPage {
     const nextDynSig: string = this.computeDynFilterSig(cfg);
     if (nextDynSig !== this.lastDynFilterSig) {
       this.lastDynFilterSig = nextDynSig;
+      this.feedCache.clear();
       if (this.loggedIn) {
         void this.loadFeed(true);
       }
@@ -990,6 +1303,9 @@ export struct DynamicTabPage {
   }
 
   private openComposeSheet(repostTarget: DynamicFeedItem | null): void {
+    if (repostTarget !== null && this.isSwipeClickBlocked()) {
+      return;
+    }
     Haptics.tap();
     this.composeRepostTarget = repostTarget;
     this.composeDraft = '';
@@ -1060,6 +1376,7 @@ export struct DynamicTabPage {
         this.composePics = [];
         this.composeEmoteOpen = false;
         this.composeRepostTarget = null;
+        this.feedCache.clear();
         void this.loadFeed(true);
       } else {
         Toast.err(this.composeRepostTarget !== null ? '转发失败，请检查登录状态' : '发布失败，请检查登录状态');
@@ -1072,6 +1389,14 @@ export struct DynamicTabPage {
     void BiliUserApi.deleteDynamic(item.id).then((ok: boolean) => {
       if (ok) {
         this.setDynamicItems(this.items.filter((d: DynamicFeedItem) => d.id !== item.id));
+        this.saveFeedToCache(
+          this.selectedMid,
+          this.selectedMid > 0 ? 'all' : this.filterType,
+          this.items,
+          this.nextOffset,
+          this.hasMore,
+          this.pageNum
+        );
         Toast.ok('已删除该条动态');
       } else {
         Toast.err('删除失败');
@@ -1515,6 +1840,9 @@ export struct DynamicTabPage {
   }
 
   private openAuthorSpace(item: DynamicFeedItem): void {
+    if (this.isSwipeClickBlocked()) {
+      return;
+    }
     if (item.authorMid > 0) {
       Haptics.tap();
       const p: UpSpaceRouteParam = { mid: item.authorMid, name: item.authorName, face: item.authorFace };
@@ -1556,7 +1884,8 @@ export struct DynamicTabPage {
             },
             onDelete: (d: DynamicFeedItem) => {
               this.handleDeleteDynamic(d);
-            }
+            },
+            isSwipeClickBlocked: () => this.isSwipeClickBlocked()
           })
         },
         (entry: DynBucketEntry) => entry.item.id
@@ -1601,12 +1930,132 @@ export struct DynamicTabPage {
       .border(Mat.cardBorder(this.hdsOn))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
+        if (this.isSwipeClickBlocked()) {
+          return;
+        }
         const up: DynamicUpItem = this.upList[this.selectedUpIdx - 1];
         const rid: number = up.roomId ?? 0;
         const ltitle: string = up.liveTitle ?? '';
         HeroTransition.clearPendingPlayerSource();
         this.openLiveRoom(rid, ltitle, up.face, up.uname, up.mid, up.face);
       })
+    }
+  }
+
+  /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（支持亮暗双主题与经典实色皮肤） */
+  @Builder
+  swipePreviewOverlay() {
+    if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12) {
+      Row() {
+        Row({ space: 8 }) {
+          if (this.dragDirection < 0) {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(13)
+              .fontColor([this.dragArmed
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Mat.floatingSubIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
+          }
+
+          if (this.targetIndexForDragDir(this.dragDirection) === 0) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                .fontSize(14)
+                .fontColor([this.dragArmed ? Tokens.accentInk : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(this.dragArmed
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Tokens.accentSoft)
+
+            Column({ space: 1 }) {
+              Text('全部动态')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Mat.floatingFg(this.hdsOn, false, this.themeDark, this.materialQuality))
+                .maxLines(1)
+              Text(this.dragArmed ? '松手切换' : '继续右滑')
+                .fontSize(10)
+                .fontColor(this.dragArmed
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
+                .maxLines(1)
+            }
+            .alignItems(HorizontalAlign.Start)
+          } else if (this.targetIndexForDragDir(this.dragDirection) > 0 &&
+            (this.targetIndexForDragDir(this.dragDirection) - 1) < this.upList.length) {
+            Image(this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].face)
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .border({
+                width: this.dragArmed ? 1.5 : 1,
+                color: this.dragArmed
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : Tokens.lineSoft
+              })
+
+            Column({ space: 1 }) {
+              Text(this.upRemarkRev >= 0
+                ? PrefsStore.formatUpName(
+                  this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].mid,
+                  this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname
+                )
+                : this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname)
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Mat.floatingFg(this.hdsOn, false, this.themeDark, this.materialQuality))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 124 })
+              Text(this.dragArmed ? '松手切换' : (this.dragDirection > 0 ? '下一位 UP' : '上一位 UP'))
+                .fontSize(10)
+                .fontColor(this.dragArmed
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
+                .maxLines(1)
+            }
+            .alignItems(HorizontalAlign.Start)
+          } else {
+            Text(this.dragDirection < 0
+              ? '已在全部动态'
+              : ((this.upHasMore || this.loadingMoreUps) ? '正在加载更多 UP...' : '已是最后一位 UP'))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
+              .maxLines(1)
+          }
+
+          if (this.dragDirection > 0) {
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([this.dragArmed
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Mat.floatingSubIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
+          }
+        }
+        .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality))
+        .border(this.dragArmed
+          ? { width: 1.5, color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent }
+          : Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality))
+        .shadow(Mat.floatingShadow(this.hdsOn, false, this.themeDark, this.materialQuality))
+        .alignItems(VerticalAlign.Center)
+        .scale({
+          x: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900)),
+          y: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900))
+        })
+        .opacity(Math.min(1, Math.max(0.2, (Math.abs(this.dragOffsetX) - 10) / 30)))
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14 })
+      .justifyContent(this.dragDirection > 0 ? FlexAlign.End : FlexAlign.Start)
+      .hitTestBehavior(HitTestMode.None)
     }
   }
 
@@ -1628,7 +2077,8 @@ export struct DynamicTabPage {
         .width('100%')
         .height('100%')
       } else {
-        Refresh({ refreshing: $$this.refreshing }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Refresh({ refreshing: $$this.refreshing }) {
           Scroll(this.scroller) {
             Column({ space: 10 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
@@ -1807,6 +2257,9 @@ export struct DynamicTabPage {
                 .alignListItem(ListItemAlign.Center)
                 .width('100%')
                 .height(94)
+                .onTouch((ev: TouchEvent) => {
+                  this.markHorizBarTouch(ev);
+                })
                 .onReachEnd(() => {
                   void this.loadMoreUps();
                 })
@@ -1898,104 +2351,102 @@ export struct DynamicTabPage {
                   .align(Alignment.Start)
                   .scrollBar(BarState.Off)
                   .width('100%')
+                  .onTouch((ev: TouchEvent) => {
+                    this.markHorizBarTouch(ev);
+                  })
                 }
                 .width('100%')
               }
 
-              // 带方向性弹簧视差过渡的动态流主体（左右轻扫手势限定在动态内容区，避免与顶部 UP 栏横滑冲突）
-              ForEach([this.feedPaneKey], (_key: string) => {
-                Column({ space: 10 }) {
-                  this.selectedUpLiveBanner()
+              // 带跟手水平视差与方向性弹簧过渡的动态流主体（外层 Stack 同位叠加进出场，杜绝过渡期纵向跳动）
+              Stack({ alignContent: Alignment.Top }) {
+                ForEach([this.feedPaneKey], (paneKey: string) => {
+                  Column({ space: 10 }) {
+                    this.selectedUpLiveBanner()
 
-                  if (this.loading && this.items.length === 0) {
-                    Column({ space: 10 }) {
-                      LoadingProgress().width(30).height(30).color(Tokens.accent)
-                      Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                    }
-                    .width('100%')
-                    .padding({ top: 80, bottom: 80 })
-                    .alignItems(HorizontalAlign.Center)
-                  } else if (this.items.length === 0) {
-                    EmptyStateView({
-                      symbol: $r('sys.symbol.bolt'),
-                      title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
-                      desc: this.errorMsg,
-                      actionLabel: '重新加载',
-                      onAction: () => {
-                        void this.loadFeed(true);
-                      }
-                    })
-                  } else {
-                    Column() {
-                      Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
-                        this.masonryColumn(0)
-                        if (this.resolvedCols >= 2) {
-                          this.masonryColumn(1)
-                        }
-                        if (this.resolvedCols >= 3) {
-                          this.masonryColumn(2)
-                        }
-                        if (this.resolvedCols >= 4) {
-                          this.masonryColumn(3)
-                        }
-                        if (this.resolvedCols >= 5) {
-                          this.masonryColumn(4)
-                        }
+                    if (this.loading && this.items.length === 0) {
+                      Column({ space: 10 }) {
+                        LoadingProgress().width(30).height(30).color(Tokens.accent)
+                        Text('正在加载动态...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
                       }
                       .width('100%')
-                      .alignItems(VerticalAlign.Top)
-                    }
-                    .width('100%')
-                    .constraintSize(
-                      this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
-                        ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
-                        : {}
-                    )
-
-                    if (this.hasMore) {
-                      Row({ space: 8 }) {
-                        if (this.loadingMore) {
-                          LoadingProgress().width(18).height(18).color(Tokens.accent)
-                          Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
-                        } else {
-                          Text('加载更多动态')
-                            .fontSize(Tokens.fsCaption)
-                            .fontColor(Tokens.dim2)
-                            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.surface2)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                            .onClick(() => {
-                              Haptics.tap();
-                              void this.loadFeed(false);
-                            })
+                      .padding({ top: 80, bottom: 80 })
+                      .alignItems(HorizontalAlign.Center)
+                    } else if (this.items.length === 0) {
+                      EmptyStateView({
+                        symbol: $r('sys.symbol.bolt'),
+                        title: this.selectedMid > 0 ? '该 UP 主暂时没有动态' : '暂时没有动态',
+                        desc: this.errorMsg,
+                        actionLabel: '重新加载',
+                        onAction: () => {
+                          void this.loadFeed(true);
                         }
+                      })
+                    } else {
+                      Column() {
+                        Row({ space: DynamicLayoutCalc.colGap(this.layoutMode, this.cardWidthVp) }) {
+                          this.masonryColumn(0)
+                          if (this.resolvedCols >= 2) {
+                            this.masonryColumn(1)
+                          }
+                          if (this.resolvedCols >= 3) {
+                            this.masonryColumn(2)
+                          }
+                          if (this.resolvedCols >= 4) {
+                            this.masonryColumn(3)
+                          }
+                          if (this.resolvedCols >= 5) {
+                            this.masonryColumn(4)
+                          }
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Top)
                       }
                       .width('100%')
-                      .justifyContent(FlexAlign.Center)
-                      .padding({ top: 6 })
+                      .constraintSize(
+                        this.layoutMode === 'large' && DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) > 0
+                          ? { maxWidth: DynamicLayoutCalc.largeReadingMaxWidth(this.winWidthVp) }
+                          : {}
+                      )
+
+                      if (this.hasMore) {
+                        Row({ space: 8 }) {
+                          if (this.loadingMore) {
+                            LoadingProgress().width(18).height(18).color(Tokens.accent)
+                            Text('正在加载更多...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+                          } else {
+                            Text('加载更多动态')
+                              .fontSize(Tokens.fsCaption)
+                              .fontColor(Tokens.dim2)
+                              .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                              .borderRadius(Tokens.rPill)
+                              .backgroundColor(Tokens.surface2)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                              .onClick(() => {
+                                if (this.isSwipeClickBlocked()) {
+                                  return;
+                                }
+                                Haptics.tap();
+                                void this.loadFeed(false);
+                              })
+                          }
+                        }
+                        .width('100%')
+                        .justifyContent(FlexAlign.Center)
+                        .padding({ top: 6 })
+                      }
                     }
                   }
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Center)
-                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
-                .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
-                .gesture(
-                  SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 120 })
-                    .onAction((event: GestureEvent) => {
-                      if (this.upList.length === 0) {
-                        return;
-                      }
-                      // 左滑切下一个 UP，右滑切上一个 UP
-                      if (event.angle < -120 || event.angle > 120) {
-                        this.selectUpIndex(this.selectedUpIdx + 1);
-                      } else if (event.angle > -60 && event.angle < 60) {
-                        this.selectUpIndex(this.selectedUpIdx - 1);
-                      }
-                    })
-                )
-              }, (k: string) => k)
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Center)
+                  .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+                  .translate({ x: paneKey === this.feedPaneKey ? this.dragOffsetX : this.exitingDragX })
+                  .opacity(paneKey === this.feedPaneKey ? this.dragPaneOpacity() : 1)
+                  .transition(Motion.horizontalSlide(this.slideForward, this.motionMode))
+                }, (k: string) => k)
+              }
+              .width('100%')
+              .clip(true)
 
               Blank().height(this.bottomInset + Tokens.dockReserve + 18)
             }
@@ -2066,6 +2517,30 @@ export struct DynamicTabPage {
         })
         .width('100%')
         .height('100%')
+
+          this.swipePreviewOverlay()
+        }
+        .width('100%')
+        .height('100%')
+        .clip(true)
+        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+          return this.canJudgeHorizUpSwipe(event, current);
+        })
+        .gesture(
+          PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 10 })
+            .onActionStart((ev: GestureEvent) => {
+              this.handleHorizSwipeStart(ev);
+            })
+            .onActionUpdate((ev: GestureEvent) => {
+              this.updateHorizSwipeDrag(ev.offsetX);
+            })
+            .onActionEnd((ev: GestureEvent) => {
+              this.handleHorizSwipeEnd(ev);
+            })
+            .onActionCancel(() => {
+              this.handleHorizSwipeEnd(null);
+            })
+        )
       }
 
       // 独立 0x0 锚点挂载动态评论半模态
