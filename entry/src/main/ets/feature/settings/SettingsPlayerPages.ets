@@ -730,6 +730,15 @@ export struct SettingsPlayerPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '退至后台自动开启系统画中画',
+                subtitle: '视频播放中切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
+                isOn: this.cfg.autoSystemPipOnBackground,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
                 title: '进入视频页自动播放',
                 isOn: this.cfg.autoPlayOnEnter,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPlayOnEnter = v; }); }
@@ -831,10 +840,34 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
-                  title: '播放页自动旋转',
-                  subtitle: '手机未开启系统旋转锁定时，横置自动进入全屏，竖置自动退出全屏',
+                  title: '横屏视频旋转自动全屏',
+                  subtitle: '播放横屏视频时，设备横置自动全屏，竖置自动退出全屏返回详情/评论区',
                   isOn: this.cfg.autoRotatePlayer,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotatePlayer = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '忽略系统旋转锁定（重力感应）',
+                  subtitle: '系统锁定竖屏时，仍通过重力感应随手机横竖旋转自动切换全屏',
+                  isOn: this.cfg.autoRotateIgnoreSysLock,
+                  disabled: !this.cfg.autoRotatePlayer,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateIgnoreSysLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '大屏 / 折叠屏展开态也旋转自动全屏',
+                  subtitle: '关闭保留平板与折叠屏展开态横屏左右分栏效果；开启后横置自动全屏、竖置退出全屏',
+                  isOn: this.cfg.autoRotateLargeScreenFullscreen,
+                  disabled: !this.cfg.autoRotatePlayer,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateLargeScreenFullscreen = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '旋转退出全屏自动切至评论区',
+                  subtitle: '开启后旋转竖屏退出全屏直接切至评论区，关闭则保留退出前所在详情页签',
+                  isOn: this.cfg.autoRotateReturnComments,
+                  disabled: !this.cfg.autoRotatePlayer,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoRotateReturnComments = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({

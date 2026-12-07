@@ -3,9 +3,15 @@ import { common } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, KeyboardAvoidMode, UIContext, window } from '@kit.ArkUI';
 import { hdrCapability } from '@kit.ArkGraphics2D';
+import { sensor } from '@kit.SensorServiceKit';
 import { AppCtx } from './AppCtx';
+import { DiagLog } from './DiagLog';
 
 const INSET_PREF_STORE: string = 'balabala_cfg';
+const GRAVITY_SAMPLE_INTERVAL_NS: number = 100000000; // 100ms (10Hz)
+const GRAVITY_STABLE_DEBOUNCE_MS: number = 320;
+
+export type DeviceGravityOrient = 'portrait' | 'landscape' | 'landscape_inverted';
 
 /**
  * 窗口安全区、系统栏前景色、全屏横屏播放控制与软键盘避让管理。
@@ -30,6 +36,243 @@ export class SafeArea {
   private static playerPortraitLocked: boolean = false;
   private static playerScreenLocked: boolean = false;
   private static playerOrientationTokens: Set<string> = new Set<string>();
+  private static gravityOwnerToken: string = '';
+  private static gravityCallback: ((orient: DeviceGravityOrient) => void) | null = null;
+  private static gravitySensorMode: string = 'none'; // 'none' | 'gravity' | 'accel'
+  private static gravityLastStable: string = ''; // '' | DeviceGravityOrient
+  private static gravityPending: string = ''; // '' | DeviceGravityOrient
+  private static gravityPendingSince: number = 0;
+  private static accelFilterX: number = 0;
+  private static accelFilterY: number = 0;
+  private static accelFilterZ: number = 0;
+  private static accelFilterReady: boolean = false;
+  private static gravitySampleSeen: boolean = false;
+  private static gravityFallbackTimer: number = -1;
+
+  private static clearGravityFallbackTimer(): void {
+    if (SafeArea.gravityFallbackTimer >= 0) {
+      clearTimeout(SafeArea.gravityFallbackTimer);
+      SafeArea.gravityFallbackTimer = -1;
+    }
+  }
+
+  private static processGravityVector(gx: number, gy: number, gz: number): void {
+    SafeArea.gravitySampleSeen = true;
+    SafeArea.clearGravityFallbackTimer();
+    if (SafeArea.gravityCallback === null) {
+      return;
+    }
+    if (!Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz)) {
+      return;
+    }
+    // 设备平放桌面/床面（重力主要沿 Z 轴）时保持当前状态，防误触发
+    if ((gx * gx + gy * gy) * 3 < gz * gz) {
+      SafeArea.gravityPending = '';
+      return;
+    }
+    const rawDeg: number = 90 - Math.round(Math.atan2(gy, -gx) / Math.PI * 180);
+    const deg: number = ((rawDeg % 360) + 360) % 360;
+    let detected: string = '';
+    if (deg <= 30 || deg >= 330) {
+      detected = 'portrait';
+    } else if (deg >= 60 && deg <= 120) {
+      detected = 'landscape_inverted';
+    } else if (deg >= 240 && deg <= 300) {
+      detected = 'landscape';
+    }
+    if (detected === '') {
+      SafeArea.gravityPending = '';
+      return;
+    }
+    if (detected === SafeArea.gravityLastStable) {
+      SafeArea.gravityPending = '';
+      return;
+    }
+    const now: number = Date.now();
+    if (detected !== SafeArea.gravityPending) {
+      SafeArea.gravityPending = detected;
+      SafeArea.gravityPendingSince = now;
+      return;
+    }
+    if (now - SafeArea.gravityPendingSince < GRAVITY_STABLE_DEBOUNCE_MS) {
+      return;
+    }
+    SafeArea.gravityLastStable = detected;
+    SafeArea.gravityPending = '';
+    const cb: ((orient: DeviceGravityOrient) => void) | null = SafeArea.gravityCallback;
+    if (cb !== null) {
+      try {
+        cb(detected as DeviceGravityOrient);
+      } catch (_e) {
+      }
+    }
+  }
+
+  private static readonly onGravityData: (data: sensor.GravityResponse) => void =
+    (data: sensor.GravityResponse): void => {
+      SafeArea.processGravityVector(data.x, data.y, data.z);
+    };
+
+  private static readonly onAccelData: (data: sensor.AccelerometerResponse) => void =
+    (data: sensor.AccelerometerResponse): void => {
+      if (!SafeArea.accelFilterReady) {
+        SafeArea.accelFilterX = data.x;
+        SafeArea.accelFilterY = data.y;
+        SafeArea.accelFilterZ = data.z;
+        SafeArea.accelFilterReady = true;
+      } else {
+        const alpha: number = 0.25;
+        SafeArea.accelFilterX = SafeArea.accelFilterX + alpha * (data.x - SafeArea.accelFilterX);
+        SafeArea.accelFilterY = SafeArea.accelFilterY + alpha * (data.y - SafeArea.accelFilterY);
+        SafeArea.accelFilterZ = SafeArea.accelFilterZ + alpha * (data.z - SafeArea.accelFilterZ);
+      }
+      SafeArea.processGravityVector(SafeArea.accelFilterX, SafeArea.accelFilterY, SafeArea.accelFilterZ);
+    };
+
+  /**
+   * 订阅重力传感器（缺省自动降级至加速度计低通滤波），用于「忽略系统旋转锁定」模式感知手机物理横竖屏。
+   * 按 token 归属管理，避免路由栈多个播放页叠加时互相误关监听。
+   */
+  static startGravityRotationWatch(token: string, onOrient: (orient: DeviceGravityOrient) => void): void {
+    if (token === '') {
+      return;
+    }
+    if (SafeArea.gravityOwnerToken === token && SafeArea.gravitySensorMode !== 'none') {
+      SafeArea.gravityCallback = onOrient;
+      return;
+    }
+    SafeArea.stopGravityRotationWatch();
+    try {
+      if (!canIUse('SystemCapability.Sensors.Sensor')) {
+        return;
+      }
+    } catch (_ce) {
+      return;
+    }
+    SafeArea.gravityOwnerToken = token;
+    SafeArea.gravityCallback = onOrient;
+    SafeArea.gravityLastStable = '';
+    SafeArea.gravityPending = '';
+    SafeArea.gravityPendingSince = 0;
+    SafeArea.accelFilterReady = false;
+    SafeArea.gravitySampleSeen = false;
+    SafeArea.clearGravityFallbackTimer();
+
+    const startAccelFallback = (): boolean => {
+      try {
+        sensor.on(sensor.SensorId.ACCELEROMETER, SafeArea.onAccelData, { interval: GRAVITY_SAMPLE_INTERVAL_NS });
+        SafeArea.gravitySensorMode = 'accel';
+        DiagLog.record('ROTATE', 'gravity watch active mode=accel');
+        return true;
+      } catch (ae) {
+        DiagLog.record('ROTATE', 'accel sensor watch failed: ' + String(ae));
+        return false;
+      }
+    };
+
+    try {
+      sensor.on(sensor.SensorId.GRAVITY, SafeArea.onGravityData, { interval: GRAVITY_SAMPLE_INTERVAL_NS });
+      SafeArea.gravitySensorMode = 'gravity';
+      DiagLog.record('ROTATE', 'gravity watch active mode=gravity');
+      // 部分虚拟屏或机型订阅 GRAVITY 不报错但不吐数：1.5s 无样本自动降级加速度计
+      const watchedToken: string = token;
+      SafeArea.gravityFallbackTimer = setTimeout(() => {
+        SafeArea.gravityFallbackTimer = -1;
+        if (SafeArea.gravityOwnerToken !== watchedToken || SafeArea.gravitySensorMode !== 'gravity' || SafeArea.gravitySampleSeen) {
+          return;
+        }
+        try {
+          sensor.off(sensor.SensorId.GRAVITY, SafeArea.onGravityData);
+        } catch (_e) {
+        }
+        SafeArea.gravitySensorMode = 'none';
+        if (!startAccelFallback()) {
+          SafeArea.gravityOwnerToken = '';
+          SafeArea.gravityCallback = null;
+        }
+      }, 1500);
+      return;
+    } catch (_ge) {
+    }
+    if (startAccelFallback()) {
+      return;
+    }
+    SafeArea.gravityOwnerToken = '';
+    SafeArea.gravityCallback = null;
+    SafeArea.gravitySensorMode = 'none';
+  }
+
+  static stopGravityRotationWatch(token: string = ''): void {
+    if (token !== '' && SafeArea.gravityOwnerToken !== '' && SafeArea.gravityOwnerToken !== token) {
+      return;
+    }
+    SafeArea.clearGravityFallbackTimer();
+    if (SafeArea.gravitySensorMode === 'gravity') {
+      try {
+        sensor.off(sensor.SensorId.GRAVITY, SafeArea.onGravityData);
+      } catch (_e) {
+      }
+    } else if (SafeArea.gravitySensorMode === 'accel') {
+      try {
+        sensor.off(sensor.SensorId.ACCELEROMETER, SafeArea.onAccelData);
+      } catch (_e) {
+      }
+    }
+    SafeArea.gravitySensorMode = 'none';
+    SafeArea.gravityOwnerToken = '';
+    SafeArea.gravityCallback = null;
+    SafeArea.gravityLastStable = '';
+    SafeArea.gravityPending = '';
+    SafeArea.gravityPendingSince = 0;
+    SafeArea.accelFilterReady = false;
+    SafeArea.gravitySampleSeen = false;
+  }
+
+  /** 解锁屏幕或关闭弹窗后重置重力稳定态，使当前物理朝向可重新触发一次判定 */
+  static resetGravityStableState(token: string = ''): void {
+    if (token !== '' && SafeArea.gravityOwnerToken !== '' && SafeArea.gravityOwnerToken !== token) {
+      return;
+    }
+    SafeArea.gravityLastStable = '';
+    SafeArea.gravityPending = '';
+    SafeArea.gravityPendingSince = 0;
+  }
+
+  static isCurrentDisplayLandscapeInverted(): boolean {
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      return disp.rotation === 1;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private static currentLandscapeUserOrientation(): window.Orientation {
+    return SafeArea.isCurrentDisplayLandscapeInverted()
+      ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
+      : window.Orientation.USER_ROTATION_LANDSCAPE;
+  }
+
+  /** 横屏全屏状态下按物理朝向切换标准横屏（270°）与反向横屏（90°） */
+  static async setLandscapeSide(inverted: boolean, allowLargeScreen: boolean = false): Promise<void> {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    const win: window.Window = SafeArea.mainWin;
+    if (SafeArea.isMultiWindowMode(win)) {
+      return;
+    }
+    if (SafeArea.isLargeScreenFormFactor() && (!allowLargeScreen || SafeArea.isNearSquareWindow(win))) {
+      return;
+    }
+    if (SafeArea.isCurrentDisplayLandscapeInverted() === inverted && SafeArea.isWindowLandscape(win)) {
+      return;
+    }
+    const target: window.Orientation = inverted
+      ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
+      : window.Orientation.USER_ROTATION_LANDSCAPE;
+    await SafeArea.applyOrientationIfNeeded(win, target, true);
+  }
 
   /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
@@ -316,6 +559,7 @@ export class SafeArea {
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
     SafeArea.playerOrientationTokens.clear();
+    SafeArea.stopGravityRotationWatch();
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.mainWin = null;
   }
@@ -593,8 +837,12 @@ export class SafeArea {
     void SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation(), true);
   }
 
-  /** 手机端播放页根据「播放页自动旋转」开关同步窗口旋转策略（仅影响直板机/折叠外屏非多窗态） */
-  static async syncPlayerAutoRotatePolicy(enabled: boolean, isFullscreen: boolean): Promise<void> {
+  /** 手机端播放页根据「横屏视频旋转自动全屏」开关与视频比例同步窗口旋转策略（仅影响直板机/折叠外屏非多窗态） */
+  static async syncPlayerAutoRotatePolicy(
+    enabled: boolean,
+    isFullscreen: boolean,
+    portraitVideo: boolean = false
+  ): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
     }
@@ -615,12 +863,27 @@ export class SafeArea {
     if (isFullscreen) {
       return;
     }
-    if (!enabled) {
+    const allowAutoRotate: boolean = enabled && !portraitVideo;
+    if (!allowAutoRotate) {
       SafeArea.playerPortraitLocked = true;
       await SafeArea.applyOrientationIfNeeded(win, window.Orientation.PORTRAIT);
-    } else if (SafeArea.playerPortraitLocked) {
+    } else {
+      let needUnlockPortrait: boolean = SafeArea.playerPortraitLocked;
+      if (!needUnlockPortrait) {
+        try {
+          const cur: window.Orientation = win.getPreferredOrientation();
+          if (cur === window.Orientation.PORTRAIT ||
+            cur === window.Orientation.LOCKED ||
+            cur === window.Orientation.AUTO_ROTATION_PORTRAIT_RESTRICTED) {
+            needUnlockPortrait = true;
+          }
+        } catch (_e) {
+        }
+      }
       SafeArea.playerPortraitLocked = false;
-      await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
+      if (needUnlockPortrait) {
+        await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
+      }
     }
   }
 
@@ -674,13 +937,14 @@ export class SafeArea {
       return;
     }
     SafeArea.playerScreenLocked = false;
-    if (autoRotateEnabled) {
-      await SafeArea.applyOrientationIfNeeded(win, SafeArea.defaultAutoRotation());
+    if (portraitFullscreen) {
+      await SafeArea.applyOrientationIfNeeded(win, window.Orientation.PORTRAIT);
+    } else if (autoRotateEnabled) {
+      // 统一恢复为当前横屏对应的 USER_ROTATION_LANDSCAPE*：
+      // 解锁瞬间保持横屏不误弹回竖屏，同时仍支持后续随设备旋转自动退回竖屏
+      await SafeArea.applyOrientationIfNeeded(win, SafeArea.currentLandscapeUserOrientation(), true);
     } else {
-      await SafeArea.applyOrientationIfNeeded(
-        win,
-        portraitFullscreen ? window.Orientation.PORTRAIT : window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED
-      );
+      await SafeArea.applyOrientationIfNeeded(win, window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED);
     }
   }
 
@@ -717,11 +981,9 @@ export class SafeArea {
       if (screenLocked) {
         SafeArea.playerScreenLocked = true;
         targetOrient = window.Orientation.LOCKED;
-      } else if (autoRotateEnabled) {
+      } else if (autoRotateEnabled && !portraitVideo) {
         SafeArea.playerScreenLocked = false;
-        targetOrient = portraitVideo
-          ? window.Orientation.USER_ROTATION_PORTRAIT
-          : window.Orientation.USER_ROTATION_LANDSCAPE;
+        targetOrient = window.Orientation.USER_ROTATION_LANDSCAPE;
       } else {
         SafeArea.playerScreenLocked = false;
         targetOrient = portraitVideo
@@ -732,7 +994,7 @@ export class SafeArea {
     } else {
       SafeArea.forcedLandscapeFromLargePortrait = false;
       SafeArea.playerScreenLocked = false;
-      if (!autoRotateEnabled) {
+      if (!autoRotateEnabled || portraitVideo) {
         SafeArea.playerPortraitLocked = true;
         targetOrient = window.Orientation.PORTRAIT;
       } else {
@@ -768,7 +1030,8 @@ export class SafeArea {
     fullscreen: boolean,
     portraitVideo: boolean = false,
     preserveOrientation: boolean = false,
-    autoRotateEnabled: boolean = true
+    autoRotateEnabled: boolean = true,
+    landscapeInverted: boolean = false
   ): Promise<void> {
     if (SafeArea.mainWin === null) {
       return;
@@ -794,21 +1057,24 @@ export class SafeArea {
           } else if (!portraitVideo) {
             // 平板 / 展开大屏当前竖屏播放横屏视频点击全屏：临时横置，记录以便旋转锁定时回正
             SafeArea.forcedLandscapeFromLargePortrait = true;
-            targetOrient = window.Orientation.USER_ROTATION_LANDSCAPE;
+            targetOrient = landscapeInverted
+              ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
+              : window.Orientation.USER_ROTATION_LANDSCAPE;
           } else {
             SafeArea.forcedLandscapeFromLargePortrait = false;
             targetOrient = SafeArea.defaultAutoRotation();
           }
         } else {
           SafeArea.forcedLandscapeFromLargePortrait = false;
-          if (autoRotateEnabled) {
-            targetOrient = portraitVideo
-              ? window.Orientation.USER_ROTATION_PORTRAIT
+          if (portraitVideo) {
+            // 竖屏视频全屏锁定竖屏，防止手机轻微倾斜误转成横屏黑边
+            targetOrient = window.Orientation.PORTRAIT;
+          } else if (autoRotateEnabled) {
+            targetOrient = landscapeInverted
+              ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
               : window.Orientation.USER_ROTATION_LANDSCAPE;
           } else {
-            targetOrient = portraitVideo
-              ? window.Orientation.PORTRAIT
-              : window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED;
+            targetOrient = window.Orientation.AUTO_ROTATION_LANDSCAPE_RESTRICTED;
           }
         }
       } else {
@@ -828,7 +1094,7 @@ export class SafeArea {
             // 恢复四向受控自由旋转策略，横屏平板与展开大屏切回窗口模式保持当前方向
             targetOrient = SafeArea.defaultAutoRotation();
           }
-        } else if (!autoRotateEnabled) {
+        } else if (!autoRotateEnabled || portraitVideo) {
           SafeArea.playerPortraitLocked = true;
           targetOrient = window.Orientation.PORTRAIT;
         } else {
@@ -839,6 +1105,21 @@ export class SafeArea {
     } else if (fullscreen) {
       SafeArea.playerPortraitLocked = false;
       SafeArea.playerScreenLocked = false;
+      if (!isLargeScreen && !isMultiWin && !portraitVideo && autoRotateEnabled && isCurrentlyLandscape) {
+        // 系统自然横屏触发自动全屏时对齐为对应的 USER_ROTATION_LANDSCAPE*，后续下拉控制中心开启旋转锁定时不致弹回竖屏
+        try {
+          const rot: number = display.getDefaultDisplaySync().rotation;
+          if (rot === 1 || rot === 3) {
+            const desired: window.Orientation = rot === 1
+              ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
+              : window.Orientation.USER_ROTATION_LANDSCAPE;
+            if (win.getPreferredOrientation() !== desired) {
+              targetOrient = desired;
+            }
+          }
+        } catch (_e) {
+        }
+      }
     } else {
       SafeArea.playerScreenLocked = false;
     }

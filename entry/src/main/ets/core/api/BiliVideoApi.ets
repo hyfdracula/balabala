@@ -1,3 +1,4 @@
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
   AiOutlinePart,
@@ -2436,31 +2437,56 @@ export class BiliVideoApi {
       }
     }
 
-    const vps: VideoViewPoint[] = [];
     const rawVp = d['view_points'];
+    const typedChapters: VideoViewPoint[] = [];
+    const allViewPoints: VideoViewPoint[] = [];
     if (Array.isArray(rawVp)) {
       for (let i = 0; i < rawVp.length; i++) {
         const vo: Record<string, Object> | null = asObj(rawVp[i] as Object);
         if (vo === null) {
           continue;
         }
-        const fromSec: number = asNum(vo['from']);
-        const toSec: number = asNum(vo['to']);
-        const content: string = asStr(vo['content']);
-        if (content !== '' && toSec >= fromSec) {
-          vps.push({
+        const fromSec: number = Math.max(0, Math.floor(asNum(vo['from'])));
+        const rawTo: number = Math.floor(asNum(vo['to']));
+        const toSec: number = rawTo >= fromSec ? rawTo : fromSec;
+        const content: string = asStr(vo['content']).trim();
+        const rawImg: string = asStr(vo['imgUrl']) !== ''
+          ? asStr(vo['imgUrl'])
+          : (asStr(vo['img_url']) !== '' ? asStr(vo['img_url']) : asStr(vo['img']));
+        if (content !== '') {
+          const item: VideoViewPoint = {
             fromSec: fromSec,
             toSec: toSec,
             content: content,
-            imgUrl: Format.imgUrl(asStr(vo['imgUrl']), 320)
-          });
+            imgUrl: Format.imgUrl(rawImg, 320)
+          };
+          allViewPoints.push(item);
+          if (asNum(vo['type']) === 2) {
+            typedChapters.push(item);
+          }
         }
+      }
+    }
+    const pickedVps: VideoViewPoint[] = typedChapters.length > 0 ? typedChapters : allViewPoints;
+    pickedVps.sort((a: VideoViewPoint, b: VideoViewPoint) => a.fromSec - b.fromSec);
+    const vps: VideoViewPoint[] = [];
+    for (let i = 0; i < pickedVps.length; i++) {
+      const cur: VideoViewPoint = pickedVps[i];
+      if (vps.length > 0 && vps[vps.length - 1].fromSec === cur.fromSec) {
+        continue;
+      }
+      vps.push(cur);
+    }
+    for (let i = 0; i < vps.length - 1; i++) {
+      if (vps[i].toSec <= vps[i].fromSec && vps[i + 1].fromSec > vps[i].fromSec) {
+        vps[i].toSec = vps[i + 1].fromSec;
       }
     }
     const lastPlayTimeMs: number = asNum(d['last_play_time']);
     const lastPlayCid: number = asNum(d['last_play_cid']);
     const opts: Record<string, Object> | null = asObj(d['options']);
     const is360Opt: boolean = opts !== null && (opts['is_360'] === true || asNum(opts['is_360']) === 1);
+    DiagLog.record('PLAYER', 'v2 meta bvid=' + bvid + ' cid=' + String(cid) + ' subs=' + String(subs.length) + ' vps=' + String(vps.length));
     return {
       subtitles: subs,
       viewPoints: vps,
@@ -2468,6 +2494,74 @@ export class BiliVideoApi {
       lastPlayCid: lastPlayCid > 0 ? lastPlayCid : 0,
       is360: is360Opt
     };
+  }
+
+  /** 当视频未配置官方 view_points 时，严格解析简介中的逐行时间戳章节（如 00:00 开场 / 03:20 实测）作为兜底分段 */
+  static parseDescChapters(desc: string, durationSec: number): VideoViewPoint[] {
+    if (desc === '') {
+      return [];
+    }
+    const lines: string[] = desc.split(/\r?\n/);
+    const re: RegExp = /^(?:[-•·*★☆▶▷●○\[\]【】()（）\s]*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*[\]】)）]?\s*[-—–:：·|]*\s*(.+)$/;
+    const parsed: VideoViewPoint[] = [];
+    let lastSec: number = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const line: string = lines[i].trim();
+      if (line === '' || line.length > 140) {
+        continue;
+      }
+      const m: RegExpExecArray | null = re.exec(line);
+      if (m === null) {
+        continue;
+      }
+      const timeStr: string = m[1];
+      const title: string = m[2].trim();
+      if (title === '' || title.length > 80) {
+        continue;
+      }
+      const parts: string[] = timeStr.split(':');
+      let sec: number = -1;
+      if (parts.length === 2) {
+        const mm: number = parseInt(parts[0], 10);
+        const ss: number = parseInt(parts[1], 10);
+        if (Number.isFinite(mm) && Number.isFinite(ss) && mm >= 0 && ss >= 0 && ss < 60) {
+          sec = mm * 60 + ss;
+        }
+      } else if (parts.length === 3) {
+        const hh: number = parseInt(parts[0], 10);
+        const mm: number = parseInt(parts[1], 10);
+        const ss: number = parseInt(parts[2], 10);
+        if (Number.isFinite(hh) && Number.isFinite(mm) && Number.isFinite(ss) &&
+          hh >= 0 && mm >= 0 && mm < 60 && ss >= 0 && ss < 60) {
+          sec = hh * 3600 + mm * 60 + ss;
+        }
+      }
+      if (sec < 0 || (durationSec > 0 && sec >= durationSec)) {
+        continue;
+      }
+      if (sec <= lastSec) {
+        // 非递增时间点说明并非连续章节目录，避免把正文里的日期/直播时间误识别为章节
+        return [];
+      }
+      lastSec = sec;
+      parsed.push({
+        fromSec: sec,
+        toSec: sec,
+        content: title,
+        imgUrl: ''
+      });
+    }
+    if (parsed.length < 2) {
+      return [];
+    }
+    for (let i = 0; i < parsed.length; i++) {
+      if (i + 1 < parsed.length) {
+        parsed[i].toSec = parsed[i + 1].fromSec;
+      } else {
+        parsed[i].toSec = durationSec > parsed[i].fromSec ? durationSec : parsed[i].fromSec;
+      }
+    }
+    return parsed;
   }
 
   /** 拉取指定 CC / AI 字幕轨道的时间轴文本 */

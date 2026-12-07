@@ -223,6 +223,10 @@ export interface AppSettings {
   infoPanelTabs: string[]; // subset & order of ['comments', 'related', 'ai']
   autoRotatePlayer: boolean;
   autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
+  autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
+  autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
+  autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
+  autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
   fullscreenOrientation: string; // 'auto' | 'landscape' | 'portrait'
   exitFullscreenOnComplete: boolean;
@@ -492,6 +496,10 @@ export function defaultAppSettings(): AppSettings {
     infoPanelTabs: ['comments', 'ai'],
     autoRotatePlayer: true,
     autoRotatePlayerMigratedV2: true,
+    autoRotateIgnoreSysLock: false,
+    autoRotateLargeScreenFullscreen: false,
+    autoRotateReturnComments: false,
+    autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
     fullscreenOrientation: 'auto',
     exitFullscreenOnComplete: false,
@@ -1422,6 +1430,13 @@ export class PrefsStore {
           }
           out.autoRotatePlayerMigratedV2 = true;
         }
+        out.autoRotateIgnoreSysLock = mergeBool('autoRotateIgnoreSysLock', def.autoRotateIgnoreSysLock);
+        out.autoRotateLargeScreenFullscreen = mergeBool(
+          'autoRotateLargeScreenFullscreen',
+          def.autoRotateLargeScreenFullscreen
+        );
+        out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
+        out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
         out.fullscreenOrientation = mergeStr('fullscreenOrientation', def.fullscreenOrientation);
         out.exitFullscreenOnComplete = mergeBool('exitFullscreenOnComplete', def.exitFullscreenOnComplete);
