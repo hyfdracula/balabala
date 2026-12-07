@@ -1943,41 +1943,100 @@ export class BiliUserApi {
     if (data === null) {
       return [];
     }
-    let items: Object | undefined = data['items'];
+    const rawList: Object[] = [];
     if (kind === 'like') {
+      const latest: Record<string, Object> | null = asObj(data['latest']);
+      if (latest !== null && Array.isArray(latest['items'])) {
+        const lArr: Object[] = latest['items'] as Object[];
+        for (let i = 0; i < lArr.length; i++) {
+          rawList.push(lArr[i]);
+        }
+      }
       const total: Record<string, Object> | null = asObj(data['total']);
-      if (total !== null) {
-        items = total['items'];
+      if (total !== null && Array.isArray(total['items'])) {
+        const tArr: Object[] = total['items'] as Object[];
+        for (let i = 0; i < tArr.length; i++) {
+          rawList.push(tArr[i]);
+        }
+      }
+    } else if (Array.isArray(data['items'])) {
+      const arr: Object[] = data['items'] as Object[];
+      for (let i = 0; i < arr.length; i++) {
+        rawList.push(arr[i]);
       }
     }
-    if (!Array.isArray(items)) {
+    if (rawList.length === 0) {
       return [];
     }
+    const seenIds: Set<string> = new Set<string>();
     const out: MessageFeedItem[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const obj: Record<string, Object> | null = asObj(items[i] as Object);
+    for (let i = 0; i < rawList.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawList[i]);
       if (obj === null) {
         continue;
       }
+      const rawIdStr: string = asStr(obj['id']).trim();
+      const itemKey: string = kind + '_' + (rawIdStr !== '' ? rawIdStr : String(i));
+      if (seenIds.has(itemKey)) {
+        continue;
+      }
+      seenIds.add(itemKey);
       let user: Record<string, Object> | null = asObj(obj['user']);
       if (user === null && Array.isArray(obj['users']) && (obj['users'] as Object[]).length > 0) {
         user = asObj((obj['users'] as Object[])[0]);
       }
       const itemObj: Record<string, Object> | null = asObj(obj['item']);
+      const srcContent: string = itemObj !== null ? asStr(itemObj['source_content']).trim() : '';
+      const itemTitle: string = itemObj !== null ? asStr(itemObj['title']).trim() : '';
+      const itemBiz: string = itemObj !== null ? asStr(itemObj['business']).trim() : '';
+      const uriStr: string = itemObj !== null ? asStr(itemObj['uri']).trim() : '';
+      let bvidStr: string = itemObj !== null ? asStr(itemObj['bvid']).trim() : '';
+      if (bvidStr === '' && uriStr !== '') {
+        const bvMatch: RegExpMatchArray | null = uriStr.match(/(BV[0-9A-Za-z]{10})/);
+        if (bvMatch !== null && bvMatch.length > 1) {
+          bvidStr = bvMatch[1];
+        }
+      }
       out.push({
-        id: kind + '_' + asStr(obj['id'] ?? i),
+        id: itemKey,
+        rawId: rawIdStr,
         kind: kind,
-        userName: user !== null ? asStr(user['nickname']) : '用户',
+        userName: user !== null && asStr(user['nickname']).trim() !== '' ? asStr(user['nickname']) : '用户',
         userAvatar: user !== null ? Format.imgUrl(asStr(user['avatar']), 100) : '',
         userMid: user !== null ? asNum(user['mid']) : 0,
-        summary: itemObj !== null ? asStr(itemObj['source_content'] ?? itemObj['title']) : '',
-        targetTitle: itemObj !== null ? asStr(itemObj['title'] ?? itemObj['business']) : '',
+        summary: srcContent !== '' ? srcContent : itemTitle,
+        targetTitle: itemTitle !== '' ? itemTitle : itemBiz,
         targetCover: itemObj !== null ? Format.imgUrl(asStr(itemObj['image']), 240) : '',
-        bvid: '',
-        timeSec: asNum(obj['reply_time'] ?? obj['at_time'] ?? obj['like_time'])
+        bvid: bvidStr,
+        timeSec: asNum(obj['reply_time'] ?? obj['at_time'] ?? obj['like_time']),
+        uri: uriStr
       });
     }
     return out;
+  }
+
+  /** 删除消息中心单条通知（tp: 0=点赞, 1=回复, 2=@我） */
+  static async deleteMessageFeed(kind: string, rawId: string): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const cleanId: string = rawId.trim();
+    const tp: string = kind === 'like' ? '0' : (kind === 'reply' ? '1' : (kind === 'at' ? '2' : ''));
+    if (csrf === '' || cleanId === '' || tp === '') {
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/msgfeed/del',
+      {
+        'tp': tp,
+        'id': cleanId,
+        'build': '0',
+        'mobi_app': 'web',
+        'csrf_token': csrf,
+        'csrf': csrf
+      },
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    return res.ok;
   }
 
   /** 轻量拉取 UP 主粉丝数、发布视频数与关注态（主走 /x/web-interface/card，异常时回退 relation/stat + space/navnum） */
@@ -2779,6 +2838,9 @@ export class BiliUserApi {
       if (talkerId <= 0) {
         continue;
       }
+      const sessionType: number = asNum(o['session_type'], 1);
+      const topTs: number = asNum(o['top_ts'], 0);
+      const maxSeqno: string = asStr(o['max_seqno']).trim();
       const acc: Record<string, Object> | null = asObj(o['account_info']);
       const lastObj: Record<string, Object> | null = asObj(o['last_msg']);
       let lastText: string = '';
@@ -2796,13 +2858,20 @@ export class BiliUserApi {
       if (uname === '' && needInfoMids.length < 12) {
         needInfoMids.push(talkerId);
       }
+      let tsSec: number = lastObj !== null ? asNum(lastObj['timestamp']) : asNum(o['session_ts']);
+      if (tsSec > 1000000000000) {
+        tsSec = Math.floor(tsSec / 1000000);
+      }
       out.push({
         talkerId: talkerId,
+        sessionType: sessionType > 0 ? sessionType : 1,
         uname: uname !== '' ? uname : ('用户 ' + talkerId),
         face: face,
         lastMsg: lastText !== '' ? lastText : '[消息]',
-        lastTimeSec: lastObj !== null ? asNum(lastObj['timestamp']) : asNum(o['session_ts']),
-        unreadCount: asNum(o['unread_count'])
+        lastTimeSec: tsSec,
+        unreadCount: asNum(o['unread_count']),
+        topTs: topTs,
+        maxSeqno: maxSeqno
       });
     }
     // 批量补全缺少昵称/头像的私信对象卡片
@@ -2949,6 +3018,102 @@ export class BiliUserApi {
         'csrf_token': csrf,
         'csrf': csrf
       },
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    return res.ok;
+  }
+
+  /** 移除私信会话（不删除云端历史聊天记录） */
+  static async removeWhisperSession(talkerId: number, sessionType: number = 1): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || talkerId <= 0) {
+      return false;
+    }
+    const rawParams: Record<string, string> = {
+      'talker_id': String(talkerId),
+      'session_type': String(sessionType > 0 ? sessionType : 1),
+      'build': '0',
+      'mobi_app': 'web',
+      'csrf_token': csrf,
+      'csrf': csrf
+    };
+    let signed: Record<string, string> = await BiliHttp.signWbiParams(rawParams);
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/session_svr/v1/session_svr/remove_session',
+      signed,
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    if (!res.ok && (res.code === -352 || res.code === -403)) {
+      await BiliHttp.getWbiMixinKey(true);
+      signed = await BiliHttp.signWbiParams(rawParams);
+      res = await BiliHttp.postFormJson(
+        BILI_VC_BASE + '/session_svr/v1/session_svr/remove_session',
+        signed,
+        undefined,
+        { 'referer': 'https://message.bilibili.com/' }
+      );
+    }
+    return res.ok;
+  }
+
+  /** 设置或取消私信会话置顶（op_type: 0=置顶, 1=取消置顶） */
+  static async setWhisperSessionTop(talkerId: number, isTop: boolean, sessionType: number = 1): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || talkerId <= 0) {
+      return false;
+    }
+    const rawParams: Record<string, string> = {
+      'talker_id': String(talkerId),
+      'session_type': String(sessionType > 0 ? sessionType : 1),
+      'op_type': isTop ? '0' : '1',
+      'build': '0',
+      'mobi_app': 'web',
+      'csrf_token': csrf,
+      'csrf': csrf
+    };
+    let signed: Record<string, string> = await BiliHttp.signWbiParams(rawParams);
+    let res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/session_svr/v1/session_svr/set_top',
+      signed,
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    if (!res.ok && (res.code === -352 || res.code === -403)) {
+      await BiliHttp.getWbiMixinKey(true);
+      signed = await BiliHttp.signWbiParams(rawParams);
+      res = await BiliHttp.postFormJson(
+        BILI_VC_BASE + '/session_svr/v1/session_svr/set_top',
+        signed,
+        undefined,
+        { 'referer': 'https://message.bilibili.com/' }
+      );
+    }
+    return res.ok;
+  }
+
+  /** 将指定私信会话标记为已读 */
+  static async ackWhisperSession(talkerId: number, ackSeqno: string = '', sessionType: number = 1): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || talkerId <= 0) {
+      return false;
+    }
+    const form: Record<string, string> = {
+      'talker_id': String(talkerId),
+      'session_type': String(sessionType > 0 ? sessionType : 1),
+      'build': '0',
+      'mobi_app': 'web',
+      'csrf_token': csrf,
+      'csrf': csrf
+    };
+    const cleanSeq: string = ackSeqno.trim();
+    if (cleanSeq !== '' && cleanSeq !== '0') {
+      form['ack_seqno'] = cleanSeq;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/session_svr/v1/session_svr/update_ack',
+      form,
       undefined,
       { 'referer': 'https://message.bilibili.com/' }
     );

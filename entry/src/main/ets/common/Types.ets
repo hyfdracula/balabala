@@ -457,6 +457,7 @@ export interface AiChatMessage {
 
 export interface MessageFeedItem {
   id: string;
+  rawId?: string;
   kind: string;
   userName: string;
   userAvatar: string;
@@ -466,6 +467,7 @@ export interface MessageFeedItem {
   targetCover: string;
   bvid: string;
   timeSec: number;
+  uri?: string;
 }
 
 export interface SearchUpItem {
@@ -593,11 +595,14 @@ export interface FansMedalItem {
 
 export interface WhisperSessionItem {
   talkerId: number;
+  sessionType?: number;
   uname: string;
   face: string;
   lastMsg: string;
   lastTimeSec: number;
   unreadCount: number;
+  topTs?: number;
+  maxSeqno?: string;
 }
 
 export interface WhisperMessageItem {
