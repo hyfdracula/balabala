@@ -1426,9 +1426,10 @@ export struct StoryPage {
     if (slot === undefined) {
       return;
     }
-    // 开启后台播放且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
+    // 开启后台播放或切回前台自动续播且当前活跃滑块退后台时，仅解绑旧 Surface 引用而保留播放器实例，切回前台无缝续播不重头开始
+    const bgCfg: AppSettings = PrefsStore.settings();
     if ((this.appBackgrounded || AvPlayerController.isAppInBackground()) &&
-      PrefsStore.settings().bgPlay && this.activeSlotId === itemId && !this.pageDisposed) {
+      (bgCfg.bgPlay || bgCfg.autoResumeOnForeground) && this.activeSlotId === itemId && !this.pageDisposed) {
       const oldSid: string = this.effectiveSlotSurfaceId(slot);
       slot.surfaceId = '';
       slot.vrVideoSurfaceId = '';
@@ -6021,10 +6022,11 @@ export struct StoryPage {
           }
         });
         if (active !== null) {
-          if (PrefsStore.settings().bgPlay) {
+          const bgCfg: AppSettings = PrefsStore.settings();
+          if (bgCfg.bgPlay) {
             active.ctrl.prepareForBackgroundPlay();
           } else {
-            active.wantPlay = false;
+            active.wantPlay = bgCfg.autoResumeOnForeground && active.wantPlay;
             active.ctrl.pauseForBackgroundDisabled();
             if (active.loadState === 'playing') {
               active.loadState = 'paused';

@@ -215,7 +215,7 @@ export class DiagLog {
         '/cdn=' + cdnTag + '/fast=' + (s.smartFastStart ? '1' : '0') +
         '/btr=' + (s.btrEnabled ? (String(s.btrThreads) + 'x' + String(s.btrChunkSizeKb) + 'k') : '0') +
         '/buf=' + String(s.bufferDurationSec) + 's' +
-        '/bg=' + (s.bgPlay ? '1' : '0') + '/pip=' + (s.autoPip ? '1' : '0') +
+        '/bg=' + (s.bgPlay ? '1' : '0') + '/fgR=' + (s.autoResumeOnForeground ? '1' : '0') + '/pip=' + (s.autoPip ? '1' : '0') +
         ' | danmaku=' + (s.danmakuOn ? '1' : '0') +
         ' | sponsor=' + (s.sponsorBlockOn ? '1' : '0') +
         ' | rcmd=' + rcmdTag +

@@ -1,5 +1,4 @@
 import { ConfigurationConstant } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
 import { Mat } from './Mat';
 import { SafeArea } from './SafeArea';
@@ -62,12 +61,9 @@ export function applyPureBlackDark(enable: boolean): void {
     Mat.invalidate();
     SafeArea.syncSystemBar(true, Tokens.bg, true);
     AppStorage.setOrCreate('themeBg', Tokens.bg);
-    try {
-      const win: window.Window | null = AppCtx.windowOrNull();
-      if (win !== null) {
-        win.setWindowBackgroundColor(Tokens.bg);
-      }
-    } catch (_e) {
+    SafeArea.syncWindowBackground(Tokens.bg, true);
+    if (SafeArea.isFullscreenActive()) {
+      SafeArea.syncWindowBackground('#000000', false);
     }
     bumpThemeRevNow();
   }
@@ -136,12 +132,9 @@ export function applyTheme(
   AppStorage.setOrCreate('themeBg', Tokens.bg);
   AppStorage.setOrCreate('themeDark', dark);
   AppStorage.setOrCreate('accentColor', Tokens.accent);
-  try {
-    const win: window.Window | null = AppCtx.windowOrNull();
-    if (win !== null) {
-      win.setWindowBackgroundColor(Tokens.bg);
-    }
-  } catch (_e) {
+  SafeArea.syncWindowBackground(Tokens.bg, true);
+  if (SafeArea.isFullscreenActive()) {
+    SafeArea.syncWindowBackground('#000000', false);
   }
   if (darkChanged && !deferRevBump) {
     bumpThemeRevNow();

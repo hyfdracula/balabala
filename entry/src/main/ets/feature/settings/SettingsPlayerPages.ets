@@ -41,11 +41,16 @@ const WIFI_QN_OPTS: PickOption[] = [
 ];
 
 const CELL_QN_OPTS: PickOption[] = [
-  { id: '116', label: '1080P60' },
-  { id: '80', label: '1080P' },
-  { id: '64', label: '720P' },
-  { id: '32', label: '480P' },
-  { id: '16', label: '360P' }
+  { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解，耗流量较高）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 HDR/4K）' },
+  { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
+  { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
+  { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
+  { id: '112', label: '1080P+', desc: '高码率高清画质' },
+  { id: '80', label: '1080P', desc: '标准高清画质' },
+  { id: '64', label: '720P', desc: '均衡省流画质' },
+  { id: '32', label: '480P', desc: '省流快速起播' },
+  { id: '16', label: '360P', desc: '极速省流画质' }
 ];
 
 const STORY_QN_OPTS: PickOption[] = [
@@ -708,6 +713,18 @@ export struct SettingsPlayerPage {
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.bgPlay = v; });
                   AvPlayerController.syncBackgroundPlaySetting();
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '切回前台自动续播',
+                subtitle: this.cfg.bgPlay
+                  ? '已开启后台播放；关闭后台播放后，退后台自动暂停、切回前台自动续播'
+                  : '未开启后台播放时，切后台自动暂停，切回前台自动恢复播放',
+                isOn: this.cfg.autoResumeOnForeground,
+                disabled: this.cfg.bgPlay,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.autoResumeOnForeground = v; });
                 }
               })
               SettingsDivider()

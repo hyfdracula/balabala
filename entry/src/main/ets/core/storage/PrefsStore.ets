@@ -190,6 +190,7 @@ export interface AppSettings {
 
   // 播放行为与窗口接续
   bgPlay: boolean;
+  autoResumeOnForeground: boolean; // 未开后台播放时，切后台自动暂停，切回前台自动续播
   autoPlayOnEnter: boolean;
   autoPlayWifiOnly: boolean; // 仅 Wi-Fi 自动播放（对齐 PiliNara）
   storyAutoVertical: boolean;
@@ -222,7 +223,7 @@ export interface AppSettings {
   wifiQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32
   fullscreenQuality: number; // 0 跟随默认 | 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64（竖屏/全屏独立默认画质）
   hdrPlayEnabled: boolean; // HDR 高动态范围播放（广色域 + 峰值提亮 + Wi-Fi 优先 HDR 真彩）
-  cellularQuality: number; // 116 | 80 | 64 | 32 | 16
+  cellularQuality: number; // 127 | 126 | 125 | 120 | 116 | 112 | 80 | 64 | 32 | 16
   storyQuality: number; // 0 跟随默认 | 120 | 116 | 112 | 80 | 64 | 32 | 16
   storyQualityMigratedV2: boolean; // 一次性将历史默认 480P(32) 迁移至跟随全局清晰度(0)
   wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
@@ -453,6 +454,7 @@ export function defaultAppSettings(): AppSettings {
     appIcon: '',
 
     bgPlay: true,
+    autoResumeOnForeground: true,
     autoPlayOnEnter: true,
     autoPlayWifiOnly: false,
     storyAutoVertical: true,
@@ -1289,6 +1291,7 @@ export class PrefsStore {
         out.appIcon = mergeStr('appIcon', def.appIcon);
 
         out.bgPlay = mergeBool('bgPlay', def.bgPlay);
+        out.autoResumeOnForeground = mergeBool('autoResumeOnForeground', def.autoResumeOnForeground);
         out.autoPlayOnEnter = mergeBool('autoPlayOnEnter', def.autoPlayOnEnter);
         out.autoPlayWifiOnly = mergeBool('autoPlayWifiOnly', def.autoPlayWifiOnly);
         out.storyAutoVertical = mergeBool('storyAutoVertical', def.storyAutoVertical);

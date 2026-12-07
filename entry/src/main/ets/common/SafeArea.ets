@@ -16,6 +16,8 @@ export class SafeArea {
   private static hasPendingBar: boolean = false;
   private static lastDark: boolean = false;
   private static lastBg: string = '#F4F6F9';
+  private static appThemeBg: string = '#F4F6F9';
+  private static fullscreenActive: boolean = false;
   private static barApplied: boolean = false;
   private static appliedBarDark: boolean = false;
   private static appliedBarBg: string = '';
@@ -235,6 +237,44 @@ export class SafeArea {
     }
   }
 
+  static isFullscreenActive(): boolean {
+    return SafeArea.fullscreenActive;
+  }
+
+  /** 在 loadContent 生效后及全屏旋转前后同步窗口原生不透明底色，杜绝横竖屏旋转瞬间透出桌面壁纸 */
+  static syncWindowBackground(bg: string = '', updateAppTheme: boolean = true): void {
+    const clean: string = bg.trim();
+    if (clean !== '' && updateAppTheme) {
+      SafeArea.appThemeBg = clean;
+    }
+    const target: string = clean !== '' ? clean : SafeArea.appThemeBg;
+    if (SafeArea.mainWin === null || target === '') {
+      return;
+    }
+    try {
+      SafeArea.mainWin.setWindowBackgroundColor(target);
+    } catch (_e) {
+    }
+  }
+
+  private static async setFullscreenSystemBars(win: window.Window, fullscreen: boolean): Promise<void> {
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        await Promise.all([
+          win.setSpecificSystemBarEnabled('status', !fullscreen, true).catch(() => {}),
+          win.setSpecificSystemBarEnabled('navigation', false, false).catch(() => {}),
+          win.setSpecificSystemBarEnabled('navigationIndicator', !fullscreen, true).catch(() => {})
+        ]);
+        return;
+      }
+    } catch (_e) {
+    }
+    try {
+      await win.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
+    } catch (_e) {
+    }
+  }
+
   static attach(win: window.Window): void {
     if (SafeArea.mainWin !== null && SafeArea.mainWin !== win && SafeArea.avoidBound) {
       try {
@@ -255,6 +295,7 @@ export class SafeArea {
     if (SafeArea.hasPendingBar) {
       SafeArea.syncSystemBar(SafeArea.lastDark, SafeArea.lastBg);
     }
+    SafeArea.syncWindowBackground(SafeArea.fullscreenActive ? '#000000' : SafeArea.appThemeBg, false);
     if (SafeArea.wideGamutTokens.size > 0) {
       void SafeArea.syncWideGamutAsync();
     }
@@ -269,6 +310,7 @@ export class SafeArea {
       SafeArea.avoidBound = false;
     }
     SafeArea.barApplied = false;
+    SafeArea.fullscreenActive = false;
     SafeArea.wideGamutActive = false;
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
@@ -446,6 +488,24 @@ export class SafeArea {
       return false;
     }
     return SafeArea.isMultiWindowMode(SafeArea.mainWin);
+  }
+
+  /** 判断从竖屏手动进入横屏全屏时是否会触发系统旋转至横屏（供播放页等待 windowSizeChange 同步切态，消除旋转前黑屏跳变） */
+  static willEnterLandscapeOnFullscreen(portraitVideo: boolean = false): boolean {
+    if (SafeArea.mainWin === null || portraitVideo) {
+      return false;
+    }
+    const win: window.Window = SafeArea.mainWin;
+    if (SafeArea.isMultiWindowMode(win)) {
+      return false;
+    }
+    if (SafeArea.isWindowLandscape(win)) {
+      return false;
+    }
+    if (SafeArea.isLargeScreenFormFactor()) {
+      return !SafeArea.isNearSquareWindow(win);
+    }
+    return true;
   }
 
   /** 判断从横屏全屏手动退出时是否会触发系统旋转回竖屏（供播放页延迟展开竖屏详情区，避免横屏态先闪现详情页再旋转） */
@@ -682,17 +742,13 @@ export class SafeArea {
       }
     }
 
-    try {
-      await SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply);
-    } catch (_e) {
-    }
-    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
-      return;
-    }
-    try {
-      await win.setWindowSystemBarEnable(isFullscreen ? [] : ['status']);
-    } catch (_e) {
-    }
+    SafeArea.fullscreenActive = isFullscreen;
+    SafeArea.syncWindowBackground(isFullscreen ? '#000000' : SafeArea.appThemeBg, false);
+    const foldTasks: Array<Promise<void>> = [
+      SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply).catch(() => {}),
+      SafeArea.setFullscreenSystemBars(win, isFullscreen).catch(() => {})
+    ];
+    await Promise.all(foldTasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
       return;
     }
@@ -701,6 +757,7 @@ export class SafeArea {
     } catch (_e) {
     }
     if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
+      SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win);
       await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
@@ -786,19 +843,15 @@ export class SafeArea {
       SafeArea.playerScreenLocked = false;
     }
 
+    SafeArea.fullscreenActive = fullscreen;
+    SafeArea.syncWindowBackground(fullscreen ? '#000000' : SafeArea.appThemeBg, false);
+    const fsTasks: Array<Promise<void>> = [
+      SafeArea.setFullscreenSystemBars(win, fullscreen).catch(() => {})
+    ];
     if (targetOrient !== null) {
-      try {
-        await SafeArea.applyOrientationIfNeeded(win, targetOrient);
-      } catch (_e) {
-      }
+      fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));
     }
-    if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
-      return;
-    }
-    try {
-      await win.setWindowSystemBarEnable(fullscreen ? [] : ['status']);
-    } catch (_e) {
-    }
+    await Promise.all(fsTasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
       return;
     }
@@ -807,6 +860,7 @@ export class SafeArea {
     } catch (_e) {
     }
     if (!fullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
+      SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win);
       await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }

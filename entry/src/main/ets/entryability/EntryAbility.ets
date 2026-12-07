@@ -67,6 +67,10 @@ export default class EntryAbility extends UIAbility {
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
+    SafeArea.syncWindowBackground(Tokens.bg, true);
+    if (SafeArea.isFullscreenActive()) {
+      SafeArea.syncWindowBackground('#000000', false);
+    }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     if (PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
@@ -226,6 +230,7 @@ export default class EntryAbility extends UIAbility {
         }
         AppCtx.bindWindow(win);
         SafeArea.attach(win);
+        SafeArea.syncWindowBackground(Tokens.bg, true);
         SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
         Adaptive.attach(win);
         SafeArea.setKeyboardResize(win);

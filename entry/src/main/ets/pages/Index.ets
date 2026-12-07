@@ -1801,5 +1801,6 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)
+    .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
   }
 }

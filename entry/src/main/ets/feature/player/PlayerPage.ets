@@ -384,6 +384,7 @@ export struct PlayerPage {
   @State private playbackSpeed: number = 1.0;
   @State private longPressBoosting: boolean = false;
   @State private isFullscreen: boolean = false;
+  @State private infoPanelMounted: boolean = true;
   @State private controlsVisible: boolean = true;
   @State private aspectMode: string = 'fit'; // 'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   @State private stageW: number = 390;
@@ -432,8 +433,11 @@ export struct PlayerPage {
   private lastWinLandscape: boolean = false;
   private autoRotateSuppressUntil: number = 0;
   private pendingManualOrient: string = ''; // '' | 'landscape' | 'portrait'
+  private pendingEnterFsToLandscape: boolean = false;
+  private pendingEnterFsTimer: number = -1;
   private pendingExitFsToPortrait: boolean = false;
   private pendingExitFsTimer: number = -1;
+  private fsControlsRevealTimer: number = -1;
   private suppressCloudResume: boolean = false;
   private lastLargeScreen: boolean = false;
   private lastFoldDisplayMode: number = 0;
@@ -1066,6 +1070,7 @@ export struct PlayerPage {
     SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
     if (cfg.autoFullscreenOnEnter && !this.isFullscreen) {
       this.isFullscreen = true;
+      this.infoPanelMounted = false;
       const isPort: boolean = cfg.fullscreenOrientation === 'portrait'
         ? true
         : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
@@ -1083,10 +1088,14 @@ export struct PlayerPage {
       void SafeArea.setFullscreenPlayer(true, isPort, false, cfg.autoRotatePlayer);
     } else if (this.canAutoRotateFullscreen() && this.lastWinLandscape && !this.isFullscreen) {
       this.isFullscreen = true;
+      this.infoPanelMounted = false;
       void SafeArea.setFullscreenPlayer(true, false, true, cfg.autoRotatePlayer);
     } else {
+      this.infoPanelMounted = true;
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen);
     }
+    this.stageW = this.effectiveStageW();
+    this.stageH = this.effectiveStageH();
 
     // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
     this.currentBvid = this.param.bvid !== ''
@@ -1282,7 +1291,7 @@ export struct PlayerPage {
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
-    this.clearPendingExitFullscreen();
+    this.clearPendingFullscreenTimers();
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
       InAppPipManager.revealFromHero();
@@ -1376,7 +1385,7 @@ export struct PlayerPage {
 
   private resetHeroExitState(): void {
     this.clearHeroTimers();
-    this.clearPendingExitFullscreen();
+    this.clearPendingFullscreenTimers();
     this.releaseHeroPopSnap();
     this.exitingToMiniWindow = false;
     this.heroPopTargetPip = false;
@@ -1994,8 +2003,29 @@ export struct PlayerPage {
     }
   }
 
+  /** 同步计算当前舞台逻辑宽度（直接锚定实时窗口尺寸，避免横竖屏旋转首帧沿用滞后的 onAreaChange 旧值） */
+  private effectiveStageW(): number {
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : (this.stageW > 100 ? this.stageW : 390);
+    if (this.isFullscreen) {
+      return winW;
+    }
+    if (this.isWideSplitLayout()) {
+      return this.splitStageWidth();
+    }
+    return winW;
+  }
+
+  /** 同步计算当前舞台逻辑高度（与 Flex 舞台尺寸表达式严格对齐，消除旋转首帧 XComponent 越界与二次补动画） */
+  private effectiveStageH(): number {
+    const winH: number = this.winHeightVp > 100 ? this.winHeightVp : (this.stageH > 100 ? this.stageH : 844);
+    if (this.isFullscreen || this.isWideSplitLayout()) {
+      return winH;
+    }
+    return this.portraitStageHeight();
+  }
+
   private renderVideoBox(): VideoRenderBox {
-    return computeVideoRenderBox(this.stageW, this.stageH, this.videoW, this.videoH, this.aspectMode);
+    return computeVideoRenderBox(this.effectiveStageW(), this.effectiveStageH(), this.videoW, this.videoH, this.aspectMode);
   }
 
   private isVideoZoomed(): boolean {
@@ -2007,7 +2037,7 @@ export struct PlayerPage {
       return 0;
     }
     const box: VideoRenderBox = this.renderVideoBox();
-    const overflow: number = (box.w * scale - this.stageW) * 0.5;
+    const overflow: number = (box.w * scale - this.effectiveStageW()) * 0.5;
     return overflow > 0 ? overflow : 0;
   }
 
@@ -2016,7 +2046,7 @@ export struct PlayerPage {
       return 0;
     }
     const box: VideoRenderBox = this.renderVideoBox();
-    const overflow: number = (box.h * scale - this.stageH) * 0.5;
+    const overflow: number = (box.h * scale - this.effectiveStageH()) * 0.5;
     return overflow > 0 ? overflow : 0;
   }
 
@@ -3927,6 +3957,7 @@ export struct PlayerPage {
   }
 
   private toggleControls(): void {
+    this.clearFsControlsRevealTimer();
     this.controlsVisible = !this.controlsVisible;
     if (this.controlsVisible) {
       this.scheduleAutoHideControls();
@@ -5672,6 +5703,33 @@ export struct PlayerPage {
     );
   }
 
+  private clearFsControlsRevealTimer(): void {
+    if (this.fsControlsRevealTimer >= 0) {
+      clearTimeout(this.fsControlsRevealTimer);
+      this.fsControlsRevealTimer = -1;
+    }
+  }
+
+  private scheduleFsControlsReveal(delayMs: number): void {
+    this.clearFsControlsRevealTimer();
+    this.fsControlsRevealTimer = setTimeout(() => {
+      this.fsControlsRevealTimer = -1;
+      if (this.pageDisposed || !this.pageActive || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
+        return;
+      }
+      this.controlsVisible = true;
+      this.scheduleAutoHideControls();
+    }, delayMs);
+  }
+
+  private clearPendingEnterFullscreen(): void {
+    this.pendingEnterFsToLandscape = false;
+    if (this.pendingEnterFsTimer >= 0) {
+      clearTimeout(this.pendingEnterFsTimer);
+      this.pendingEnterFsTimer = -1;
+    }
+  }
+
   private clearPendingExitFullscreen(): void {
     this.pendingExitFsToPortrait = false;
     if (this.pendingExitFsTimer >= 0) {
@@ -5680,11 +5738,69 @@ export struct PlayerPage {
     }
   }
 
-  private commitExitFullscreenUi(): void {
+  private clearPendingFullscreenTimers(): void {
+    this.clearPendingEnterFullscreen();
+    this.clearPendingExitFullscreen();
+    this.clearFsControlsRevealTimer();
+  }
+
+  private settleHeroIfActiveForRotation(): void {
+    if (!this.heroActive) {
+      return;
+    }
+    if (this.heroPushDoneFn !== null) {
+      const doneFn: () => void = this.heroPushDoneFn;
+      this.heroPushDoneFn = null;
+      try {
+        doneFn();
+      } catch (_e) {
+        this.settleHeroImmediate();
+      }
+    } else if (!this.popCommitted) {
+      this.settleHeroImmediate();
+    }
+  }
+
+  private commitEnterFullscreenUi(): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    this.isFullscreen = true;
+    this.stageW = this.effectiveStageW();
+    this.stageH = this.effectiveStageH();
+    if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+      this.portraitQualityBeforeFs = this.currentQuality;
+      void this.switchQuality(cfg.fullscreenQuality);
+    }
+    this.clearHideTimer();
+    this.controlsVisible = false;
+  }
+
+  private finishPendingEnterFullscreen(): void {
+    if (!this.pendingEnterFsToLandscape) {
+      return;
+    }
+    this.clearPendingEnterFullscreen();
+    if (this.pageDisposed || this.isFullscreen) {
+      return;
+    }
+    this.pendingManualOrient = '';
+    this.autoRotateSuppressUntil = 0;
+    if (this.winWidthVp > 0 && this.winHeightVp > 0) {
+      this.lastWinLandscape = this.winWidthVp > this.winHeightVp;
+    }
+    this.commitEnterFullscreenUi();
+  }
+
+  private commitExitFullscreenUi(deferControlsMs: number = 0): void {
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.infoPanelMounted = true;
     this.isFullscreen = false;
     this.screenLocked = false;
+    this.stageW = this.effectiveStageW();
+    this.stageH = this.effectiveStageH();
     this.resetVideoZoom(false);
+    if (this.param.isLive === true && this.liveDanmakuBatch.length > 0) {
+      this.flushLiveDanmakuBatch();
+    }
     if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
       const restoreQn: number = this.portraitQualityBeforeFs;
       this.portraitQualityBeforeFs = 0;
@@ -5692,8 +5808,14 @@ export struct PlayerPage {
     } else {
       this.portraitQualityBeforeFs = 0;
     }
-    this.controlsVisible = true;
-    this.scheduleAutoHideControls();
+    if (deferControlsMs > 0) {
+      this.controlsVisible = false;
+      this.scheduleFsControlsReveal(deferControlsMs);
+    } else {
+      this.clearFsControlsRevealTimer();
+      this.controlsVisible = true;
+      this.scheduleAutoHideControls();
+    }
   }
 
   private finishPendingExitFullscreen(): void {
@@ -5709,11 +5831,20 @@ export struct PlayerPage {
     if (this.winWidthVp > 0 && this.winHeightVp > 0) {
       this.lastWinLandscape = this.winWidthVp > this.winHeightVp;
     }
-    this.commitExitFullscreenUi();
+    // 旋转期间暂缓 220ms 再轻柔显露控制栏，避免横竖屏按钮在旋转中段重排变形
+    this.commitExitFullscreenUi(220);
   }
 
   private onWindowMetricsChange(): void {
     if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+      return;
+    }
+    if (this.heroActive) {
+      this.settleHeroIfActiveForRotation();
+    }
+    // 从竖屏手动进横屏全屏时，待 windowSizeChange 携带横屏尺寸到达的同一帧提交全屏态，由系统旋转动画一气呵成
+    if (this.pendingEnterFsToLandscape && this.winWidthVp > 0 && this.winHeightVp > 0 && this.winWidthVp > this.winHeightVp) {
+      this.finishPendingEnterFullscreen();
       return;
     }
     // 从横屏全屏切回竖屏时，待窗口真正完成旋转至竖态后再展开详情面板，彻底消除横屏先闪出详情页再旋转的割裂感
@@ -5721,6 +5852,8 @@ export struct PlayerPage {
       this.finishPendingExitFullscreen();
       return;
     }
+    this.stageW = this.effectiveStageW();
+    this.stageH = this.effectiveStageH();
     // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），优先对齐折叠态旋转策略
     this.reconcileFoldOrientation(false);
     this.syncAutoFullscreenFromWindow(false);
@@ -5788,49 +5921,67 @@ export struct PlayerPage {
   }
 
   private applyFullscreenState(targetFullscreen: boolean, fromRotation: boolean): void {
-    if (targetFullscreen) {
-      this.clearPendingExitFullscreen();
-    }
+    this.clearPendingFullscreenTimers();
     if (this.isFullscreen === targetFullscreen) {
       return;
     }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
-    if (targetFullscreen && this.heroActive) {
-      if (this.heroPushDoneFn !== null) {
-        const doneFn: () => void = this.heroPushDoneFn;
-        this.heroPushDoneFn = null;
-        try {
-          doneFn();
-        } catch (_e) {
-          this.settleHeroImmediate();
-        }
-      } else {
-        this.settleHeroImmediate();
-      }
-    }
+    this.settleHeroIfActiveForRotation();
     const cfg: AppSettings = PrefsStore.settings();
     const isPortFs: boolean = cfg.fullscreenOrientation === 'portrait'
       ? true
       : (cfg.fullscreenOrientation === 'landscape' ? false : this.isPortraitVideo());
 
+    // 手动从竖屏进入横屏全屏：先下发窗口旋转至横屏并同步隐藏状态栏，待 windowSizeChange 送达横屏尺寸的同一帧提交全屏态，避免旋转前竖屏黑屏跳变
+    if (targetFullscreen && !fromRotation && !isPortFs && !(this.winWidthVp > this.winHeightVp) && SafeArea.willEnterLandscapeOnFullscreen(isPortFs)) {
+      Haptics.soft();
+      this.pendingEnterFsToLandscape = true;
+      this.pendingManualOrient = 'landscape';
+      this.autoRotateSuppressUntil = Date.now() + 900;
+      this.clearHideTimer();
+      this.controlsVisible = false;
+      void SafeArea.setFullscreenPlayer(true, isPortFs, false, cfg.autoRotatePlayer);
+      this.pendingEnterFsTimer = setTimeout(() => {
+        this.pendingEnterFsTimer = -1;
+        this.finishPendingEnterFullscreen();
+      }, 420);
+      return;
+    }
+
     // 手动从横屏全屏退出回竖屏：先下发窗口旋回竖屏，待窗口尺寸完成竖屏切换后再展示下方详情面板，避免先弹详情页再旋转闪烁
     if (!targetFullscreen && !fromRotation && this.winWidthVp > this.winHeightVp && SafeArea.willRestorePortraitOnExitFullscreen()) {
       Haptics.soft();
-      this.clearPendingExitFullscreen();
       this.pendingExitFsToPortrait = true;
       this.pendingManualOrient = 'portrait';
       this.autoRotateSuppressUntil = Date.now() + 900;
       this.screenLocked = false;
+      this.clearHideTimer();
       this.controlsVisible = false;
       void SafeArea.setFullscreenPlayer(false, isPortFs, false, cfg.autoRotatePlayer);
       this.pendingExitFsTimer = setTimeout(() => {
         this.pendingExitFsTimer = -1;
         this.finishPendingExitFullscreen();
-      }, 460);
+      }, 420);
       return;
     }
 
-    this.isFullscreen = targetFullscreen;
+    const commitLayout = (): void => {
+      if (!targetFullscreen) {
+        this.infoPanelMounted = true;
+      }
+      this.isFullscreen = targetFullscreen;
+      this.stageW = this.effectiveStageW();
+      this.stageH = this.effectiveStageH();
+    };
+    if (!fromRotation && !cfg.reduceMotion) {
+      try {
+        this.getUIContext().animateTo({ duration: 260, curve: Motion.std }, commitLayout);
+      } catch (_ae) {
+        commitLayout();
+      }
+    } else {
+      commitLayout();
+    }
     if (this.isFullscreen) {
       if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         this.portraitQualityBeforeFs = this.currentQuality;
@@ -5873,7 +6024,7 @@ export struct PlayerPage {
   }
 
   private handleBackAction(): void {
-    if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait) {
+    if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait || this.pendingEnterFsToLandscape) {
       return;
     }
     Haptics.soft();
@@ -8740,13 +8891,11 @@ export struct PlayerPage {
 
         Stack({ alignContent: Alignment.TopStart }) {
         Column() {
-        // 状态栏黑色顶衬（上下堆叠播放页保留顶衬；左右分栏时左侧视频直通顶部、右侧信息栏独立留出主题色状态栏安全区）
-        if (!this.isFullscreen && !this.isWideSplitLayout()) {
-          Row()
-            .width('100%')
-            .height(this.topInset)
-            .backgroundColor('#000000')
-        }
+        // 状态栏黑色顶衬（保活节点，随全屏/左右分栏无缝收放高度，避免反复挂载卸载引发旋转抖动）
+        Row()
+          .width('100%')
+          .height((this.isFullscreen || this.isWideSplitLayout()) ? 0 : this.topInset)
+          .backgroundColor('#000000')
 
         Flex({ direction: this.isWideSplitLayout() ? FlexDirection.Row : FlexDirection.Column }) {
         // 1. 原生视频舞台（直板机/方形内屏置顶，宽横屏展开态左侧分栏；单树保活避免开合重建表面）
@@ -8780,15 +8929,15 @@ export struct PlayerPage {
                 type: XComponentType.SURFACE,
                 controller: this.xController
               })
-                .width(this.renderVideoBox().w)
-                .height(this.renderVideoBox().h)
-                .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
                 .scale({
                   x: this.videoMirrored ? -this.videoScale : this.videoScale,
                   y: this.videoScale
                 })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
                 .animation(this.isZoomInteracting ? null : Motion.flagshipSpring())
+                .width(this.renderVideoBox().w)
+                .height(this.renderVideoBox().h)
+                .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
                 .onLoad(() => {
                   const sid: string = this.xController.getXComponentSurfaceId();
                   void this.onSurfaceReady(sid);
@@ -10765,8 +10914,8 @@ export struct PlayerPage {
           this.clampVideoPan();
         })
 
-        // 2. 下半区（直播间：实时 WS 弹幕流 + 醒目留言 SC + 粉丝牌 + 弹幕设置直达 + 智能防打断滚动；视频：自定义信息面板）
-        if (!this.isFullscreen && this.param.isLive === true) {
+        // 2. 下半区（全屏切换时以 Visibility.None 保活整棵子树，彻底消除旋转首帧销毁/重建 100+ 节点引起的掉帧，并保留评论滚动进度）
+        if ((!this.isFullscreen || this.infoPanelMounted) && this.param.isLive === true) {
           Column() {
             if (this.isWideSplitLayout()) {
               Row()
@@ -11231,7 +11380,8 @@ export struct PlayerPage {
           .backgroundColor(Tokens.bg)
           .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
           .opacity(this.heroPanelOpacity)
-        } else if (!this.isFullscreen) {
+          .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
+        } else if (!this.isFullscreen || this.infoPanelMounted) {
           Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
           Column() {
             if (this.isWideSplitLayout()) {
@@ -12720,6 +12870,7 @@ export struct PlayerPage {
           .height(this.isWideSplitLayout() ? '100%' : undefined)
           .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
           .opacity(this.heroPanelOpacity)
+          .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
         }
         }
         .layoutWeight(1)
@@ -12727,7 +12878,7 @@ export struct PlayerPage {
         }
         .width(this.heroActive ? this.heroWinW : '100%')
         .height(this.heroActive ? this.heroWinH : '100%')
-        .position(this.heroActive ? { x: this.heroInnerX, y: this.heroInnerY } : { x: 0, y: 0 })
+        .position(this.heroActive ? { x: this.heroInnerX, y: this.heroInnerY } : undefined)
         .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
         }
         .width(this.heroActive ? this.heroClipW : '100%')
@@ -12807,7 +12958,8 @@ export struct PlayerPage {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(Color.Transparent)
+      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+      .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
         const h: number = Number(n.height);
@@ -12822,7 +12974,7 @@ export struct PlayerPage {
     .hideTitleBar(true)
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
     .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
@@ -12940,7 +13092,7 @@ export struct PlayerPage {
       }
     })
     .onBackPressed(() => {
-      if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait) {
+      if (this.openingInAppPip || this.popCommitted || this.pendingExitFsToPortrait || this.pendingEnterFsToLandscape) {
         return true;
       }
       const openImg: string | undefined = AppStorage.get<string>('bigImg');

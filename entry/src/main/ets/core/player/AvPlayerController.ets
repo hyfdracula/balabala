@@ -578,6 +578,7 @@ export class AvPlayerController {
   private bgEpoch: number = 0;
   private fgHandledEpoch: number = 0;
   private wasPlayingBeforeBg: boolean = false;
+  private pausedForBgDisabled: boolean = false;
   private bgInterruptedByAudioFocus: boolean = false;
   private needsForegroundRecover: boolean = false;
   private needsRebuildOnPlay: boolean = false;
@@ -1447,10 +1448,13 @@ export class AvPlayerController {
     return this.audioOnlyActive || this.pipActive || PrefsStore.settings().bgPlay;
   }
 
-  /** 记录应用切入后台时的播放快照，供切回前台时精准决定是否恢复及触发卡死巡检 */
+  /** 记录应用切入后台时的播放快照，供切回前台时精准决定是否恢复及触发卡死巡检（同一后台周期内幂等，避免 onHidden 先暂停后再覆写快照） */
   private markEnteredBackground(): void {
     this.clearFgHealthTimer();
     this.clearProgressStallWatchdog();
+    if (this.bgEpoch > this.fgHandledEpoch) {
+      return;
+    }
     this.bgEpoch += 1;
     this.bgEnteredAtTs = Date.now();
     this.bgInterruptedByAudioFocus = false;
@@ -1588,17 +1592,21 @@ export class AvPlayerController {
       this.activeDashSid > 0 &&
       !LocalMpdServer.shared().isSessionAlive(this.activeDashSid);
     const needRebuild: boolean = proxyDead || this.needsRebuildOnPlay;
+    const allowBgDisabledResume: boolean = !this.pausedForBgDisabled ||
+      PrefsStore.settings().autoResumeOnForeground;
     const wantResume: boolean = !this.userPausedIntent &&
       !this.bgInterruptedByAudioFocus &&
+      allowBgDisabledResume &&
       (this.wasPlayingBeforeBg || this.needsForegroundRecover);
 
     if (needSurface && this.surfaceId === '' && wantResume &&
-      (needRebuild || st === 'stopped' || st === 'error' || st === 'idle' || st === 'released')) {
+      (needRebuild || st === 'paused' || st === 'prepared' || st === 'stopped' || st === 'error' || st === 'idle' || st === 'released')) {
       // Surface 正在重建中，保留待恢复标记，待 XComponent.onLoad / onShown 传入新 surfaceId 后立即接续恢复
       this.needsForegroundRecover = true;
       return;
     }
     this.needsForegroundRecover = false;
+    this.pausedForBgDisabled = false;
 
     DiagLog.record('BG', 'fg-return state=' + st + ' wantResume=' + (wantResume ? '1' : '0') +
       ' proxyDead=' + (proxyDead ? '1' : '0') + ' rebuild=' + (this.needsRebuildOnPlay ? '1' : '0') +
@@ -1711,16 +1719,19 @@ export class AvPlayerController {
     }
   }
 
-  /** 关闭后台播放开关时退后台优雅暂停（保留音量不置 0，不污染 userPausedIntent，同步 AVSession 模式并取消长时任务） */
+  /** 关闭后台播放开关时退后台优雅暂停（保留音量不置 0，不污染 userPausedIntent，并记录退后台前播放态供切回前台自动续播） */
   pauseForBackgroundDisabled(): void {
     if (this.disposed) {
       return;
     }
+    if (this.bgEpoch === this.fgHandledEpoch) {
+      this.markEnteredBackground();
+    }
     this.clearFgHealthTimer();
     this.clearResumeVerifyWatchdog();
     this.pausedByAudioInterrupt = false;
-    this.wasPlayingBeforeBg = false;
     this.needsForegroundRecover = false;
+    this.pausedForBgDisabled = this.wasPlayingBeforeBg;
     if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
       void this.syncAvSessionBackgroundMode();
     }
@@ -2090,6 +2101,7 @@ export class AvPlayerController {
     this.needsForegroundRecover = false;
     this.needsRebuildOnPlay = false;
     this.wasPlayingBeforeBg = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = true;
     const wasOwner: boolean = AvPlayerController.activeOwner === this;
     if (stopping) {
@@ -2869,6 +2881,7 @@ export class AvPlayerController {
           (reason === media.StateChangeReason.BACKGROUND || inSessionRebuild) &&
           AvPlayerController.activeOwner === this &&
           !this.userPausedIntent &&
+          !this.pausedForBgDisabled &&
           !this.pausedByAudioInterrupt &&
           (Date.now() - this.lastAudioInterruptTs) > 1200 &&
           !this.bgRecovering &&
@@ -3202,7 +3215,7 @@ export class AvPlayerController {
           const wasPlaying: boolean = this.currentState === 'playing' || realSt === 'playing' ||
             (this.autoPlayNextPrepare && (realSt === 'initialized' || realSt === 'prepared'));
           this.pausedByAudioInterrupt = ev.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE && wasPlaying;
-          if (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP && AvPlayerController.appInBackground) {
+          if (ev.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP && AvPlayerController.appInBackground && !this.pausedForBgDisabled) {
             this.bgInterruptedByAudioFocus = true;
           }
           // 遵循鸿蒙音频焦点规范：收到 INTERRUPT_FORCE 强打断时 AVPlayer 状态可能仍停在 playing，必须主动 pause 并同步内部态避免 UI/原生脱节
@@ -3648,6 +3661,7 @@ export class AvPlayerController {
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
     this.needsRebuildOnPlay = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
     this.bgRecovering = false;
@@ -4241,6 +4255,7 @@ export class AvPlayerController {
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
     this.needsRebuildOnPlay = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
     this.bgRecovering = false;
@@ -4312,6 +4327,7 @@ export class AvPlayerController {
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
     this.needsRebuildOnPlay = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
     this.bgRecovering = false;
@@ -4371,6 +4387,7 @@ export class AvPlayerController {
     this.clearResumeVerifyWatchdog();
     this.pausedByAudioInterrupt = false;
     this.needsForegroundRecover = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = true;
     if (this.player === null) {
       return;
@@ -4395,6 +4412,7 @@ export class AvPlayerController {
     this.pausedByAudioInterrupt = false;
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
+    this.pausedForBgDisabled = false;
     this.userPausedIntent = false;
     this.bgAutoRecoverCount = 0;
     this.awaitingInitialSeekPlay = false;
