@@ -2502,7 +2502,7 @@ export class BiliVideoApi {
       return [];
     }
     const lines: string[] = desc.split(/\r?\n/);
-    const re: RegExp = /^(?:[-•·*★☆▶▷●○\[\]【】()（）\s]*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*[\]】)）]?\s*[-—–:：·|]*\s*(.+)$/;
+    const re: RegExp = /^(?:[-•·*\u2605\u2606\u25b6\u25b7\u25cf\u25cb\[\]【】()（）\s]*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*[\]】)）]?\s*[-—–:：·|]*\s*(.+)$/;
     const parsed: VideoViewPoint[] = [];
     let lastSec: number = -1;
     for (let i = 0; i < lines.length; i++) {
