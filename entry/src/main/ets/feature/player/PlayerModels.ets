@@ -1,0 +1,399 @@
+import { SegmentOption } from '../../common/SlidingSegment';
+import { Tokens } from '../../common/Tokens';
+import {
+  CommentItem,
+  SubtitleCue,
+  VideoCardItem,
+  VideoDetailModel,
+  VideoHighEnergy
+} from '../../common/Types';
+import { bvToAv } from '../../core/net/Md5';
+import { AppSettings } from '../../core/storage/PrefsStore';
+
+export const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
+export const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
+export const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1'];
+export const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
+export const AUTO_ROTATE_MODES: string[] = ['off', 'system', 'gravity'];
+export const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60, 120];
+export const VIDEO_SCALE_MIN: number = 0.25;
+export const VIDEO_SCALE_MAX: number = 4.0;
+export const VIDEO_SCALE_SNAP_EPS: number = 0.05;
+export const MAX_VIDEO_HISTORY_DEPTH: number = 50;
+
+export const AI_SUB_TABS: SegmentOption[] = [
+  { id: 'summary', label: 'AI 总结' },
+  { id: 'chat', label: 'AI 字幕问答' }
+];
+
+export const COMMENT_SORT_TABS: SegmentOption[] = [
+  { id: '3', label: '按热度' },
+  { id: '2', label: '按时间' }
+];
+
+export const EMPTY_COMMENT_ITEM: CommentItem = {
+  rpid: '',
+  oid: '',
+  type: 1,
+  mid: 0,
+  uname: '',
+  avatar: '',
+  level: 0,
+  content: '',
+  likeCount: 0,
+  replyCount: 0,
+  isLiked: false,
+  ctime: 0,
+  location: '',
+  isTop: false,
+  isUpOwner: false,
+  subReplies: []
+};
+
+export interface PlayerHistoryEntry {
+  bvid: string;
+  aid: number;
+  cid: number;
+  title: string;
+  cover: string;
+  ownerName: string;
+  ownerMid: number;
+  ownerFace: string;
+  duration: number;
+  viewCount: number;
+  danmakuCount: number;
+  likeCount: number;
+  pubdate: number;
+  tname: string;
+  resumeMs: number;
+  videoWidth: number;
+  videoHeight: number;
+  is360: boolean;
+  isBangumi: boolean;
+  seasonId: number;
+  epId: number;
+  playlistIdx: number;
+  activeTab: string;
+  wasRootVideo: boolean;
+  detailSnapshot: VideoDetailModel | null;
+  relatedSnapshot: VideoCardItem[];
+}
+
+export function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
+  const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
+  const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;
+  const order: string[] = cfg.infoPanelTabs.length > 0 ? cfg.infoPanelTabs : ['comments', 'ai'];
+  for (let i = 0; i < order.length; i++) {
+    const id: string = order[i];
+    if (id === 'comments') {
+      if (!hideComments) {
+        out.push({ id: 'comments', label: '评论' });
+      }
+    } else if (id === 'related') {
+      out.push({ id: 'related', label: '推荐' });
+    } else if (id === 'ai') {
+      out.push({ id: 'ai', label: 'AI 总结' });
+    }
+  }
+  return out;
+}
+
+export function formatVideoScale(scale: number): string {
+  const clamped: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, scale));
+  if (Math.abs(clamped - 1.0) <= 0.005) {
+    return '1.0x';
+  }
+  if (clamped < 1.0) {
+    return clamped.toFixed(2) + 'x';
+  }
+  return clamped.toFixed(1) + 'x';
+}
+
+export function aspectLabelOf(mode: string): string {
+  if (mode === 'fill') {
+    return '裁剪填充';
+  }
+  if (mode === 'stretch') {
+    return '拉伸铺满';
+  }
+  if (mode === '16:9' || mode === '4:3' || mode === '1:1') {
+    return mode;
+  }
+  return '默认适应';
+}
+
+export function loopModeLabel(mode: string): string {
+  if (mode === 'single') {
+    return '单集循环';
+  }
+  if (mode === 'list') {
+    return '顺序连播';
+  }
+  if (mode === 'reverse') {
+    return '倒序连播';
+  }
+  if (mode === 'random') {
+    return '随机连播';
+  }
+  return '播完暂停';
+}
+
+export function sleepLabelOf(min: number): string {
+  if (min === 0) {
+    return '不开启';
+  }
+  if (min === -1) {
+    return '播完本集';
+  }
+  return min + ' 分钟';
+}
+
+export function dmDotColor(hex: string): string {
+  const clean: string = hex.trim().toUpperCase();
+  if (clean === '' || clean === '#FFFFFF' || clean === '#FFFFFFFF') {
+    return Tokens.accent;
+  }
+  return clean;
+}
+
+export function findCueTextAtSec(cues: SubtitleCue[], sec: number): string {
+  if (cues.length === 0) {
+    return '';
+  }
+  let lo: number = 0;
+  let hi: number = cues.length - 1;
+  while (lo <= hi) {
+    const mid: number = (lo + hi) >>> 1;
+    const cue: SubtitleCue = cues[mid];
+    if (sec < cue.fromSec) {
+      hi = mid - 1;
+    } else if (sec > cue.toSec) {
+      lo = mid + 1;
+    } else {
+      return cue.content;
+    }
+  }
+  return '';
+}
+
+export function formatSubStamp(sec: number, comma: boolean): string {
+  const totalMs: number = Math.max(0, Math.round(sec * 1000));
+  const h: number = Math.floor(totalMs / 3600000);
+  const m: number = Math.floor((totalMs % 3600000) / 60000);
+  const s: number = Math.floor((totalMs % 60000) / 1000);
+  const ms: number = totalMs % 1000;
+  const p2 = (n: number): string => n < 10 ? ('0' + n) : String(n);
+  const p3 = (n: number): string => n < 10 ? ('00' + n) : (n < 100 ? ('0' + n) : String(n));
+  return p2(h) + ':' + p2(m) + ':' + p2(s) + (comma ? ',' : '.') + p3(ms);
+}
+
+export function pickNextIndex(cur: number, len: number, mode: string): number {
+  if (len <= 1) {
+    return -1;
+  }
+  if (mode === 'random') {
+    let r: number = Math.floor(Math.random() * len);
+    if (r === cur) {
+      r = (cur + 1) % len;
+    }
+    return r;
+  }
+  const step: number = mode === 'reverse' ? -1 : 1;
+  const next: number = cur + step;
+  return next >= 0 && next < len ? next : -1;
+}
+
+export function isLongCommentText(text: string): boolean {
+  if (text.length > 160) {
+    return true;
+  }
+  let nl: number = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) {
+      nl += 1;
+      if (nl >= 5) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function sampleHighEnergyBars(he: VideoHighEnergy | null, durationSec: number, barCount: number = 72): number[] {
+  if (he === null || he.events.length === 0 || barCount <= 1) {
+    return [];
+  }
+  const events: number[] = he.events;
+  const len: number = events.length;
+  const stepSec: number = Number.isFinite(he.stepSec) && he.stepSec > 0 ? he.stepSec : 0;
+  const rawBars: number[] = [];
+
+  const pbpSpanSec: number = stepSec * len;
+  const useTimeAxis: boolean = durationSec > 0 && stepSec > 0 && pbpSpanSec >= durationSec * 0.72;
+
+  if (useTimeAxis) {
+    const isGaussian: boolean = he.source === 'gaussian';
+    for (let b = 0; b < barCount; b++) {
+      const tMid: number = (b / (barCount - 1)) * durationSec;
+      const tStart: number = Math.max(0, ((b - 0.5) / (barCount - 1)) * durationSec);
+      const tEnd: number = Math.min(durationSec, ((b + 0.5) / (barCount - 1)) * durationSec);
+      let sampleVal: number = 0;
+
+      if (isGaussian) {
+        const u: number = Math.max(0, Math.min(len - 1, (tMid / stepSec) - 0.5));
+        const i0: number = Math.floor(u);
+        const i1: number = Math.min(len - 1, i0 + 1);
+        const frac: number = u - i0;
+        const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+        const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+        sampleVal = v0 * (1 - frac) + v1 * frac;
+      } else {
+        const uMid: number = Math.max(0, Math.min(len - 1, tMid / stepSec));
+        const i0: number = Math.floor(uMid);
+        const i1: number = Math.min(len - 1, i0 + 1);
+        const frac: number = uMid - i0;
+        const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+        const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+        const interpVal: number = v0 * (1 - frac) + v1 * frac;
+
+        const iMin: number = Math.max(0, Math.floor(tStart / stepSec));
+        const iMax: number = Math.min(len - 1, Math.ceil(tEnd / stepSec));
+        let sum: number = 0;
+        let cnt: number = 0;
+        for (let i = iMin; i <= iMax; i++) {
+          const rv: number = Number.isFinite(events[i]) ? Math.max(0, events[i]) : 0;
+          sum += rv;
+          cnt += 1;
+        }
+        const avgVal: number = cnt > 0 ? (sum / cnt) : interpVal;
+        sampleVal = interpVal * 0.5 + avgVal * 0.5;
+      }
+      rawBars.push(sampleVal);
+    }
+  } else {
+    for (let b = 0; b < barCount; b++) {
+      const u: number = len > 1 ? (b / (barCount - 1)) * (len - 1) : 0;
+      const i0: number = Math.floor(u);
+      const i1: number = Math.min(len - 1, i0 + 1);
+      const frac: number = u - i0;
+      const v0: number = Number.isFinite(events[i0]) ? Math.max(0, events[i0]) : 0;
+      const v1: number = Number.isFinite(events[i1]) ? Math.max(0, events[i1]) : 0;
+      rawBars.push(v0 * (1 - frac) + v1 * frac);
+    }
+  }
+
+  let minV: number = rawBars[0];
+  let maxV: number = rawBars[0];
+  for (let i = 1; i < rawBars.length; i++) {
+    if (rawBars[i] < minV) {
+      minV = rawBars[i];
+    }
+    if (rawBars[i] > maxV) {
+      maxV = rawBars[i];
+    }
+  }
+  if (maxV <= 0) {
+    return [];
+  }
+  const sorted: number[] = rawBars.slice().sort((a: number, b: number) => a - b);
+  const p96Idx: number = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.96));
+  const p96: number = sorted[p96Idx];
+  const floorV: number = minV * 0.85;
+  const ceilV: number = (p96 - floorV) > 1e-6 ? p96 : maxV;
+  const spanV: number = ceilV - floorV;
+
+  const shaped: number[] = [];
+  for (let i = 0; i < rawBars.length; i++) {
+    const linear: number = spanV > 1e-6
+      ? Math.max(0, Math.min(1, (rawBars[i] - floorV) / spanV))
+      : (rawBars[i] > 0 ? 0.35 : 0);
+    shaped.push(Math.pow(linear, 0.72));
+  }
+
+  const smoothed: number[] = [];
+  for (let i = 0; i < shaped.length; i++) {
+    const prev: number = i > 0 ? shaped[i - 1] : shaped[i];
+    const curr: number = shaped[i];
+    const next: number = i + 1 < shaped.length ? shaped[i + 1] : shaped[i];
+    smoothed.push(Math.max(0, Math.min(1, prev * 0.22 + curr * 0.56 + next * 0.22)));
+  }
+  return smoothed;
+}
+
+export function buildStubDetailForCard(item: VideoCardItem, targetBvid: string): VideoDetailModel {
+  return {
+    bvid: targetBvid,
+    aid: item.aid > 0 ? Math.floor(item.aid) : bvToAv(targetBvid),
+    cid: item.cid,
+    title: item.title,
+    desc: '',
+    cover: item.cover,
+    duration: item.duration,
+    pubdate: item.pubdate,
+    tname: item.tname,
+    ownerMid: item.ownerMid,
+    ownerName: item.ownerName,
+    ownerFace: item.ownerFace,
+    viewCount: item.viewCount,
+    danmakuCount: item.danmakuCount,
+    replyCount: 0,
+    favoriteCount: 0,
+    coinCount: 0,
+    shareCount: 0,
+    likeCount: item.likeCount,
+    pages: [],
+    width: item.width,
+    height: item.height,
+    is360: item.is360
+  };
+}
+
+export function buildStubDetailForHistory(entry: PlayerHistoryEntry): VideoDetailModel {
+  if (entry.detailSnapshot !== null) {
+    return entry.detailSnapshot;
+  }
+  return {
+    bvid: entry.bvid,
+    aid: entry.aid,
+    cid: entry.cid,
+    title: entry.title,
+    desc: '',
+    cover: entry.cover,
+    duration: entry.duration,
+    pubdate: entry.pubdate,
+    tname: entry.tname,
+    ownerMid: entry.ownerMid,
+    ownerName: entry.ownerName,
+    ownerFace: entry.ownerFace,
+    viewCount: entry.viewCount,
+    danmakuCount: entry.danmakuCount,
+    replyCount: 0,
+    favoriteCount: 0,
+    coinCount: 0,
+    shareCount: 0,
+    likeCount: entry.likeCount,
+    pages: [],
+    width: entry.videoWidth,
+    height: entry.videoHeight,
+    isBangumi: entry.isBangumi,
+    seasonId: entry.seasonId > 0 ? entry.seasonId : undefined,
+    is360: entry.is360
+  };
+}
+
+export function resolveAutoRotateMode(cfg: AppSettings): string {
+  if (!cfg.autoRotatePlayer) {
+    return 'off';
+  }
+  return cfg.autoRotateIgnoreSysLock ? 'gravity' : 'system';
+}
+
+export function autoRotateModeLabel(mode: string): string {
+  if (mode === 'off') {
+    return '关闭';
+  }
+  if (mode === 'gravity') {
+    return '重力感应（无视系统锁）';
+  }
+  return '跟随系统旋转';
+}
