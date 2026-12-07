@@ -1,6 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
+import { App, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
@@ -35,8 +35,18 @@ export default class EntryAbility extends UIAbility {
     this.windowStageEventCb = null;
   }
 
+  private configureImageMemoryCache(): void {
+    try {
+      // ArkUI 默认不开启解码后内存图缓存（0），显式启用 LRU 内存与原始数据缓存以消除刷新/切页重解码闪烁
+      App.setImageCacheCount(160);
+      App.setImageRawDataCacheSize(32 * 1024 * 1024);
+    } catch (_e) {
+    }
+  }
+
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, TAG, 'EntryAbility onCreate');
+    this.configureImageMemoryCache();
     AppCtx.bindAbility(this.context);
     PrefsStore.init(this.context);
     DiagLog.installObservers();
@@ -233,6 +243,7 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         AppCtx.bindWindow(win);
+        this.configureImageMemoryCache();
         SafeArea.attach(win);
         SafeArea.syncWindowBackground(Tokens.bg, true);
         SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);

@@ -33,6 +33,8 @@ const TARGET_ITEMS_PER_SET: number = 20;
 const MAX_ITEMS_PER_SET: number = 24;
 const MIN_ITEMS_PER_SET: number = 6;
 const DOWNLOAD_CONCURRENCY: number = 4;
+const REFRESH_PREFETCH_CONCURRENCY: number = 6;
+const MAX_RECENT_PREFETCH_HASHES: number = 72;
 const MIN_COVER_BYTES: number = 256;
 const MAX_COVER_BYTES: number = 4 * 1024 * 1024;
 const REFILL_DELAY_MS: number = 550;
@@ -154,6 +156,7 @@ export class HomeRcmdCache {
   private static hashToFileName: Map<string, string> = new Map<string, string>();
   private static urlToUriCache: Map<string, string> = new Map<string, string>();
   private static inflightDownloads: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
+  private static recentPrefetchHashes: string[] = [];
   private static refillTimer: number = -1;
   private static refillRunning: boolean = false;
   private static refillQueued: boolean = false;
@@ -792,8 +795,12 @@ export class HomeRcmdCache {
     return task;
   }
 
-  /** 以受控并发（3 路）批量下载一组 URL 到封面磁盘缓存，返回成功数量 */
-  private static async downloadUrlsWithLimit(urls: string[], expectedGen: number): Promise<number> {
+  /** 以受控并发批量下载一组 URL 到封面磁盘缓存，返回成功数量 */
+  private static async downloadUrlsWithLimit(
+    urls: string[],
+    expectedGen: number,
+    concurrency: number = DOWNLOAD_CONCURRENCY
+  ): Promise<number> {
     if (urls.length === 0) {
       return 0;
     }
@@ -811,7 +818,7 @@ export class HomeRcmdCache {
     }
     let cursor: number = 0;
     let okCount: number = 0;
-    const workerCount: number = Math.min(DOWNLOAD_CONCURRENCY, unique.length);
+    const workerCount: number = Math.min(Math.max(1, concurrency), unique.length);
     const workers: Array<Promise<void>> = [];
     for (let w = 0; w < workerCount; w++) {
       workers.push((async (): Promise<void> => {
@@ -827,6 +834,69 @@ export class HomeRcmdCache {
     }
     await Promise.all(workers);
     return okCount;
+  }
+
+  private static rememberRecentPrefetchHash(url: string): void {
+    const hash: string = md5Hex(url);
+    const existingIdx: number = HomeRcmdCache.recentPrefetchHashes.indexOf(hash);
+    if (existingIdx >= 0) {
+      HomeRcmdCache.recentPrefetchHashes.splice(existingIdx, 1);
+    }
+    HomeRcmdCache.recentPrefetchHashes.push(hash);
+    if (HomeRcmdCache.recentPrefetchHashes.length > MAX_RECENT_PREFETCH_HASHES) {
+      HomeRcmdCache.recentPrefetchHashes.splice(0, HomeRcmdCache.recentPrefetchHashes.length - MAX_RECENT_PREFETCH_HASHES);
+    }
+  }
+
+  /**
+   * 首页下拉刷新首屏封面预热：
+   * 在 Refresh 指示器尚未收起前并发预拉取首屏前 maxCount 张未命中封面并落盘，
+   * 使切入新列表时本地封面可直接同步解码上屏，消除“先闪整屏灰块再逐张蹦图”的闪烁现象；
+   * 严格设超时上限，弱网下绝不阻塞刷新完成。
+   */
+  static async prefetchCoversForRefresh(
+    items: VideoCardItem[],
+    maxCount: number = 12,
+    timeoutMs: number = 950
+  ): Promise<void> {
+    if (items.length === 0 || !HomeRcmdCache.ensureInitialized()) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (NetUtil.isCellular() && cfg.dataSaverReadMode) {
+      return;
+    }
+    const urls: string[] = [];
+    const limit: number = Math.min(items.length, Math.max(1, maxCount));
+    for (let i = 0; i < limit; i++) {
+      const cov: string = items[i].cover;
+      if (isValidHttpUrl(cov)) {
+        HomeRcmdCache.rememberRecentPrefetchHash(cov);
+        if (!HomeRcmdCache.isCached(cov)) {
+          urls.push(cov);
+        }
+      }
+    }
+    if (urls.length === 0) {
+      return;
+    }
+    const gen: number = HomeRcmdCache.generation;
+    const dlTask: Promise<void> = HomeRcmdCache.downloadUrlsWithLimit(urls, gen, REFRESH_PREFETCH_CONCURRENCY)
+      .then(() => {
+      })
+      .catch(() => {
+      });
+    let timerId: number = -1;
+    const timeoutTask: Promise<void> = new Promise<void>((resolve: () => void) => {
+      timerId = setTimeout(() => {
+        timerId = -1;
+        resolve();
+      }, Math.max(200, timeoutMs));
+    });
+    await Promise.race([dlTask, timeoutTask]);
+    if (timerId >= 0) {
+      clearTimeout(timerId);
+    }
   }
 
   /** 后台缓存当前展示列表的封面（供离线兜底、保留上次推荐与主题切换秒出使用） */
@@ -905,6 +975,9 @@ export class HomeRcmdCache {
     markList(PrefsStore.loadHomeSnapshot());
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
       markList(HomeRcmdCache.poolSets[i].items);
+    }
+    for (let i = 0; i < HomeRcmdCache.recentPrefetchHashes.length; i++) {
+      keepHashes.add(HomeRcmdCache.recentPrefetchHashes[i]);
     }
 
     const toDelete: string[] = [];
@@ -1115,6 +1188,7 @@ export class HomeRcmdCache {
     HomeRcmdCache.hashToFileName.clear();
     HomeRcmdCache.urlToUriCache.clear();
     HomeRcmdCache.inflightDownloads.clear();
+    HomeRcmdCache.recentPrefetchHashes = [];
     if (HomeRcmdCache.cacheDirPath !== '') {
       try {
         if (fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {

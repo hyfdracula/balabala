@@ -103,7 +103,12 @@ function isBlockedVideo(item: VideoCardItem, blockedMids: number[], blockedKws: 
   return false;
 }
 
-function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx: number): VideoCardItem | null {
+function parseStandardVideo(
+  raw: Record<string, Object>,
+  idxPrefix: string,
+  idx: number,
+  stableByVideoKey: boolean = false
+): VideoCardItem | null {
   const bvid: string = asStr(raw['bvid']);
   const aid: number = asNum(raw['aid'] ?? raw['id']);
   if (bvid === '' && aid <= 0) {
@@ -138,8 +143,9 @@ function parseStandardVideo(raw: Record<string, Object>, idxPrefix: string, idx:
   const isCharge: boolean = raw['is_upower_exclusive'] === true ||
     badge.indexOf('充电专属') >= 0 ||
     asStr(raw['rights']).indexOf('upower') >= 0;
+  const videoKey: string = bvid !== '' ? bvid : String(aid);
   const item: VideoCardItem = {
-    id: idxPrefix + '_' + (bvid !== '' ? bvid : String(aid)) + '_' + idx,
+    id: stableByVideoKey ? (idxPrefix + '_' + videoKey) : (idxPrefix + '_' + videoKey + '_' + idx),
     bvid: bvid,
     aid: aid,
     cid: asNum(raw['cid']),
@@ -1041,13 +1047,15 @@ export class BiliFeedApi {
       return { items: [], error: '' };
     }
     const out: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
       }
-      const item: VideoCardItem | null = parseStandardVideo(obj, 'hot_' + page, i);
-      if (item !== null) {
+      const item: VideoCardItem | null = parseStandardVideo(obj, 'hot', i, true);
+      if (item !== null && !seen.has(item.id)) {
+        seen.add(item.id);
         out.push(item);
       }
     }
@@ -1084,13 +1092,15 @@ export class BiliFeedApi {
       return { items: [], error: '' };
     }
     const out: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
       }
-      const item: VideoCardItem | null = parseStandardVideo(obj, 'weekly', i);
-      if (item !== null) {
+      const item: VideoCardItem | null = parseStandardVideo(obj, 'weekly', i, true);
+      if (item !== null && !seen.has(item.id)) {
+        seen.add(item.id);
         if (item.badgeText === '') {
           item.badgeText = '第' + latestNum + '期';
         }
@@ -1115,13 +1125,15 @@ export class BiliFeedApi {
       return { items: [], error: '' };
     }
     const out: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
       }
-      const item: VideoCardItem | null = parseStandardVideo(obj, 'precious', i);
-      if (item !== null) {
+      const item: VideoCardItem | null = parseStandardVideo(obj, 'precious', i, true);
+      if (item !== null && !seen.has(item.id)) {
+        seen.add(item.id);
         if (item.badgeText === '') {
           item.badgeText = '入站必刷';
         }
@@ -1145,13 +1157,15 @@ export class BiliFeedApi {
       return { items: [], error: '' };
     }
     const out: VideoCardItem[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < rawList.length; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
       }
-      const item: VideoCardItem | null = parseStandardVideo(obj, 'rank_' + rid, i);
-      if (item !== null) {
+      const item: VideoCardItem | null = parseStandardVideo(obj, 'rank_' + rid, i, true);
+      if (item !== null && !seen.has(item.id)) {
+        seen.add(item.id);
         item.badgeText = 'TOP ' + (i + 1);
         out.push(item);
       }
@@ -1232,19 +1246,21 @@ export class BiliFeedApi {
       return { items: [], error: '' };
     }
     const out: VideoCardItem[] = [];
+    const seenRooms: Set<number> = new Set<number>();
     for (let i = 0; i < rawList.length && out.length < pageSize; i++) {
       const obj: Record<string, Object> | null = asObj(rawList[i] as Object);
       if (obj === null) {
         continue;
       }
       const roomId: number = asNum(obj['roomid']);
-      if (roomId <= 0) {
+      if (roomId <= 0 || seenRooms.has(roomId)) {
         continue;
       }
+      seenRooms.add(roomId);
       const watched: Record<string, Object> | null = asObj(obj['watched_show']);
       const rawCover: string = asStr(obj['cover'] ?? obj['user_cover'] ?? obj['system_cover']);
       out.push({
-        id: 'live_a_' + areaId + '_' + roomId + '_' + page,
+        id: 'live_a_' + areaId + '_' + roomId,
         bvid: '',
         aid: roomId,
         cid: roomId,

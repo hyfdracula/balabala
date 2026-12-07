@@ -87,6 +87,22 @@ export function isPortraitVideoCard(item: VideoCardItem): boolean {
   return item.badgeText === '竖屏';
 }
 
+const COVER_MEMORY_READY: Set<string> = new Set<string>();
+const MAX_COVER_MEMORY_READY: number = 420;
+
+function markCoverDecodedReady(src: string): void {
+  if (src === '') {
+    return;
+  }
+  if (COVER_MEMORY_READY.size >= MAX_COVER_MEMORY_READY && !COVER_MEMORY_READY.has(src)) {
+    const first: IteratorResult<string> = COVER_MEMORY_READY.values().next();
+    if (!first.done && first.value !== undefined) {
+      COVER_MEMORY_READY.delete(first.value);
+    }
+  }
+  COVER_MEMORY_READY.add(src);
+}
+
 /** 主页一镜到底布局切换使用的确定性卡片几何矩形 */
 export interface CardRect {
   x: number;
@@ -496,7 +512,7 @@ export struct VideoCoverMoreButton {
  */
 @Component
 export struct MorphVideoCard {
-  @Prop item: VideoCardItem = {
+  @Prop @Watch('onItemChange') item: VideoCardItem = {
     id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
     ownerName: '', ownerMid: 0, ownerFace: '', viewCount: 0,
     danmakuCount: 0, likeCount: 0, duration: 0, pubdate: 0,
@@ -539,7 +555,14 @@ export struct MorphVideoCard {
   @State private dislikeMenuOpen: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
+  @State private latchedCoverSrc: string = '';
+  @State private latchedFaceSrc: string = '';
+  @State private coverVisible: boolean = true;
   @State private appendRevealed: boolean = true;
+  private boundCoverRemote: string = '';
+  private boundFaceRemote: string = '';
+  private coverRevealTimer: number = -1;
+  private coverFallbackTimer: number = -1;
   private appendRevealTimer: number = -1;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
@@ -547,6 +570,7 @@ export struct MorphVideoCard {
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   aboutToAppear(): void {
+    this.syncLatchedMedia(true);
     const order: number = this.lookupAppendOrder(this.item.id);
     if (order >= 0) {
       this.appendRevealed = false;
@@ -570,6 +594,85 @@ export struct MorphVideoCard {
       clearTimeout(this.appendRevealTimer);
       this.appendRevealTimer = -1;
     }
+    this.clearCoverTimers();
+  }
+
+  private clearCoverTimers(): void {
+    if (this.coverRevealTimer >= 0) {
+      clearTimeout(this.coverRevealTimer);
+      this.coverRevealTimer = -1;
+    }
+    if (this.coverFallbackTimer >= 0) {
+      clearTimeout(this.coverFallbackTimer);
+      this.coverFallbackTimer = -1;
+    }
+  }
+
+  private onItemChange(): void {
+    this.syncLatchedMedia(false);
+  }
+
+  /**
+   * 锁存卡片当前生命周期内的封面与头像解析源：
+   * 绝不在后台封面缓存落盘后把已渲染的 https:// 封面中途翻转为 file://，彻底杜绝重载闪烁；
+   * 已落地本地封面或已命中内存解码缓存时首帧即满不透明直出，仅对首次远程未命中图柔和淡入。
+   */
+  private syncLatchedMedia(initial: boolean): void {
+    const remoteCover: string = this.item.cover;
+    if (remoteCover !== this.boundCoverRemote || (initial && this.latchedCoverSrc === '')) {
+      this.clearCoverTimers();
+      this.boundCoverRemote = remoteCover;
+      const resolved: string = (remoteCover === '' || this.failedLocalCoverUrl === remoteCover)
+        ? remoteCover
+        : HomeRcmdCache.resolveCover(remoteCover);
+      this.latchedCoverSrc = resolved;
+      const readyNow: boolean = resolved === '' || resolved.startsWith('file://') || COVER_MEMORY_READY.has(resolved);
+      this.coverVisible = readyNow;
+    }
+    const remoteFace: string = this.item.ownerFace;
+    if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
+      this.boundFaceRemote = remoteFace;
+      this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
+        ? remoteFace
+        : HomeRcmdCache.resolveCover(remoteFace);
+    }
+  }
+
+  private scheduleCoverReveal(): void {
+    if (this.coverVisible) {
+      return;
+    }
+    if (this.coverRevealTimer >= 0) {
+      return;
+    }
+    this.coverRevealTimer = setTimeout(() => {
+      this.coverRevealTimer = -1;
+      this.coverVisible = true;
+    }, 0);
+  }
+
+  private handleCoverComplete(loadingStatus: number): void {
+    const src: string = this.resolvedCoverSrc();
+    if (loadingStatus === 1) {
+      if (this.coverFallbackTimer >= 0) {
+        clearTimeout(this.coverFallbackTimer);
+        this.coverFallbackTimer = -1;
+      }
+      markCoverDecodedReady(src);
+      this.scheduleCoverReveal();
+    } else if (!this.coverVisible && this.coverFallbackTimer < 0) {
+      // 兜底：部分特殊图片格式仅回调 loadingStatus=0 时确保不会长期停留在透明态
+      this.coverFallbackTimer = setTimeout(() => {
+        this.coverFallbackTimer = -1;
+        markCoverDecodedReady(src);
+        this.coverVisible = true;
+      }, 280);
+    }
+  }
+
+  private shouldSyncLoadCover(): boolean {
+    const src: string = this.resolvedCoverSrc();
+    return src.startsWith('file://') && this.currentIndex() < 16;
   }
 
   private handleCardTouch(ev: TouchEvent): void {
@@ -638,6 +741,9 @@ export struct MorphVideoCard {
   }
 
   private resolvedCoverSrc(): string {
+    if (this.latchedCoverSrc !== '') {
+      return this.latchedCoverSrc;
+    }
     const remote: string = this.item.cover;
     if (remote === '' || this.failedLocalCoverUrl === remote) {
       return remote;
@@ -647,13 +753,19 @@ export struct MorphVideoCard {
 
   private handleCoverLoadError(): void {
     const remote: string = this.item.cover;
-    if (remote !== '' && this.failedLocalCoverUrl !== remote && HomeRcmdCache.isCached(remote)) {
+    if (remote !== '' && this.latchedCoverSrc !== remote) {
       HomeRcmdCache.invalidateCover(remote);
       this.failedLocalCoverUrl = remote;
+      this.latchedCoverSrc = remote;
     }
+    this.clearCoverTimers();
+    this.coverVisible = true;
   }
 
   private resolvedOwnerFaceSrc(): string {
+    if (this.latchedFaceSrc !== '') {
+      return this.latchedFaceSrc;
+    }
     const remote: string = this.item.ownerFace;
     if (remote === '' || this.failedLocalFaceUrl === remote) {
       return remote;
@@ -663,9 +775,10 @@ export struct MorphVideoCard {
 
   private handleFaceLoadError(): void {
     const remote: string = this.item.ownerFace;
-    if (remote !== '' && this.failedLocalFaceUrl !== remote && HomeRcmdCache.isCached(remote)) {
+    if (remote !== '' && this.latchedFaceSrc !== remote) {
       HomeRcmdCache.invalidateCover(remote);
       this.failedLocalFaceUrl = remote;
+      this.latchedFaceSrc = remote;
     }
   }
 
@@ -957,7 +1070,12 @@ export struct MorphVideoCard {
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface2)
+            .syncLoad(this.shouldSyncLoadCover())
+            .opacity(this.coverVisible ? 1 : 0)
+            .animation(this.coverVisible ? Motion.fadeOpts(150) : null)
+            .onComplete((ev) => {
+              this.handleCoverComplete(ev !== undefined ? ev.loadingStatus : 1);
+            })
             .onError(() => {
               this.handleCoverLoadError();
             })
@@ -1082,6 +1200,7 @@ export struct MorphVideoCard {
         .width(this.layoutMode === 'list' ? this.listCoverW() : this.currentRect().w)
         .height(this.layoutMode === 'list' ? 92 : this.currentRect().coverH)
         .borderRadius(this.layoutMode === 'grid3' ? Tokens.rSm : Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
         .clip(true)
         .animation(this.morphAnim())
 
@@ -1241,7 +1360,7 @@ export struct MorphVideoCard {
  */
 @Component
 export struct VideoCardView {
-  @Prop item: VideoCardItem = {
+  @Prop @Watch('onItemChange') item: VideoCardItem = {
     id: '', bvid: '', aid: 0, cid: 0, title: '', cover: '',
     ownerName: '', ownerMid: 0, ownerFace: '', viewCount: 0,
     danmakuCount: 0, likeCount: 0, duration: 0, pubdate: 0,
@@ -1276,10 +1395,39 @@ export struct VideoCardView {
   @State private dislikeMenuOpen: boolean = false;
   @State private failedLocalCoverUrl: string = '';
   @State private failedLocalFaceUrl: string = '';
+  @State private latchedCoverSrc: string = '';
+  @State private latchedFaceSrc: string = '';
+  private boundCoverRemote: string = '';
+  private boundFaceRemote: string = '';
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
+
+  aboutToAppear(): void {
+    this.syncLatchedMedia(true);
+  }
+
+  private onItemChange(): void {
+    this.syncLatchedMedia(false);
+  }
+
+  private syncLatchedMedia(initial: boolean): void {
+    const remoteCover: string = this.item.cover;
+    if (remoteCover !== this.boundCoverRemote || (initial && this.latchedCoverSrc === '')) {
+      this.boundCoverRemote = remoteCover;
+      this.latchedCoverSrc = (remoteCover === '' || this.failedLocalCoverUrl === remoteCover)
+        ? remoteCover
+        : HomeRcmdCache.resolveCover(remoteCover);
+    }
+    const remoteFace: string = this.item.ownerFace;
+    if (remoteFace !== this.boundFaceRemote || (initial && this.latchedFaceSrc === '')) {
+      this.boundFaceRemote = remoteFace;
+      this.latchedFaceSrc = (remoteFace === '' || this.failedLocalFaceUrl === remoteFace)
+        ? remoteFace
+        : HomeRcmdCache.resolveCover(remoteFace);
+    }
+  }
 
   private handleCardTouch(ev: TouchEvent): void {
     if (this.item.isLive || this.item.bvid === '') {
@@ -1347,6 +1495,9 @@ export struct VideoCardView {
   }
 
   private resolvedCoverSrc(): string {
+    if (this.latchedCoverSrc !== '') {
+      return this.latchedCoverSrc;
+    }
     const remote: string = this.item.cover;
     if (remote === '' || this.failedLocalCoverUrl === remote) {
       return remote;
@@ -1356,13 +1507,17 @@ export struct VideoCardView {
 
   private handleCoverLoadError(): void {
     const remote: string = this.item.cover;
-    if (remote !== '' && this.failedLocalCoverUrl !== remote && HomeRcmdCache.isCached(remote)) {
+    if (remote !== '' && this.latchedCoverSrc !== remote) {
       HomeRcmdCache.invalidateCover(remote);
       this.failedLocalCoverUrl = remote;
+      this.latchedCoverSrc = remote;
     }
   }
 
   private resolvedOwnerFaceSrc(): string {
+    if (this.latchedFaceSrc !== '') {
+      return this.latchedFaceSrc;
+    }
     const remote: string = this.item.ownerFace;
     if (remote === '' || this.failedLocalFaceUrl === remote) {
       return remote;
@@ -1372,9 +1527,10 @@ export struct VideoCardView {
 
   private handleFaceLoadError(): void {
     const remote: string = this.item.ownerFace;
-    if (remote !== '' && this.failedLocalFaceUrl !== remote && HomeRcmdCache.isCached(remote)) {
+    if (remote !== '' && this.latchedFaceSrc !== remote) {
       HomeRcmdCache.invalidateCover(remote);
       this.failedLocalFaceUrl = remote;
+      this.latchedFaceSrc = remote;
     }
   }
 

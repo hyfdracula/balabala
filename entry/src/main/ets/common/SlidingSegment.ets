@@ -50,23 +50,27 @@ export struct SlidingSegment {
   private barScroller: Scroller = new Scroller();
   private viewportW: number = 0;
 
+  private isThumbInstant(): boolean {
+    return this.dragProgress >= 0 && !this.scrollable;
+  }
+
   private thumbAnimParam(): AnimateParam {
     if (Motion.isFlagship(this.motionMode)) {
       return Motion.flagshipSnappy();
     }
-    return { duration: 220, curve: Curve.FastOutSlowIn };
+    return { duration: 240, curve: Curve.FastOutSlowIn };
   }
 
   private scrollSelectedIntoView(box: SegBox, animate: boolean): void {
     if (!this.scrollable || this.viewportW <= 20) {
       return;
     }
-    const targetX: number = Math.max(0, box.x + box.w * 0.5 - this.viewportW * 0.5);
+    const targetX: number = Math.max(0, box.x + this.trackPad() + box.w * 0.5 - this.viewportW * 0.5);
     try {
       this.barScroller.scrollTo({
         xOffset: targetX,
         yOffset: 0,
-        animation: animate ? { duration: 240, curve: Curve.FastOutSlowIn } : false
+        animation: animate ? { duration: 260, curve: Curve.FastOutSlowIn } : false
       });
     } catch (_e) {
     }
@@ -78,23 +82,11 @@ export struct SlidingSegment {
       return;
     }
     this.scrollSelectedIntoView(box, animate && this.thumbReady);
-    if (!animate || !this.thumbReady) {
-      this.thumbX = box.x;
-      this.thumbW = box.w;
-      this.thumbH = box.h;
+    this.thumbX = box.x;
+    this.thumbW = box.w;
+    this.thumbH = box.h;
+    if (!this.thumbReady) {
       this.thumbReady = true;
-      return;
-    }
-    try {
-      this.getUIContext().animateTo(this.thumbAnimParam(), () => {
-        this.thumbX = box.x;
-        this.thumbW = box.w;
-        this.thumbH = box.h;
-      });
-    } catch (_e) {
-      this.thumbX = box.x;
-      this.thumbW = box.w;
-      this.thumbH = box.h;
     }
   }
 
@@ -251,12 +243,11 @@ export struct SlidingSegment {
           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
           .shadow(Motion.isFlagship(this.motionMode) ? { radius: 10, color: Tokens.accentGlow, offsetY: 2 } : undefined)
           .translate({ x: this.thumbX })
-          .animation(null)
           .scale({
             x: this.pressingId === this.selected ? 0.95 : 1,
             y: this.pressingId === this.selected ? 0.95 : 1
           })
-          .animation(this.thumbAnimParam())
+          .animation(this.isThumbInstant() ? null : this.thumbAnimParam())
           .hitTestBehavior(HitTestMode.None)
       }
 
@@ -276,6 +267,7 @@ export struct SlidingSegment {
               : (this.floatingGlass
                 ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
                 : (this.themeDark ? '#A0A9B8' : '#61666D')))
+            .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
             .padding({
               left: this.hPad(),
               right: this.hPad(),

@@ -39,6 +39,68 @@ const HOME_TABS: SegmentOption[] = [
   { id: 'live', label: '直播' }
 ];
 
+interface HomeSubSpec {
+  key: string;
+  strId: string;
+  numId: number;
+}
+
+const HOT_SUB_SPECS: HomeSubSpec[] = [
+  { key: 'popular', strId: 'popular', numId: 0 },
+  { key: 'weekly', strId: 'weekly', numId: 0 },
+  { key: 'precious', strId: 'precious', numId: 0 }
+];
+
+const BANGUMI_SUB_SPECS: HomeSubSpec[] = [
+  { key: '1', strId: '', numId: 1 },
+  { key: '4', strId: '', numId: 4 },
+  { key: '3', strId: '', numId: 3 },
+  { key: '2', strId: '', numId: 2 },
+  { key: '5', strId: '', numId: 5 }
+];
+
+const RANK_SUB_SPECS: HomeSubSpec[] = [
+  { key: '0', strId: '', numId: 0 },
+  { key: '1', strId: '', numId: 1 },
+  { key: '3', strId: '', numId: 3 },
+  { key: '4', strId: '', numId: 4 },
+  { key: '36', strId: '', numId: 36 },
+  { key: '188', strId: '', numId: 188 },
+  { key: '234', strId: '', numId: 234 },
+  { key: '223', strId: '', numId: 223 },
+  { key: '160', strId: '', numId: 160 },
+  { key: '211', strId: '', numId: 211 },
+  { key: '119', strId: '', numId: 119 },
+  { key: '181', strId: '', numId: 181 }
+];
+
+const LIVE_SUB_SPECS: HomeSubSpec[] = [
+  { key: '0', strId: '', numId: 0 },
+  { key: '-1', strId: '', numId: -1 },
+  { key: '2', strId: '', numId: 2 },
+  { key: '3', strId: '', numId: 3 },
+  { key: '6', strId: '', numId: 6 },
+  { key: '1', strId: '', numId: 1 },
+  { key: '9', strId: '', numId: 9 },
+  { key: '5', strId: '', numId: 5 }
+];
+
+function subSpecsForTab(tabId: string): HomeSubSpec[] {
+  if (tabId === 'hot') {
+    return HOT_SUB_SPECS;
+  }
+  if (tabId === 'bangumi') {
+    return BANGUMI_SUB_SPECS;
+  }
+  if (tabId === 'rank') {
+    return RANK_SUB_SPECS;
+  }
+  if (tabId === 'live') {
+    return LIVE_SUB_SPECS;
+  }
+  return [];
+}
+
 class HomePaneBridge {
   ensureLoaded: (triggerBloom: boolean) => void = () => {};
   scrollToTop: (andRefresh: boolean) => void = () => {};
@@ -56,12 +118,12 @@ class HomePaneBridge {
 }
 
 /**
- * 首页单频道独立画布（推荐 / 热门 / 番剧 / 排行 / 直播各持独立 Scroll、数据与局部动效状态）：
- * - 挂载于 HomeTabPage 的原生 Swiper 内，左右滑动切换分区时相邻两页同屏跟手滑移，彻底告别硬切；
- * - 各频道互不干扰：独立保留阅读滚动位置、局部瀑布绽放与一镜到底布局变形状态。
+ * 首页单内容流画布（每个一级/二级子频道各自独立持有一套 Scroll、数据、缓存与动效状态）：
+ * - 独立挂载于原生 Swiper 内，二级子分区切换时新旧两页同屏平滑横移，零白屏、零销毁重建；
+ * - 各子分区独立保留滚动阅读位置、局部瀑布绽放与一镜到底布局变形状态。
  */
 @Component
-struct HomeChannelPane {
+struct HomeFeedCanvas {
   tabId: string = 'rcmd';
   initialSubStr: string = 'popular';
   initialSubNum: number = 0;
@@ -72,7 +134,7 @@ struct HomeChannelPane {
   onHeroTouchChange: (active: boolean, at: number) => void = () => {};
   onFeedWidthMeasure: (w: number) => void = () => {};
 
-  @Prop isActive: boolean = false;
+  @Prop @Watch('onActiveChange') isActive: boolean = false;
 
   @Consume('stack') stack: NavPathStack;
   @Consume('homeLayoutMode') layoutMode: string;
@@ -110,13 +172,12 @@ struct HomeChannelPane {
   @State private followLiveHasMore: boolean = false;
   @State private errorMsg: string = '';
   @State private failedHeroCoverUrls: string[] = [];
-  @State private subTransOpacity: number = 1;
-  @State private subTransX: number = 0;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
   private indexMap: Map<string, number> = new Map<string, number>();
   private appendOrderMap: Map<string, number> = new Map<string, number>();
+  private heroCoverLatched: Map<string, string> = new Map<string, string>();
   private scrollViewportH: number = 720;
   private lastPrefetchLoadMoreAt: number = 0;
   private hasLoadedOnce: boolean = false;
@@ -129,8 +190,6 @@ struct HomeChannelPane {
   private armTimer: number = -1;
   private refreshFinishTimer: number = -1;
   private resizeAnchorTimer: number = -1;
-  private subAnimTimer: number = -1;
-  private subAnimSeq: number = 0;
   private deferredPushTimer: number = -1;
   private viewportFillTimer: number = -1;
   private lastOpenPushAt: number = 0;
@@ -154,6 +213,12 @@ struct HomeChannelPane {
     }
   }
 
+  private onActiveChange(): void {
+    if (this.isActive) {
+      this.ensureLoaded(false);
+    }
+  }
+
   aboutToDisappear(): void {
     this.saveCurrentToCache();
     this.clearRefreshFinishTimer();
@@ -172,10 +237,6 @@ struct HomeChannelPane {
     if (this.resizeAnchorTimer >= 0) {
       clearTimeout(this.resizeAnchorTimer);
       this.resizeAnchorTimer = -1;
-    }
-    if (this.subAnimTimer >= 0) {
-      clearTimeout(this.subAnimTimer);
-      this.subAnimTimer = -1;
     }
     if (this.deferredPushTimer >= 0) {
       clearTimeout(this.deferredPushTimer);
@@ -209,12 +270,6 @@ struct HomeChannelPane {
     };
     this.bridge.onAuthRefresh = () => {
       this.handleAuthRefresh();
-    };
-    this.bridge.switchSubStr = (next: string) => {
-      this.switchSubStr(next);
-    };
-    this.bridge.switchSubNum = (next: number) => {
-      this.switchSubNum(next);
     };
     this.bridge.isMorphArmed = () => {
       return this.morphArmed;
@@ -368,157 +423,6 @@ struct HomeChannelPane {
     }
   }
 
-  private subOrderIndexStr(sub: string): number {
-    if (sub === 'popular') {
-      return 0;
-    }
-    if (sub === 'weekly') {
-      return 1;
-    }
-    if (sub === 'precious') {
-      return 2;
-    }
-    return 0;
-  }
-
-  private subOrderIndexNum(sub: number): number {
-    if (this.tabId === 'bangumi') {
-      const order: number[] = [1, 4, 3, 2, 5];
-      const pos: number = order.indexOf(sub);
-      return pos >= 0 ? pos : 0;
-    }
-    if (this.tabId === 'rank') {
-      const order: number[] = [0, 1, 3, 4, 36, 188, 234, 223, 160, 211, 119, 181];
-      const pos: number = order.indexOf(sub);
-      return pos >= 0 ? pos : 0;
-    }
-    if (this.tabId === 'live') {
-      const order: number[] = [0, -1, 2, 3, 6, 1, 9, 5];
-      const pos: number = order.indexOf(sub);
-      return pos >= 0 ? pos : 0;
-    }
-    return 0;
-  }
-
-  private animateSubTabSwitch(dir: number, applySwitch: () => void): void {
-    const seq: number = ++this.subAnimSeq;
-    if (this.subAnimTimer >= 0) {
-      clearTimeout(this.subAnimTimer);
-      this.subAnimTimer = -1;
-    }
-    const sign: number = dir >= 0 ? 1 : -1;
-    try {
-      this.getUIContext().animateTo({ duration: 95, curve: Curve.FastOutLinearIn }, () => {
-        this.subTransOpacity = 0;
-        this.subTransX = -sign * 24;
-      });
-    } catch (_e) {
-      this.subTransOpacity = 0;
-      this.subTransX = -sign * 24;
-    }
-    this.subAnimTimer = setTimeout(() => {
-      this.subAnimTimer = -1;
-      if (seq !== this.subAnimSeq) {
-        return;
-      }
-      applySwitch();
-      this.subTransX = sign * 30;
-      this.subTransOpacity = 0;
-      try {
-        this.getUIContext().animateTo(
-          Motion.isFlagship(this.motionMode)
-            ? Motion.flagshipSnappy()
-            : { duration: 240, curve: Curve.FastOutSlowIn },
-          () => {
-            this.subTransX = 0;
-            this.subTransOpacity = 1;
-          }
-        );
-      } catch (_e) {
-        this.subTransX = 0;
-        this.subTransOpacity = 1;
-      }
-    }, 95);
-  }
-
-  private switchSubStr(next: string): void {
-    if (next === '' || next === this.subIdStr) {
-      return;
-    }
-    const dir: number = this.subOrderIndexStr(next) >= this.subOrderIndexStr(this.subIdStr) ? 1 : -1;
-    this.saveCurrentToCache();
-    this.subIdStr = next;
-    this.errorMsg = '';
-    this.autoFillKey = '';
-    if (!this.hasLoadedOnce && !this.isActive) {
-      return;
-    }
-    this.hasLoadedOnce = true;
-    this.clearRefreshFinishTimer();
-    const applyNext = (): void => {
-      this.topBarTracker.reset(0);
-      setTopBarHidden(false);
-      this.scroller.scrollEdge(Edge.Top);
-      const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
-      if (cached !== undefined && cached.length > 0) {
-        this.setFeedItems(cached.slice(), false);
-        this.listEntered = true;
-        this.loading = false;
-        this.refreshing = false;
-        return;
-      }
-      this.setFeedItems([], false);
-      void this.loadChannel(true, false);
-    };
-    this.animateSubTabSwitch(dir, applyNext);
-  }
-
-  private switchSubNum(next: number): void {
-    if (next === this.subIdNum) {
-      return;
-    }
-    const dir: number = this.subOrderIndexNum(next) >= this.subOrderIndexNum(this.subIdNum) ? 1 : -1;
-    this.saveCurrentToCache();
-    this.subIdNum = next;
-    this.errorMsg = '';
-    this.autoFillKey = '';
-    if (!this.hasLoadedOnce && !this.isActive) {
-      return;
-    }
-    this.hasLoadedOnce = true;
-    this.clearRefreshFinishTimer();
-    const applyNext = (): void => {
-      this.topBarTracker.reset(0);
-      setTopBarHidden(false);
-      this.scroller.scrollEdge(Edge.Top);
-      if (this.tabId === 'bangumi') {
-        const cachedBgm: BangumiCardItem[] | undefined = this.sharedBangumiCache.get(this.subIdNum);
-        if (cachedBgm !== undefined && cachedBgm.length > 0) {
-          this.bangumis = cachedBgm.slice();
-          this.loading = false;
-          this.refreshing = false;
-          return;
-        }
-        this.bangumis = [];
-        void this.loadChannel(true, false);
-        return;
-      }
-      if (!(this.tabId === 'live' && this.subIdNum === -1)) {
-        const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
-        if (cached !== undefined && cached.length > 0) {
-          this.setFeedItems(cached.slice(), false);
-          this.listEntered = true;
-          this.loading = false;
-          this.refreshing = false;
-          return;
-        }
-      }
-      this.setFeedItems([], false);
-      void this.loadChannel(true, false);
-    };
-    this.animateSubTabSwitch(dir, applyNext);
-  }
-
   private heroOffsetVp(): number {
     return this.heroCount() > 0 ? 220 : 0;
   }
@@ -650,10 +554,61 @@ struct HomeChannelPane {
     }, delayMs);
   }
 
-  private setFeedItems(next: VideoCardItem[], animateReorder: boolean): void {
-    this.indexMap.clear();
+  private videoEntityKey(it: VideoCardItem): string {
+    if (it.isLive && it.roomId > 0) {
+      return 'live_' + String(it.roomId);
+    }
+    if (it.bvid !== '') {
+      return 'bv_' + it.bvid;
+    }
+    if (it.aid > 0) {
+      return 'aid_' + String(it.aid);
+    }
+    return '';
+  }
+
+  /** 若刷新后的列表中包含当前已在屏的同一视频/直播间，沿用其原 ForEach key 以免卡片销毁重建引发封面闪烁 */
+  private stabilizeFeedIds(next: VideoCardItem[]): VideoCardItem[] {
+    if (this.items.length === 0 || next.length === 0) {
+      return next;
+    }
+    const existingByEntity: Map<string, string> = new Map<string, string>();
+    for (let i = 0; i < this.items.length; i++) {
+      const ek: string = this.videoEntityKey(this.items[i]);
+      if (ek !== '' && !existingByEntity.has(ek)) {
+        existingByEntity.set(ek, this.items[i].id);
+      }
+    }
+    const usedIds: Set<string> = new Set<string>();
+    const out: VideoCardItem[] = [];
     for (let i = 0; i < next.length; i++) {
-      this.indexMap.set(next[i].id, i);
+      const it: VideoCardItem = next[i];
+      const ek: string = this.videoEntityKey(it);
+      const prevId: string | undefined = ek !== '' ? existingByEntity.get(ek) : undefined;
+      if (prevId !== undefined && !usedIds.has(prevId)) {
+        usedIds.add(prevId);
+        if (it.id !== prevId) {
+          it.id = prevId;
+        }
+        out.push(it);
+      } else {
+        let finalId: string = it.id;
+        if (usedIds.has(finalId)) {
+          finalId = finalId + '_' + String(i);
+          it.id = finalId;
+        }
+        usedIds.add(finalId);
+        out.push(it);
+      }
+    }
+    return out;
+  }
+
+  private setFeedItems(next: VideoCardItem[], animateReorder: boolean): void {
+    const stabilized: VideoCardItem[] = this.stabilizeFeedIds(next);
+    this.indexMap.clear();
+    for (let i = 0; i < stabilized.length; i++) {
+      this.indexMap.set(stabilized[i].id, i);
     }
     if (animateReorder) {
       this.morphArmed = true;
@@ -665,7 +620,7 @@ struct HomeChannelPane {
         this.scheduleArmMorph(160);
       }
     }
-    this.items = next;
+    this.items = stabilized;
     this.indexMapRev += 1;
   }
 
@@ -856,12 +811,27 @@ struct HomeChannelPane {
     if (remoteUrl === '' || this.failedHeroCoverUrls.indexOf(remoteUrl) >= 0) {
       return remoteUrl;
     }
-    return HomeRcmdCache.resolveCover(remoteUrl);
+    const latched: string | undefined = this.heroCoverLatched.get(remoteUrl);
+    if (latched !== undefined) {
+      return latched;
+    }
+    const resolved: string = HomeRcmdCache.resolveCover(remoteUrl);
+    if (this.heroCoverLatched.size > 48) {
+      this.heroCoverLatched.clear();
+    }
+    this.heroCoverLatched.set(remoteUrl, resolved);
+    return resolved;
   }
 
   private handleHeroCoverError(remoteUrl: string): void {
-    if (remoteUrl !== '' && this.failedHeroCoverUrls.indexOf(remoteUrl) < 0 && HomeRcmdCache.isCached(remoteUrl)) {
-      HomeRcmdCache.invalidateCover(remoteUrl);
+    if (remoteUrl !== '' && this.failedHeroCoverUrls.indexOf(remoteUrl) < 0) {
+      const latched: string | undefined = this.heroCoverLatched.get(remoteUrl);
+      if (latched !== undefined && latched !== remoteUrl) {
+        this.heroCoverLatched.set(remoteUrl, remoteUrl);
+      }
+      if (HomeRcmdCache.isCached(remoteUrl)) {
+        HomeRcmdCache.invalidateCover(remoteUrl);
+      }
       const next: string[] = this.failedHeroCoverUrls.slice();
       next.push(remoteUrl);
       this.failedHeroCoverUrls = next;
@@ -897,12 +867,12 @@ struct HomeChannelPane {
 
   private async loadChannel(isRefresh: boolean, triggerBloom: boolean): Promise<void> {
     let seq: number = this.loadSeq;
+    const wasEmpty: boolean = this.tabId === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0;
     if (isRefresh) {
       seq = ++this.loadSeq;
       this.clearRefreshFinishTimer();
       this.pageNum = 1;
-      const isEmpty: boolean = this.tabId === 'bangumi' ? this.bangumis.length === 0 : this.items.length === 0;
-      if (isEmpty) {
+      if (wasEmpty) {
         this.loading = true;
       } else {
         this.refreshing = true;
@@ -951,6 +921,12 @@ struct HomeChannelPane {
       if (isRefresh) {
         const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 0);
         if (pooled !== null && pooled.length > 0) {
+          if (!wasEmpty) {
+            await HomeRcmdCache.prefetchCoversForRefresh(pooled, 12, 600);
+            if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+              return;
+            }
+          }
           this.loading = false;
           this.loadingMore = false;
           const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
@@ -1019,6 +995,14 @@ struct HomeChannelPane {
 
     if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
       return;
+    }
+
+    // 下拉刷新替换已有内容前，在 Refresh 指示器尚未收起时并发预热首屏前 12 张封面落盘，切卡瞬间零灰块零闪烁
+    if (isRefresh && !wasEmpty && res.items.length > 0) {
+      await HomeRcmdCache.prefetchCoversForRefresh(res.items, 12, 950);
+      if (seq !== this.loadSeq || this.subIdStr !== subAtStart || this.subIdNum !== numAtStart) {
+        return;
+      }
     }
 
     this.loading = false;
@@ -1387,6 +1371,7 @@ struct HomeChannelPane {
                         .height('100%')
                         .objectFit(ImageFit.Cover)
                         .backgroundColor(Tokens.surface2)
+                        .syncLoad(this.resolveHeroCover(hero.cover).startsWith('file://'))
                         .onError(() => {
                           this.handleHeroCoverError(hero.cover);
                         })
@@ -1612,8 +1597,6 @@ struct HomeChannelPane {
           Blank().height(this.bottomInset + Tokens.dockReserve + 18)
         }
         .width('100%')
-        .opacity(this.subTransOpacity)
-        .translate({ x: this.subTransX })
         .onAreaChange((_o: Area, n: Area) => {
           const h: number = Number(n.height);
           if (Number.isFinite(h) && h > 0) {
@@ -1703,6 +1686,234 @@ struct HomeChannelPane {
     })
     .width('100%')
     .height('100%')
+  }
+}
+
+/**
+ * 首页单频道容器（推荐直挂单画布；热门 / 番剧 / 排行 / 直播以原生 Swiper 承接全部二级子分区）：
+ * - 点击任意二级分类控件时，新旧二级页面同屏平滑横滑过渡（与一级分区一致的 120Hz 原生翻页手感），彻底告别白屏与硬切；
+ * - 二级 Swiper 禁用手势横滑以保持外层一级分区左右滑动互不抢占，各子分区按需懒加载并独立保活滚动位置。
+ */
+@Component
+struct HomeChannelPane {
+  tabId: string = 'rcmd';
+  initialSubStr: string = 'popular';
+  initialSubNum: number = 0;
+  bridge: HomePaneBridge = new HomePaneBridge();
+  sharedItemsCache: Map<string, VideoCardItem[]> = new Map<string, VideoCardItem[]>();
+  sharedBangumiCache: Map<number, BangumiCardItem[]> = new Map<number, BangumiCardItem[]>();
+  isSwipeClickBlocked: () => boolean = () => false;
+  onHeroTouchChange: (active: boolean, at: number) => void = () => {};
+  onFeedWidthMeasure: (w: number) => void = () => {};
+
+  @Prop isActive: boolean = false;
+
+  @State private activeSubIdx: number = 0;
+
+  private subSpecs: HomeSubSpec[] = [];
+  private subBridges: Map<string, HomePaneBridge> = new Map<string, HomePaneBridge>();
+  private subSwiperCtrl: SwiperController = new SwiperController();
+  private subSwiperInitIdx: number = 0;
+
+  aboutToAppear(): void {
+    this.subSpecs = subSpecsForTab(this.tabId);
+    if (this.subSpecs.length > 0) {
+      const initIdx: number = this.tabId === 'hot'
+        ? this.findSubIdxByStr(this.initialSubStr)
+        : this.findSubIdxByNum(this.initialSubNum);
+      this.activeSubIdx = initIdx;
+      this.subSwiperInitIdx = initIdx;
+      for (let i = 0; i < this.subSpecs.length; i++) {
+        this.ensureSubBridge(this.subSpecs[i].key);
+      }
+      this.bindCompositeBridge();
+    }
+  }
+
+  private ensureSubBridge(key: string): HomePaneBridge {
+    const existing: HomePaneBridge | undefined = this.subBridges.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const created: HomePaneBridge = new HomePaneBridge();
+    this.subBridges.set(key, created);
+    return created;
+  }
+
+  private findSubIdxByStr(sub: string): number {
+    for (let i = 0; i < this.subSpecs.length; i++) {
+      if (this.subSpecs[i].strId === sub) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private findSubIdxByNum(sub: number): number {
+    for (let i = 0; i < this.subSpecs.length; i++) {
+      if (this.subSpecs[i].numId === sub) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private activeSubBridge(): HomePaneBridge | undefined {
+    if (this.activeSubIdx < 0 || this.activeSubIdx >= this.subSpecs.length) {
+      return undefined;
+    }
+    return this.subBridges.get(this.subSpecs[this.activeSubIdx].key);
+  }
+
+  private switchToSubIndex(targetIdx: number): void {
+    if (targetIdx < 0 || targetIdx >= this.subSpecs.length || targetIdx === this.activeSubIdx) {
+      return;
+    }
+    const prevIdx: number = this.activeSubIdx;
+    this.activeSubIdx = targetIdx;
+    setTopBarHidden(false);
+    const targetBridge: HomePaneBridge | undefined = this.subBridges.get(this.subSpecs[targetIdx].key);
+    if (targetBridge !== undefined && this.isActive) {
+      targetBridge.ensureLoaded(false);
+    }
+    const animate: boolean = this.isActive;
+    const animMode: SwiperAnimationMode = !animate
+      ? SwiperAnimationMode.NO_ANIMATION
+      : (Math.abs(targetIdx - prevIdx) > 1
+        ? SwiperAnimationMode.FAST_ANIMATION
+        : SwiperAnimationMode.DEFAULT_ANIMATION);
+    try {
+      this.subSwiperCtrl.changeIndex(targetIdx, animMode);
+    } catch (_e) {
+    }
+  }
+
+  private bindCompositeBridge(): void {
+    this.bridge.ensureLoaded = (triggerBloom: boolean) => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.ensureLoaded(triggerBloom);
+      }
+    };
+    this.bridge.scrollToTop = (andRefresh: boolean) => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.scrollToTop(andRefresh);
+      }
+    };
+    this.bridge.refresh = (triggerBloom: boolean) => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.refresh(triggerBloom);
+      }
+    };
+    this.bridge.onAuthRefresh = () => {
+      this.subBridges.forEach((b: HomePaneBridge) => {
+        b.onAuthRefresh();
+      });
+    };
+    this.bridge.switchSubStr = (next: string) => {
+      if (next !== '') {
+        this.switchToSubIndex(this.findSubIdxByStr(next));
+      }
+    };
+    this.bridge.switchSubNum = (next: number) => {
+      this.switchToSubIndex(this.findSubIdxByNum(next));
+    };
+    this.bridge.isMorphArmed = () => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      return b !== undefined ? b.isMorphArmed() : true;
+    };
+    this.bridge.armMorphPreFrame = () => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.armMorphPreFrame();
+      }
+    };
+    this.bridge.disarmMorph = () => {
+      this.subBridges.forEach((b: HomePaneBridge) => {
+        b.disarmMorph();
+      });
+    };
+    this.bridge.prepareLayoutMorph = (nextLayout: string) => {
+      const activeKey: string = (this.activeSubIdx >= 0 && this.activeSubIdx < this.subSpecs.length)
+        ? this.subSpecs[this.activeSubIdx].key
+        : '';
+      this.subBridges.forEach((b: HomePaneBridge, k: string) => {
+        if (k !== activeKey) {
+          b.disarmMorph();
+        }
+      });
+      const active: HomePaneBridge | undefined = this.activeSubBridge();
+      if (active !== undefined) {
+        active.prepareLayoutMorph(nextLayout);
+      }
+    };
+    this.bridge.syncAfterLayoutMorph = () => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.syncAfterLayoutMorph();
+      }
+    };
+    this.bridge.captureWinWidthAnchor = (prevWinW: number, prevFeedW: number, nextWinW: number) => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.captureWinWidthAnchor(prevWinW, prevFeedW, nextWinW);
+      }
+    };
+    this.bridge.restoreWinWidthAnchor = () => {
+      const b: HomePaneBridge | undefined = this.activeSubBridge();
+      if (b !== undefined) {
+        b.restoreWinWidthAnchor();
+      }
+    };
+  }
+
+  build() {
+    if (this.subSpecs.length === 0) {
+      HomeFeedCanvas({
+        tabId: this.tabId,
+        initialSubStr: this.initialSubStr,
+        initialSubNum: this.initialSubNum,
+        isActive: this.isActive,
+        bridge: this.bridge,
+        sharedItemsCache: this.sharedItemsCache,
+        sharedBangumiCache: this.sharedBangumiCache,
+        isSwipeClickBlocked: this.isSwipeClickBlocked,
+        onHeroTouchChange: this.onHeroTouchChange,
+        onFeedWidthMeasure: this.onFeedWidthMeasure
+      })
+    } else {
+      Swiper(this.subSwiperCtrl) {
+        ForEach(this.subSpecs, (spec: HomeSubSpec, idx: number) => {
+          HomeFeedCanvas({
+            tabId: this.tabId,
+            initialSubStr: spec.strId,
+            initialSubNum: spec.numId,
+            isActive: this.isActive && this.activeSubIdx === idx,
+            bridge: this.ensureSubBridge(spec.key),
+            sharedItemsCache: this.sharedItemsCache,
+            sharedBangumiCache: this.sharedBangumiCache,
+            isSwipeClickBlocked: this.isSwipeClickBlocked,
+            onHeroTouchChange: this.onHeroTouchChange,
+            onFeedWidthMeasure: this.onFeedWidthMeasure
+          })
+        }, (spec: HomeSubSpec) => 'home_sub_' + this.tabId + '_' + spec.key)
+      }
+      .index(this.subSwiperInitIdx)
+      .loop(false)
+      .indicator(false)
+      .cachedCount(this.subSpecs.length <= 5 ? Math.max(1, this.subSpecs.length - 1) : 2)
+      .effectMode(EdgeEffect.Spring)
+      .duration(280)
+      .curve(Curve.FastOutSlowIn)
+      .disableSwipe(true)
+      .onChange((idx: number) => {
+        this.subSwiperInitIdx = idx;
+      })
+      .width('100%')
+      .height('100%')
+    }
   }
 }
 
