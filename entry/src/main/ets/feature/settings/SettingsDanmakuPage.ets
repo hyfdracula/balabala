@@ -9,6 +9,7 @@ import {
   AppSettings,
   PrefsStore,
   applyDanmakuPresetTo,
+  detectDanmakuPreset,
   resetDanmakuDefaultsTo
 } from '../../core/storage/PrefsStore';
 import {
@@ -121,12 +122,17 @@ export struct SettingsDanmakuPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink('settingsRev') @Watch('onExternalRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = ''; // 'area' | 'liveArea' | 'stroke' | 'weight' | 'density' | 'highEnergy' | 'subPref' | 'blockWords'
   @State private sheetOpen: boolean = false;
   @State private wordDraft: string = '';
   @State private jsonDraft: string = '';
+
+  private onExternalRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
@@ -426,13 +432,14 @@ export struct SettingsDanmakuPage {
               Row({ space: 8 }) {
                 Text('极简观影')
                   .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
+                  .fontWeight(detectDanmakuPreset(this.cfg) === 'minimal' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(detectDanmakuPreset(this.cfg) === 'minimal' ? Tokens.accentInk : Tokens.fg)
                   .layoutWeight(1)
                   .textAlign(TextAlign.Center)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(detectDanmakuPreset(this.cfg) === 'minimal' ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
                     this.save((c: AppSettings) => { applyDanmakuPresetTo(c, 'minimal'); });
@@ -440,13 +447,14 @@ export struct SettingsDanmakuPage {
                   })
                 Text('标准清爽')
                   .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
+                  .fontWeight(detectDanmakuPreset(this.cfg) === 'clean' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(detectDanmakuPreset(this.cfg) === 'clean' ? Tokens.accentInk : Tokens.fg)
                   .layoutWeight(1)
                   .textAlign(TextAlign.Center)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
+                  .backgroundColor(detectDanmakuPreset(this.cfg) === 'clean' ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
                     this.save((c: AppSettings) => { applyDanmakuPresetTo(c, 'clean'); });
@@ -454,13 +462,14 @@ export struct SettingsDanmakuPage {
                   })
                 Text('热烈互动')
                   .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
+                  .fontWeight(detectDanmakuPreset(this.cfg) === 'lively' ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(detectDanmakuPreset(this.cfg) === 'lively' ? Tokens.accentInk : Tokens.fg)
                   .layoutWeight(1)
                   .textAlign(TextAlign.Center)
                   .padding({ top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(detectDanmakuPreset(this.cfg) === 'lively' ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.tick();
                     this.save((c: AppSettings) => { applyDanmakuPresetTo(c, 'lively'); });
@@ -472,6 +481,7 @@ export struct SettingsDanmakuPage {
                   .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                   .onClick(() => {
                     Haptics.soft();
                     this.save((c: AppSettings) => { resetDanmakuDefaultsTo(c); });

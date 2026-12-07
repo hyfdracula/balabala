@@ -628,20 +628,25 @@ export class BiliVideoApi {
               }
               const arc: Record<string, Object> | null = asObj(ep['arc']);
               const arcStat: Record<string, Object> | null = arc !== null ? asObj(arc['stat']) : null;
+              const pageObj: Record<string, Object> | null = asObj(ep['page']);
               const epBvid: string = asStr(ep['bvid']);
               if (epBvid === '') {
                 continue;
               }
               const rawEpCover: string = (arc !== null && asStr(arc['pic']) !== '')
                 ? asStr(arc['pic'])
-                : (asStr(ep['cover']) !== '' ? asStr(ep['cover']) : asStr(ep['pic']));
+                : (asStr(ep['cover']) !== ''
+                  ? asStr(ep['cover'])
+                  : (asStr(ep['pic']) !== ''
+                    ? asStr(ep['pic'])
+                    : (pageObj !== null ? asStr(pageObj['first_frame']) : '')));
               seasonEps.push({
                 bvid: epBvid,
                 aid: asNum(ep['aid']),
                 cid: asNum(ep['cid']),
                 title: asStr(ep['title']),
                 cover: rawEpCover !== '' ? Format.imgUrl(rawEpCover, 480) : '',
-                duration: arc !== null ? asNum(arc['duration']) : 0,
+                duration: arc !== null ? asNum(arc['duration']) : (pageObj !== null ? asNum(pageObj['duration']) : 0),
                 viewCount: arcStat !== null ? asNum(arcStat['view']) : 0
               });
             }
@@ -2686,12 +2691,13 @@ export class BiliVideoApi {
         const titlePart: string = asStr(eo['title']);
         const longTitle: string = asStr(eo['long_title']);
         const label: string = longTitle !== '' ? ('第' + titlePart + '话 ' + longTitle) : ('第' + titlePart + '话');
+        const rawBgmCover: string = asStr(eo['cover']) !== '' ? asStr(eo['cover']) : asStr(r['cover']);
         const epObj: VideoSeasonEpisode = {
           bvid: asStr(eo['bvid']),
           aid: asNum(eo['aid']),
           cid: asNum(eo['cid']),
           title: label,
-          cover: Format.imgUrl(asStr(eo['cover']), 480),
+          cover: Format.imgUrl(rawBgmCover, 480),
           duration: Math.floor(asNum(eo['duration']) / 1000),
           epId: eid,
           badge: asStr(eo['badge'])

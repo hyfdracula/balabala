@@ -381,7 +381,7 @@ export struct SettingsToggleRow {
         .selectedColor(Tokens.accent)
         .enabled(!this.disabled)
         .onChange((val: boolean) => {
-          if (this.disabled) {
+          if (this.disabled || val === this.isOn) {
             return;
           }
           Haptics.toggle(val);

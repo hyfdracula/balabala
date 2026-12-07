@@ -273,6 +273,7 @@ export struct WatchLaterPage {
                       item: item,
                       columns: 1,
                       compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                      narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                       entered: true,
                       hideWatchLater: true,
                       onOpen: (v: VideoCardItem) => {
@@ -292,6 +293,7 @@ export struct WatchLaterPage {
                   .height(34)
                   .borderRadius(17)
                   .backgroundColor(Tokens.surface2)
+                  .flexShrink(0)
                   .onClick(() => {
                     this.removeOne(item);
                   })
@@ -732,6 +734,7 @@ export struct HistoryPage {
                       item: item,
                       columns: 1,
                       compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                      narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                       entered: true,
                       onOpen: (v: VideoCardItem) => {
                         pushVideoFromCard(this.stack, v);
@@ -1705,6 +1708,7 @@ export struct FavDetailPage {
             .padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.surface2)
+            .flexShrink(0)
             .onClick(() => {
               Haptics.tap();
               this.editTitleDraft = this.folderTitle;
@@ -1718,6 +1722,7 @@ export struct FavDetailPage {
             .padding({ left: 10, right: 10, top: 7, bottom: 7 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.batchMode ? Tokens.accent : Tokens.accentSoft)
+            .flexShrink(0)
             .onClick(() => {
               Haptics.tick();
               this.batchMode = !this.batchMode;
@@ -1734,6 +1739,7 @@ export struct FavDetailPage {
               .padding({ left: 10, right: 10, top: 7, bottom: 7 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.accent)
+              .flexShrink(0)
               .onClick(() => {
                 HeroTransition.clearPendingPlayerSource();
                 Haptics.confirm();
@@ -1788,6 +1794,7 @@ export struct FavDetailPage {
                       .borderRadius(12)
                       .backgroundColor(this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.surface2)
                       .border({ width: 1, color: this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.line })
+                      .flexShrink(0)
                       .onClick(() => { this.toggleSelectAid(item.aid); })
                     }
 
@@ -1796,6 +1803,7 @@ export struct FavDetailPage {
                         item: item,
                         columns: 1,
                         compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                        narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
                         entered: true,
                         onOpen: (v: VideoCardItem) => {
                           if (this.batchMode) {
@@ -1818,6 +1826,7 @@ export struct FavDetailPage {
                       .height(32)
                       .borderRadius(16)
                       .backgroundColor(Tokens.surface2)
+                      .flexShrink(0)
                       .onClick(() => {
                         this.removeOne(item);
                       })

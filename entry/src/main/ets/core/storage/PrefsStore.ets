@@ -754,6 +754,62 @@ export function applyDanmakuPresetTo(cfg: AppSettings, preset: string): void {
   }
 }
 
+export function detectDanmakuPreset(cfg: AppSettings): string {
+  const eq = (a: number, b: number): boolean => Math.abs(a - b) < 0.015;
+  if (
+    eq(cfg.danmakuFontScale, 0.75) &&
+    eq(cfg.danmakuOpacity, 0.72) &&
+    eq(cfg.danmakuArea, 0.25) &&
+    eq(cfg.danmakuSpeed, 1.0) &&
+    eq(cfg.danmakuLineHeight, 1.2) &&
+    cfg.danmakuStrokeStyle === 'shadow' &&
+    eq(cfg.danmakuStrokeWidth, 1.2) &&
+    cfg.danmakuFontWeight === 'normal' &&
+    cfg.danmakuTopMargin === 2 &&
+    cfg.danmakuDensity === 'sparse' &&
+    cfg.danmakuUniformWhite === true &&
+    cfg.danmakuAdaptiveSize === true &&
+    cfg.danmakuBottomAvoidSub === true
+  ) {
+    return 'minimal';
+  }
+  if (
+    eq(cfg.danmakuFontScale, 1.05) &&
+    eq(cfg.danmakuOpacity, 0.95) &&
+    eq(cfg.danmakuArea, 0.75) &&
+    eq(cfg.danmakuSpeed, 1.1) &&
+    eq(cfg.danmakuLineHeight, 1.25) &&
+    cfg.danmakuStrokeStyle === 'both' &&
+    eq(cfg.danmakuStrokeWidth, 1.6) &&
+    cfg.danmakuFontWeight === 'bold' &&
+    cfg.danmakuTopMargin === 2 &&
+    cfg.danmakuDensity === 'dense' &&
+    cfg.danmakuUniformWhite === false &&
+    cfg.danmakuAdaptiveSize === true &&
+    cfg.danmakuBottomAvoidSub === true
+  ) {
+    return 'lively';
+  }
+  if (
+    eq(cfg.danmakuFontScale, 0.9) &&
+    eq(cfg.danmakuOpacity, 0.85) &&
+    eq(cfg.danmakuArea, 0.35) &&
+    eq(cfg.danmakuSpeed, 1.0) &&
+    eq(cfg.danmakuLineHeight, 1.28) &&
+    cfg.danmakuStrokeStyle === 'outline' &&
+    eq(cfg.danmakuStrokeWidth, 1.4) &&
+    cfg.danmakuFontWeight === 'medium' &&
+    cfg.danmakuTopMargin === 2 &&
+    cfg.danmakuDensity === 'balanced' &&
+    cfg.danmakuUniformWhite === false &&
+    cfg.danmakuAdaptiveSize === true &&
+    cfg.danmakuBottomAvoidSub === true
+  ) {
+    return 'clean';
+  }
+  return '';
+}
+
 export function resetDanmakuDefaultsTo(cfg: AppSettings): void {
   const def: AppSettings = defaultAppSettings();
   cfg.danmakuOn = def.danmakuOn;
@@ -1026,6 +1082,7 @@ export class PrefsStore {
   private static authBackupPath: string = '';
   private static ready: boolean = false;
   private static cachedSettings: AppSettings = defaultAppSettings();
+  private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
 
@@ -1828,10 +1885,16 @@ export class PrefsStore {
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
-    PrefsStore.cachedSettings = next;
-    PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(next));
+    const serialized: string = JSON.stringify(next);
+    // 生成全新对象引用，确保所有页面 `@State cfg = PrefsStore.settings()` 严格触发 ArkUI 状态刷新
+    try {
+      PrefsStore.cachedSettings = JSON.parse(serialized) as AppSettings;
+    } catch (_e) {
+      PrefsStore.cachedSettings = next;
+    }
+    PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
-    PrefsStore.syncRuntimeAppStorage(next);
+    PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
   }
 
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
@@ -1882,8 +1945,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuTier', cfg.dafeiyuTier);
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
-    AppStorage.setOrCreate('upRemarkRev', Date.now());
-    AppStorage.setOrCreate('settingsRev', Date.now());
+    const nextRev: number = Math.max(Date.now(), PrefsStore.lastSettingsRev + 1);
+    PrefsStore.lastSettingsRev = nextRev;
+    AppStorage.setOrCreate('upRemarkRev', nextRev);
+    AppStorage.setOrCreate('settingsRev', nextRev);
   }
 
   // ===================== Cookie & WBI =====================

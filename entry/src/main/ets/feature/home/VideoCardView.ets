@@ -1437,6 +1437,7 @@ export struct VideoCardView {
   @Prop columns: number = 2;
   @Prop largeCover: boolean = false;
   @Prop compactList: boolean = false;
+  @Prop narrowList: boolean = false;
   @Prop entered: boolean = true;
   @Prop distanceVp: number = 0;
   @Prop enableBloom: boolean = false;
@@ -1546,6 +1547,33 @@ export struct VideoCardView {
       return '竖屏·Story';
     }
     return '竖屏';
+  }
+
+  private listCoverW(): number {
+    if (this.compactList) {
+      return 108;
+    }
+    return this.narrowList ? 124 : 148;
+  }
+
+  private listCoverH(): number {
+    if (this.compactList) {
+      return 68;
+    }
+    return this.narrowList ? 78 : 92;
+  }
+
+  private listMetaText(): string {
+    const parts: string[] = [];
+    if (this.item.pubdate > 0) {
+      parts.push(Format.relativeTime(this.item.pubdate));
+    }
+    if (this.item.isLive && this.item.tname !== '') {
+      parts.push(this.item.tname);
+    } else if (!this.item.isLive && this.item.viewCount > 0) {
+      parts.push(Format.count(this.item.viewCount) + '播放');
+    }
+    return parts.join(' · ');
   }
 
   private geoKey(): string {
@@ -1883,6 +1911,7 @@ export struct VideoCardView {
             Text(Format.count(this.item.viewCount))
               .fontSize(10.5)
               .fontColor('#F2FFFFFF')
+              .maxLines(1)
           }
         }
         Blank()
@@ -1890,6 +1919,7 @@ export struct VideoCardView {
           Text(Format.duration(this.item.duration))
             .fontSize(this.columns >= 3 ? 9.5 : 10.5)
             .fontColor('#FFFFFF')
+            .maxLines(1)
             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
             .borderRadius(5)
             .backgroundColor('#80000000')
@@ -2063,27 +2093,27 @@ export struct VideoCardView {
         this.onOpen(this.item, this.geoKey());
       })
     } else if (this.columns === 1) {
-      Row({ space: this.compactList ? 8 : 12 }) {
+      Row({ space: this.compactList ? 8 : (this.narrowList ? 10 : 12) }) {
         Column() {
           this.coverBox(Tokens.rMd, 1.6)
         }
-        .width(this.compactList ? 108 : 148)
+        .width(this.listCoverW())
         .flexShrink(0)
 
         Column({ space: this.compactList ? 3 : 4 }) {
           Text(this.item.title)
-            .fontSize(this.compactList ? 13 : Tokens.fsBody)
+            .fontSize(this.compactList ? 13 : (this.narrowList ? 13.5 : Tokens.fsBody))
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(2)
-            .lineHeight(this.compactList ? 17.5 : 19.5)
+            .lineHeight(this.compactList ? 17.5 : (this.narrowList ? 18.5 : 19.5))
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
           Blank()
 
           Text(this.ownerDisplayName())
-            .fontSize(this.compactList ? 11 : Tokens.fsCaption)
+            .fontSize(this.compactList ? 11 : (this.narrowList ? 11.5 : Tokens.fsCaption))
             .fontColor(Tokens.dim2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2091,7 +2121,7 @@ export struct VideoCardView {
 
           Row({ space: 5 }) {
             if (this.isPortraitCard()) {
-              Text(this.portraitTagText(this.compactList))
+              Text(this.portraitTagText(this.compactList || this.narrowList))
                 .fontSize(9.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
@@ -2100,37 +2130,29 @@ export struct VideoCardView {
                 .backgroundColor(Tokens.accentSoft)
                 .flexShrink(0)
             }
-            if (this.item.pubdate > 0) {
-              Text(Format.relativeTime(this.item.pubdate))
-                .fontSize(this.compactList ? 10.5 : 11)
-                .fontColor(Tokens.dim2)
-            }
-
-            if (this.item.isLive && this.item.tname !== '') {
-              Text((this.item.pubdate > 0 ? '· ' : '') + this.item.tname)
-                .fontSize(this.compactList ? 10.5 : 11)
+            if (this.listMetaText() !== '') {
+              Text(this.listMetaText())
+                .fontSize(this.compactList || this.narrowList ? 10.5 : 11)
                 .fontColor(Tokens.dim2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-            } else if (!this.item.isLive && this.item.viewCount > 0) {
-              Text((this.item.pubdate > 0 ? '· ' : '') + Format.count(this.item.viewCount) + '播放')
-                .fontSize(this.compactList ? 10.5 : 11)
-                .fontColor(Tokens.dim2)
+                .layoutWeight(1)
             }
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
         }
         .layoutWeight(1)
-        .height(this.compactList ? 68 : 92)
+        .height(this.listCoverH())
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding(this.compactList ? 8 : 10)
+      .padding(this.compactList ? 8 : (this.narrowList ? 9 : 10))
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
       .animation(this.shouldUseBloom() && this.entered
         ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)

@@ -8247,6 +8247,17 @@ export struct PlayerPage {
     return ep.bvid !== '' && ep.bvid === this.currentBvid;
   }
 
+  private seasonEpisodesHaveCover(): boolean {
+    if (this.detail === null || this.detail.seasonEpisodes === undefined) {
+      return false;
+    }
+    for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
+      if (this.detail.seasonEpisodes[i].cover !== '') {
+        return true;
+      }
+    }
+    return false;
+  }
   private currentSeasonEpisodeIndex(): number {
     if (this.detail === null || this.detail.seasonEpisodes === undefined) {
       return 0;
@@ -8537,6 +8548,7 @@ export struct PlayerPage {
                 .borderRadius(Tokens.rSm)
                 .clip(true)
                 .backgroundColor(Tokens.surface)
+                .flexShrink(0)
 
                 Column({ space: 4 }) {
                   Text(ep.title)
@@ -13300,46 +13312,142 @@ export struct PlayerPage {
                         this.openEpisodePicker('season');
                       })
 
-                      // 卡片内剧集快选条（带序号编号与播放中高亮边框）
+                      // 卡片内剧集快选条（优先带封面缩略图卡片，无封面时降级为序号文本胶囊）
                       Scroll() {
                         Row({ space: 8 }) {
                           ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
-                            Row({ space: 6 }) {
-                              Text(String(epIdx + 1))
-                                .fontSize(10.5)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor(ep.cid === this.currentCid ? Tokens.accentInk : Tokens.dim)
-                                .textAlign(TextAlign.Center)
-                                .width(20)
-                                .height(20)
-                                .borderRadius(10)
-                                .backgroundColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.surface2)
-                              Text(ep.title)
-                                .fontSize(Tokens.fsCaption)
-                                .fontWeight(ep.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
-                                .fontColor(ep.cid === this.currentCid ? Tokens.accent : Tokens.fg)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .constraintSize({ maxWidth: 168 })
-                              if (ep.badge !== undefined && ep.badge !== '') {
-                                Text(ep.badge)
-                                  .fontSize(9)
-                                  .fontColor('#FFFFFF')
-                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                  .borderRadius(4)
-                                  .backgroundColor(Tokens.accent)
+                            if (this.seasonEpisodesHaveCover()) {
+                              Column({ space: 0 }) {
+                                Stack({ alignContent: Alignment.TopStart }) {
+                                  if (ep.cover !== '') {
+                                    Image(ep.cover)
+                                      .width('100%')
+                                      .height('100%')
+                                      .objectFit(ImageFit.Cover)
+                                      .backgroundColor(Tokens.surface2)
+                                  } else {
+                                    Stack({ alignContent: Alignment.Center }) {
+                                      SymbolGlyph($r('sys.symbol.play_square'))
+                                        .fontSize(22)
+                                        .fontColor([Tokens.dim2])
+                                    }
+                                    .width('100%')
+                                    .height('100%')
+                                    .backgroundColor(Tokens.surface2)
+                                  }
+
+                                  Row()
+                                    .width('100%')
+                                    .height(26)
+                                    .linearGradient({
+                                      angle: 180,
+                                      colors: [['#00000000', 0.0], ['#8A000000', 1.0]]
+                                    })
+                                    .position({ left: 0, bottom: 0 })
+                                    .hitTestBehavior(HitTestMode.None)
+
+                                  Text(this.isCurrentSeasonEpisode(ep) ? '播放中' : String(epIdx + 1))
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : '#FFFFFF')
+                                    .textAlign(TextAlign.Center)
+                                    .constraintSize({ minWidth: 18 })
+                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                    .borderRadius(6)
+                                    .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : '#A6000000')
+                                    .margin({ left: 5, top: 5 })
+
+                                  if (ep.badge !== undefined && ep.badge !== '') {
+                                    Text(ep.badge)
+                                      .fontSize(8.5)
+                                      .fontWeight(FontWeight.Medium)
+                                      .fontColor('#FFFFFF')
+                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                      .borderRadius(4)
+                                      .backgroundColor(Tokens.accent)
+                                      .position({ right: 5, top: 5 })
+                                  }
+
+                                  if (ep.duration > 0) {
+                                    Text(Format.duration(ep.duration))
+                                      .fontSize(9.5)
+                                      .fontColor('#FFFFFF')
+                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                      .borderRadius(4)
+                                      .backgroundColor('#8C000000')
+                                      .position({ right: 5, bottom: 5 })
+                                  }
+                                }
+                                .width('100%')
+                                .height(78)
+                                .clip(true)
+
+                                Column() {
+                                  Text(ep.title)
+                                    .fontSize(11.5)
+                                    .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
+                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
+                                    .maxLines(2)
+                                    .lineHeight(15.5)
+                                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                    .width('100%')
+                                }
+                                .width('100%')
+                                .height(42)
+                                .padding({ left: 7, right: 7, top: 5, bottom: 6 })
+                                .alignItems(HorizontalAlign.Start)
+                                .justifyContent(FlexAlign.Start)
                               }
+                              .width(138)
+                              .borderRadius(Tokens.rMd)
+                              .clip(true)
+                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                              .border({
+                                width: this.isCurrentSeasonEpisode(ep) ? 1.5 : 0.5,
+                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
+                              })
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                              .onClick(() => {
+                                this.switchSeasonEpisode(ep);
+                              })
+                            } else {
+                              Row({ space: 6 }) {
+                                Text(String(epIdx + 1))
+                                  .fontSize(10.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : Tokens.dim)
+                                  .textAlign(TextAlign.Center)
+                                  .width(20)
+                                  .height(20)
+                                  .borderRadius(10)
+                                  .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.surface2)
+                                Text(ep.title)
+                                  .fontSize(Tokens.fsCaption)
+                                  .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
+                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
+                                  .maxLines(1)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                  .constraintSize({ maxWidth: 168 })
+                                if (ep.badge !== undefined && ep.badge !== '') {
+                                  Text(ep.badge)
+                                    .fontSize(9)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accent)
+                                }
+                              }
+                              .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                              .borderRadius(Tokens.rSm)
+                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                              .border({
+                                width: this.isCurrentSeasonEpisode(ep) ? 1 : 0.5,
+                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
+                              })
+                              .onClick(() => {
+                                this.switchSeasonEpisode(ep);
+                              })
                             }
-                            .padding({ left: 8, right: 10, top: 7, bottom: 7 })
-                            .borderRadius(Tokens.rSm)
-                            .backgroundColor(ep.cid === this.currentCid ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
-                            .border({
-                              width: ep.cid === this.currentCid ? 1 : 0.5,
-                              color: ep.cid === this.currentCid ? Tokens.accent : Tokens.lineSoft
-                            })
-                            .onClick(() => {
-                              this.switchSeasonEpisode(ep);
-                            })
                           }, (ep: VideoSeasonEpisode, epIdx: number) => 'sep_' + epIdx + '_' + ep.cid)
                         }
                       }

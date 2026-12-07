@@ -6,6 +6,7 @@ import {
   AppSettings,
   PrefsStore,
   applyDanmakuPresetTo,
+  detectDanmakuPreset,
   resetDanmakuDefaultsTo
 } from '../storage/PrefsStore';
 import {
@@ -237,6 +238,33 @@ export struct DanmakuPreviewCard {
   }
 }
 
+/** 弹幕面板响应式选项胶囊（独立 @Component + @Prop 避免 @Builder 值传递不刷新） */
+@Component
+struct DanmakuChipButton {
+  @Prop label: string = '';
+  @Prop active: boolean = false;
+  onTap: () => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Text(this.label)
+      .fontSize(11.5)
+      .fontWeight(this.active ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.active ? Tokens.accentInk : Tokens.fg)
+      .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+      .margin({ right: 6, bottom: 6 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.active ? Tokens.accent : Tokens.surface2)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+      .onClick(() => {
+        Haptics.tick();
+        this.onTap();
+      })
+  }
+}
+
 /**
  * 播放页 / 直播间 / Story 竖屏页通用弹幕全能自定义面板：
  * - 顶部自带所见即所得实时预览画布 + 3 套场景一键预设（极简观影 / 标准清爽 / 热烈互动）+ 一键重置；
@@ -360,23 +388,6 @@ export struct DanmakuQuickPanel {
   }
 
   @Builder
-  chipButton(label: string, active: boolean, onTap: () => void) {
-    Text(label)
-      .fontSize(11.5)
-      .fontWeight(active ? FontWeight.Bold : FontWeight.Normal)
-      .fontColor(active ? Tokens.accentInk : Tokens.fg)
-      .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-      .margin({ right: 6, bottom: 6 })
-      .borderRadius(Tokens.rPill)
-      .backgroundColor(active ? Tokens.accent : Tokens.surface2)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-      .onClick(() => {
-        Haptics.tick();
-        onTap();
-      })
-  }
-
-  @Builder
   tabPill(id: string, label: string) {
     Text(label)
       .fontSize(12)
@@ -420,6 +431,10 @@ export struct DanmakuQuickPanel {
         Toggle({ type: ToggleType.Switch, isOn: this.isStory ? this.storyDanmakuOn : this.cfg.danmakuOn })
           .selectedColor(Tokens.accent)
           .onChange((val: boolean) => {
+            const curOn: boolean = this.isStory ? this.storyDanmakuOn : this.cfg.danmakuOn;
+            if (val === curOn) {
+              return;
+            }
             Haptics.toggle(val);
             if (this.isStory) {
               this.onStoryToggle(val);
@@ -471,13 +486,14 @@ export struct DanmakuQuickPanel {
             Row({ space: 8 }) {
               Text('极简观影')
                 .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontWeight(detectDanmakuPreset(this.cfg) === 'minimal' ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(detectDanmakuPreset(this.cfg) === 'minimal' ? Tokens.accentInk : Tokens.fg)
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .padding({ top: 7, bottom: 7 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(detectDanmakuPreset(this.cfg) === 'minimal' ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tick();
                   this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'minimal'); });
@@ -485,13 +501,14 @@ export struct DanmakuQuickPanel {
                 })
               Text('标准清爽')
                 .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
+                .fontWeight(detectDanmakuPreset(this.cfg) === 'clean' ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(detectDanmakuPreset(this.cfg) === 'clean' ? Tokens.accentInk : Tokens.fg)
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .padding({ top: 7, bottom: 7 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(detectDanmakuPreset(this.cfg) === 'clean' ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tick();
                   this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'clean'); });
@@ -499,13 +516,14 @@ export struct DanmakuQuickPanel {
                 })
               Text('热烈互动')
                 .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
+                .fontWeight(detectDanmakuPreset(this.cfg) === 'lively' ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(detectDanmakuPreset(this.cfg) === 'lively' ? Tokens.accentInk : Tokens.fg)
                 .layoutWeight(1)
                 .textAlign(TextAlign.Center)
                 .padding({ top: 7, bottom: 7 })
                 .borderRadius(Tokens.rMd)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(detectDanmakuPreset(this.cfg) === 'lively' ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onClick(() => {
                   Haptics.tick();
                   this.mutate((c: AppSettings) => { applyDanmakuPresetTo(c, 'lively'); });
@@ -553,8 +571,12 @@ export struct DanmakuQuickPanel {
               .width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
-                this.chipButton(item.label, Math.abs(this.cfg.danmakuArea - item.ratio) < 0.04, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuArea = item.ratio; });
+                DanmakuChipButton({
+                  label: item.label,
+                  active: Math.abs(this.cfg.danmakuArea - item.ratio) < 0.04,
+                  onTap: () => {
+                    this.mutate((c: AppSettings) => { c.danmakuArea = item.ratio; });
+                  }
                 })
               }, (item: DanmakuAreaChoice) => 'area_' + item.ratio)
             }.width('100%')
@@ -612,8 +634,12 @@ export struct DanmakuQuickPanel {
             Text('描边与阴影效果').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(DANMAKU_STROKE_CHOICES, (opt: DanmakuChoice) => {
-                this.chipButton(opt.label, this.cfg.danmakuStrokeStyle === opt.id, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuStrokeStyle = opt.id; });
+                DanmakuChipButton({
+                  label: opt.label,
+                  active: this.cfg.danmakuStrokeStyle === opt.id,
+                  onTap: () => {
+                    this.mutate((c: AppSettings) => { c.danmakuStrokeStyle = opt.id; });
+                  }
                 })
               }, (opt: DanmakuChoice) => 'st_' + opt.id)
             }.width('100%')
@@ -671,14 +697,26 @@ export struct DanmakuQuickPanel {
 
             Text('视觉增强').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
-              this.chipButton('小窗/全屏自适应字号', this.cfg.danmakuAdaptiveSize, () => {
-                this.mutate((c: AppSettings) => { c.danmakuAdaptiveSize = !c.danmakuAdaptiveSize; });
+              DanmakuChipButton({
+                label: '小窗/全屏自适应字号',
+                active: this.cfg.danmakuAdaptiveSize,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuAdaptiveSize = !c.danmakuAdaptiveSize; });
+                }
               })
-              this.chipButton('统一纯白文字', this.cfg.danmakuUniformWhite, () => {
-                this.mutate((c: AppSettings) => { c.danmakuUniformWhite = !c.danmakuUniformWhite; });
+              DanmakuChipButton({
+                label: '统一纯白文字',
+                active: this.cfg.danmakuUniformWhite,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuUniformWhite = !c.danmakuUniformWhite; });
+                }
               })
-              this.chipButton('底部避让字幕', this.cfg.danmakuBottomAvoidSub, () => {
-                this.mutate((c: AppSettings) => { c.danmakuBottomAvoidSub = !c.danmakuBottomAvoidSub; });
+              DanmakuChipButton({
+                label: '底部避让字幕',
+                active: this.cfg.danmakuBottomAvoidSub,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuBottomAvoidSub = !c.danmakuBottomAvoidSub; });
+                }
               })
             }.width('100%')
           }.width('100%')
@@ -687,23 +725,47 @@ export struct DanmakuQuickPanel {
           Column({ space: 8 }) {
             Text('按类型过滤与 Pakku 防刷屏').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
-              this.chipButton('屏蔽滚动', this.cfg.danmakuBlockScroll, () => {
-                this.mutate((c: AppSettings) => { c.danmakuBlockScroll = !c.danmakuBlockScroll; });
+              DanmakuChipButton({
+                label: '屏蔽滚动',
+                active: this.cfg.danmakuBlockScroll,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuBlockScroll = !c.danmakuBlockScroll; });
+                }
               })
-              this.chipButton('屏蔽顶部', this.cfg.danmakuBlockTop, () => {
-                this.mutate((c: AppSettings) => { c.danmakuBlockTop = !c.danmakuBlockTop; });
+              DanmakuChipButton({
+                label: '屏蔽顶部',
+                active: this.cfg.danmakuBlockTop,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuBlockTop = !c.danmakuBlockTop; });
+                }
               })
-              this.chipButton('屏蔽底部', this.cfg.danmakuBlockBottom, () => {
-                this.mutate((c: AppSettings) => { c.danmakuBlockBottom = !c.danmakuBlockBottom; });
+              DanmakuChipButton({
+                label: '屏蔽底部',
+                active: this.cfg.danmakuBlockBottom,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuBlockBottom = !c.danmakuBlockBottom; });
+                }
               })
-              this.chipButton('屏蔽彩色', this.cfg.danmakuBlockColor, () => {
-                this.mutate((c: AppSettings) => { c.danmakuBlockColor = !c.danmakuBlockColor; });
+              DanmakuChipButton({
+                label: '屏蔽彩色',
+                active: this.cfg.danmakuBlockColor,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuBlockColor = !c.danmakuBlockColor; });
+                }
               })
-              this.chipButton('合并重复弹幕', this.cfg.danmakuMergeDup, () => {
-                this.mutate((c: AppSettings) => { c.danmakuMergeDup = !c.danmakuMergeDup; });
+              DanmakuChipButton({
+                label: '合并重复弹幕',
+                active: this.cfg.danmakuMergeDup,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuMergeDup = !c.danmakuMergeDup; });
+                }
               })
-              this.chipButton('Pakku 放大合并字号', this.cfg.danmakuMergeScaleOn, () => {
-                this.mutate((c: AppSettings) => { c.danmakuMergeScaleOn = !c.danmakuMergeScaleOn; });
+              DanmakuChipButton({
+                label: 'Pakku 放大合并字号',
+                active: this.cfg.danmakuMergeScaleOn,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuMergeScaleOn = !c.danmakuMergeScaleOn; });
+                }
               })
             }.width('100%')
 
@@ -855,26 +917,46 @@ export struct DanmakuQuickPanel {
           Column({ space: 10 }) {
             Text('直播飘屏独立区域').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
-              this.chipButton('跟随全局', this.cfg.danmakuLiveArea <= 0, () => {
-                this.mutate((c: AppSettings) => { c.danmakuLiveArea = 0; });
+              DanmakuChipButton({
+                label: '跟随全局',
+                active: this.cfg.danmakuLiveArea <= 0,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuLiveArea = 0; });
+                }
               })
               ForEach(DANMAKU_AREA_CHOICES, (item: DanmakuAreaChoice) => {
-                this.chipButton(item.label, this.cfg.danmakuLiveArea > 0 && Math.abs(this.cfg.danmakuLiveArea - item.ratio) < 0.04, () => {
-                  this.mutate((c: AppSettings) => { c.danmakuLiveArea = item.ratio; });
+                DanmakuChipButton({
+                  label: item.label,
+                  active: this.cfg.danmakuLiveArea > 0 && Math.abs(this.cfg.danmakuLiveArea - item.ratio) < 0.04,
+                  onTap: () => {
+                    this.mutate((c: AppSettings) => { c.danmakuLiveArea = item.ratio; });
+                  }
                 })
               }, (item: DanmakuAreaChoice) => 'larea_' + item.ratio)
             }.width('100%')
 
             Text('直播飘屏与聊天流选项').fontSize(Tokens.fsFoot).fontColor(Tokens.fg).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
-              this.chipButton('飘屏显示发送者昵称', this.cfg.danmakuLiveShowUser, () => {
-                this.mutate((c: AppSettings) => { c.danmakuLiveShowUser = !c.danmakuLiveShowUser; });
+              DanmakuChipButton({
+                label: '飘屏显示发送者昵称',
+                active: this.cfg.danmakuLiveShowUser,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuLiveShowUser = !c.danmakuLiveShowUser; });
+                }
               })
-              this.chipButton('全屏浮显醒目留言 SC', this.cfg.danmakuLiveShowScBanner, () => {
-                this.mutate((c: AppSettings) => { c.danmakuLiveShowScBanner = !c.danmakuLiveShowScBanner; });
+              DanmakuChipButton({
+                label: '全屏浮显醒目留言 SC',
+                active: this.cfg.danmakuLiveShowScBanner,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuLiveShowScBanner = !c.danmakuLiveShowScBanner; });
+                }
               })
-              this.chipButton('聊天流显示粉丝牌', this.cfg.danmakuLiveShowMedal, () => {
-                this.mutate((c: AppSettings) => { c.danmakuLiveShowMedal = !c.danmakuLiveShowMedal; });
+              DanmakuChipButton({
+                label: '聊天流显示粉丝牌',
+                active: this.cfg.danmakuLiveShowMedal,
+                onTap: () => {
+                  this.mutate((c: AppSettings) => { c.danmakuLiveShowMedal = !c.danmakuLiveShowMedal; });
+                }
               })
             }.width('100%')
 
