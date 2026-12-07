@@ -613,17 +613,22 @@ export class BiliVideoApi {
                 continue;
               }
               const arc: Record<string, Object> | null = asObj(ep['arc']);
+              const arcStat: Record<string, Object> | null = arc !== null ? asObj(arc['stat']) : null;
               const epBvid: string = asStr(ep['bvid']);
               if (epBvid === '') {
                 continue;
               }
+              const rawEpCover: string = (arc !== null && asStr(arc['pic']) !== '')
+                ? asStr(arc['pic'])
+                : (asStr(ep['cover']) !== '' ? asStr(ep['cover']) : asStr(ep['pic']));
               seasonEps.push({
                 bvid: epBvid,
                 aid: asNum(ep['aid']),
                 cid: asNum(ep['cid']),
                 title: asStr(ep['title']),
-                cover: arc !== null ? Format.imgUrl(asStr(arc['pic']), 480) : '',
-                duration: arc !== null ? asNum(arc['duration']) : 0
+                cover: rawEpCover !== '' ? Format.imgUrl(rawEpCover, 480) : '',
+                duration: arc !== null ? asNum(arc['duration']) : 0,
+                viewCount: arcStat !== null ? asNum(arcStat['view']) : 0
               });
             }
           }

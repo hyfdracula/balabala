@@ -587,6 +587,12 @@ export struct InAppPipOverlay {
         } else {
           SafeArea.leaveWideGamut(this.wideGamutToken);
         }
+      },
+      onExternalSeek: (targetMs: number) => {
+        if (seq !== this.playSeq) {
+          return;
+        }
+        this.currentMs = targetMs;
       }
     };
   }

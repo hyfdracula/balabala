@@ -75,6 +75,11 @@ export interface PlayerCallbacks {
   onHdrStateChange?: (isHdr: boolean) => void;
   onCastDeviceChange?: (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => void;
   onRefreshStream?: (resumeMs: number) => Promise<boolean>;
+  onPlayNext?: () => void;
+  onPlayPrevious?: () => void;
+  onFastForward?: (deltaMs: number) => void;
+  onRewind?: (deltaMs: number) => void;
+  onExternalSeek?: (targetMs: number) => void;
 }
 
 /**
@@ -97,6 +102,7 @@ export class AvPlayerController {
   private static sharedSessionListenersBound: boolean = false;
   private static sharedSessionOwner: AvPlayerController | null = null;
   private static sharedSessionBgMode: number = -1; // -1 未设置 | 0 DISABLE | 1 ENABLE（去重免首帧阶段高频 Binder IPC）
+  private static sharedSessionCmdMask: number = -1; // -1 未同步 | bit0=seek bit1=ff bit2=rw bit3=prev bit4=next
   private static bgPlayModeUnsupported: boolean = false;
   private static avSessionAssetSeq: number = 0;
   // 全局预热 AVPlayer 实例池：复用已创建并 reset 的原生播放器，省去每次进页 ~120ms createAVPlayer 冷启动开销
@@ -495,6 +501,7 @@ export class AvPlayerController {
       AvPlayerController.sharedSessionActivated = false;
       AvPlayerController.sharedSessionListenersBound = false;
       AvPlayerController.sharedSessionOwner = null;
+      AvPlayerController.sharedSessionCmdMask = -1;
       void AvPlayerController.enqueueSessionOp(async () => {
         try {
           await deadSess.deactivate();
@@ -711,6 +718,10 @@ export class AvPlayerController {
   /** 无缝切换宿主页面回调（PlayerPage <-> InAppPipOverlay 共享同一活跃 AVPlayer 时调用） */
   rebindCallbacks(callbacks: PlayerCallbacks): void {
     this.callbacks = callbacks;
+    if (AvPlayerController.sharedSession !== null && this.avSessionEnabled &&
+      (AvPlayerController.activeOwner === this || AvPlayerController.sharedSessionOwner === this)) {
+      void this.syncAvSessionCommands();
+    }
   }
 
   /** 页面退场移交前摘除旧页面回调，保持底层 AVPlayer / AVSession / 后台长时任务持续运行不中断 */
@@ -3667,6 +3678,7 @@ export class AvPlayerController {
     this.bgRecovering = false;
     if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
       void this.syncAvSessionBackgroundMode();
+      void this.syncAvSessionCommands();
     }
     this.prepareStarted = false;
     this.firstFrameEmitted = false;
@@ -4234,6 +4246,9 @@ export class AvPlayerController {
     this.resetBufferingTracking();
     this.liveStreamMode = true;
     this.liveCandidates = cleanUrls;
+    if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
+      void this.syncAvSessionCommands();
+    }
     this.liveCandidateIdx = 0;
     this.livePausedAtTs = 0;
     this.liveStallTimestamps = [];
@@ -4309,6 +4324,9 @@ export class AvPlayerController {
     this.resetBufferingTracking();
     this.liveStreamMode = false;
     this.liveCandidates = [];
+    if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
+      void this.syncAvSessionCommands();
+    }
     this.liveCandidateIdx = 0;
     this.liveStallTimestamps = [];
     this.liveAutoRotateCount = 0;
@@ -4738,6 +4756,252 @@ export class AvPlayerController {
     return this.getAvSession();
   }
 
+  /** 由宿主在响应外部快进/快退/跳转后即时同步系统播控中心进度条 */
+  syncExternalSeekPosition(targetMs: number): void {
+    if (this.disposed || !this.avSessionEnabled || this.liveStreamMode) {
+      return;
+    }
+    const maxMs: number = this.currentDurationMs > 0 ? this.currentDurationMs : Math.max(0, Math.floor(targetMs));
+    const clamped: number = Math.max(0, Math.min(maxMs, Math.floor(targetMs)));
+    const isPlayingNow: boolean = this.player !== null
+      ? this.getNativeState(this.player) === 'playing'
+      : this.currentState === 'playing';
+    void this.syncAvSessionState(isPlayingNow, clamped);
+  }
+
+  private static resolveSessionCommandOwner(): AvPlayerController | null {
+    if (AvPlayerController.activeOwner !== null && !AvPlayerController.activeOwner.disposed &&
+      AvPlayerController.activeOwner.avSessionEnabled) {
+      return AvPlayerController.activeOwner;
+    }
+    if (AvPlayerController.sharedSessionOwner !== null && !AvPlayerController.sharedSessionOwner.disposed &&
+      AvPlayerController.sharedSessionOwner.avSessionEnabled) {
+      return AvPlayerController.sharedSessionOwner;
+    }
+    return null;
+  }
+
+  private static resolveSkipIntervalEnum(): avSession.SkipIntervals {
+    const sec: number = PrefsStore.settings().doubleTapSeekSec;
+    if (sec >= 30) {
+      return avSession.SkipIntervals.SECONDS_30;
+    }
+    if (sec >= 15) {
+      return avSession.SkipIntervals.SECONDS_15;
+    }
+    return avSession.SkipIntervals.SECONDS_10;
+  }
+
+  private static resolveSkipIntervalMs(rawTime?: number): number {
+    if (rawTime !== undefined && Number.isFinite(rawTime) && rawTime > 0) {
+      // AVControlCommandType 传入 SkipIntervals（秒：10/15/30），部分控制器或投播接口传入毫秒（>=1000）
+      return rawTime < 1000 ? Math.floor(rawTime * 1000) : Math.floor(rawTime);
+    }
+    return AvPlayerController.resolveSkipIntervalEnum() * 1000;
+  }
+
+  private computeAvSessionCmdMask(): number {
+    if (this.liveStreamMode) {
+      return 0;
+    }
+    let mask: number = 1 | 2 | 4; // seek + fastForward + rewind
+    if (this.callbacks.onPlayPrevious !== undefined) {
+      mask |= 8;
+    }
+    if (this.callbacks.onPlayNext !== undefined) {
+      mask |= 16;
+    }
+    return mask;
+  }
+
+  private handleSessionAbsoluteSeek(timeMs: number): void {
+    if (this.disposed || this.liveStreamMode || !Number.isFinite(timeMs)) {
+      return;
+    }
+    const maxMs: number = this.currentDurationMs > 0 ? this.currentDurationMs : Math.max(0, Math.floor(timeMs));
+    const clamped: number = Math.max(0, Math.min(maxMs, Math.floor(timeMs)));
+    DiagLog.record('AVS', 'cmd seek targetMs=' + String(clamped));
+    this.seekTo(clamped);
+    if (this.callbacks.onExternalSeek !== undefined) {
+      this.callbacks.onExternalSeek(clamped);
+    }
+    this.syncExternalSeekPosition(clamped);
+  }
+
+  private handleSessionRelativeSeek(deltaMs: number): void {
+    if (this.disposed || this.liveStreamMode || !Number.isFinite(deltaMs) || deltaMs === 0) {
+      return;
+    }
+    DiagLog.record('AVS', 'cmd ' + (deltaMs > 0 ? 'fastForward' : 'rewind') + ' deltaMs=' + String(deltaMs));
+    if (deltaMs > 0 && this.callbacks.onFastForward !== undefined) {
+      this.callbacks.onFastForward(deltaMs);
+      return;
+    }
+    if (deltaMs < 0 && this.callbacks.onRewind !== undefined) {
+      this.callbacks.onRewind(Math.abs(deltaMs));
+      return;
+    }
+    const baseMs: number = this.getBestResumePosMs();
+    const rawTarget: number = baseMs + deltaMs;
+    const maxMs: number = this.currentDurationMs > 0 ? this.currentDurationMs : Math.max(0, rawTarget);
+    const targetMs: number = Math.max(0, Math.min(maxMs, rawTarget));
+    this.seekTo(targetMs);
+    if (this.callbacks.onExternalSeek !== undefined) {
+      this.callbacks.onExternalSeek(targetMs);
+    }
+    this.syncExternalSeekPosition(targetMs);
+  }
+
+  private handleSessionPlayPrevious(): void {
+    if (this.disposed || this.liveStreamMode) {
+      return;
+    }
+    DiagLog.record('AVS', 'cmd playPrevious');
+    if (this.callbacks.onPlayPrevious !== undefined) {
+      this.callbacks.onPlayPrevious();
+    }
+  }
+
+  private handleSessionPlayNext(): void {
+    if (this.disposed || this.liveStreamMode) {
+      return;
+    }
+    DiagLog.record('AVS', 'cmd playNext');
+    if (this.callbacks.onPlayNext !== undefined) {
+      this.callbacks.onPlayNext();
+    }
+  }
+
+  private async applyAvSessionCommandSupport(s: avSession.AVSession): Promise<void> {
+    const mask: number = this.computeAvSessionCmdMask();
+    const prev: number = AvPlayerController.sharedSessionCmdMask;
+    if (prev === mask) {
+      return;
+    }
+    const wantSeek: boolean = (mask & 1) !== 0;
+    const wantFf: boolean = (mask & 2) !== 0;
+    const wantRw: boolean = (mask & 4) !== 0;
+    const wantPrev: boolean = (mask & 8) !== 0;
+    const wantNext: boolean = (mask & 16) !== 0;
+    const hadSeek: boolean = prev >= 0 && (prev & 1) !== 0;
+    const hadFf: boolean = prev >= 0 && (prev & 2) !== 0;
+    const hadRw: boolean = prev >= 0 && (prev & 4) !== 0;
+    const hadPrev: boolean = prev >= 0 && (prev & 8) !== 0;
+    const hadNext: boolean = prev >= 0 && (prev & 16) !== 0;
+
+    try {
+      if (wantSeek && !hadSeek) {
+        s.on('seek', (timeMs: number) => {
+          const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+          if (owner !== null) {
+            owner.handleSessionAbsoluteSeek(timeMs);
+          }
+        });
+      } else if (!wantSeek && (hadSeek || prev < 0)) {
+        try {
+          s.off('seek');
+        } catch (_os) {
+        }
+      }
+
+      if (wantFf && !hadFf) {
+        s.on('fastForward', (time?: number) => {
+          const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+          if (owner !== null) {
+            owner.handleSessionRelativeSeek(AvPlayerController.resolveSkipIntervalMs(time));
+          }
+        });
+      } else if (!wantFf && (hadFf || prev < 0)) {
+        try {
+          s.off('fastForward');
+        } catch (_of) {
+        }
+      }
+
+      if (wantRw && !hadRw) {
+        s.on('rewind', (time?: number) => {
+          const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+          if (owner !== null) {
+            owner.handleSessionRelativeSeek(-AvPlayerController.resolveSkipIntervalMs(time));
+          }
+        });
+      } else if (!wantRw && (hadRw || prev < 0)) {
+        try {
+          s.off('rewind');
+        } catch (_or) {
+        }
+      }
+
+      if (wantPrev && !hadPrev) {
+        s.on('playPrevious', () => {
+          const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+          if (owner !== null) {
+            owner.handleSessionPlayPrevious();
+          }
+        });
+      } else if (!wantPrev && (hadPrev || prev < 0)) {
+        try {
+          s.off('playPrevious');
+        } catch (_op) {
+        }
+      }
+
+      if (wantNext && !hadNext) {
+        s.on('playNext', () => {
+          const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+          if (owner !== null) {
+            owner.handleSessionPlayNext();
+          }
+        });
+      } else if (!wantNext && (hadNext || prev < 0)) {
+        try {
+          s.off('playNext');
+        } catch (_on) {
+        }
+      }
+
+      // 显式声明播控中心五元组/三元组按钮类型，确保通知中心与实况窗（含降级 audio 会话）完整点亮上下集与快进快退
+      const controlTypes: Array<avSession.AVMediaCenterControlType> = [];
+      if (wantPrev) {
+        controlTypes.push('playPrevious');
+      }
+      if (wantNext) {
+        controlTypes.push('playNext');
+      }
+      if (wantRw) {
+        controlTypes.push('rewind');
+      }
+      if (wantFf) {
+        controlTypes.push('fastForward');
+      }
+      try {
+        await s.setMediaCenterControlType(controlTypes);
+      } catch (_mcErr) {
+      }
+      AvPlayerController.sharedSessionCmdMask = mask;
+      DiagLog.record('AVS', 'cmdMask=' + String(mask) + ' types=' + controlTypes.join(','));
+    } catch (ce) {
+      AvPlayerController.sharedSessionCmdMask = -1;
+      DiagLog.record('AVS', 'applyCmdSupport err=' + String(ce));
+    }
+  }
+
+  private syncAvSessionCommands(): Promise<void> {
+    if (this.disposed || !this.avSessionEnabled) {
+      return Promise.resolve();
+    }
+    return AvPlayerController.enqueueSessionOp(async () => {
+      const s: avSession.AVSession | null = AvPlayerController.sharedSession;
+      if (this.disposed || !this.avSessionEnabled || s === null) {
+        return;
+      }
+      if (AvPlayerController.activeOwner !== null && AvPlayerController.activeOwner !== this) {
+        return;
+      }
+      await this.applyAvSessionCommandSupport(s);
+    });
+  }
+
   private static bindSharedSessionListeners(s: avSession.AVSession): void {
     if (AvPlayerController.sharedSessionListenersBound) {
       return;
@@ -4745,29 +5009,23 @@ export class AvPlayerController {
     AvPlayerController.sharedSessionListenersBound = true;
     try {
       s.on('play', () => {
-        const owner: AvPlayerController | null = AvPlayerController.activeOwner;
-        if (owner !== null && !owner.disposed && owner.avSessionEnabled) {
+        const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+        if (owner !== null) {
           void owner.handleSessionPlayCommand();
         }
       });
       s.on('pause', () => {
         DiagLog.record('AVS', 'cmd pause');
-        const owner: AvPlayerController | null = AvPlayerController.activeOwner;
-        if (owner !== null && !owner.disposed && owner.avSessionEnabled) {
+        const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+        if (owner !== null) {
           owner.pause();
         }
       });
       s.on('stop', () => {
         DiagLog.record('AVS', 'cmd stop');
-        const owner: AvPlayerController | null = AvPlayerController.activeOwner;
-        if (owner !== null && !owner.disposed && owner.avSessionEnabled) {
+        const owner: AvPlayerController | null = AvPlayerController.resolveSessionCommandOwner();
+        if (owner !== null) {
           owner.pause();
-        }
-      });
-      s.on('seek', (timeMs: number) => {
-        const owner: AvPlayerController | null = AvPlayerController.activeOwner;
-        if (owner !== null && !owner.disposed && owner.avSessionEnabled) {
-          owner.seekTo(timeMs);
         }
       });
       s.on('outputDeviceChange', (state: avSession.ConnectionState, device: avSession.OutputDeviceInfo) => {
@@ -4838,6 +5096,7 @@ export class AvPlayerController {
     AvPlayerController.sharedSessionActivated = false;
     AvPlayerController.sharedSessionListenersBound = false;
     AvPlayerController.sharedSessionBgMode = -1;
+    AvPlayerController.sharedSessionCmdMask = -1;
     const launchAgent: WantAgent | null = await AvPlayerController.getOrCreateWantAgent();
     if (launchAgent !== null) {
       try {
@@ -4926,6 +5185,7 @@ export class AvPlayerController {
     AvPlayerController.sharedSessionActivated = false;
     AvPlayerController.sharedSessionListenersBound = false;
     AvPlayerController.sharedSessionBgMode = -1;
+    AvPlayerController.sharedSessionCmdMask = -1;
     if (oldSess !== null) {
       try {
         await oldSess.deactivate();
@@ -4943,6 +5203,7 @@ export class AvPlayerController {
     if (audioSess !== null) {
       AvPlayerController.sharedSessionOwner = this;
       this.metadataDirty = true;
+      await this.applyAvSessionCommandSupport(audioSess);
       await this.writeAvSessionMetadata(audioSess);
       await this.applyAvSessionBackgroundMode(audioSess);
       try {
@@ -4984,8 +5245,11 @@ export class AvPlayerController {
       assetId: this.metadataAssetId !== '' ? this.metadataAssetId : 'balabala_0',
       title: this.currentTitle !== '' ? this.currentTitle : 'BalaBala',
       artist: this.currentAuthor,
-      duration: this.currentDurationMs > 0 ? Math.floor(this.currentDurationMs) : 0
+      duration: this.liveStreamMode ? -1 : (this.currentDurationMs > 0 ? Math.floor(this.currentDurationMs) : 0)
     };
+    if (!this.liveStreamMode) {
+      meta.skipIntervals = AvPlayerController.resolveSkipIntervalEnum();
+    }
     const cleanCover: string = Format.origImgUrl(this.currentCover);
     if (cleanCover !== '') {
       meta.mediaImage = cleanCover;
@@ -5002,6 +5266,9 @@ export class AvPlayerController {
           artist: meta.artist,
           duration: meta.duration
         };
+        if (meta.skipIntervals !== undefined) {
+          plainMeta.skipIntervals = meta.skipIntervals;
+        }
         try {
           await s.setAVMetadata(plainMeta);
           this.metadataDirty = false;
@@ -5091,8 +5358,9 @@ export class AvPlayerController {
         AvPlayerController.sharedSessionOwner = this;
         let preModeOk: boolean = false;
         if (!AvPlayerController.sharedSessionActivated) {
-          // 优先在 activate() 前写入后台模式与媒体元数据，避免 video 会话以默认禁止后台态短暂激活触发系统管控
+          // 优先在 activate() 前完成后台模式、控制指令与媒体元数据注册，确保通知中心与实况窗首帧即点亮全部可用按钮
           preModeOk = await this.applyAvSessionBackgroundMode(AvPlayerController.sharedSession);
+          await this.applyAvSessionCommandSupport(AvPlayerController.sharedSession);
           if (ownerSwitched || this.metadataDirty) {
             await this.writeAvSessionMetadata(AvPlayerController.sharedSession);
           }
@@ -5107,6 +5375,7 @@ export class AvPlayerController {
         }
         const activeSess: avSession.AVSession | null = AvPlayerController.sharedSession;
         if (activeSess !== null && this.avSessionEnabled && !this.disposed) {
+          await this.applyAvSessionCommandSupport(activeSess);
           if (ownerSwitched || this.metadataDirty) {
             await this.writeAvSessionMetadata(activeSess);
           }
@@ -5190,6 +5459,14 @@ export class AvPlayerController {
             } else {
               this.pause();
             }
+          } else if (event === 'fastForward') {
+            this.handleSessionRelativeSeek(AvPlayerController.resolveSkipIntervalMs());
+          } else if (event === 'fastBackward') {
+            this.handleSessionRelativeSeek(-AvPlayerController.resolveSkipIntervalMs());
+          } else if (event === 'nextVideo') {
+            this.handleSessionPlayNext();
+          } else if (event === 'previousVideo') {
+            this.handleSessionPlayPrevious();
           }
         });
       }

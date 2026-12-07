@@ -257,6 +257,7 @@ export interface VideoSeasonEpisode {
   title: string;
   cover: string;
   duration: number;
+  viewCount?: number;
   epId?: number;
   badge?: string;
 }

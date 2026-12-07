@@ -1074,6 +1074,52 @@ export struct StoryPage {
           return true;
         }
         return false;
+      },
+      onExternalSeek: (targetMs: number) => {
+        const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+        if (slot !== undefined) {
+          slot.currentMs = targetMs;
+        }
+        if (this.activeSlotId === itemId) {
+          this.currentMs = targetMs;
+          this.danmakuSeekRev += 1;
+        }
+      },
+      onPlayNext: () => {
+        if (this.activeSlotId !== itemId || !this.pageActive) {
+          return;
+        }
+        if (this.currentIndex + 1 < this.items.length) {
+          const nextIdx: number = this.currentIndex + 1;
+          this.swiperCtrl.changeIndex(nextIdx, !this.appBackgrounded);
+          if (this.appBackgrounded) {
+            this.activateSlide(nextIdx, false);
+          }
+        } else {
+          void this.loadMoreFeed(0, '', false);
+          Toast.info('正在加载更多视频');
+        }
+      },
+      onPlayPrevious: () => {
+        if (this.activeSlotId !== itemId || !this.pageActive) {
+          return;
+        }
+        if (this.currentIndex > 0) {
+          const prevIdx: number = this.currentIndex - 1;
+          this.swiperCtrl.changeIndex(prevIdx, !this.appBackgrounded);
+          if (this.appBackgrounded) {
+            this.activateSlide(prevIdx, false);
+          }
+        } else {
+          const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
+          if (slot !== undefined) {
+            slot.currentMs = 0;
+            this.currentMs = 0;
+            this.danmakuSeekRev += 1;
+            slot.ctrl.seekTo(0);
+            slot.ctrl.syncExternalSeekPosition(0);
+          }
+        }
       }
     });
     ctrl.setCompactBufferMode(true);
