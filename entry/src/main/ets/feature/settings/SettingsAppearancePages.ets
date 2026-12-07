@@ -30,7 +30,14 @@ import {
 } from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
-import { BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
+import {
+  BloomWaveTracker,
+  ENTER_ANIM_GLOW,
+  ENTER_ANIM_OFF,
+  Motion,
+  MOTION_CLASSIC,
+  MOTION_VIVID
+} from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { THEME_AUTO, THEME_DARK, THEME_LIGHT, applyAccentColor, applyPureBlackDark } from '../../common/Theme';
 import { Toast } from '../../common/Toast';
@@ -79,10 +86,12 @@ const DYN_LAYOUT_OPTIONS: PickOption[] = [
 ];
 
 const ANIM_OPTIONS: PickOption[] = [
-  { id: 'scale', label: '缩放展开', desc: '弹性微缩绽放入场（默认）' },
-  { id: 'glow', label: '微亮落位', desc: '轻柔淡入落位，克制细腻' },
-  { id: 'float', label: '上浮', desc: '经典纵向轻盈上浮入场' }
+  { id: 'scale', label: '缩放展开', desc: '弹性微缩绽放入场，灵动舒展（默认）' },
+  { id: 'glow', label: '微亮落位', desc: '轻柔微光淡入落位，克制细腻' },
+  { id: 'float', label: '上浮', desc: '经典纵向轻盈上浮入场，顺滑利落' },
+  { id: 'off', label: '关闭', desc: '关闭首页条目入场动效，卡片直接呈现' }
 ];
+const ANIM_PREVIEW_IDX: number[] = [0, 1];
 
 const MATERIAL_OPTIONS: PickOption[] = [
   { id: 'exquisite', label: '精美', desc: '高饱和原生 HDS 沉浸液态玻璃与光感描边' },
@@ -169,9 +178,11 @@ export struct SettingsAppearancePage {
   @State private motionPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private entered: boolean = true;
+  @State private animPreviewEntered: boolean = true;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private enterTimer: number = -1;
+  private animPreviewTimer: number = -1;
 
   aboutToAppear(): void {
     this.cfg = PrefsStore.settings();
@@ -196,6 +207,26 @@ export struct SettingsAppearancePage {
       clearTimeout(this.enterTimer);
       this.enterTimer = -1;
     }
+    if (this.animPreviewTimer >= 0) {
+      clearTimeout(this.animPreviewTimer);
+      this.animPreviewTimer = -1;
+    }
+  }
+
+  private replayAnimPreview(): void {
+    if (this.animPreviewTimer >= 0) {
+      clearTimeout(this.animPreviewTimer);
+      this.animPreviewTimer = -1;
+    }
+    if (!Motion.isItemEnterAnimEnabled(this.cfg.itemEnterAnim)) {
+      this.animPreviewEntered = true;
+      return;
+    }
+    this.animPreviewEntered = false;
+    this.animPreviewTimer = setTimeout(() => {
+      this.animPreviewTimer = -1;
+      this.animPreviewEntered = true;
+    }, 48);
   }
 
   private save(mutator: (c: AppSettings) => void): void {
@@ -217,6 +248,9 @@ export struct SettingsAppearancePage {
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
+    if (kind === 'anim') {
+      this.replayAnimPreview();
+    }
   }
 
   private commitFontScale(nextScale: number, showTip: boolean = false): void {
@@ -890,15 +924,163 @@ export struct SettingsAppearancePage {
         }
       })
     } else if (this.activeSheet === 'anim') {
-      OptionSheetContent({
-        title: '条目入场动效',
-        options: ANIM_OPTIONS,
-        selectedId: this.cfg.itemEnterAnim,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.itemEnterAnim = id; });
-          this.sheetOpen = false;
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          Text('条目入场动效')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .layoutWeight(1)
+          if (this.cfg.itemEnterAnim !== ENTER_ANIM_OFF) {
+            Text('重播预览')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tick();
+                this.replayAnimPreview();
+              })
+          }
+          Text('完成')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.sheetOpen = false;
+            })
         }
-      })
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // 实时双卡动效预览舞台（点选下方任意风格立即回放所见即所得）
+        Row({ space: 10 }) {
+          ForEach(ANIM_PREVIEW_IDX, (idx: number) => {
+            Stack({ alignContent: Alignment.TopStart }) {
+              Column({ space: 6 }) {
+                Row()
+                  .width('100%')
+                  .height(50)
+                  .borderRadius(Tokens.rSm)
+                  .linearGradient({
+                    angle: 135,
+                    colors: idx === 0
+                      ? [[Tokens.accentSoft, 0.0], [Tokens.surface2, 1.0]]
+                      : [[Tokens.surface2, 0.0], [Tokens.accentSoft, 1.0]]
+                  })
+                Column({ space: 4 }) {
+                  Row()
+                    .width('86%')
+                    .height(7)
+                    .borderRadius(3.5)
+                    .backgroundColor(this.themeDark ? '#3DFFFFFF' : '#260F172A')
+                  Row()
+                    .width('56%')
+                    .height(6)
+                    .borderRadius(3)
+                    .backgroundColor(this.themeDark ? '#24FFFFFF' : '#160F172A')
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+                .padding({ left: 2, right: 2 })
+              }
+              .width('100%')
+              .padding(7)
+
+              if (this.cfg.itemEnterAnim === ENTER_ANIM_GLOW) {
+                Row()
+                  .width('100%')
+                  .height('100%')
+                  .linearGradient({
+                    angle: 135,
+                    colors: this.themeDark
+                      ? [['#42FFFFFF', 0.0], ['#1CFFFFFF', 0.55], ['#00FFFFFF', 1.0]]
+                      : [['#59FFFFFF', 0.0], ['#28FFF4F7', 0.55], ['#00FFFFFF', 1.0]]
+                  })
+                  .opacity(this.animPreviewEntered ? 0 : 1)
+                  .animation(this.animPreviewEntered
+                    ? Motion.itemEnterOpacityAnim(idx * 96, this.motionMode, ENTER_ANIM_GLOW, 36)
+                    : null)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+            }
+            .layoutWeight(1)
+            .height(92)
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+            .opacity(this.animPreviewEntered ? 1 : 0)
+            .animation(this.animPreviewEntered
+              ? Motion.itemEnterOpacityAnim(idx * 96, this.motionMode, this.cfg.itemEnterAnim)
+              : null)
+            .scale({
+              x: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim),
+              y: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim)
+            })
+            .translate({
+              y: this.animPreviewEntered ? 0 : Motion.itemEnterStartLift(this.cfg.itemEnterAnim)
+            })
+            .animation(this.animPreviewEntered
+              ? Motion.itemEnterTransformAnim(idx * 96, this.motionMode, this.cfg.itemEnterAnim)
+              : null)
+          }, (idx: number) => 'anim_prev_' + idx)
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface2)
+        .clip(true)
+
+        Column({ space: 8 }) {
+          ForEach(ANIM_OPTIONS, (opt: PickOption) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(opt.label)
+                  .fontSize(Tokens.fsBody)
+                  .fontWeight(this.cfg.itemEnterAnim === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.cfg.itemEnterAnim === opt.id ? Tokens.accent : Tokens.fg)
+                if (opt.desc !== undefined && opt.desc !== '') {
+                  Text(opt.desc)
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim2)
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.cfg.itemEnterAnim === opt.id) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(17)
+                  .fontColor([Tokens.accent])
+                  .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(this.cfg.itemEnterAnim === opt.id ? Tokens.accentSoft : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              Haptics.tick();
+              this.save((c: AppSettings) => { c.itemEnterAnim = opt.id; });
+              AppStorage.setOrCreate('homeEnterAnimPreviewTick', Date.now());
+              this.replayAnimPreview();
+              Toast.info(opt.id === ENTER_ANIM_OFF ? '已关闭首页条目入场动效' : ('已切换为「' + opt.label + '」入场动效'));
+            })
+          }, (opt: PickOption) => opt.id)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     } else if (this.activeSheet === 'material') {
       OptionSheetContent({
         title: '沉浸光感材质',
@@ -1274,6 +1456,17 @@ export struct SettingsAppearancePage {
                   cardDelay: this.cardDelayOf('c_ui', 380),
                   onTap: () => { this.openSheet('layout'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.bolt_fill'),
+                  title: '条目入场动效',
+                  subtitle: '缩放展开 / 微亮落位 / 上浮 / 关闭',
+                  valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_ui', 380),
+                  onTap: () => { this.openSheet('anim'); }
+                })
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
                   SettingsLinkRow({
@@ -1285,17 +1478,6 @@ export struct SettingsAppearancePage {
                     entered: this.entered,
                     cardDelay: this.cardDelayOf('c_ui', 380),
                     onTap: () => { this.openSheet('dynLayout'); }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.bolt_fill'),
-                    title: '条目入场动效',
-                    subtitle: '缩放展开 / 微亮落位 / 上浮',
-                    valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_ui', 380),
-                    onTap: () => { this.openSheet('anim'); }
                   })
                 }
               }

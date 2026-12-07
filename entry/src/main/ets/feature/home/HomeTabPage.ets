@@ -116,6 +116,7 @@ class HomePaneBridge {
   syncAfterLayoutMorph: () => void = () => {};
   captureWinWidthAnchor: (prevWinW: number, prevFeedW: number, nextWinW: number) => void = () => {};
   restoreWinWidthAnchor: () => void = () => {};
+  replayEnterAnim: () => void = () => {};
 }
 
 /**
@@ -157,6 +158,7 @@ struct HomeFeedCanvas {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('immersiveCoverOn') @Watch('onImmersiveCoverChange') immersiveCoverOn: boolean = false;
   @StorageLink('immersiveCoverAutoPlay') immersiveCoverAutoPlay: boolean = false;
   @StorageLink('shellTab') shellTab: number = 0;
@@ -212,7 +214,7 @@ struct HomeFeedCanvas {
     this.subIdNum = this.initialSubNum;
     this.bindBridge();
     if (this.isActive) {
-      this.ensureLoaded(false);
+      this.ensureLoaded(true);
     }
   }
 
@@ -264,7 +266,7 @@ struct HomeFeedCanvas {
         animation: { curve: Motion.unifiedElasticScroll }
       });
       if (andRefresh) {
-        void this.loadChannel(true, false);
+        void this.loadChannel(true, true);
       }
     };
     this.bridge.refresh = (triggerBloom: boolean) => {
@@ -295,6 +297,9 @@ struct HomeFeedCanvas {
     };
     this.bridge.restoreWinWidthAnchor = () => {
       this.restoreWinWidthAnchor();
+    };
+    this.bridge.replayEnterAnim = () => {
+      this.triggerWaveReveal();
     };
   }
 
@@ -345,7 +350,11 @@ struct HomeFeedCanvas {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
         this.setFeedItems(session, false);
-        this.listEntered = true;
+        if (triggerBloom) {
+          this.triggerWaveReveal();
+        } else {
+          this.listEntered = true;
+        }
         HomeRcmdCache.scheduleRefill(this.recommendPageSize(), session);
         return;
       }
@@ -375,7 +384,7 @@ struct HomeFeedCanvas {
         this.firstRcmdLoaded = true;
         this.pageNum = 2;
         this.setFeedItems(display, false);
-        this.listEntered = true;
+        this.triggerWaveReveal();
         PrefsStore.saveHomeSnapshot(display, HomeRcmdCache.snapshotContextKey());
         HomeRcmdCache.setSessionItems(display);
         LocalMpdServer.shared().preconnectCdn();
@@ -385,9 +394,11 @@ struct HomeFeedCanvas {
 
       if (snap.length > 0) {
         this.setFeedItems(snap, false);
-        this.listEntered = true;
+        this.triggerWaveReveal();
+        void this.loadChannel(true, false);
+        return;
       }
-      void this.loadChannel(true, false);
+      void this.loadChannel(true, true);
       return;
     }
 
@@ -397,21 +408,28 @@ struct HomeFeedCanvas {
         this.bangumis = cachedBgm.slice();
         this.loading = false;
         this.refreshing = false;
+        if (triggerBloom) {
+          this.triggerWaveReveal();
+        }
         return;
       }
-      void this.loadChannel(true, false);
+      void this.loadChannel(true, true);
       return;
     }
 
     const cached: VideoCardItem[] | undefined = this.sharedItemsCache.get(this.currentCacheKey());
     if (cached !== undefined && cached.length > 0) {
       this.setFeedItems(cached.slice(), false);
-      this.listEntered = true;
+      if (triggerBloom) {
+        this.triggerWaveReveal();
+      } else {
+        this.listEntered = true;
+      }
       this.loading = false;
       this.refreshing = false;
       return;
     }
-    void this.loadChannel(true, triggerBloom);
+    void this.loadChannel(true, true);
   }
 
   private handleAuthRefresh(): void {
@@ -851,7 +869,7 @@ struct HomeFeedCanvas {
   }
 
   private triggerWaveReveal(): void {
-    if (!Motion.isFlagship(this.motionMode) || Motion.isEnterSuppressed()) {
+    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || Motion.isEnterSuppressed()) {
       this.listEntered = true;
       return;
     }
@@ -911,6 +929,9 @@ struct HomeFeedCanvas {
       if (list.length > 0) {
         if (isRefresh) {
           this.bangumis = list;
+          if (triggerBloom) {
+            this.triggerWaveReveal();
+          }
         } else {
           const mergedBgm: BangumiCardItem[] = this.bangumis.slice();
           for (let i = 0; i < list.length; i++) {
@@ -942,10 +963,21 @@ struct HomeFeedCanvas {
           this.loading = false;
           this.loadingMore = false;
           const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
-          if (this.items.length > 0 && !triggerBloom && (keepOld || !this.firstRcmdLoaded)) {
+          if (this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
+            const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
+            const freshAdded: VideoCardItem[] = [];
+            for (let i = 0; i < pooled.length; i++) {
+              const dk: string = pooled[i].bvid !== '' ? pooled[i].bvid : (pooled[i].aid > 0 ? ('aid_' + String(pooled[i].aid)) : pooled[i].id);
+              if (!existingKeys.has(dk)) {
+                freshAdded.push(pooled[i]);
+              }
+            }
             const merged: VideoCardItem[] = this.mergeKeepOldRcmd(pooled, this.items);
             const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
             this.firstRcmdLoaded = true;
+            if (triggerBloom && freshAdded.length > 0) {
+              this.markAppendedCards(freshAdded);
+            }
             this.setFeedItems(merged, shouldAnimateMerge);
           } else {
             this.firstRcmdLoaded = true;
@@ -1027,10 +1059,21 @@ struct HomeFeedCanvas {
     if (res.items.length > 0) {
       if (isRefresh) {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
-        if (this.tabId === 'rcmd' && this.items.length > 0 && !triggerBloom && (keepOld || !this.firstRcmdLoaded)) {
+        if (this.tabId === 'rcmd' && this.items.length > 0 && (keepOld || (!triggerBloom && !this.firstRcmdLoaded))) {
+          const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
+          const freshAdded: VideoCardItem[] = [];
+          for (let i = 0; i < res.items.length; i++) {
+            const dk: string = res.items[i].bvid !== '' ? res.items[i].bvid : (res.items[i].aid > 0 ? ('aid_' + String(res.items[i].aid)) : res.items[i].id);
+            if (!existingKeys.has(dk)) {
+              freshAdded.push(res.items[i]);
+            }
+          }
           const merged: VideoCardItem[] = this.mergeKeepOldRcmd(res.items, this.items);
           const shouldAnimateMerge: boolean = this.firstRcmdLoaded;
           this.firstRcmdLoaded = true;
+          if (triggerBloom && freshAdded.length > 0) {
+            this.markAppendedCards(freshAdded);
+          }
           this.setFeedItems(merged, shouldAnimateMerge);
         } else {
           if (this.tabId === 'rcmd') {
@@ -1302,9 +1345,9 @@ struct HomeFeedCanvas {
               }
             })
           } else if (this.tabId === 'bangumi') {
-            // 番剧 / 国创 / 纪录片 / 电影 / 电视剧 自适应海报网格
+            // 番剧 / 国创 / 纪录片 / 电影 / 电视剧 自适应海报网格（同步支持条目入场动效）
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-              ForEach(this.bangumis, (b: BangumiCardItem) => {
+              ForEach(this.bangumis, (b: BangumiCardItem, bIdx: number) => {
                 Column({ space: 5 }) {
                   Stack({ alignContent: Alignment.BottomStart }) {
                     Image(b.cover)
@@ -1359,6 +1402,23 @@ struct HomeFeedCanvas {
                 }
                 .width(this.bangumiItemWidthPercent())
                 .padding({ left: 4, right: 4, bottom: 12 })
+                .opacity((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered) ? 0 : 1)
+                .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
+                  ? Motion.itemEnterOpacityAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                  : null)
+                .scale({
+                  x: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                    ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1,
+                  y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                    ? Motion.itemEnterStartScale(this.itemEnterAnim) : 1
+                })
+                .translate({
+                  y: (bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !this.listEntered)
+                    ? Motion.itemEnterStartLift(this.itemEnterAnim) : 0
+                })
+                .animation((bIdx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && this.listEntered)
+                  ? Motion.itemEnterTransformAnim(bIdx * 52, this.motionMode, this.itemEnterAnim)
+                  : null)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                 .onTouch((ev: TouchEvent) => {
                   if (ev.type === TouchType.Down) {
@@ -1699,7 +1759,7 @@ struct HomeFeedCanvas {
       Haptics.soft();
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
-      void this.loadChannel(true, false);
+      void this.loadChannel(true, true);
     })
     .width('100%')
     .height('100%')
@@ -1952,7 +2012,9 @@ export struct HomeTabPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
-  @StorageLink('shellTab') shellTab: number = 0;
+  @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
+  @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
+  @StorageLink('homeEnterAnimPreviewTick') @Watch('onEnterAnimPreviewTick') homeEnterAnimPreviewTick: number = 0;
   @StorageLink('appForegroundTick') @Watch('onAppForeground') appForegroundTick: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -1985,6 +2047,7 @@ export struct HomeTabPage {
   private programmaticTimer: number = -1;
   private dragGuardTimer: number = -1;
   private layoutArmTimer: number = -1;
+  private pendingEnterPreview: boolean = false;
 
   aboutToAppear(): void {
     this.layoutMode = this.homeLayout;
@@ -2193,8 +2256,31 @@ export struct HomeTabPage {
     if (this.activeTab === 'rcmd' && PrefsStore.settings().enterAutoRefresh) {
       const rcmdBridge: HomePaneBridge | undefined = this.paneBridges.get('rcmd');
       if (rcmdBridge !== undefined) {
-        rcmdBridge.refresh(false);
+        rcmdBridge.refresh(true);
       }
+    }
+  }
+
+  private onEnterAnimPreviewTick(): void {
+    if (this.homeEnterAnimPreviewTick > 0) {
+      this.pendingEnterPreview = true;
+    }
+  }
+
+  private consumePendingEnterPreview(): void {
+    if (!this.pendingEnterPreview || this.shellTab !== 0) {
+      return;
+    }
+    this.pendingEnterPreview = false;
+    const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
+    if (activeBridge !== undefined) {
+      activeBridge.replayEnterAnim();
+    }
+  }
+
+  private onShellTabChange(): void {
+    if (this.shellTab === 0) {
+      this.consumePendingEnterPreview();
     }
   }
 
@@ -2450,5 +2536,10 @@ export struct HomeTabPage {
     .width('100%')
     .height('100%')
     .backgroundColor(Tokens.bg)
+    .onVisibleAreaChange([0.0, 0.5], (isExpanding: boolean, currentRatio: number) => {
+      if (isExpanding && currentRatio >= 0.5) {
+        this.consumePendingEnterPreview();
+      }
+    })
   }
 }

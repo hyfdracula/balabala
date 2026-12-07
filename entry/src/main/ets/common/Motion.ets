@@ -3,6 +3,11 @@ import curves from '@ohos.curves';
 export const MOTION_VIVID: string = 'vivid';
 export const MOTION_CLASSIC: string = 'classic';
 
+export const ENTER_ANIM_SCALE: string = 'scale';
+export const ENTER_ANIM_GLOW: string = 'glow';
+export const ENTER_ANIM_FLOAT: string = 'float';
+export const ENTER_ANIM_OFF: string = 'off';
+
 /**
  * 卡片瀑布绽放的空间距离追踪器：
  * 通过 onAreaChange 记录各卡片与分组标题的真实纵向中心坐标（vp），
@@ -122,6 +127,113 @@ export class Motion {
 
   static normalize(raw: string): string {
     return raw === MOTION_CLASSIC ? MOTION_CLASSIC : MOTION_VIVID;
+  }
+
+  static normalizeItemEnterAnim(raw: string): string {
+    if (raw === ENTER_ANIM_GLOW || raw === ENTER_ANIM_FLOAT || raw === ENTER_ANIM_OFF) {
+      return raw;
+    }
+    return ENTER_ANIM_SCALE;
+  }
+
+  static isItemEnterAnimEnabled(style: string): boolean {
+    return Motion.normalizeItemEnterAnim(style) !== ENTER_ANIM_OFF;
+  }
+
+  static itemEnterStartScale(style: string): number {
+    const s: string = Motion.normalizeItemEnterAnim(style);
+    if (s === ENTER_ANIM_OFF || s === ENTER_ANIM_FLOAT) {
+      return 1.0;
+    }
+    if (s === ENTER_ANIM_GLOW) {
+      return 0.975;
+    }
+    return 0.86;
+  }
+
+  static itemEnterStartLift(style: string): number {
+    const s: string = Motion.normalizeItemEnterAnim(style);
+    if (s === ENTER_ANIM_OFF) {
+      return 0;
+    }
+    if (s === ENTER_ANIM_FLOAT) {
+      return 32;
+    }
+    if (s === ENTER_ANIM_GLOW) {
+      return 6;
+    }
+    return 10;
+  }
+
+  static itemEnterDelay(distanceVp: number, mode: string, baseDelay: number = 12): number {
+    const d: number = distanceVp > 0 ? distanceVp : 0;
+    if (!Motion.isFlagship(mode)) {
+      const classicRaw: number = Math.round(d * 0.14);
+      const classicClamped: number = classicRaw > 140 ? 140 : classicRaw;
+      return Math.min(8, baseDelay) + classicClamped;
+    }
+    const vividRaw: number = Math.round(d * 0.30);
+    const vividClamped: number = vividRaw > 320 ? 320 : vividRaw;
+    return baseDelay + vividClamped;
+  }
+
+  /** 首页条目入场透明度动画（同时兼容灵动与经典两档动效，支持缩放展开 / 微亮落位 / 上浮 / 关闭） */
+  static itemEnterOpacityAnim(
+    distanceVp: number,
+    mode: string,
+    style: string,
+    baseDelay: number = 12
+  ): AnimateParam | undefined {
+    const s: string = Motion.normalizeItemEnterAnim(style);
+    if (s === ENTER_ANIM_OFF || distanceVp < 0) {
+      return undefined;
+    }
+    const flagship: boolean = Motion.isFlagship(mode);
+    const dur: number = s === ENTER_ANIM_GLOW
+      ? (flagship ? 320 : 240)
+      : (s === ENTER_ANIM_FLOAT ? (flagship ? 220 : 180) : (flagship ? 190 : 160));
+    const opts: AnimateParam = {
+      duration: dur,
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay),
+      curve: Motion.std
+    };
+    return opts;
+  }
+
+  /** 首页条目入场位移与缩放动画（按风格区分弹性缩放 / 无回弹微光落位 / 轻盈上浮） */
+  static itemEnterTransformAnim(
+    distanceVp: number,
+    mode: string,
+    style: string,
+    baseDelay: number = 12
+  ): AnimateParam | undefined {
+    const s: string = Motion.normalizeItemEnterAnim(style);
+    if (s === ENTER_ANIM_OFF || distanceVp < 0) {
+      return undefined;
+    }
+    const flagship: boolean = Motion.isFlagship(mode);
+    const delayMs: number = Motion.itemEnterDelay(distanceVp, mode, baseDelay);
+    if (s === ENTER_ANIM_GLOW) {
+      const glowOpts: AnimateParam = {
+        duration: flagship ? 320 : 240,
+        delay: delayMs,
+        curve: Motion.std
+      };
+      return glowOpts;
+    }
+    if (s === ENTER_ANIM_FLOAT) {
+      if (flagship) {
+        const floatSpring: AnimateParam = { delay: delayMs, curve: Motion.springPhysics };
+        return floatSpring;
+      }
+      const floatClassic: AnimateParam = { duration: 240, delay: delayMs, curve: Motion.std };
+      return floatClassic;
+    }
+    const scaleOpts: AnimateParam = {
+      delay: delayMs,
+      curve: flagship ? Motion.unifiedElastic : Motion.springSnappy
+    };
+    return scaleOpts;
   }
 
   static isFlagship(mode?: string): boolean {

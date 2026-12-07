@@ -19,7 +19,7 @@ import {
   normalizeUiScale
 } from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
-import { MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
+import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
 import { DEFAULT_SPONSOR_SERVER, SponsorBlockApi, defaultSponsorActions, normalizeSponsorServer } from '../api/SponsorBlockApi';
 
@@ -187,7 +187,7 @@ export interface AppSettings {
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   motionMode: string; // 'vivid' | 'classic'
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
-  itemEnterAnim: string; // 'scale' | 'glow' | 'float'
+  itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'
   homeLayout: string; // 'list' | 'grid2' | 'grid3' | 'large'
   homeColumns: number; // 1 | 2 | 3
   topBarWidth: string; // 'fill' | 'standard' | 'compact' | 'mini'
@@ -1305,7 +1305,7 @@ export class PrefsStore {
         out.motionMode = out.reduceMotion ? MOTION_CLASSIC : mergeStr('motionMode', def.motionMode);
         out.reduceMotion = out.motionMode === MOTION_CLASSIC;
         out.longTakeTransitionOn = mergeBool('longTakeTransitionOn', def.longTakeTransitionOn);
-        out.itemEnterAnim = mergeStr('itemEnterAnim', def.itemEnterAnim);
+        out.itemEnterAnim = Motion.normalizeItemEnterAnim(mergeStr('itemEnterAnim', def.itemEnterAnim));
         out.homeLayout = mergeStr('homeLayout', def.homeLayout);
         out.homeColumns = out.homeLayout === 'grid3' ? 3 : (out.homeLayout === 'grid2' ? 2 : 1);
         const rawTopBarW: string = mergeStr('topBarWidth', def.topBarWidth);
@@ -1825,6 +1825,7 @@ export class PrefsStore {
     next.defaultQuality = next.wifiQuality;
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
+    next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     PrefsStore.cachedSettings = next;
@@ -1843,7 +1844,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('motionMode', cfg.motionMode);
     AppStorage.setOrCreate('longTakeTransitionOn', cfg.longTakeTransitionOn);
-    AppStorage.setOrCreate('itemEnterAnim', cfg.itemEnterAnim);
+    AppStorage.setOrCreate('itemEnterAnim', Motion.normalizeItemEnterAnim(cfg.itemEnterAnim));
     AppStorage.setOrCreate('homeLayout', cfg.homeLayout);
     AppStorage.setOrCreate('homeColumns', cfg.homeColumns);
     AppStorage.setOrCreate('homeSwipeMode', cfg.homeSwipeMode);

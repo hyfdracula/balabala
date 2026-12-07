@@ -7,7 +7,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
-import { Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
+import { ENTER_ANIM_GLOW, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
@@ -581,11 +581,13 @@ export struct MorphVideoCard {
   @State private latchedFaceSrc: string = '';
   @State private coverVisible: boolean = true;
   @State private appendRevealed: boolean = true;
+  @State private appendOrder: number = -1;
   private boundCoverRemote: string = '';
   private boundFaceRemote: string = '';
   private coverRevealTimer: number = -1;
   private coverFallbackTimer: number = -1;
   private appendRevealTimer: number = -1;
+  private appendClearTimer: number = -1;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
@@ -594,20 +596,17 @@ export struct MorphVideoCard {
   aboutToAppear(): void {
     this.syncLatchedMedia(true);
     const order: number = this.lookupAppendOrder(this.item.id);
-    if (order >= 0) {
+    if (order >= 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
+      this.appendOrder = Math.min(order, 10);
       this.appendRevealed = false;
-      const delayMs: number = this.motionMode === MOTION_CLASSIC
-        ? Math.min(order, 5) * 18
-        : Math.min(order, 7) * 32;
       this.appendRevealTimer = setTimeout(() => {
         this.appendRevealTimer = -1;
-        this.getUIContext().animateTo({
-          duration: this.motionMode === MOTION_CLASSIC ? 220 : 320,
-          curve: Curve.FastOutSlowIn
-        }, () => {
-          this.appendRevealed = true;
-        });
-      }, 16 + delayMs);
+        this.appendRevealed = true;
+      }, 24);
+      this.appendClearTimer = setTimeout(() => {
+        this.appendClearTimer = -1;
+        this.appendOrder = -1;
+      }, 950);
     }
   }
 
@@ -615,6 +614,10 @@ export struct MorphVideoCard {
     if (this.appendRevealTimer >= 0) {
       clearTimeout(this.appendRevealTimer);
       this.appendRevealTimer = -1;
+    }
+    if (this.appendClearTimer >= 0) {
+      clearTimeout(this.appendClearTimer);
+      this.appendClearTimer = -1;
     }
     this.clearCoverTimers();
   }
@@ -837,6 +840,9 @@ export struct MorphVideoCard {
   }
 
   private enableBloom(): boolean {
+    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim)) {
+      return false;
+    }
     const idx: number = this.currentIndex();
     return idx < Motion.BLOOM_MAX_ITEMS && this.bloomSession > 0 && !this.morphActive;
   }
@@ -846,24 +852,36 @@ export struct MorphVideoCard {
     return this.lookupDistanceVp(this.item.id, idx * 56);
   }
 
+  private isCardRevealed(): boolean {
+    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim)) {
+      return true;
+    }
+    if (this.enableBloom() && !this.listEntered) {
+      return false;
+    }
+    return this.appendRevealed;
+  }
+
+  private isAnimatingEnter(): boolean {
+    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || !this.isCardRevealed()) {
+      return false;
+    }
+    return (this.enableBloom() && this.listEntered) || (this.appendOrder >= 0 && this.appendRevealed);
+  }
+
+  private enterAnimDistVp(): number {
+    if (this.appendOrder >= 0) {
+      return this.appendOrder * 84;
+    }
+    return this.bloomDistVp();
+  }
+
   private enterStartScale(): number {
-    if (this.itemEnterAnim === 'glow') {
-      return 0.992;
-    }
-    if (this.itemEnterAnim === 'float') {
-      return 1.0;
-    }
-    return Motion.CARD_BLOOM_SCALE_START;
+    return Motion.itemEnterStartScale(this.itemEnterAnim);
   }
 
   private enterStartLift(): number {
-    if (this.itemEnterAnim === 'glow') {
-      return 4;
-    }
-    if (this.itemEnterAnim === 'float') {
-      return 22;
-    }
-    return Motion.CARD_BLOOM_LIFT_VP;
+    return Motion.itemEnterStartLift(this.itemEnterAnim);
   }
 
   private triggerWatchLater(): void {
@@ -1329,6 +1347,24 @@ export struct MorphVideoCard {
         )
         .alignItems(VerticalAlign.Top)
         .animation(this.morphAnim())
+
+        // 微亮落位专属柔光落定层（入场瞬间柔和提亮并自然散去，零离屏滤镜开销）
+        if (this.itemEnterAnim === ENTER_ANIM_GLOW && (this.enableBloom() || this.appendOrder >= 0)) {
+          Row()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              angle: 135,
+              colors: this.themeDark
+                ? [['#42FFFFFF', 0.0], ['#1CFFFFFF', 0.55], ['#00FFFFFF', 1.0]]
+                : [['#59FFFFFF', 0.0], ['#28FFF4F7', 0.55], ['#00FFFFFF', 1.0]]
+            })
+            .opacity(this.isCardRevealed() ? 0 : 1)
+            .animation(this.isAnimatingEnter()
+              ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, ENTER_ANIM_GLOW, 36)
+              : null)
+            .hitTestBehavior(HitTestMode.None)
+        }
       }
       .width('100%')
       .height('100%')
@@ -1337,14 +1373,18 @@ export struct MorphVideoCard {
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
-      .opacity(this.enableBloom() ? (this.listEntered ? 1 : 0) : (this.appendRevealed ? 1 : 0))
-      .animation(this.enableBloom() && this.listEntered ? Motion.bloomOpacityAnimByDist(this.bloomDistVp(), this.motionMode) : null)
+      .opacity(this.isCardRevealed() ? 1 : 0)
+      .animation(this.isAnimatingEnter()
+        ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim)
+        : null)
       .scale({
-        x: this.enableBloom() && !this.listEntered ? this.enterStartScale() : (this.appendRevealed ? 1 : 0.95),
-        y: this.enableBloom() && !this.listEntered ? this.enterStartScale() : (this.appendRevealed ? 1 : 0.95)
+        x: this.isCardRevealed() ? 1 : this.enterStartScale(),
+        y: this.isCardRevealed() ? 1 : this.enterStartScale()
       })
-      .translate({ y: this.enableBloom() && !this.listEntered ? this.enterStartLift() : (this.appendRevealed ? 0 : 24) })
-      .animation(this.enableBloom() && this.listEntered ? Motion.bloomTransformAnimByDist(this.bloomDistVp(), this.motionMode) : null)
+      .translate({ y: this.isCardRevealed() ? 0 : this.enterStartLift() })
+      .animation(this.isAnimatingEnter()
+        ? Motion.itemEnterTransformAnim(this.enterAnimDistVp(), this.motionMode, this.itemEnterAnim)
+        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -1913,23 +1953,15 @@ export struct VideoCardView {
   }
 
   private enterStartScale(): number {
-    if (this.itemEnterAnim === 'glow') {
-      return 0.992;
-    }
-    if (this.itemEnterAnim === 'float') {
-      return 1.0;
-    }
-    return Motion.CARD_BLOOM_SCALE_START;
+    return Motion.itemEnterStartScale(this.itemEnterAnim);
   }
 
   private enterStartLift(): number {
-    if (this.itemEnterAnim === 'glow') {
-      return 4;
-    }
-    if (this.itemEnterAnim === 'float') {
-      return 22;
-    }
-    return Motion.CARD_BLOOM_LIFT_VP;
+    return Motion.itemEnterStartLift(this.itemEnterAnim);
+  }
+
+  private shouldUseBloom(): boolean {
+    return this.enableBloom && Motion.isItemEnterAnimEnabled(this.itemEnterAnim);
   }
 
   build() {
@@ -1997,14 +2029,18 @@ export struct VideoCardView {
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
-      .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
-      .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
+      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .scale({
-        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
-        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
+        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
+        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
       })
-      .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -2095,14 +2131,18 @@ export struct VideoCardView {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
-      .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
-      .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
+      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .scale({
-        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
-        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
+        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
+        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
       })
-      .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
@@ -2180,14 +2220,18 @@ export struct VideoCardView {
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
       .clip(true)
-      .opacity(this.enableBloom ? (this.entered ? 1 : 0) : 1)
-      .animation(this.enableBloom && this.entered ? Motion.bloomOpacityAnimByDist(this.distanceVp, this.motionMode) : null)
+      .opacity(this.shouldUseBloom() ? (this.entered ? 1 : 0) : 1)
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterOpacityAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .scale({
-        x: this.enableBloom && !this.entered ? this.enterStartScale() : 1,
-        y: this.enableBloom && !this.entered ? this.enterStartScale() : 1
+        x: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1,
+        y: this.shouldUseBloom() && !this.entered ? this.enterStartScale() : 1
       })
-      .translate({ y: this.enableBloom && !this.entered ? this.enterStartLift() : 0 })
-      .animation(this.enableBloom && this.entered ? Motion.bloomTransformAnimByDist(this.distanceVp, this.motionMode) : null)
+      .translate({ y: this.shouldUseBloom() && !this.entered ? this.enterStartLift() : 0 })
+      .animation(this.shouldUseBloom() && this.entered
+        ? Motion.itemEnterTransformAnim(this.distanceVp, this.motionMode, this.itemEnterAnim)
+        : null)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .gesture(
         LongPressGesture({ repeat: false, duration: 420 })
