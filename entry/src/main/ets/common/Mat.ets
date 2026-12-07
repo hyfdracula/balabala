@@ -198,7 +198,7 @@ export class Mat {
     return Mat.titlePillCache as uiMaterial.Material;
   }
 
-  /** 底部悬浮主导航胶囊（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感 + 随底色自动黑白反色） */
+  /** 底部悬浮主导航胶囊与底栏快捷圆钮（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感，叠加主题半透明磨砂赋色并固定高对比前景色，杜绝异质封面背景下的反色误判与发灰发暗） */
   static dockCapsule(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
@@ -206,16 +206,18 @@ export class Mat {
     const q: string = Mat.syncCache(dark, quality);
     if (Mat.dockCapsuleCache === undefined) {
       const isSoft: boolean = q === 'soft';
-      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
-        ? (dark ? '#33141A26' : '#38FFFFFF')
-        : undefined;
+      const tint: string = Mat.isLowComputeLevel()
+        ? (dark ? '#E0161B26' : '#E8FFFFFF')
+        : (isSoft
+          ? (dark ? '#BF141A26' : '#C7FFFFFF')
+          : (dark ? '#AD141A26' : '#A6FFFFFF'));
       Mat.dockCapsuleCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        isSoft ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
         tint,
         true,
         true,
         dark ? '#99FFFFFF' : '#FFFFFFFF',
-        true
+        false
       );
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
@@ -289,6 +291,21 @@ export class Mat {
     return dark ? '#A0A9B8' : '#61666D';
   }
 
+  /** 底部 Dock 栏主图标色（搜索等快捷圆钮，高对比主题纯色，不受异质封面误反色影响） */
+  static dockIcon(dark: boolean = Tokens.isDark): ResourceColor {
+    return dark ? '#F2F4F8' : '#18191C';
+  }
+
+  /** 底部 Dock 栏未选中页签图标色（兼顾清晰辨识度与选中态层级） */
+  static dockTabIcon(dark: boolean = Tokens.isDark): ResourceColor {
+    return dark ? '#DCE2EC' : '#262A33';
+  }
+
+  /** 底部 Dock 栏未选中页签文字色（兼顾清晰辨识度与选中态层级） */
+  static dockTabFg(dark: boolean = Tokens.isDark): ResourceColor {
+    return dark ? '#DCE2EC' : '#262A33';
+  }
+
   /** 悬浮胶囊/圆钮底色：原生沉浸光感开启时必须完全透明，避免遮挡材质层 */
   static floatingBg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
     if (Mat.useNativeGlass(glass, inScope, quality)) {
@@ -356,7 +373,7 @@ export class Mat {
       saturation: isSoft ? (dark ? 1.18 : 1.12) : (dark ? 1.45 : 1.35),
       brightness: dark ? 0.96 : 1.02,
       color: dense
-        ? (dark ? (isSoft ? '#88141A26' : '#6E141A26') : (isSoft ? '#A6FFFFFF' : '#85FFFFFF'))
+        ? (dark ? (isSoft ? '#B3141A26' : '#9E141A26') : (isSoft ? '#BDFFFFFF' : '#A6FFFFFF'))
         : (dark ? (isSoft ? '#5A161B26' : '#42161B26') : (isSoft ? '#78FFFFFF' : '#52FFFFFF')),
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
