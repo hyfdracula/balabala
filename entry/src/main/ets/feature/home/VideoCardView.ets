@@ -1568,9 +1568,14 @@ export struct VideoCardView {
     if (this.item.pubdate > 0) {
       parts.push(Format.relativeTime(this.item.pubdate));
     }
-    if (this.item.isLive && this.item.tname !== '') {
-      parts.push(this.item.tname);
-    } else if (!this.item.isLive && this.item.viewCount > 0) {
+    if (this.item.isLive) {
+      if (this.item.tname !== '') {
+        parts.push(this.item.tname);
+      }
+      if (this.item.liveStatus === 1 && this.item.viewCount > 0) {
+        parts.push(Format.count(this.item.viewCount) + '人气');
+      }
+    } else if (this.item.viewCount > 0) {
       parts.push(Format.count(this.item.viewCount) + '播放');
     }
     return parts.join(' · ');
@@ -1887,6 +1892,14 @@ export struct VideoCardView {
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(Tokens.rPill)
               .backgroundColor('#99000000')
+          } else if (this.item.liveStatus === 2 || this.item.badgeText === '轮播中') {
+            Text(this.item.badgeText !== '' ? this.item.badgeText : '轮播中')
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFF4D6')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#B37A4B00')
           } else {
             Row({ space: 3 }) {
               Row()
@@ -2120,6 +2133,35 @@ export struct VideoCardView {
             .width('100%')
 
           Row({ space: 5 }) {
+            if (this.item.isLive && this.item.liveStatus !== undefined) {
+              if (this.item.liveStatus === 1) {
+                Row({ space: 3 }) {
+                  Row()
+                    .width(5)
+                    .height(5)
+                    .borderRadius(2.5)
+                    .backgroundColor(Tokens.accent)
+                  Text('直播中')
+                    .fontSize(9.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                }
+                .padding({ left: 5, right: 6, top: 1.5, bottom: 1.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+              } else {
+                Text(this.item.liveStatus === 2 ? '轮播中' : '未开播')
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.item.liveStatus === 2 ? Tokens.warn : Tokens.dim2)
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .flexShrink(0)
+              }
+            }
             if (this.isPortraitCard()) {
               Text(this.portraitTagText(this.compactList || this.narrowList))
                 .fontSize(9.5)

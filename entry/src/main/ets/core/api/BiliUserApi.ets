@@ -85,6 +85,13 @@ export interface LiveRoomBrief {
   ownerFace: string;
   areaName: string;
   liveStatus: number;
+  shortId?: number;
+  online?: number;
+}
+
+export interface LiveRoomsStatusBatchResult {
+  byRoomId: Map<number, LiveRoomBrief>;
+  byUid: Map<number, LiveRoomBrief>;
 }
 
 export interface FavFolderPageResult {
@@ -1634,6 +1641,169 @@ export class BiliUserApi {
       ownerFace: baseInfo !== null ? Format.imgUrl(asStr(baseInfo['face']), 100) : '',
       areaName: asStr(roomInfo['area_name']) !== '' ? asStr(roomInfo['area_name']) : asStr(roomInfo['parent_area_name']),
       liveStatus: asNum(roomInfo['live_status'], 0)
+    };
+  }
+
+  /**
+   * 批量拉取多个直播间的实时开播状态与基础信息（支持短号/长号与 UID 兜底，游客态与登录态均可调用）：
+   * - 主通道：`/xlive/web-room/v1/index/getRoomBaseInfo`（一次最多 30 个房间号，直接返回真实 `live_status`、标题、封面、在线人气）；
+   * - 兜底通道：对仍未命中的主播 UID 调用 `/room/v1/Room/get_status_info_by_uids` 补全状态。
+   */
+  static async fetchLiveRoomsStatusBatch(
+    roomIds: number[],
+    uids: number[] = []
+  ): Promise<LiveRoomsStatusBatchResult> {
+    const byRoomId: Map<number, LiveRoomBrief> = new Map<number, LiveRoomBrief>();
+    const byUid: Map<number, LiveRoomBrief> = new Map<number, LiveRoomBrief>();
+
+    const uniqRooms: number[] = [];
+    const seenRooms: Set<number> = new Set<number>();
+    for (let i = 0; i < roomIds.length; i++) {
+      const rid: number = Math.floor(roomIds[i]);
+      if (rid > 0 && !seenRooms.has(rid)) {
+        seenRooms.add(rid);
+        uniqRooms.push(rid);
+      }
+    }
+
+    const roomChunkSize: number = 30;
+    for (let offset = 0; offset < uniqRooms.length; offset += roomChunkSize) {
+      const qsParts: string[] = ['req_biz=web_room_componet'];
+      const end: number = Math.min(uniqRooms.length, offset + roomChunkSize);
+      for (let j = offset; j < end; j++) {
+        qsParts.push('room_ids=' + String(uniqRooms[j]));
+      }
+      try {
+        const res: HttpJsonResult = await BiliHttp.getJson(
+          BILI_LIVE_BASE + '/xlive/web-room/v1/index/getRoomBaseInfo?' + qsParts.join('&'),
+          undefined,
+          { 'referer': 'https://live.bilibili.com/' }
+        );
+        if (!res.ok || res.raw === null) {
+          continue;
+        }
+        const data: Record<string, Object> | null = asObj(res.raw['data']);
+        const roomMap: Record<string, Object> | null = data !== null ? asObj(data['by_room_ids']) : null;
+        if (roomMap === null) {
+          continue;
+        }
+        const keys: string[] = Object.keys(roomMap);
+        for (let k = 0; k < keys.length; k++) {
+          const obj: Record<string, Object> | null = asObj(roomMap[keys[k]]);
+          if (obj === null) {
+            continue;
+          }
+          const realId: number = asNum(obj['room_id'], asNum(keys[k], 0));
+          const shortId: number = asNum(obj['short_id'], 0);
+          const uid: number = asNum(obj['uid'], 0);
+          if (realId <= 0 && uid <= 0) {
+            continue;
+          }
+          const rawCover: string = asStr(obj['cover']) !== ''
+            ? asStr(obj['cover'])
+            : asStr(obj['keyframe']);
+          const areaName: string = asStr(obj['area_name']) !== ''
+            ? asStr(obj['area_name'])
+            : asStr(obj['parent_area_name']);
+          const brief: LiveRoomBrief = {
+            roomId: realId,
+            shortId: shortId > 0 ? shortId : undefined,
+            title: Format.stripHtml(asStr(obj['title'])),
+            cover: Format.imgUrl(rawCover, 480),
+            ownerName: asStr(obj['uname']),
+            ownerMid: uid,
+            ownerFace: '',
+            areaName: areaName,
+            liveStatus: asNum(obj['live_status'], 0),
+            online: asNum(obj['online'], 0)
+          };
+          if (realId > 0) {
+            byRoomId.set(realId, brief);
+          }
+          if (shortId > 0) {
+            byRoomId.set(shortId, brief);
+          }
+          if (uid > 0) {
+            byUid.set(uid, brief);
+          }
+        }
+      } catch (_e) {
+      }
+    }
+
+    const missingUids: number[] = [];
+    const seenUids: Set<number> = new Set<number>();
+    for (let i = 0; i < uids.length; i++) {
+      const uid: number = Math.floor(uids[i]);
+      if (uid > 0 && !seenUids.has(uid) && !byUid.has(uid)) {
+        seenUids.add(uid);
+        missingUids.push(uid);
+      }
+    }
+
+    const uidChunkSize: number = 40;
+    for (let offset = 0; offset < missingUids.length; offset += uidChunkSize) {
+      const qsParts: string[] = [];
+      const end: number = Math.min(missingUids.length, offset + uidChunkSize);
+      for (let j = offset; j < end; j++) {
+        qsParts.push('uids[]=' + String(missingUids[j]));
+      }
+      try {
+        const res: HttpJsonResult = await BiliHttp.getJson(
+          BILI_LIVE_BASE + '/room/v1/Room/get_status_info_by_uids?' + qsParts.join('&'),
+          undefined,
+          { 'referer': 'https://live.bilibili.com/' }
+        );
+        if (!res.ok || res.raw === null) {
+          continue;
+        }
+        const statusMap: Record<string, Object> | null = asObj(res.raw['data']);
+        if (statusMap === null) {
+          continue;
+        }
+        const keys: string[] = Object.keys(statusMap);
+        for (let k = 0; k < keys.length; k++) {
+          const obj: Record<string, Object> | null = asObj(statusMap[keys[k]]);
+          if (obj === null) {
+            continue;
+          }
+          const uid: number = asNum(obj['uid'], asNum(keys[k], 0));
+          const realId: number = asNum(obj['room_id'], 0);
+          const shortId: number = asNum(obj['short_id'], 0);
+          if (uid <= 0 && realId <= 0) {
+            continue;
+          }
+          const rawCover: string = asStr(obj['cover_from_user'] ?? obj['keyframe'] ?? obj['face']);
+          const areaName: string = asStr(obj['area_v2_name'] ?? obj['area_name']);
+          const brief: LiveRoomBrief = {
+            roomId: realId,
+            shortId: shortId > 0 ? shortId : undefined,
+            title: Format.stripHtml(asStr(obj['title'])),
+            cover: Format.imgUrl(rawCover, 480),
+            ownerName: asStr(obj['uname']),
+            ownerMid: uid,
+            ownerFace: Format.imgUrl(asStr(obj['face']), 100),
+            areaName: areaName,
+            liveStatus: asNum(obj['live_status'], 0),
+            online: asNum(obj['online'], 0)
+          };
+          if (uid > 0) {
+            byUid.set(uid, brief);
+          }
+          if (realId > 0) {
+            byRoomId.set(realId, brief);
+          }
+          if (shortId > 0) {
+            byRoomId.set(shortId, brief);
+          }
+        }
+      } catch (_e) {
+      }
+    }
+
+    return {
+      byRoomId: byRoomId,
+      byUid: byUid
     };
   }
 

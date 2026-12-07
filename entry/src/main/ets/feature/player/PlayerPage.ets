@@ -891,6 +891,11 @@ export struct PlayerPage {
   private liveChatScroller: Scroller = new Scroller();
   private liveDanmakuBatch: LiveDanmakuMsg[] = [];
   private liveDanmakuFlushTimer: number = -1;
+  private liveChatScrollTimer: number = -1;
+  private liveChatScrollFollowTimer: number = -1;
+  private liveChatLastEndIdx: number = -1;
+  private liveChatScrollingUp: boolean = false;
+  private lastLiveChatSmoothScrollMs: number = 0;
   private lastLivePopUpdateTs: number = 0;
   private pageActive: boolean = true;
   private appBackgrounded: boolean = false;
@@ -5605,6 +5610,9 @@ export struct PlayerPage {
       this.danmakus = [];
       this.liveChatAutoScroll = true;
       this.liveChatUnread = 0;
+      this.liveChatLastEndIdx = -1;
+      this.liveChatScrollingUp = false;
+      this.lastLiveChatSmoothScrollMs = 0;
       this.pickedLiveMsg = null;
       this.liveScBannerDismissedId = '';
       this.liveHistoryLoadedRoomId = 0;
@@ -5672,21 +5680,108 @@ export struct PlayerPage {
     }
     if (this.liveDanmakus.length === 0) {
       this.liveDanmakus = filtered;
-      try {
-        this.liveChatScroller.scrollToIndex(filtered.length - 1, false, ScrollAlign.END);
-      } catch (_se) {
+      if (this.liveChatAutoScroll && !this.isFullscreen) {
+        this.scheduleLiveChatScrollToBottom(false, true);
       }
     }
   }
 
-  private scrollLiveChatToBottom(): void {
-    this.liveChatAutoScroll = true;
-    this.liveChatUnread = 0;
-    if (this.liveDanmakus.length > 0) {
-      try {
-        this.liveChatScroller.scrollToIndex(this.liveDanmakus.length - 1, true, ScrollAlign.END);
-      } catch (_se) {
+  private clearLiveChatScrollTimers(): void {
+    if (this.liveChatScrollTimer >= 0) {
+      clearTimeout(this.liveChatScrollTimer);
+      this.liveChatScrollTimer = -1;
+    }
+    if (this.liveChatScrollFollowTimer >= 0) {
+      clearTimeout(this.liveChatScrollFollowTimer);
+      this.liveChatScrollFollowTimer = -1;
+    }
+  }
+
+  private isLiveChatScrollerAtEndSafe(): boolean {
+    if (this.liveDanmakus.length <= 1) {
+      return true;
+    }
+    try {
+      return this.liveChatScroller.isAtEnd();
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private isLiveChatAtBottom(): boolean {
+    const total: number = this.liveDanmakus.length;
+    if (total <= 1) {
+      return true;
+    }
+    if (this.isLiveChatScrollerAtEndSafe()) {
+      return true;
+    }
+    return this.liveChatLastEndIdx >= total - 1;
+  }
+
+  private resumeLiveChatAutoScroll(): void {
+    this.liveChatScrollingUp = false;
+    if (!this.liveChatAutoScroll) {
+      this.liveChatAutoScroll = true;
+    }
+    if (this.liveChatUnread > 0) {
+      this.liveChatUnread = 0;
+    }
+  }
+
+  private performLiveChatScrollToBottom(smooth: boolean): void {
+    const total: number = this.liveDanmakus.length;
+    if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || total <= 0) {
+      return;
+    }
+    try {
+      if (smooth) {
+        this.lastLiveChatSmoothScrollMs = Date.now();
+        this.liveChatScroller.scrollToIndex(total - 1, true, ScrollAlign.END);
+      } else {
+        this.liveChatScroller.scrollToIndex(total - 1, false, ScrollAlign.END);
+        this.liveChatScroller.scrollEdge(Edge.Bottom);
       }
+    } catch (_se) {
+    }
+  }
+
+  /**
+   * 渲染帧后再执行直播弹幕区滚底：
+   * 避免刚更新 @State liveDanmakus 同步调用 scrollToIndex 时，List 尚未完成挂载/子节点 Diff/高度测量导致滚底失效或被截断。
+   */
+  private scheduleLiveChatScrollToBottom(smooth: boolean, ensureFollowUp: boolean = false): void {
+    if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
+      return;
+    }
+    this.clearLiveChatScrollTimers();
+    const delayMs: number = ensureFollowUp ? 32 : 24;
+    this.liveChatScrollTimer = setTimeout(() => {
+      this.liveChatScrollTimer = -1;
+      if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
+        return;
+      }
+      this.performLiveChatScrollToBottom(smooth);
+    }, delayMs);
+
+    if (ensureFollowUp || smooth) {
+      const followDelayMs: number = smooth ? 340 : 140;
+      this.liveChatScrollFollowTimer = setTimeout(() => {
+        this.liveChatScrollFollowTimer = -1;
+        if (this.pageDisposed || this.isFullscreen || !this.liveChatAutoScroll || this.liveDanmakus.length === 0) {
+          return;
+        }
+        if (!this.isLiveChatScrollerAtEndSafe()) {
+          this.performLiveChatScrollToBottom(false);
+        }
+      }, followDelayMs);
+    }
+  }
+
+  private scrollLiveChatToBottom(): void {
+    this.resumeLiveChatAutoScroll();
+    if (this.liveDanmakus.length > 0 && !this.isFullscreen) {
+      this.scheduleLiveChatScrollToBottom(true, true);
     }
   }
 
@@ -5696,6 +5791,7 @@ export struct PlayerPage {
       clearTimeout(this.liveDanmakuFlushTimer);
       this.liveDanmakuFlushTimer = -1;
     }
+    this.clearLiveChatScrollTimers();
   }
 
   private scheduleLiveDanmakuFlush(): void {
@@ -5713,19 +5809,21 @@ export struct PlayerPage {
     if (this.pageDisposed || this.isFullscreen || this.liveDanmakuBatch.length === 0) {
       return;
     }
+    const wasEmpty: boolean = this.liveDanmakus.length === 0;
     const incoming: LiveDanmakuMsg[] = this.liveDanmakuBatch;
     this.liveDanmakuBatch = [];
     const nextList: LiveDanmakuMsg[] = this.liveDanmakus.concat(incoming);
-    if (nextList.length > 120) {
+    const trimmedHead: boolean = nextList.length > 120;
+    if (trimmedHead) {
       nextList.splice(0, nextList.length - 120);
     }
     this.liveDanmakus = nextList;
     if (this.liveChatAutoScroll) {
-      try {
-        // 多条并发刷屏时直接定位至底部（smooth=false）避免动画堆积掉帧，单条低频消息保留轻滑
-        this.liveChatScroller.scrollToIndex(nextList.length - 1, incoming.length === 1, ScrollAlign.END);
-      } catch (_se) {
-      }
+      // 首次挂载、满 120 条头部裁剪、多条并发刷屏或高频连续到达时直接贴底，避免平滑动画堆积或越界失效
+      const now: number = Date.now();
+      const useSmooth: boolean = !wasEmpty && !trimmedHead && incoming.length === 1 &&
+        (now - this.lastLiveChatSmoothScrollMs) >= 360;
+      this.scheduleLiveChatScrollToBottom(useSmooth, wasEmpty || trimmedHead);
     } else {
       this.liveChatUnread += incoming.length;
     }
@@ -5848,6 +5946,9 @@ export struct PlayerPage {
           isSelf: true
         };
         this.dmHitBridge.pushLocal(selfOverlay);
+        if (overrideText === undefined && !this.liveChatAutoScroll) {
+          this.scrollLiveChatToBottom();
+        }
         Haptics.success();
         Toast.ok('直播弹幕已发送');
       } else {
@@ -7420,8 +7521,12 @@ export struct PlayerPage {
     if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
       this.flushPendingSecondaryLoads();
     }
-    if (this.param.isLive === true && this.liveDanmakuBatch.length > 0) {
-      this.flushLiveDanmakuBatch();
+    if (this.param.isLive === true) {
+      if (this.liveDanmakuBatch.length > 0) {
+        this.flushLiveDanmakuBatch();
+      } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
+        this.scheduleLiveChatScrollToBottom(false, true);
+      }
     }
     if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
       const restoreQn: number = this.portraitQualityBeforeFs;
@@ -7640,8 +7745,12 @@ export struct PlayerPage {
       if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
       }
-      if (this.param.isLive === true && this.liveDanmakuBatch.length > 0) {
-        this.flushLiveDanmakuBatch();
+      if (this.param.isLive === true) {
+        if (this.liveDanmakuBatch.length > 0) {
+          this.flushLiveDanmakuBatch();
+        } else if (this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
+          this.scheduleLiveChatScrollToBottom(false, true);
+        }
       }
       if (this.portraitQualityBeforeFs > 0 && this.portraitQualityBeforeFs !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         const restoreQn: number = this.portraitQualityBeforeFs;
@@ -15975,30 +16084,70 @@ export struct PlayerPage {
                 .cachedCount(6)
                 .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6, bottom: 8 })
                 .scrollBar(BarState.Off)
+                .onAreaChange((oldArea: Area, newArea: Area) => {
+                  const oldH: number = Number(oldArea.height);
+                  const newH: number = Number(newArea.height);
+                  if (this.liveChatAutoScroll && !this.isFullscreen && this.liveDanmakus.length > 0 &&
+                    Math.abs(newH - oldH) > 2) {
+                    this.scheduleLiveChatScrollToBottom(false, false);
+                  }
+                })
                 .onScrollIndex((_start: number, end: number) => {
-                  const total: number = this.liveDanmakus.length;
-                  if (total <= 0) {
+                  this.liveChatLastEndIdx = end;
+                })
+                .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
+                  const isUserSource: boolean =
+                    scrollSource === ScrollSource.DRAG ||
+                    scrollSource === ScrollSource.FLING ||
+                    scrollSource === ScrollSource.OTHER_USER_INPUT ||
+                    scrollSource === ScrollSource.SCROLL_BAR ||
+                    scrollSource === ScrollSource.SCROLL_BAR_FLING;
+                  if (!isUserSource) {
                     return;
                   }
-                  const nearEnd: boolean = end >= total - 2;
-                  if (nearEnd) {
-                    if (!this.liveChatAutoScroll) {
-                      this.liveChatAutoScroll = true;
+                  if (scrollOffset < -1) {
+                    // 用户主动上翻历史弹幕：立即中止待执行的滚底任务，避免抢手
+                    this.liveChatScrollingUp = true;
+                    this.clearLiveChatScrollTimers();
+                  } else if (scrollOffset > 1) {
+                    this.liveChatScrollingUp = false;
+                  }
+                })
+                .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+                  if (scrollState !== ScrollState.Scroll && scrollState !== ScrollState.Fling) {
+                    return;
+                  }
+                  if (scrollOffset < -1) {
+                    this.liveChatScrollingUp = true;
+                    this.clearLiveChatScrollTimers();
+                    if (this.liveChatAutoScroll && !this.isLiveChatScrollerAtEndSafe()) {
+                      this.liveChatAutoScroll = false;
                     }
-                    if (this.liveChatUnread > 0) {
-                      this.liveChatUnread = 0;
+                  } else if (scrollOffset > 1) {
+                    this.liveChatScrollingUp = false;
+                    if (!this.liveChatAutoScroll && this.isLiveChatScrollerAtEndSafe()) {
+                      this.resumeLiveChatAutoScroll();
                     }
-                  } else if (this.liveChatAutoScroll && total > 6) {
-                    this.liveChatAutoScroll = false;
+                  }
+                })
+                .onReachEnd(() => {
+                  if (!this.liveChatAutoScroll && !this.liveChatScrollingUp) {
+                    this.resumeLiveChatAutoScroll();
+                  }
+                })
+                .onScrollStop(() => {
+                  this.liveChatScrollingUp = false;
+                  if (!this.liveChatAutoScroll && this.isLiveChatAtBottom()) {
+                    this.resumeLiveChatAutoScroll();
                   }
                 })
 
-                if (!this.liveChatAutoScroll && this.liveChatUnread > 0) {
+                if (!this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
                   Row({ space: 4 }) {
                     SymbolGlyph($r('sys.symbol.chevron_down'))
                       .fontSize(12)
                       .fontColor([Tokens.accentInk])
-                    Text(this.liveChatUnread + ' 条新弹幕')
+                    Text(this.liveChatUnread > 0 ? (this.liveChatUnread + ' 条新弹幕') : '回到底部')
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Tokens.accentInk)
@@ -16493,6 +16642,9 @@ export struct PlayerPage {
       );
       this.syncAutoFullscreenFromWindow(true);
       this.syncGravitySensorWatch();
+      if (this.param.isLive === true && !this.isFullscreen && this.liveChatAutoScroll && this.liveDanmakus.length > 0) {
+        this.scheduleLiveChatScrollToBottom(false, false);
+      }
       this.syncAutoSystemPiP();
     })
     .onHidden((reason?: VisibilityChangeReason) => {
