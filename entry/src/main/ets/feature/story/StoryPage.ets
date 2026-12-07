@@ -378,6 +378,9 @@ export struct StoryPage {
   private readonly aiMainScopeKey: string = 'story_main_' + String(Date.now());
   private readonly aiSubScopeKey: string = 'story_sub_' + String(Date.now());
   @State private subRoot: CommentItem | null = null;
+  private commentListScroller: Scroller = new Scroller();
+  private savedCommentScrollY: number = 0;
+  private commentScrollRestoreTimer: number = -1;
   @State private subReplies: CommentItem[] = [];
   @State private subLoading: boolean = false;
   @State private subLoadingMore: boolean = false;
@@ -2337,6 +2340,8 @@ export struct StoryPage {
       this.subReplyTarget = null;
       this.subEmoteOpen = false;
       this.commentEmoteOpen = false;
+      this.savedCommentScrollY = 0;
+      this.clearCommentScrollRestoreTimer();
     }, false, !expandedFull);
     if (expandedFull) {
       const vpW: number = this.storyViewportWidth();
@@ -2354,9 +2359,7 @@ export struct StoryPage {
         if (this.subEmoteOpen) {
           this.subEmoteOpen = false;
         } else {
-          this.subRoot = null;
-          this.subReplyTarget = null;
-          this.subEmoteOpen = false;
+          this.closeStorySubReplies();
         }
         return;
       }
@@ -2834,6 +2837,7 @@ export struct StoryPage {
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.clearVrFovHudTimer();
+    this.clearCommentScrollRestoreTimer();
     this.sessionSeq += 1;
     void SafeArea.setKeepScreenOn(false);
     SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -3118,6 +3122,8 @@ export struct StoryPage {
     this.commentEmoteOpen = false;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
+    this.savedCommentScrollY = 0;
+    this.clearCommentScrollRestoreTimer();
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -3161,6 +3167,8 @@ export struct StoryPage {
     this.commentEmoteOpen = false;
     this.expandedCommentIds = [];
     this.unfoldedAiCommentIds = [];
+    this.savedCommentScrollY = 0;
+    this.clearCommentScrollRestoreTimer();
     this.subRoot = null;
     this.subReplies = [];
     this.subReplyTarget = null;
@@ -3202,6 +3210,8 @@ export struct StoryPage {
     let reqSeq: number = this.commentReqSeq;
     if (reset) {
       reqSeq = ++this.commentReqSeq;
+      this.savedCommentScrollY = 0;
+      this.clearCommentScrollRestoreTimer();
       this.commentPage = 1;
       this.commentsLoading = true;
       this.commentsHasMore = true;
@@ -3293,6 +3303,8 @@ export struct StoryPage {
     }
     Haptics.tick();
     this.commentSortMode = mode;
+    this.savedCommentScrollY = 0;
+    this.clearCommentScrollRestoreTimer();
     this.comments = [];
     void this.loadStoryComments(true);
   }
@@ -3328,8 +3340,49 @@ export struct StoryPage {
     });
   }
 
+  private clearCommentScrollRestoreTimer(): void {
+    if (this.commentScrollRestoreTimer >= 0) {
+      clearTimeout(this.commentScrollRestoreTimer);
+      this.commentScrollRestoreTimer = -1;
+    }
+  }
+
+  private closeStorySubReplies(): void {
+    this.subRoot = null;
+    this.subReplyTarget = null;
+    this.subEmoteOpen = false;
+    const targetY: number = this.savedCommentScrollY;
+    if (targetY > 1) {
+      this.clearCommentScrollRestoreTimer();
+      this.commentScrollRestoreTimer = setTimeout(() => {
+        this.commentScrollRestoreTimer = -1;
+        if (this.pageDisposed || !this.commentSheetOpen || this.subRoot !== null) {
+          return;
+        }
+        try {
+          const off = this.commentListScroller.currentOffset();
+          const curY: number = off !== undefined ? off.yOffset : 0;
+          if (Number.isFinite(curY) && curY < 1 && targetY > 20) {
+            this.commentListScroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
+          }
+        } catch (_e) {
+        }
+      }, 32);
+    }
+  }
+
   private openStorySubReplies(c: CommentItem): void {
     Haptics.tap();
+    this.clearCommentScrollRestoreTimer();
+    if (this.subRoot === null) {
+      try {
+        const off = this.commentListScroller.currentOffset();
+        const curY: number = off !== undefined ? off.yOffset : 0;
+        this.savedCommentScrollY = Number.isFinite(curY) && curY > 0 ? curY : 0;
+      } catch (_e) {
+        this.savedCommentScrollY = 0;
+      }
+    }
     this.subRoot = c;
     this.subReplyTarget = null;
     this.subReplyDraft = '';
@@ -3830,6 +3883,21 @@ export struct StoryPage {
 
   @Builder
   storyCommentSheet() {
+    // 主评论层与楼中楼层通过 Stack 分层叠加：主评论层使用 Visibility.Hidden 保持组件树与 List 滚动位置不卸载，
+    // 返回主评论区时立即原位恢复，不跳回顶部
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.storyMainCommentView()
+      if (this.subRoot !== null) {
+        this.storySubReplyView()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
+  storySubReplyView() {
     Column({ space: 0 }) {
       if (this.subRoot !== null) {
         // 楼中楼全部回复视图（支持无限加载、按设置隐藏楼主原消息、点赞、带图/表情回复）
@@ -3845,9 +3913,7 @@ export struct StoryPage {
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
             Haptics.tick();
-            this.subRoot = null;
-            this.subReplyTarget = null;
-            this.subEmoteOpen = false;
+            this.closeStorySubReplies();
           })
 
           Column({ space: 2 }) {
@@ -3893,6 +3959,10 @@ export struct StoryPage {
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
             this.subRoot = null;
+            this.subReplyTarget = null;
+            this.subEmoteOpen = false;
+            this.savedCommentScrollY = 0;
+            this.clearCommentScrollRestoreTimer();
             this.commentSheetOpen = false;
           })
         }
@@ -4245,7 +4315,16 @@ export struct StoryPage {
           bottom: this.isCompactStoryCommentSheet() ? 10 : 18
         })
         .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
-      } else {
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Tokens.bg)
+  }
+
+  @Builder
+  storyMainCommentView() {
+    Column({ space: 0 }) {
         // 主评论列表（支持无限分页上滑加载、按热度/按时间排序、点赞、内联热评预览与点击进入楼中楼）
         Row({ space: 8 }) {
           Text('评论 ' + (this.commentServerTotal > 0
@@ -4424,7 +4503,7 @@ export struct StoryPage {
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
         } else {
-          List({ space: 14 }) {
+          List({ space: 14, scroller: this.commentListScroller }) {
             ForEach(this.comments, (c: CommentItem, cIdx: number) => {
               ListItem() {
                 if (this.isAiFolded(c, 'sm_' + c.rpid)) {
@@ -4759,11 +4838,12 @@ export struct StoryPage {
           bottom: this.isCompactStoryCommentSheet() ? 10 : 18
         })
         .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
-      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Tokens.bg)
+    .visibility(this.subRoot === null ? Visibility.Visible : Visibility.Hidden)
+    .hitTestBehavior(this.subRoot === null ? HitTestMode.Default : HitTestMode.None)
+    .enabled(this.subRoot === null)
   }
 
   @Builder
@@ -6103,7 +6183,7 @@ export struct StoryPage {
       }
       if (this.commentSheetOpen) {
         if (this.subRoot !== null) {
-          this.subRoot = null;
+          this.closeStorySubReplies();
         } else {
           this.commentSheetOpen = false;
         }
