@@ -132,15 +132,23 @@ export class HomeLayoutCalc {
     return resolveFeedColumns(winWidthVp, pref);
   }
 
-  static rectOf(index: number, layout: string, feedWidthVp: number, winWidthVp: number): CardRect {
+  static rectOf(
+    index: number,
+    layout: string,
+    feedWidthVp: number,
+    winWidthVp: number,
+    fontScale: number = 1.0
+  ): CardRect {
     const safeIdx: number = index < 0 ? 0 : index;
     const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
+    const fsMul: number = Number.isFinite(fontScale) && fontScale > 1.0 ? Math.min(1.65, fontScale) : 1.0;
 
     if (layout === 'list') {
       const cols: number = resolveListColumns(winWidthVp);
       const gapX: number = 10;
       const gapY: number = 10;
-      const cardH: number = 112;
+      const infoH: number = Math.round(92 * (1 + (fsMul - 1) * 0.72));
+      const cardH: number = infoH + 20;
       const cardW: number = cols > 1 ? (width - gapX * (cols - 1)) / cols : width;
       const col: number = safeIdx % cols;
       const row: number = Math.floor(safeIdx / cols);
@@ -150,7 +158,7 @@ export class HomeLayoutCalc {
         w: cardW,
         h: cardH,
         coverH: 92,
-        infoH: 92,
+        infoH: infoH,
         cols: cols,
         gapY: gapY
       };
@@ -161,7 +169,7 @@ export class HomeLayoutCalc {
       const cardW: number = cap > 0 ? Math.min(width, cap) : width;
       const x: number = Math.max(0, Math.round((width - cardW) / 2));
       const coverH: number = Math.round(cardW / 1.77);
-      const infoH: number = 84;
+      const infoH: number = Math.round(84 * (1 + (fsMul - 1) * 0.85));
       const cardH: number = coverH + infoH;
       const gapY: number = 12;
       return {
@@ -182,7 +190,8 @@ export class HomeLayoutCalc {
     const gapY: number = isGrid3 ? 8 : 11;
     const cardW: number = (width - gapX * (cols - 1)) / cols;
     const coverH: number = Math.round(cardW / (isGrid3 ? 1.55 : 1.72));
-    const infoH: number = isGrid3 ? 62 : 78;
+    const baseInfoH: number = isGrid3 ? 62 : 78;
+    const infoH: number = Math.round(baseInfoH * (1 + (fsMul - 1) * 0.88));
     const cardH: number = coverH + infoH;
     const col: number = safeIdx % cols;
     const row: number = Math.floor(safeIdx / cols);
@@ -198,20 +207,33 @@ export class HomeLayoutCalc {
     };
   }
 
-  static totalHeight(count: number, layout: string, feedWidthVp: number, winWidthVp: number): number {
+  static totalHeight(
+    count: number,
+    layout: string,
+    feedWidthVp: number,
+    winWidthVp: number,
+    fontScale: number = 1.0
+  ): number {
     if (count <= 0) {
       return 0;
     }
-    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp);
+    const last: CardRect = HomeLayoutCalc.rectOf(count - 1, layout, feedWidthVp, winWidthVp, fontScale);
     return last.y + last.h;
   }
 
   /** 根据当前滚动位置反推可视区首张锚点卡片下标，保证切列时视线不丢失 */
-  static anchorIndexAt(scrollY: number, count: number, layout: string, feedWidthVp: number, winWidthVp: number): number {
+  static anchorIndexAt(
+    scrollY: number,
+    count: number,
+    layout: string,
+    feedWidthVp: number,
+    winWidthVp: number,
+    fontScale: number = 1.0
+  ): number {
     if (count <= 1 || scrollY <= 24) {
       return 0;
     }
-    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp);
+    const probe: CardRect = HomeLayoutCalc.rectOf(0, layout, feedWidthVp, winWidthVp, fontScale);
     const rowStep: number = probe.h + probe.gapY;
     if (rowStep <= 0) {
       return 0;
@@ -549,6 +571,7 @@ export struct MorphVideoCard {
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;
@@ -790,7 +813,7 @@ export struct MorphVideoCard {
   }
 
   private currentRect(): CardRect {
-    return HomeLayoutCalc.rectOf(this.currentIndex(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+    return HomeLayoutCalc.rectOf(this.currentIndex(), this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
   }
 
   private listCoverW(): number {
@@ -1106,6 +1129,7 @@ export struct MorphVideoCard {
                   .backgroundColor('#FFFFFF')
                 Text('直播')
                   .fontSize(9.5)
+                  .maxFontScale(1.18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FFFFFF')
               }
@@ -1116,11 +1140,14 @@ export struct MorphVideoCard {
               Row({ space: 3 }) {
                 SymbolGlyph($r('sys.symbol.play_circle'))
                   .fontSize(11)
+                  .maxFontScale(1.18)
                   .fontColor(['#F2FFFFFF'])
                 Text(Format.count(this.item.viewCount))
                   .fontSize(10.5)
+                  .maxFontScale(1.18)
                   .fontColor('#F2FFFFFF')
               }
+              .visibility(this.layoutMode === 'grid3' ? Visibility.None : Visibility.Visible)
               .opacity(this.layoutMode === 'grid3' ? 0 : 1)
               .animation(Motion.fadeOpts())
             }
@@ -1128,6 +1155,7 @@ export struct MorphVideoCard {
             if (!this.item.isLive && this.item.duration > 0) {
               Text(Format.duration(this.item.duration))
                 .fontSize(this.layoutMode === 'grid3' ? 9.5 : 10.5)
+                .maxFontScale(1.18)
                 .fontColor('#FFFFFF')
                 .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                 .borderRadius(5)
@@ -1142,6 +1170,7 @@ export struct MorphVideoCard {
           if (this.showBadgeChip()) {
             Text(this.item.badgeText)
               .fontSize(9.5)
+              .maxFontScale(1.18)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -1157,6 +1186,7 @@ export struct MorphVideoCard {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
               .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
+              .maxFontScale(1.15)
               .fontColor(['#F2FFFFFF'])
           }
           .width(this.layoutMode === 'grid3' ? 22 : 26)
@@ -1287,7 +1317,7 @@ export struct MorphVideoCard {
           y: this.layoutMode === 'list' ? 10 : this.currentRect().coverH
         })
         .width(this.layoutMode === 'list' ? Math.max(100, this.currentRect().w - this.listCoverW() - 30) : this.currentRect().w)
-        .height(this.layoutMode === 'list' ? 92 : this.currentRect().infoH)
+        .height(this.currentRect().infoH)
         .padding(
           this.layoutMode === 'list'
             ? { left: 0, right: 0, top: 0, bottom: 0 }
@@ -1387,6 +1417,7 @@ export struct VideoCardView {
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
 
   @State private menuOpen: boolean = false;
   @State private dislikeMenuOpen: boolean = false;

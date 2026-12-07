@@ -121,10 +121,10 @@ export class SafeArea {
       const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
       const topRaw: number = Number(p.getSync('lastTopInset', '0') as string);
       const botRaw: number = Number(p.getSync('lastBottomInset', '0') as string);
-      if (Number.isFinite(topRaw) && topRaw >= 28 && topRaw <= 72) {
+      if (Number.isFinite(topRaw) && topRaw >= 20 && topRaw <= 96) {
         AppStorage.setOrCreate('topInset', Math.ceil(topRaw));
       }
-      if (Number.isFinite(botRaw) && botRaw >= 12 && botRaw <= 44) {
+      if (Number.isFinite(botRaw) && botRaw >= 8 && botRaw <= 60) {
         AppStorage.setOrCreate('bottomInset', Math.ceil(botRaw));
       }
     } catch (_e) {
@@ -210,19 +210,19 @@ export class SafeArea {
     const cutTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_CUTOUT);
     const rawTop: number = SafeArea.toVp(win, Math.max(sysTop, cutTop));
     const prevTop: number | undefined = AppStorage.get<number>('topInset');
-    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 28 && prevTop <= 72
+    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 20 && prevTop <= 96
       ? Math.ceil(prevTop)
       : 40;
-    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(72, Math.max(28, Math.ceil(rawTop)));
+    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(96, Math.max(20, Math.ceil(rawTop)));
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
     const rawBot: number = SafeArea.toVp(win, Math.max(sysBot, navBot));
     const prevBot: number | undefined = AppStorage.get<number>('bottomInset');
-    const safePrevBot: number = prevBot !== undefined && Number.isFinite(prevBot) && prevBot >= 12 && prevBot <= 44
+    const safePrevBot: number = prevBot !== undefined && Number.isFinite(prevBot) && prevBot >= 8 && prevBot <= 60
       ? Math.ceil(prevBot)
       : 20;
-    const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(44, Math.max(12, Math.ceil(rawBot)));
+    const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(60, Math.max(8, Math.ceil(rawBot)));
 
     AppStorage.setOrCreate('topInset', topVp);
     AppStorage.setOrCreate('bottomInset', botVp);

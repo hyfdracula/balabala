@@ -11,6 +11,13 @@ import {
   VideoCardItem,
   VideoNoteItem
 } from '../../common/Types';
+import {
+  DisplayScale,
+  FONT_SCALE_DEFAULT,
+  UI_SCALE_DEFAULT,
+  normalizeFontScale,
+  normalizeUiScale
+} from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
 import { MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
@@ -174,6 +181,8 @@ export interface AppSettings {
   themeMode: string; // 'auto' | 'light' | 'dark'
   pureBlackDark: boolean; // AMOLED 纯黑深色模式（对齐 PiliNara）
   accentId: string;
+  fontScale: number; // 0 跟随系统 | 0.80~1.50 独立字体缩放倍率
+  uiScale: number; // 0 跟随系统 | 0.75~1.25 界面显示缩放倍率
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
   motionMode: string; // 'vivid' | 'classic'
@@ -441,6 +450,8 @@ export function defaultAppSettings(): AppSettings {
     themeMode: THEME_AUTO,
     pureBlackDark: false,
     accentId: 'pink',
+    fontScale: FONT_SCALE_DEFAULT,
+    uiScale: UI_SCALE_DEFAULT,
     hdsOn: true,
     materialQuality: 'exquisite',
     motionMode: MOTION_VIVID,
@@ -1286,6 +1297,8 @@ export class PrefsStore {
         out.themeMode = mergeStr('themeMode', def.themeMode);
         out.pureBlackDark = mergeBool('pureBlackDark', def.pureBlackDark);
         out.accentId = mergeStr('accentId', def.accentId);
+        out.fontScale = normalizeFontScale(mergeNum('fontScale', def.fontScale));
+        out.uiScale = normalizeUiScale(mergeNum('uiScale', def.uiScale));
         out.materialQuality = mergeStr('materialQuality', def.materialQuality);
         out.hdsOn = out.materialQuality !== 'smooth' && mergeBool('hdsOn', def.hdsOn);
         out.reduceMotion = mergeBool('reduceMotion', def.reduceMotion);
@@ -1806,6 +1819,8 @@ export class PrefsStore {
 
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
+    next.fontScale = normalizeFontScale(next.fontScale);
+    next.uiScale = normalizeUiScale(next.uiScale);
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
     next.defaultQuality = next.wifiQuality;
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
@@ -1821,6 +1836,9 @@ export class PrefsStore {
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
+    DisplayScale.syncFromSettings(cfg.fontScale, cfg.uiScale);
+    AppStorage.setOrCreate('fontScale', cfg.fontScale);
+    AppStorage.setOrCreate('uiScale', cfg.uiScale);
     AppStorage.setOrCreate('hdsOn', cfg.hdsOn);
     AppStorage.setOrCreate('materialQuality', cfg.materialQuality);
     AppStorage.setOrCreate('motionMode', cfg.motionMode);

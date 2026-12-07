@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
 import { DiagLog } from '../common/DiagLog';
+import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
 import { SafeArea } from '../common/SafeArea';
@@ -58,6 +59,10 @@ export default class EntryAbility extends UIAbility {
     AvPlayerController.warmPool();
     void LocalMpdServer.shared().warmUp();
     const cfg: AppSettings = PrefsStore.settings();
+    DisplayScale.setDensityRefreshCallback(() => {
+      Adaptive.refreshFromWindow(true, false);
+    });
+    DisplayScale.initAbility(this.context, cfg.fontScale, cfg.uiScale);
     PrefsStore.syncRuntimeAppStorage(cfg);
     applyAccentColor(cfg.accentId);
 
@@ -77,6 +82,7 @@ export default class EntryAbility extends UIAbility {
     const resumedFromBackground: boolean = this.hasBeenBackground;
     this.hasBeenBackground = false;
     DiagLog.record('APP', 'onForeground');
+    DisplayScale.onForeground();
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
@@ -127,6 +133,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    DisplayScale.onConfigurationUpdate(newConfig);
     Adaptive.refreshFromWindow(false);
     const mode: string = AppStorage.get<string>('themeMode') ?? THEME_AUTO;
     if (isApplyingColorMode()) {
@@ -248,6 +255,7 @@ export default class EntryAbility extends UIAbility {
         SafeArea.syncWindowBackground(Tokens.bg, true);
         SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
         Adaptive.attach(win);
+        DisplayScale.attachWindowStage(windowStage, win);
         SafeArea.setKeyboardResize(win);
       });
     } catch (err) {
@@ -261,6 +269,7 @@ export default class EntryAbility extends UIAbility {
     this.detachWindowStageEvents();
     InAppPipManager.disposeAllHandoffs();
     AvPlayerController.teardownBackgroundTasks();
+    DisplayScale.detach();
     Adaptive.detach();
     SafeArea.detach();
     AppCtx.clearWindow();

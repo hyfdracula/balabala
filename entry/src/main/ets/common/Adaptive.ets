@@ -1,5 +1,6 @@
 import { display, window } from '@kit.ArkUI';
 import { AppCtx } from './AppCtx';
+import { DisplayScale } from './DisplayScale';
 import { SafeArea } from './SafeArea';
 import { Tokens } from './Tokens';
 
@@ -295,6 +296,7 @@ export class Adaptive {
     if (nextMode > 0) {
       Adaptive.displayMode = nextMode;
     }
+    DisplayScale.onDisplayOrFoldChanged();
     Adaptive.refreshFromWindow(true, changed);
     Adaptive.scheduleFoldSettleRefresh();
   };
@@ -311,6 +313,7 @@ export class Adaptive {
       }
       Adaptive.displayMode = nextMode;
       Adaptive.fold = nextFold;
+      DisplayScale.onDisplayOrFoldChanged();
       Adaptive.refreshFromWindow(true, true);
       Adaptive.scheduleFoldSettleRefresh();
     };
@@ -334,6 +337,9 @@ export class Adaptive {
       nowLarge !== Adaptive.lastLargeScreen;
     Adaptive.fold = nextFold;
     Adaptive.displayMode = nextMode;
+    if (foldOrFormChanged) {
+      DisplayScale.onDisplayOrFoldChanged();
+    }
     Adaptive.refreshFromWindow(foldOrFormChanged, foldOrFormChanged);
   };
 

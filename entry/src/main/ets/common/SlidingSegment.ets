@@ -257,6 +257,7 @@ export struct SlidingSegment {
             .fontSize(this.resolvedFontSize())
             .minFontSize(this.equalWidth && !this.scrollable ? 9 : this.resolvedFontSize())
             .maxFontSize(this.resolvedFontSize())
+            .maxFontScale(1.2)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Clip })
             .textAlign(TextAlign.Center)

@@ -12,6 +12,22 @@ import {
   ParsedIconCombo
 } from '../../common/AppIconCatalog';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_PRESETS,
+  FONT_SCALE_SYSTEM,
+  ScalePreset,
+  UI_SCALE_MAX,
+  UI_SCALE_MIN,
+  UI_SCALE_PRESETS,
+  UI_SCALE_SYSTEM,
+  fontScaleSummary,
+  normalizeFontScale,
+  normalizeUiScale,
+  uiScaleSummary
+} from '../../common/DisplayScale';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { BloomWaveTracker, Motion, MOTION_CLASSIC, MOTION_VIVID } from '../../common/Motion';
@@ -130,16 +146,26 @@ export struct SettingsAppearancePage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+  @StorageLink('sysFontScale') sysFontScale: number = 1.0;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
+  @StorageLink('effectiveUiScale') effectiveUiScale: number = 1.0;
+  @StorageLink('uiScaleClamped') uiScaleClamped: boolean = false;
+  @StorageLink('uiScaleSupported') uiScaleSupported: boolean = true;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'layout' | 'anim' | 'material' | 'topBarW' | 'dockW' | 'dockL'
+  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'anim' | 'material' | 'topBarW' | 'dockW' | 'dockL'
   @State private sheetOpen: boolean = false;
+  @State private fontSliderPct: number = 100;
+  @State private fontSliding: boolean = false;
+  @State private uiSliderPct: number = 100;
+  @State private uiSliding: boolean = false;
   @State private motionPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private entered: boolean = true;
@@ -180,8 +206,71 @@ export struct SettingsAppearancePage {
   }
 
   private openSheet(kind: string): void {
+    if (kind === 'fontScale') {
+      const base: number = this.cfg.fontScale === FONT_SCALE_SYSTEM ? this.sysFontScale : this.cfg.fontScale;
+      this.fontSliderPct = Math.max(80, Math.min(150, Math.round(base * 100)));
+      this.fontSliding = false;
+    } else if (kind === 'uiScale') {
+      const base: number = this.cfg.uiScale === UI_SCALE_SYSTEM ? this.effectiveUiScale : this.cfg.uiScale;
+      this.uiSliderPct = Math.max(75, Math.min(125, Math.round(base * 100)));
+      this.uiSliding = false;
+    }
     this.activeSheet = kind;
     this.sheetOpen = true;
+  }
+
+  private commitFontScale(nextScale: number, showTip: boolean = false): void {
+    const normalized: number = normalizeFontScale(nextScale);
+    this.fontSliding = false;
+    const displayBase: number = normalized === FONT_SCALE_SYSTEM ? this.sysFontScale : normalized;
+    this.fontSliderPct = Math.max(80, Math.min(150, Math.round(displayBase * 100)));
+    this.save((c: AppSettings) => {
+      c.fontScale = normalized;
+    });
+    if (showTip) {
+      Toast.ok('字体大小已设为「' + fontScaleSummary(normalized) + '」');
+    }
+  }
+
+  private commitUiScale(nextScale: number, showTip: boolean = false): void {
+    const normalized: number = normalizeUiScale(nextScale);
+    this.uiSliding = false;
+    const displayBase: number = normalized === UI_SCALE_SYSTEM ? 1.0 : normalized;
+    this.uiSliderPct = Math.max(75, Math.min(125, Math.round(displayBase * 100)));
+    this.save((c: AppSettings) => {
+      c.uiScale = normalized;
+    });
+    if (showTip) {
+      Toast.ok('界面缩放已设为「' + uiScaleSummary(normalized) + '」');
+    }
+  }
+
+  private fontPreviewMultiplier(): number {
+    if (!this.fontSliding) {
+      return 1.0;
+    }
+    const curEff: number = this.effectiveFontScale > 0.4 ? this.effectiveFontScale : 1.0;
+    return (this.fontSliderPct / 100) / curEff;
+  }
+
+  private fontBadgeText(): string {
+    if (this.fontSliding) {
+      return this.fontSliderPct + '%';
+    }
+    if (this.cfg.fontScale === FONT_SCALE_SYSTEM) {
+      return '跟随系统 · ' + Math.round(this.sysFontScale * 100) + '%';
+    }
+    return fontScaleSummary(this.cfg.fontScale);
+  }
+
+  private uiBadgeText(): string {
+    if (this.uiSliding) {
+      return this.uiSliderPct + '%';
+    }
+    if (this.cfg.uiScale === UI_SCALE_SYSTEM) {
+      return '跟随系统 · ' + Math.round(this.effectiveUiScale * 100) + '%';
+    }
+    return uiScaleSummary(this.cfg.uiScale);
   }
 
   private optionLabel(list: PickOption[], id: string): string {
@@ -307,6 +396,466 @@ export struct SettingsAppearancePage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.activeSheet === 'fontScale') {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row() {
+            Text('字体大小')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxFontScale(1.15)
+            Blank()
+            if (this.cfg.fontScale !== FONT_SCALE_DEFAULT) {
+              Text('恢复标准')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .margin({ right: 8 })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitFontScale(FONT_SCALE_DEFAULT, true);
+                })
+            }
+            Text(this.fontBadgeText())
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .maxFontScale(1.15)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 实时字号预览卡片（滑动期间零延迟实时缩放预览，松手或点选即全站秒生效）
+          Column({ space: 6 }) {
+            Text('实时字号预览')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .maxFontScale(1.1)
+              .width('100%')
+            Text('【4K】鸿蒙原生体验分享：更舒适清晰的追番与刷视频字号')
+              .fontSize(Tokens.fsBody * this.fontPreviewMultiplier())
+              .lineHeight(20 * this.fontPreviewMultiplier())
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+            Text('BalaBala 频道 · 12.8万播放 · 刚刚')
+              .fontSize(Tokens.fsCaption * this.fontPreviewMultiplier())
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+            Text('评论预览：字号放大后，评论区长文、动态与专栏阅读都会同步变得更清晰省眼。')
+              .fontSize(Tokens.fsFoot * this.fontPreviewMultiplier())
+              .lineHeight(19 * this.fontPreviewMultiplier())
+              .fontColor(Tokens.dim)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+
+          // 跟随系统字体开关
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('跟随系统字体')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxFontScale(1.15)
+              Text('开启后自动同步鸿蒙系统字体大小（当前系统 ' + Math.round(this.sysFontScale * 100) + '%）')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.cfg.fontScale === FONT_SCALE_SYSTEM })
+              .selectedColor(Tokens.accent)
+              .onChange((val: boolean) => {
+                Haptics.toggle(val);
+                if (val) {
+                  this.commitFontScale(FONT_SCALE_SYSTEM, false);
+                } else {
+                  const fallback: number = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, this.sysFontScale));
+                  this.commitFontScale(fallback, false);
+                }
+              })
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+
+          // 精细滑动调节条 + 步进按钮
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.minus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.max(80, this.fontSliderPct - 5);
+                this.commitFontScale(nextPct / 100, false);
+              })
+
+              Slider({
+                value: this.fontSliderPct,
+                min: 80,
+                max: 150,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .blockColor('#FFFFFF')
+                .trackColor(Tokens.surface3)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  const snapped: number = Math.max(80, Math.min(150, Math.round(v / 5) * 5));
+                  this.fontSliderPct = snapped;
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.fontSliding = true;
+                  } else {
+                    Haptics.tick();
+                    this.commitFontScale(snapped / 100, false);
+                  }
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.min(150, this.fontSliderPct + 5);
+                this.commitFontScale(nextPct / 100, false);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text('80% 小')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+              Blank()
+              Text('100% 标准')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+              Blank()
+              Text('150% 特大')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+            }
+            .width('100%')
+            .padding({ left: 42, right: 42 })
+          }
+          .width('100%')
+
+          // 快捷档位胶囊
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(FONT_SCALE_PRESETS, (p: ScalePreset) => {
+              Text(p.label + ' ' + p.shortLabel)
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
+                  ? FontWeight.Bold
+                  : FontWeight.Medium)
+                .fontColor(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
+                  ? Tokens.accentInk
+                  : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.cfg.fontScale !== FONT_SCALE_SYSTEM && Math.abs(this.cfg.fontScale - p.scale) < 0.005
+                  ? Tokens.accent
+                  : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitFontScale(p.scale, false);
+                })
+            }, (p: ScalePreset) => 'fs_' + p.shortLabel)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 560 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    } else if (this.activeSheet === 'uiScale') {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row() {
+            Text('界面缩放')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxFontScale(1.15)
+            Blank()
+            if (this.cfg.uiScale !== UI_SCALE_SYSTEM) {
+              Text('恢复跟随系统')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .margin({ right: 8 })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitUiScale(UI_SCALE_SYSTEM, true);
+                })
+            }
+            Text(this.uiBadgeText())
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .maxFontScale(1.15)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // 当前窗口显示密度状态卡
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.aspectratio'))
+                .fontSize(16)
+                .maxFontScale(1.15)
+                .fontColor([Tokens.accent])
+              Text('当前逻辑视口宽度 ' + this.winWidthVp + ' vp · 生效比例 ' + Math.round(this.effectiveUiScale * 100) + '%')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxFontScale(1.15)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Text('整体调节卡片、按钮、图标与文字的显示比例：缩小可一屏展示更多视频与评论，放大让页面更清晰易点，不影响视频播放画质。')
+              .fontSize(11.5)
+              .lineHeight(17)
+              .fontColor(Tokens.dim)
+              .maxFontScale(1.15)
+              .width('100%')
+
+            if (this.uiScaleClamped) {
+              Text('提示：当前屏幕密度已达系统允许上限，已自动按最高可用缩放比例生效。')
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor(Tokens.warn)
+                .maxFontScale(1.15)
+                .width('100%')
+            }
+            if (!this.uiScaleSupported) {
+              Text('提示：当前设备形态或窗口模式暂不支持自定义窗口缩放，已保持系统默认比例。')
+                .fontSize(11)
+                .lineHeight(16)
+                .fontColor(Tokens.warn)
+                .maxFontScale(1.15)
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface2)
+          .border({ width: 0.5, color: Tokens.line })
+
+          // 跟随系统显示大小开关
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('跟随系统显示大小')
+                .fontSize(Tokens.fsBody)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+                .maxFontScale(1.15)
+              Text('关闭后可为 BalaBala 单独设定全局界面缩放比例')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.15)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.cfg.uiScale === UI_SCALE_SYSTEM })
+              .selectedColor(Tokens.accent)
+              .onChange((val: boolean) => {
+                Haptics.toggle(val);
+                if (val) {
+                  this.commitUiScale(UI_SCALE_SYSTEM, false);
+                } else {
+                  const fallback: number = Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, this.effectiveUiScale));
+                  this.commitUiScale(fallback, false);
+                }
+              })
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+
+          // 精细滑动调节条 + 步进按钮
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.minus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.max(75, this.uiSliderPct - 5);
+                this.commitUiScale(nextPct / 100, false);
+              })
+
+              Slider({
+                value: this.uiSliderPct,
+                min: 75,
+                max: 125,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .blockColor('#FFFFFF')
+                .trackColor(Tokens.surface3)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  const snapped: number = Math.max(75, Math.min(125, Math.round(v / 5) * 5));
+                  this.uiSliderPct = snapped;
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    this.uiSliding = true;
+                  } else {
+                    Haptics.tick();
+                    this.commitUiScale(snapped / 100, false);
+                  }
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(15)
+                  .maxFontScale(1.1)
+                  .fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextPct: number = Math.min(125, this.uiSliderPct + 5);
+                this.commitUiScale(nextPct / 100, false);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text('75% 极紧凑')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+              Blank()
+              Text('100% 标准')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+              Blank()
+              Text('125% 放大')
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxFontScale(1.1)
+            }
+            .width('100%')
+            .padding({ left: 42, right: 42 })
+          }
+          .width('100%')
+
+          // 快捷档位胶囊
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(UI_SCALE_PRESETS, (p: ScalePreset) => {
+              Text(p.label + ' ' + p.shortLabel)
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
+                  ? FontWeight.Bold
+                  : FontWeight.Medium)
+                .fontColor(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
+                  ? Tokens.accentInk
+                  : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.cfg.uiScale !== UI_SCALE_SYSTEM && Math.abs(this.cfg.uiScale - p.scale) < 0.005
+                  ? Tokens.accent
+                  : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitUiScale(p.scale, false);
+                })
+            }, (p: ScalePreset) => 'us_' + p.shortLabel)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 560 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'theme') {
       OptionSheetContent({
         title: '主题模式',
@@ -541,6 +1090,55 @@ export struct SettingsAppearancePage {
                 ? Motion.bloomTransformAnimByDist(this.cardDist('c_theme', 40), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_theme', n); })
+
+              SettingsGroupTitle({
+                label: '显示与缩放',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_scale', 110)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_scale', n); })
+
+              Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.textformat_size_square'),
+                  title: '字体大小',
+                  subtitle: '独立调节全站文字字号，或跟随系统字体设置',
+                  valueText: fontScaleSummary(this.cfg.fontScale),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_scale', 140),
+                  onTap: () => { this.openSheet('fontScale'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.aspectratio'),
+                  title: '界面缩放',
+                  subtitle: '整体调节卡片、图标与控件显示密度（不影响视频画质）',
+                  valueText: uiScaleSummary(this.cfg.uiScale),
+                  showArrow: false,
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_scale', 140),
+                  onTap: () => { this.openSheet('uiScale'); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_scale', 140), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_scale', 140), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_scale', n); })
 
               if (!this.simpleSettingsMode) {
                 SettingsGroupTitle({
@@ -906,7 +1504,8 @@ export struct SettingsAppearancePage {
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
           }
         .width('100%')
         .height('100%')

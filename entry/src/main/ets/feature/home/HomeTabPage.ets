@@ -163,6 +163,7 @@ struct HomeFeedCanvas {
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
 
   @State private subIdStr: string = 'popular';
   @State private subIdNum: number = 0;
@@ -454,13 +455,15 @@ struct HomeFeedCanvas {
         gridCount,
         this.layoutMode,
         prevFeedW,
-        prevWinW
+        prevWinW,
+        this.effectiveFontScale
       );
       const oldRect: CardRect = HomeLayoutCalc.rectOf(
         this.pendingResizeAnchorIdx,
         this.layoutMode,
         prevFeedW,
-        prevWinW
+        prevWinW,
+        this.effectiveFontScale
       );
       this.pendingResizeDeltaInside = gridVisibleY - oldRect.y;
       this.pendingResizeHasAnchor = true;
@@ -481,7 +484,13 @@ struct HomeFeedCanvas {
         return;
       }
       const curHeroOff: number = this.heroOffsetVp();
-      const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+      const newRect: CardRect = HomeLayoutCalc.rectOf(
+        anchorIdx,
+        this.layoutMode,
+        this.feedWidthVp,
+        this.feedWinWidthVp,
+        this.effectiveFontScale
+      );
       const targetY: number = Math.max(0, newRect.y + deltaInsideCard + curHeroOff + 10);
       this.topBarTracker.suppress(520);
       this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: false });
@@ -512,12 +521,13 @@ struct HomeFeedCanvas {
       gridCount,
       oldLayout,
       this.feedWidthVp,
-      this.feedWinWidthVp
+      this.feedWinWidthVp,
+      this.effectiveFontScale
     );
     let targetScrollY: number = 0;
     if (scrollY > heroOff + 24 && gridCount > 0) {
-      const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp);
-      const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp);
+      const oldRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, oldLayout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
+      const newRect: CardRect = HomeLayoutCalc.rectOf(anchorIdx, nextLayout, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
       const deltaInsideCard: number = gridVisibleY - oldRect.y;
       targetScrollY = Math.max(0, newRect.y + deltaInsideCard + heroOff + 10);
     }
@@ -696,7 +706,7 @@ struct HomeFeedCanvas {
       }
       contentH = FloatingBarSpec.contentTopPad(this.topInset, true) +
         this.heroOffsetVp() +
-        HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp);
+        HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale);
     }
     const remainVp: number = contentH - (y + this.scrollViewportH);
     // 距底部约 2~3 屏卡片（<= 720vp）时提前静默预拉取，消除撞底等待卡顿感
@@ -1530,7 +1540,7 @@ struct HomeFeedCanvas {
                   }, (item: VideoCardItem) => item.id)
                 }
                 .width('100%')
-                .height(HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp))
+                .height(HomeLayoutCalc.totalHeight(this.gridItems().length, this.layoutMode, this.feedWidthVp, this.feedWinWidthVp, this.effectiveFontScale))
                 .animation(this.morphActive ? Motion.baseElastic() : null)
                 .onAreaChange((_o: Area, n: Area) => {
                   if (this.isActive) {

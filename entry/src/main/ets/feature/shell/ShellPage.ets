@@ -86,20 +86,27 @@ export struct ShellPage {
   }
 
   private resolvedCapsuleWidth(): number {
+    let raw: number;
     if (this.dockWidth === 'standard') {
-      return 248;
+      raw = 248;
+    } else if (this.dockWidth === 'compact') {
+      raw = 212;
+    } else if (this.dockWidth === 'mini') {
+      raw = 182;
+    } else {
+      const base: number = this.storyEntryOn ? 204 : 236;
+      if (this.winWidthVp >= BREAKPOINT_SM_END) {
+        raw = this.storyEntryOn ? 220 : 256;
+      } else {
+        raw = this.winWidthVp < 370 ? base - 16 : base;
+      }
     }
-    if (this.dockWidth === 'compact') {
-      return 212;
-    }
-    if (this.dockWidth === 'mini') {
-      return 182;
-    }
-    const base: number = this.storyEntryOn ? 204 : 236;
-    if (this.winWidthVp >= BREAKPOINT_SM_END) {
-      return this.storyEntryOn ? 220 : 256;
-    }
-    return this.winWidthVp < 370 ? base - 16 : base;
+    // 防止大界面缩放导致窄逻辑视口下底部胶囊与快捷圆钮横向溢出屏幕
+    const pad: number = resolvePagePad(this.winWidthVp);
+    const orb: number = this.orbSize();
+    const extraOrbs: number = this.storyEntryOn ? 2 : 1;
+    const maxAvail: number = Math.max(152, Math.floor(this.winWidthVp - pad * 2 - extraOrbs * (orb + 10)));
+    return Math.min(raw, maxAvail);
   }
 
   private orbSize(): number {
@@ -181,6 +188,7 @@ export struct ShellPage {
     Column({ space: this.dockWidth === 'mini' ? 1 : 3 }) {
       SymbolGlyph(this.tabSymbol(i, this.tabIdx === i))
         .fontSize(this.dockWidth === 'mini' ? 19 : 21)
+        .maxFontScale(1.15)
         .fontColor([this.tabIdx === i
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
           : Mat.dockTabIcon(this.themeDark)])
@@ -188,6 +196,7 @@ export struct ShellPage {
       if (this.dockWidth !== 'mini') {
         Text(label)
           .fontSize(10.5)
+          .maxFontScale(1.15)
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
@@ -234,6 +243,7 @@ export struct ShellPage {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.magnifyingglass'))
         .fontSize(21)
+        .maxFontScale(1.15)
         .fontColor([Mat.dockIcon(this.themeDark)])
     }
     .id(this.searchOrbNodeId)
@@ -259,6 +269,7 @@ export struct ShellPage {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.play_circle_fill'))
         .fontSize(22)
+        .maxFontScale(1.15)
         .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
     }
     .id(this.storyOrbNodeId)

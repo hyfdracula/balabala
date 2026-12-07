@@ -133,6 +133,7 @@ export struct GlassSymbolButton {
         if (this.replaceTrigger >= 0) {
           SymbolGlyph(this.symbol)
             .fontSize(this.iconSize)
+            .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
@@ -142,6 +143,7 @@ export struct GlassSymbolButton {
         } else {
           SymbolGlyph(this.symbol)
             .fontSize(this.iconSize)
+            .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
@@ -161,6 +163,7 @@ export struct GlassSymbolButton {
       if (this.badgeCount > 0) {
         Text(this.badgeText())
           .fontSize(9.5)
+          .maxFontScale(1.15)
           .fontWeight(FontWeight.Bold)
           .fontColor('#FFFFFF')
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -219,6 +222,7 @@ export struct FloatingTitlePill {
         Row({ space: 4 }) {
           Text(this.title)
             .fontSize(this.subtitle !== '' ? 14.5 : 16)
+            .maxFontScale(1.15)
             .fontWeight(FontWeight.Bold)
             .fontColor(Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
             .maxLines(1)
@@ -228,6 +232,7 @@ export struct FloatingTitlePill {
           if (this.trailingSymbol !== undefined) {
             SymbolGlyph(this.trailingSymbol)
               .fontSize(12)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
           }
         }
@@ -244,6 +249,7 @@ export struct FloatingTitlePill {
             }
             Text(this.subtitle)
               .fontSize(10.5)
+              .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
               .fontColor(Mat.floatingSubFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
               .maxLines(1)
@@ -296,12 +302,14 @@ export struct FloatingTextPill {
       if (this.leadingSymbol !== undefined) {
         SymbolGlyph(this.leadingSymbol)
           .fontSize(13)
+          .maxFontScale(1.15)
           .fontColor([this.accentText
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
       }
       Text(this.label)
         .fontSize(Tokens.fsFoot)
+        .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.accentText
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
