@@ -337,6 +337,15 @@ export class HomeRcmdCache {
     }, 80);
   }
 
+  /** 生成首页快照隔离上下文指纹（隔离账号、推荐源与游客模式，筛选规则由恢复时实时过滤） */
+  static snapshotContextKey(): string {
+    const cfg: AppSettings = PrefsStore.settings();
+    const mid: number = BiliHttp.cookieMid();
+    const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
+    const guest: string = cfg.guestRcmdMode ? '1' : '0';
+    return String(mid) + '|' + mode + '|' + guest;
+  }
+
   /** 生成推荐上下文指纹：隔离账号、推荐源（web/app/merge）、游客模式及筛选阈值/白名单配置 */
   static currentContextKey(): string {
     const cfg: AppSettings = PrefsStore.settings();

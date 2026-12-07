@@ -1,5 +1,6 @@
 import { BREAKPOINT_SM_END, resolveBangumiColumns, resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
+import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -11,6 +12,7 @@ import { Tokens } from '../../common/Tokens';
 import { BangumiCardItem, PlayerRouteParam, StoryRouteParam, UpSpaceRouteParam, VideoCardItem } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { avToBv } from '../../core/net/Md5';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
@@ -265,6 +267,14 @@ struct HomeChannelPane {
     }
   }
 
+  private loadValidHomeSnapshot(): VideoCardItem[] {
+    const raw: VideoCardItem[] = PrefsStore.loadHomeSnapshot(HomeRcmdCache.snapshotContextKey());
+    if (raw.length === 0) {
+      return [];
+    }
+    return HomeFilterEngine.filterVideosForScope(raw, 'rcmd');
+  }
+
   private ensureLoaded(triggerBloom: boolean): void {
     if (this.hasLoadedOnce) {
       return;
@@ -282,10 +292,25 @@ struct HomeChannelPane {
         return;
       }
 
+      const autoRefreshOnEnter: boolean = PrefsStore.settings().enterAutoRefresh;
+      const snap: VideoCardItem[] = this.loadValidHomeSnapshot();
+      if (!autoRefreshOnEnter && snap.length > 0) {
+        this.firstRcmdLoaded = true;
+        this.pageNum = 2;
+        this.setFeedItems(snap, false);
+        this.listEntered = true;
+        HomeRcmdCache.setSessionItems(snap);
+        HomeRcmdCache.cacheItemsCoversInBackground(snap);
+        LocalMpdServer.shared().preconnectCdn();
+        HomeRcmdCache.scheduleRefill(this.recommendPageSize(), snap);
+        DiagLog.record('CACHE', 'RCMD_COLD_KEEP_SNAP items=' + String(snap.length));
+        return;
+      }
+
       const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet();
       if (pooled !== null && pooled.length > 0) {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
-        const prevSnap: VideoCardItem[] = keepOld ? PrefsStore.loadHomeSnapshot() : [];
+        const prevSnap: VideoCardItem[] = keepOld ? snap : [];
         const display: VideoCardItem[] = (keepOld && prevSnap.length > 0)
           ? this.mergeKeepOldRcmd(pooled, prevSnap)
           : pooled;
@@ -293,14 +318,13 @@ struct HomeChannelPane {
         this.pageNum = 2;
         this.setFeedItems(display, false);
         this.listEntered = true;
-        PrefsStore.saveHomeSnapshot(display);
+        PrefsStore.saveHomeSnapshot(display, HomeRcmdCache.snapshotContextKey());
         HomeRcmdCache.setSessionItems(display);
         LocalMpdServer.shared().preconnectCdn();
         HomeRcmdCache.scheduleRefill(this.recommendPageSize(), display);
         return;
       }
 
-      const snap: VideoCardItem[] = PrefsStore.loadHomeSnapshot();
       if (snap.length > 0) {
         this.setFeedItems(snap, false);
         this.listEntered = true;
@@ -942,7 +966,7 @@ struct HomeChannelPane {
               this.triggerWaveReveal();
             }
           }
-          PrefsStore.saveHomeSnapshot(this.items);
+          PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
           HomeRcmdCache.setSessionItems(this.items);
           this.pageNum = 2;
           this.errorMsg = '';
@@ -956,12 +980,16 @@ struct HomeChannelPane {
         // 上滑加载更多优先直接消费本地预缓存池（含已落地封面，0ms 瞬时出卡），随即 80ms 内后台补池
         const pooledMore: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(this.buildDedupKeySet(this.items), 0);
         if (pooledMore !== null && pooledMore.length > 0) {
+          const prevLen: number = this.items.length;
           const merged: VideoCardItem[] = this.items.slice();
           for (let i = 0; i < pooledMore.length; i++) {
             merged.push(pooledMore[i]);
           }
           this.markAppendedCards(pooledMore);
           this.setFeedItems(merged, false);
+          if (prevLen < 24) {
+            PrefsStore.saveHomeSnapshot(merged, HomeRcmdCache.snapshotContextKey());
+          }
           HomeRcmdCache.setSessionItems(merged);
           this.pageNum += 1;
           this.loadingMore = false;
@@ -1018,7 +1046,7 @@ struct HomeChannelPane {
           }
         }
         if (this.tabId === 'rcmd') {
-          PrefsStore.saveHomeSnapshot(this.items);
+          PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
           HomeRcmdCache.setSessionItems(this.items);
           HomeRcmdCache.cacheItemsCoversInBackground(res.items);
           HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items);
@@ -1027,6 +1055,7 @@ struct HomeChannelPane {
         }
         this.scheduleViewportFillCheck();
       } else {
+        const prevLen: number = this.items.length;
         const merged: VideoCardItem[] = this.items.slice();
         const existingKeys: Set<string> = this.buildDedupKeySet(merged);
         const added: VideoCardItem[] = [];
@@ -1044,6 +1073,9 @@ struct HomeChannelPane {
           this.setFeedItems(merged, false);
         }
         if (this.tabId === 'rcmd') {
+          if (prevLen < 24 && added.length > 0) {
+            PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
+          }
           HomeRcmdCache.setSessionItems(this.items);
           if (added.length > 0) {
             HomeRcmdCache.cacheItemsCoversInBackground(added);
@@ -1194,7 +1226,7 @@ struct HomeChannelPane {
     if (this.tabId === 'rcmd') {
       HomeRcmdCache.removeByOwnerMid(item.ownerMid);
       HomeRcmdCache.setSessionItems(remaining);
-      PrefsStore.saveHomeSnapshot(remaining);
+      PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
     } else {
       this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
     }
@@ -1207,7 +1239,7 @@ struct HomeChannelPane {
     this.setFeedItems(remaining, true);
     if (this.tabId === 'rcmd') {
       HomeRcmdCache.setSessionItems(remaining);
-      PrefsStore.saveHomeSnapshot(remaining);
+      PrefsStore.saveHomeSnapshot(remaining, HomeRcmdCache.snapshotContextKey());
     } else {
       this.sharedItemsCache.set(this.currentCacheKey(), remaining.slice());
     }

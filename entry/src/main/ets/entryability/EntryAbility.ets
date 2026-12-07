@@ -22,6 +22,7 @@ const TAG: string = 'BalaBala';
 export default class EntryAbility extends UIAbility {
   private windowStageRef: window.WindowStage | null = null;
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
+  private hasBeenBackground: boolean = false;
 
   private detachWindowStageEvents(): void {
     if (this.windowStageRef !== null && this.windowStageEventCb !== null) {
@@ -63,6 +64,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    const resumedFromBackground: boolean = this.hasBeenBackground;
+    this.hasBeenBackground = false;
     DiagLog.record('APP', 'onForeground');
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
@@ -72,7 +75,7 @@ export default class EntryAbility extends UIAbility {
       SafeArea.syncWindowBackground('#000000', false);
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
-    if (PrefsStore.settings().enterAutoRefresh) {
+    if (resumedFromBackground && PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
     } else {
       HomeRcmdCache.scheduleRefillIfLow();
@@ -85,6 +88,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.hasBeenBackground = true;
     DiagLog.record('APP', 'onBackground');
     AvPlayerController.notifyAppBackground(true);
   }

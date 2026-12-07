@@ -1189,6 +1189,20 @@ export class PrefsStore {
     }
   }
 
+  private static flushPrefSync(): void {
+    if (PrefsStore.pref === null) {
+      return;
+    }
+    try {
+      PrefsStore.pref.flushSync();
+    } catch (_fs) {
+      try {
+        void PrefsStore.pref.flush();
+      } catch (_fa) {
+      }
+    }
+  }
+
   private static putStr(key: string, val: string): void {
     if (PrefsStore.pref === null) {
       return;
@@ -1784,6 +1798,7 @@ export class PrefsStore {
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     PrefsStore.cachedSettings = next;
     PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(next));
+    PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(next);
   }
 
@@ -2063,7 +2078,13 @@ export class PrefsStore {
 
   // ===================== 首页冷启动快照 =====================
 
-  static loadHomeSnapshot(): VideoCardItem[] {
+  static loadHomeSnapshot(expectedContextKey?: string): VideoCardItem[] {
+    if (expectedContextKey !== undefined && expectedContextKey !== '') {
+      const savedCtx: string = PrefsStore.getStr('home_rcmd_snap_ctx', '');
+      if (savedCtx !== '' && savedCtx !== expectedContextKey) {
+        return [];
+      }
+    }
     const raw: string = PrefsStore.getStr('home_rcmd_snap', '');
     if (raw === '') {
       return [];
@@ -2076,9 +2097,15 @@ export class PrefsStore {
     }
   }
 
-  static saveHomeSnapshot(items: VideoCardItem[]): void {
+  static saveHomeSnapshot(items: VideoCardItem[], contextKey?: string): void {
     const trimmed: VideoCardItem[] = items.slice(0, 24);
     PrefsStore.putStr('home_rcmd_snap', JSON.stringify(trimmed));
+    if (trimmed.length === 0) {
+      PrefsStore.putStr('home_rcmd_snap_ctx', '');
+    } else if (contextKey !== undefined) {
+      PrefsStore.putStr('home_rcmd_snap_ctx', contextKey);
+    }
+    PrefsStore.flushPrefSync();
   }
 
   // ===================== 搜索历史与屏蔽 =====================
