@@ -409,9 +409,9 @@ export struct DanmakuOverlay {
     }
     for (let i = this.active.length - 1; i >= 0; i--) {
       const a: ActiveDanmaku = this.active[i];
-      const topY: number = a.y - 5;
-      const botY: number = a.y + a.fontPx + 7;
-      if (tapX >= a.x - 8 && tapX <= a.x + a.width + 12 && tapY >= topY && tapY <= botY) {
+      const topY: number = a.y - 8;
+      const botY: number = a.y + a.fontPx + 10;
+      if (tapX >= a.x - 10 && tapX <= a.x + a.width + 14 && tapY >= topY && tapY <= botY) {
         return a.item;
       }
     }

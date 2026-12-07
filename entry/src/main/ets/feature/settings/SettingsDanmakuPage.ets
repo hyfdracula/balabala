@@ -529,7 +529,7 @@ export struct SettingsDanmakuPage {
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '启用点击弹幕互动',
-                  subtitle: '视频与直播画布均可点选飘过的弹幕，一键复制、屏蔽词或屏蔽发送者',
+                  subtitle: '点选画布飘过的弹幕，一键点赞、复制、屏蔽词或屏蔽发送者',
                   isOn: this.cfg.danmakuClickEnabled,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.danmakuClickEnabled = v; }); }
                 })

@@ -171,7 +171,29 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
   return out;
 }
 
+export interface DanmakuLikeStat {
+  likes: number;
+  userLike: boolean;
+}
+
+export interface DanmakuThumbupResult {
+  ok: boolean;
+  code: number;
+  message: string;
+}
+
+export interface DanmakuSendResult {
+  ok: boolean;
+  dmidStr: string;
+}
+
 export class BiliDanmakuApi {
+  /** 判断是否为 B 站真实数值型弹幕 ID（排除本地占位 self_/dm_ 与直播弹幕） */
+  static isRealDanmakuId(id: string): boolean {
+    const clean: string = id.trim();
+    return clean.length >= 6 && /^\d+$/.test(clean);
+  }
+
   /** 拉取指定分片（每片 6 分钟，segmentIndex 从 1 开始）并在 TaskPool 后台线程完成解码 */
   static async fetchSegment(cid: number, segmentIndex: number): Promise<DanmakuItem[]> {
     if (cid <= 0 || segmentIndex <= 0) {
@@ -192,7 +214,100 @@ export class BiliDanmakuApi {
     }
   }
 
-  static async sendDanmaku(
+  /** 批量查询弹幕点赞数与当前登录用户是否已点赞（/x/v2/dm/thumbup/stats） */
+  static async fetchDanmakuLikeStats(cid: number, dmIds: string[]): Promise<Map<string, DanmakuLikeStat>> {
+    const out: Map<string, DanmakuLikeStat> = new Map<string, DanmakuLikeStat>();
+    if (cid <= 0 || dmIds.length === 0) {
+      return out;
+    }
+    const validIds: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < dmIds.length && validIds.length < 50; i++) {
+      const id: string = dmIds[i].trim();
+      if (BiliDanmakuApi.isRealDanmakuId(id) && !seen.has(id)) {
+        seen.add(id);
+        validIds.push(id);
+      }
+    }
+    if (validIds.length === 0) {
+      return out;
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/dm/thumbup/stats',
+      {
+        'oid': String(cid),
+        'ids': validIds.join(',')
+      }
+    );
+    if (!res.ok || res.raw === null) {
+      return out;
+    }
+    const dataObj = res.raw['data'] as Record<string, Object> | undefined;
+    if (dataObj === undefined || dataObj === null || typeof dataObj !== 'object') {
+      return out;
+    }
+    const keys: string[] = Object.keys(dataObj);
+    for (let i = 0; i < keys.length; i++) {
+      const k: string = keys[i];
+      const entry = dataObj[k] as Record<string, Object> | undefined;
+      if (entry === undefined || entry === null || typeof entry !== 'object') {
+        continue;
+      }
+      const likesNum: number = Number(entry['likes'] ?? 0);
+      const userLikeNum: number = Number(entry['user_like'] ?? 0);
+      const idKey: string = typeof entry['id_str'] === 'string' && String(entry['id_str']) !== ''
+        ? String(entry['id_str'])
+        : k;
+      out.set(idKey, {
+        likes: Number.isFinite(likesNum) && likesNum > 0 ? Math.floor(likesNum) : 0,
+        userLike: userLikeNum === 1
+      });
+    }
+    return out;
+  }
+
+  /** 给视频弹幕点赞或取消点赞（/x/v2/dm/thumbup/add：op=1 点赞，op=2 取消点赞） */
+  static async thumbupDanmaku(cid: number, dmId: string, like: boolean): Promise<DanmakuThumbupResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号后再点赞弹幕' };
+    }
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return { ok: false, code: -111, message: '登录凭证已失效，请重新登录' };
+    }
+    const cleanId: string = dmId.trim();
+    if (cid <= 0 || !BiliDanmakuApi.isRealDanmakuId(cleanId)) {
+      return { ok: false, code: -400, message: '该弹幕暂不支持点赞' };
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/dm/thumbup/add',
+      {
+        'oid': String(cid),
+        'dmid': cleanId,
+        'op': like ? '1' : '2',
+        'platform': 'web_player',
+        'csrf': csrf
+      }
+    );
+    if (res.ok || (like && res.code === 65006) || (!like && res.code === 65004)) {
+      return { ok: true, code: res.code, message: '' };
+    }
+    let msg: string = res.message;
+    if (res.code === -101) {
+      msg = '请先登录 B 站账号后再点赞弹幕';
+    } else if (res.code === -111) {
+      msg = '登录校验失败，请重新登录';
+    } else if (res.code === 36106) {
+      msg = '该弹幕已被删除';
+    } else if (res.code === 36805) {
+      msg = '当前视频暂不支持弹幕点赞';
+    } else if (msg === '') {
+      msg = like ? '弹幕点赞失败，请稍后重试' : '取消弹幕点赞失败，请稍后重试';
+    }
+    return { ok: false, code: res.code, message: msg };
+  }
+
+  static async sendDanmakuWithId(
     bvid: string,
     cid: number,
     msg: string,
@@ -200,10 +315,10 @@ export class BiliDanmakuApi {
     mode: number = 1,
     color: number = 16777215,
     fontSize: number = 25
-  ): Promise<boolean> {
+  ): Promise<DanmakuSendResult> {
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || bvid === '' || cid <= 0 || msg.trim() === '') {
-      return false;
+      return { ok: false, dmidStr: '' };
     }
     const cleanMode: number = (mode === 4 || mode === 5) ? mode : 1;
     const cleanFont: number = fontSize === 18 ? 18 : 25;
@@ -223,6 +338,31 @@ export class BiliDanmakuApi {
         'rnd': String(Date.now() * 1000),
         'csrf': csrf
       }
+    );
+    let dmidStr: string = '';
+    if (res.ok && res.raw !== null) {
+      const dataObj = res.raw['data'] as Record<string, Object> | undefined;
+      if (dataObj !== undefined && dataObj !== null) {
+        const rawStr: string = String(dataObj['dmid_str'] ?? '');
+        if (BiliDanmakuApi.isRealDanmakuId(rawStr)) {
+          dmidStr = rawStr;
+        }
+      }
+    }
+    return { ok: res.ok, dmidStr: dmidStr };
+  }
+
+  static async sendDanmaku(
+    bvid: string,
+    cid: number,
+    msg: string,
+    progressMs: number,
+    mode: number = 1,
+    color: number = 16777215,
+    fontSize: number = 25
+  ): Promise<boolean> {
+    const res: DanmakuSendResult = await BiliDanmakuApi.sendDanmakuWithId(
+      bvid, cid, msg, progressMs, mode, color, fontSize
     );
     return res.ok;
   }

@@ -60,7 +60,12 @@ import { BiliUserApi, OwnerCardStats } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { SponsorBlockApi } from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
-import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
+import {
+  BiliDanmakuApi,
+  DanmakuLikeStat,
+  DanmakuSendResult,
+  DanmakuThumbupResult
+} from '../../core/danmaku/DanmakuProto';
 import {
   DANMAKU_SEND_COLORS,
   DanmakuQuickPanel,
@@ -681,6 +686,15 @@ export struct PlayerPage {
   @State private speedSheetOpen: boolean = false;
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
+  @State private dmListSheetOpen: boolean = false;
+  @State private dmListFilter: string = 'near'; // 'near' | 'all'
+  @State private dmListQuery: string = '';
+  @State private dmListLoading: boolean = false;
+  @State private dmListAnchorMs: number = 0;
+  @State private dmLikeRev: number = 0;
+  private dmLikeStats: Map<string, DanmakuLikeStat> = new Map<string, DanmakuLikeStat>();
+  private dmLikePending: Set<string> = new Set<string>();
+  private dmStatsFetched: Set<string> = new Set<string>();
   @State private moreSheetOpen: boolean = false;
   @State private castSheetOpen: boolean = false;
   @State private castSessionReady: boolean = false;
@@ -3071,15 +3085,221 @@ export struct PlayerPage {
     PrefsStore.saveSettings(cfg);
   }
 
-  private showPickedDanmaku(dm: DanmakuItem): void {
-    this.pickedDanmaku = dm;
+  private resetDanmakuLikeCache(): void {
+    this.dmLikeStats.clear();
+    this.dmLikePending.clear();
+    this.dmStatsFetched.clear();
+    this.dmListQuery = '';
+    this.dmListAnchorMs = 0;
+    this.pickedDanmaku = null;
+    if (this.pickedDmHideTimer >= 0) {
+      clearTimeout(this.pickedDmHideTimer);
+      this.pickedDmHideTimer = -1;
+    }
+    this.dmLikeRev += 1;
+  }
+
+  private canLikeDanmaku(dm: DanmakuItem): boolean {
+    return this.param.isLive !== true && this.currentCid > 0 && BiliDanmakuApi.isRealDanmakuId(dm.id);
+  }
+
+  private isDanmakuLiked(dm: DanmakuItem): boolean {
+    const _rev: number = this.dmLikeRev;
+    if (_rev < 0) {
+      return false;
+    }
+    const stat: DanmakuLikeStat | undefined = this.dmLikeStats.get(dm.id);
+    if (stat !== undefined) {
+      return stat.userLike;
+    }
+    return dm.isLiked === true;
+  }
+
+  private danmakuLikeCount(dm: DanmakuItem): number {
+    const _rev: number = this.dmLikeRev;
+    if (_rev < 0) {
+      return 0;
+    }
+    const stat: DanmakuLikeStat | undefined = this.dmLikeStats.get(dm.id);
+    if (stat !== undefined) {
+      return stat.likes;
+    }
+    return dm.likeCount ?? 0;
+  }
+
+  private schedulePickedDmAutoHide(delayMs: number = 5500): void {
     if (this.pickedDmHideTimer >= 0) {
       clearTimeout(this.pickedDmHideTimer);
     }
     this.pickedDmHideTimer = setTimeout(() => {
       this.pickedDmHideTimer = -1;
       this.pickedDanmaku = null;
-    }, 4500);
+    }, delayMs);
+  }
+
+  private fetchDanmakuLikeStatsBatch(items: DanmakuItem[], force: boolean = false): void {
+    if (this.param.isLive === true || this.currentCid <= 0 || items.length === 0) {
+      return;
+    }
+    const cidSnap: number = this.currentCid;
+    const ids: string[] = [];
+    for (let i = 0; i < items.length && ids.length < 40; i++) {
+      const id: string = items[i].id.trim();
+      if (!BiliDanmakuApi.isRealDanmakuId(id)) {
+        continue;
+      }
+      if (!force && this.dmStatsFetched.has(id)) {
+        continue;
+      }
+      this.dmStatsFetched.add(id);
+      ids.push(id);
+    }
+    if (ids.length === 0) {
+      return;
+    }
+    void BiliDanmakuApi.fetchDanmakuLikeStats(cidSnap, ids).then((stats: Map<string, DanmakuLikeStat>) => {
+      if (this.pageDisposed || cidSnap !== this.currentCid || stats.size === 0) {
+        return;
+      }
+      stats.forEach((val: DanmakuLikeStat, key: string) => {
+        if (!this.dmLikePending.has(key)) {
+          this.dmLikeStats.set(key, val);
+        }
+      });
+      this.dmLikeRev += 1;
+    });
+  }
+
+  private toggleDanmakuLike(dm: DanmakuItem): void {
+    if (!this.canLikeDanmaku(dm)) {
+      Toast.info('该弹幕暂不支持点赞');
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞弹幕');
+      return;
+    }
+    const dmId: string = dm.id.trim();
+    if (this.dmLikePending.has(dmId)) {
+      return;
+    }
+    const prev: DanmakuLikeStat = this.dmLikeStats.get(dmId) ?? {
+      likes: dm.likeCount ?? 0,
+      userLike: dm.isLiked === true
+    };
+    const nextLike: boolean = !prev.userLike;
+    const nextLikes: number = nextLike ? (prev.likes + 1) : Math.max(0, prev.likes - 1);
+
+    this.dmLikePending.add(dmId);
+    this.dmLikeStats.set(dmId, { likes: nextLikes, userLike: nextLike });
+    this.dmStatsFetched.add(dmId);
+    this.dmLikeRev += 1;
+
+    if (this.pickedDanmaku !== null && this.pickedDanmaku.id === dm.id) {
+      this.schedulePickedDmAutoHide(5500);
+    }
+    if (nextLike) {
+      if (PrefsStore.settings().likeHaptics) {
+        Haptics.confirm();
+      }
+    } else {
+      Haptics.soft();
+    }
+
+    const cidSnap: number = this.currentCid;
+    void BiliDanmakuApi.thumbupDanmaku(cidSnap, dmId, nextLike).then((res: DanmakuThumbupResult) => {
+      this.dmLikePending.delete(dmId);
+      if (this.pageDisposed || cidSnap !== this.currentCid) {
+        return;
+      }
+      if (res.ok) {
+        Toast.ok(nextLike ? '已点赞该弹幕' : '已取消弹幕点赞');
+      } else {
+        this.dmLikeStats.set(dmId, prev);
+        this.dmLikeRev += 1;
+        Toast.err(res.message);
+      }
+    });
+  }
+
+  private showPickedDanmaku(dm: DanmakuItem): void {
+    this.pickedDanmaku = dm;
+    this.schedulePickedDmAutoHide(5500);
+    if (this.canLikeDanmaku(dm)) {
+      this.fetchDanmakuLikeStatsBatch([dm], false);
+    }
+  }
+
+  private visibleDanmakuListItems(): DanmakuItem[] {
+    if (this.danmakus.length === 0) {
+      return [];
+    }
+    const q: string = this.dmListQuery.trim().toLowerCase();
+    if (q !== '') {
+      const matched: DanmakuItem[] = [];
+      for (let i = 0; i < this.danmakus.length && matched.length < 200; i++) {
+        const it: DanmakuItem = this.danmakus[i];
+        if (it.content.toLowerCase().indexOf(q) >= 0) {
+          matched.push(it);
+        }
+      }
+      return matched;
+    }
+    if (this.dmListFilter === 'all') {
+      return this.danmakus.length > 300 ? this.danmakus.slice(0, 300) : this.danmakus;
+    }
+    // 'near'：优先展示打开列表或点按「当前附近」时锚定播放进度前后的弹幕，避免播放推进导致列表持续跳动误触
+    const cur: number = this.dmListAnchorMs;
+    const minMs: number = Math.max(0, cur - 30000);
+    const maxMs: number = cur + 45000;
+    const near: DanmakuItem[] = [];
+    for (let i = 0; i < this.danmakus.length && near.length < 160; i++) {
+      const it: DanmakuItem = this.danmakus[i];
+      if (it.progressMs >= minMs && it.progressMs <= maxMs) {
+        near.push(it);
+      }
+    }
+    if (near.length >= 12) {
+      return near;
+    }
+    // 窗口内弹幕偏少时，取距离当前进度最近的 60 条
+    let pivot: number = 0;
+    while (pivot < this.danmakus.length && this.danmakus[pivot].progressMs < cur) {
+      pivot++;
+    }
+    const start: number = Math.max(0, pivot - 20);
+    const end: number = Math.min(this.danmakus.length, start + 60);
+    return this.danmakus.slice(start, end);
+  }
+
+  private openDanmakuListSheet(): void {
+    if (this.param.isLive === true) {
+      Toast.info('直播间请在下方实时聊天流互动');
+      return;
+    }
+    Haptics.tap();
+    this.dmListAnchorMs = this.currentMs;
+    this.dmListSheetOpen = true;
+    const curSeg: number = Math.max(1, Math.floor(this.currentMs / 360000) + 1);
+    if (this.currentCid > 0 && (this.danmakus.length === 0 || !this.loadedDmSegments.has(curSeg))) {
+      this.dmListLoading = true;
+      void this.loadDanmakuSegment(this.currentCid, curSeg).then(() => {
+        this.dmListLoading = false;
+        this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 36));
+      }, () => {
+        this.dmListLoading = false;
+      });
+    } else {
+      this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 36));
+    }
+  }
+
+  private dmDotColor(hex: string): string {
+    const clean: string = hex.trim().toUpperCase();
+    if (clean === '' || clean === '#FFFFFF' || clean === '#FFFFFFFF') {
+      return Tokens.accent;
+    }
+    return clean;
   }
 
   private async selectSubtitleTrack(idx: number): Promise<void> {
@@ -4753,6 +4973,7 @@ export struct PlayerPage {
     this.playError = '';
     this.danmakus = [];
     this.loadedDmSegments.clear();
+    this.resetDanmakuLikeCache();
     this.subtitleTracks = [];
     this.subtitleCues = [];
     this.activeSubtitleText = '';
@@ -5483,6 +5704,7 @@ export struct PlayerPage {
     this.playError = '';
     this.danmakus = [];
     this.loadedDmSegments.clear();
+    this.resetDanmakuLikeCache();
     this.sponsorSegments = [];
     this.activeSponsorSeg = null;
     this.subtitleTracks = [];
@@ -7535,10 +7757,11 @@ export struct PlayerPage {
     const sendMode: number = this.dmSendMode;
     const sendColor: number = this.dmSendColorDec;
     const sendFs: number = this.dmSendFontSize;
-    void BiliDanmakuApi.sendDanmaku(this.currentBvid, this.currentCid, txt, this.currentMs, sendMode, sendColor, sendFs).then((ok: boolean) => {
-      if (ok) {
+    void BiliDanmakuApi.sendDanmakuWithId(this.currentBvid, this.currentCid, txt, this.currentMs, sendMode, sendColor, sendFs)
+      .then((res: DanmakuSendResult) => {
+      if (res.ok) {
         const localDm: DanmakuItem = {
-          id: 'self_' + Date.now(),
+          id: res.dmidStr !== '' ? res.dmidStr : ('self_' + Date.now()),
           progressMs: this.currentMs + 80,
           mode: sendMode,
           fontSize: sendFs,
@@ -8050,6 +8273,19 @@ export struct PlayerPage {
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
         Blank()
+        if (this.param.isLive !== true) {
+          Text('弹幕列表')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              this.dmSheetOpen = false;
+              this.openDanmakuListSheet();
+            })
+        }
         Text('样式设置')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
@@ -9212,6 +9448,216 @@ export struct PlayerPage {
     })
   }
 
+  @Builder
+  dmListSheet() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('弹幕列表')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Text('已加载 ' + String(this.danmakus.length) + ' 条 · 点按时间跳转，右侧可点赞互动')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Text('发弹幕')
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accent)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.dmListSheetOpen = false;
+            this.dmSheetOpen = true;
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        Row({ space: 4 }) {
+          Text('当前附近')
+            .fontSize(11.5)
+            .fontWeight(this.dmListFilter === 'near' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.dmListFilter === 'near' ? Tokens.accentInk : Tokens.dim)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.dmListFilter === 'near' ? Tokens.accent : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.dmListFilter = 'near';
+              this.dmListAnchorMs = this.currentMs;
+              this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 36));
+            })
+          Text('全部时间')
+            .fontSize(11.5)
+            .fontWeight(this.dmListFilter === 'all' ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.dmListFilter === 'all' ? Tokens.accentInk : Tokens.dim)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.dmListFilter === 'all' ? Tokens.accent : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.dmListFilter = 'all';
+              this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 36));
+            })
+        }
+
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(13)
+            .fontColor([Tokens.dim2])
+          TextInput({ text: this.dmListQuery, placeholder: '搜索弹幕...' })
+            .layoutWeight(1)
+            .height(30)
+            .fontSize(12)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .backgroundColor(Color.Transparent)
+            .padding({ left: 0, right: 0 })
+            .onChange((v: string) => {
+              this.dmListQuery = v;
+              this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 24));
+            })
+          if (this.dmListQuery !== '') {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(11)
+              .fontColor([Tokens.dim2])
+              .padding(3)
+              .onClick(() => {
+                this.dmListQuery = '';
+                this.fetchDanmakuLikeStatsBatch(this.visibleDanmakuListItems().slice(0, 24));
+              })
+          }
+        }
+        .layoutWeight(1)
+        .padding({ left: 10, right: 8 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.surface2)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.dmListLoading && this.danmakus.length === 0) {
+        Column({ space: 8 }) {
+          LoadingProgress().width(28).height(28).color(Tokens.accent)
+          Text('正在加载弹幕列表...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else if (this.visibleDanmakuListItems().length === 0) {
+        Column({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.message')).fontSize(28).fontColor([Tokens.dim2])
+          Text(this.danmakus.length === 0 ? '当前视频暂无已加载弹幕' : '没有匹配的弹幕内容')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim2)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 8 }) {
+          ForEach(this.visibleDanmakuListItems(), (dm: DanmakuItem) => {
+            ListItem() {
+              Row({ space: 8 }) {
+                Text(Format.durationMs(dm.progressMs))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.seekAndSync(dm.progressMs, false);
+                    Toast.info('已跳转至 ' + Format.durationMs(dm.progressMs));
+                  })
+
+                Row()
+                  .width(6)
+                  .height(6)
+                  .borderRadius(3)
+                  .backgroundColor(this.dmDotColor(dm.colorHex))
+                  .flexShrink(0)
+
+                Text(dm.content)
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.fg)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    if (Format.copyText(dm.content)) {
+                      Haptics.soft();
+                      Toast.ok('已复制弹幕内容');
+                    }
+                  })
+
+                if (this.canLikeDanmaku(dm)) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph(this.isDanmakuLiked(dm)
+                      ? $r('sys.symbol.hand_thumbsup_fill')
+                      : $r('sys.symbol.hand_thumbsup'))
+                      .fontSize(13.5)
+                      .fontColor([this.isDanmakuLiked(dm) ? Tokens.accentInk : Tokens.dim])
+                    if (this.danmakuLikeCount(dm) > 0) {
+                      Text(Format.count(this.danmakuLikeCount(dm)))
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.isDanmakuLiked(dm) ? Tokens.accentInk : Tokens.dim)
+                    } else {
+                      Text(this.isDanmakuLiked(dm) ? '已赞' : '赞')
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.isDanmakuLiked(dm) ? Tokens.accentInk : Tokens.dim)
+                    }
+                  }
+                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.isDanmakuLiked(dm) ? Tokens.accent : Tokens.surface2)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    this.toggleDanmakuLike(dm);
+                  })
+                }
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .alignItems(VerticalAlign.Center)
+            }
+          }, (dm: DanmakuItem, idx: number) => dm.id + '_' + String(dm.progressMs) + '_' + String(idx))
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .onScrollIndex((start: number, end: number) => {
+          const curItems: DanmakuItem[] = this.visibleDanmakuListItems();
+          if (curItems.length > 0 && end >= start) {
+            const from: number = Math.max(0, start);
+            const to: number = Math.min(curItems.length, end + 6);
+            this.fetchDanmakuLikeStatsBatch(curItems.slice(from, to));
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 16 })
+  }
+
   private buildCastRequest(): CastMediaRequest {
     const d: VideoDetailModel | null = this.detail;
     const durSec: number = this.durationMs > 0
@@ -9718,6 +10164,17 @@ export struct PlayerPage {
               this.dmSettingsSheetOpen = true;
             }
           })
+          if (this.param.isLive !== true) {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.message'),
+              label: '弹幕列表',
+              active: false,
+              onTap: () => {
+                this.moreSheetOpen = false;
+                this.openDanmakuListSheet();
+              }
+            })
+          }
           PlayerMoreToolTile({
             sym: $r('sys.symbol.picture_on_square'),
             label: '应用内小窗',
@@ -10723,13 +11180,23 @@ export struct PlayerPage {
                           Row({ space: 3 }) {
                             SymbolGlyph($r('sys.symbol.message'))
                               .fontSize(12)
-                              .fontColor([Tokens.dim2])
+                              .fontColor([Tokens.accent])
                             Text(Format.count(this.detail.danmakuCount) + '弹幕')
                               .fontSize(12)
-                              .fontColor(Tokens.dim2)
+                              .fontColor(Tokens.accent)
                               .maxLines(1)
+                            SymbolGlyph($r('sys.symbol.chevron_right'))
+                              .fontSize(10)
+                              .fontColor([Tokens.accent])
                           }
+                          .padding({ left: 7, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
                           .alignItems(VerticalAlign.Center)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                          .onClick(() => {
+                            this.openDanmakuListSheet();
+                          })
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
@@ -12944,80 +13411,163 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.Transparent)
           }
 
-          // PiliNara 点选弹幕快捷操作浮条（视频 + 直播均支持：复制 / 屏蔽词 / 屏蔽发送者）
+          // 点选弹幕快捷互动浮卡（支持弹幕点赞 / 复制 / 屏蔽词 / 屏蔽发送者 / 打开弹幕列表，自适应窄屏与全屏）
           if (this.pickedDanmaku !== null) {
-            Row({ space: 8 }) {
-              Text((this.pickedDanmaku.senderName !== undefined && this.pickedDanmaku.senderName !== ''
-                ? (this.pickedDanmaku.senderName + ': ') : '') + this.pickedDanmaku.content)
-                .fontSize(11.5)
-                .fontColor('#FFFFFF')
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 124 })
-              Text('复制')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#4DFFFFFF')
+            Column({ space: 7 }) {
+              Row({ space: 6 }) {
+                if (this.param.isLive !== true) {
+                  Text(Format.durationMs(this.pickedDanmaku.progressMs))
+                    .fontSize(10)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFE4EC')
+                    .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rSm)
+                    .backgroundColor('#59FB7299')
+                    .flexShrink(0)
+                }
+                Text((this.pickedDanmaku.senderName !== undefined && this.pickedDanmaku.senderName !== ''
+                  ? (this.pickedDanmaku.senderName + ': ') : '') + this.pickedDanmaku.content)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.xmark'))
+                    .fontSize(11)
+                    .fontColor(['#B3FFFFFF'])
+                }
+                .width(22)
+                .height(22)
+                .borderRadius(11)
+                .backgroundColor('#24FFFFFF')
+                .flexShrink(0)
                 .onClick(() => {
-                  if (this.pickedDanmaku !== null && Format.copyText(this.pickedDanmaku.content)) {
-                    Haptics.success();
-                    Toast.ok('已复制弹幕');
-                  }
                   this.pickedDanmaku = null;
                 })
-              Text('屏蔽词')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#80EF4444')
-                .onClick(() => {
-                  if (this.pickedDanmaku !== null) {
-                    const kw: string = this.pickedDanmaku.content.trim();
-                    if (kw !== '' && this.dmBlockedWords.indexOf(kw) < 0) {
-                      const next: string[] = this.dmBlockedWords.slice();
-                      next.push(kw);
-                      this.dmBlockedWords = next;
-                      this.saveDanmakuPrefs();
-                      Haptics.soft();
-                      Toast.ok('已屏蔽该弹幕词');
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                if (this.canLikeDanmaku(this.pickedDanmaku)) {
+                  Row({ space: 4 }) {
+                    SymbolGlyph(this.isDanmakuLiked(this.pickedDanmaku)
+                      ? $r('sys.symbol.hand_thumbsup_fill')
+                      : $r('sys.symbol.hand_thumbsup'))
+                      .fontSize(12.5)
+                      .fontColor(['#FFFFFF'])
+                    Text(this.danmakuLikeCount(this.pickedDanmaku) > 0
+                      ? Format.count(this.danmakuLikeCount(this.pickedDanmaku))
+                      : (this.isDanmakuLiked(this.pickedDanmaku) ? '已赞' : '点赞'))
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor('#FFFFFF')
+                  }
+                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                  .margin({ right: 6, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.isDanmakuLiked(this.pickedDanmaku) ? Tokens.accent : '#42FFFFFF')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    if (this.pickedDanmaku !== null) {
+                      this.toggleDanmakuLike(this.pickedDanmaku);
                     }
-                  }
-                  this.pickedDanmaku = null;
-                })
-              if (this.pickedDanmaku.senderHash !== undefined && this.pickedDanmaku.senderHash !== '') {
-                Text('屏蔽TA')
+                  })
+                }
+                Text('复制')
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#FFFFFF')
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                  .margin({ right: 6, bottom: 4 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor('#99DC2626')
+                  .backgroundColor('#38FFFFFF')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                   .onClick(() => {
-                    if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
-                      const h: string = this.pickedDanmaku.senderHash;
-                      if (h !== '' && this.dmBlockedHashes.indexOf(h) < 0) {
-                        const next: string[] = this.dmBlockedHashes.slice();
-                        next.push(h);
-                        this.dmBlockedHashes = next;
+                    if (this.pickedDanmaku !== null && Format.copyText(this.pickedDanmaku.content)) {
+                      Haptics.success();
+                      Toast.ok('已复制弹幕');
+                    }
+                    this.pickedDanmaku = null;
+                  })
+                Text('屏蔽词')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                  .margin({ right: 6, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#80EF4444')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    if (this.pickedDanmaku !== null) {
+                      const kw: string = this.pickedDanmaku.content.trim();
+                      if (kw !== '' && this.dmBlockedWords.indexOf(kw) < 0) {
+                        const next: string[] = this.dmBlockedWords.slice();
+                        next.push(kw);
+                        this.dmBlockedWords = next;
                         this.saveDanmakuPrefs();
                         Haptics.soft();
-                        Toast.ok('已屏蔽该弹幕发送者');
+                        Toast.ok('已屏蔽该弹幕词');
                       }
                     }
                     this.pickedDanmaku = null;
                   })
+                if (this.pickedDanmaku.senderHash !== undefined && this.pickedDanmaku.senderHash !== '') {
+                  Text('屏蔽TA')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                    .margin({ right: 6, bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#99DC2626')
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      if (this.pickedDanmaku !== null && this.pickedDanmaku.senderHash !== undefined) {
+                        const h: string = this.pickedDanmaku.senderHash;
+                        if (h !== '' && this.dmBlockedHashes.indexOf(h) < 0) {
+                          const next: string[] = this.dmBlockedHashes.slice();
+                          next.push(h);
+                          this.dmBlockedHashes = next;
+                          this.saveDanmakuPrefs();
+                          Haptics.soft();
+                          Toast.ok('已屏蔽该弹幕发送者');
+                        }
+                      }
+                      this.pickedDanmaku = null;
+                    })
+                }
+                if (this.param.isLive !== true) {
+                  Text('列表')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#E6FFFFFF')
+                    .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                    .margin({ bottom: 4 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#2EFFFFFF')
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      this.pickedDanmaku = null;
+                      this.openDanmakuListSheet();
+                    })
+                }
               }
+              .width('100%')
             }
-            .padding({ left: 12, right: 10, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#D9111827')
-            .border({ width: 0.5, color: '#40FFFFFF' })
-            .position({ x: 14, y: this.topOverlaySafePad() + 42 })
+            .constraintSize({ maxWidth: Math.min(392, Math.max(248, this.effectiveStageW() - 24)) })
+            .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+            .borderRadius(Tokens.rCard)
+            .backgroundColor('#E0111827')
+            .border({ width: 0.6, color: '#45FFFFFF' })
+            .shadow({ radius: 14, color: '#59000000', offsetY: 4 })
+            .position({ x: 12, y: this.topOverlaySafePad() + 42 })
+            .onClick(() => {
+              this.schedulePickedDmAutoHide(5500);
+            })
           }
 
           if (this.gestureHudText !== '') {
@@ -13377,6 +13927,10 @@ export struct PlayerPage {
                       .borderRadius(Tokens.rPill)
                       .backgroundColor('#55000000')
                       .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+                      .onClick(() => {
+                        this.openDanmakuListSheet();
+                      })
                   }
 
                   if (this.param.isLive !== true && this.isPortraitVideo() && !this.isFullscreen) {
@@ -14791,6 +15345,10 @@ export struct PlayerPage {
           .bindSheet($$this.dmSettingsSheetOpen, this.dmSettingsSheet(), this.toolSheetOpts(() => {
             this.dmSettingsSheetOpen = false;
           }, undefined, 560, 0.68))
+        Row().width(0).height(0)
+          .bindSheet($$this.dmListSheetOpen, this.dmListSheet(), this.listSheetOpts(() => {
+            this.dmListSheetOpen = false;
+          }, 0.72))
         Row().width(0).height(0)
           .bindSheet($$this.moreSheetOpen, this.moreOptionsSheet(), this.toolSheetOpts(() => {
             this.moreSheetOpen = false;

@@ -405,6 +405,8 @@ export interface DanmakuItem {
   senderHash?: string;
   senderName?: string;
   isSelf?: boolean;
+  likeCount?: number;
+  isLiked?: boolean;
 }
 
 export interface SponsorSegment {
