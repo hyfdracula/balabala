@@ -4,6 +4,12 @@ import { App, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Adaptive } from '../common/Adaptive';
 import { AppCtx } from '../common/AppCtx';
+import {
+  extractIncomingUriFromWant,
+  IncomingLinkPayload,
+  parseBiliLink,
+  ParsedBiliLink
+} from '../common/BiliLinkParser';
 import { DiagLog } from '../common/DiagLog';
 import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
@@ -13,6 +19,7 @@ import { applyAccentColor, applyTheme, isApplyingColorMode, THEME_AUTO } from '.
 import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
+import { bvToAv } from '../core/net/Md5';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
@@ -24,6 +31,7 @@ export default class EntryAbility extends UIAbility {
   private windowStageRef: window.WindowStage | null = null;
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
   private hasBeenBackground: boolean = false;
+  private incomingLinkSeq: number = 0;
 
   private detachWindowStageEvents(): void {
     if (this.windowStageRef !== null && this.windowStageEventCb !== null) {
@@ -152,7 +160,35 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  /** 支持系统链接直达 B 站 BV 视频链接与跨设备应用接续恢复 */
+  private dispatchParsedIncomingLink(link: ParsedBiliLink, seq: number): void {
+    const payload: IncomingLinkPayload = {
+      seq: seq,
+      ts: Date.now(),
+      link: link
+    };
+    hilog.info(
+      0x0000,
+      TAG,
+      'dispatchIncomingLink seq=%{public}d kind=%{public}s bv=%{public}s aid=%{public}d ep=%{public}d ss=%{public}d room=%{public}d mid=%{public}d',
+      seq,
+      link.kind,
+      link.bvid,
+      link.aid,
+      link.epId,
+      link.seasonId,
+      link.roomId,
+      link.mid
+    );
+    DiagLog.record(
+      'LINK',
+      'dispatch kind=' + link.kind + ' bv=' + link.bvid + ' aid=' + link.aid +
+        ' ep=' + link.epId + ' ss=' + link.seasonId + ' room=' + link.roomId +
+        ' mid=' + link.mid + ' p=' + link.pageIndex + ' ms=' + link.startMs
+    );
+    AppStorage.setOrCreate('incomingLinkReq', JSON.stringify(payload));
+  }
+
+  /** 支持系统/浏览器链接直达 B 站视频/番剧/直播/空间/短链与跨设备应用接续恢复 */
   private handleIncomingLink(want: Want): void {
     // 1. 优先恢复跨设备接续播放
     if (want.parameters !== undefined) {
@@ -160,23 +196,72 @@ export default class EntryAbility extends UIAbility {
       if (typeof cBvid === 'string' && cBvid !== '') {
         const cMs: number = Number(want.parameters['balabala_continue_ms'] ?? 0);
         const cCid: number = Number(want.parameters['balabala_continue_cid'] ?? 0);
-        AppStorage.setOrCreate('incomingBvidReq', cBvid + '|' + Date.now() + '|' + Math.max(0, Math.floor(cMs)) + '|' + Math.max(0, Math.floor(cCid)));
+        const seq: number = ++this.incomingLinkSeq;
+        const contLink: ParsedBiliLink = {
+          kind: 'video',
+          bvid: cBvid,
+          aid: bvToAv(cBvid),
+          cid: Number.isFinite(cCid) && cCid > 0 ? Math.floor(cCid) : 0,
+          pageIndex: 0,
+          startMs: Number.isFinite(cMs) && cMs > 0 ? Math.floor(cMs) : 0,
+          seasonId: 0,
+          epId: 0,
+          roomId: 0,
+          mid: 0,
+          articleId: '',
+          shortUrl: '',
+          sourceUri: 'continue://' + cBvid
+        };
+        this.dispatchParsedIncomingLink(contLink, seq);
         return;
       }
     }
 
     // 2. 外部哔哩哔哩链接（受「用 BalaBala 打开哔哩哔哩链接」开关控制）
-    if (!PrefsStore.settings().openBiliLinks) {
-      return;
-    }
-    const uri: string = want.uri !== undefined ? want.uri : '';
+    const uri: string = extractIncomingUriFromWant(want);
     if (uri === '') {
       return;
     }
-    const bvMatch = uri.match(/BV1[0-9A-Za-z]{9}/);
-    if (bvMatch !== null && bvMatch.length > 0) {
-      AppStorage.setOrCreate('incomingBvidReq', bvMatch[0] + '|' + Date.now() + '|0|0');
+    const cleanForLog: string = uri.length > 180 ? (uri.substring(0, 180) + '...') : uri;
+    hilog.info(0x0000, TAG, 'handleIncomingLink action=%{public}s uri=%{public}s', want.action ?? '', cleanForLog);
+    DiagLog.record('LINK', 'recv action=' + (want.action ?? '') + ' uri=' + cleanForLog);
+
+    if (!PrefsStore.settings().openBiliLinks) {
+      hilog.info(0x0000, TAG, 'handleIncomingLink skipped: openBiliLinks disabled');
+      return;
     }
+
+    const seq: number = ++this.incomingLinkSeq;
+    const parsed: ParsedBiliLink | null = parseBiliLink(uri);
+    if (parsed === null) {
+      hilog.warn(0x0000, TAG, 'handleIncomingLink unrecognized uri=%{public}s', cleanForLog);
+      DiagLog.record('LINK', 'unrecognized uri=' + cleanForLog);
+      return;
+    }
+
+    if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
+      const targetShort: string = parsed.shortUrl;
+      void BiliHttp.resolveRedirectUrl(targetShort).then((resolved: string) => {
+        if (seq !== this.incomingLinkSeq) {
+          return;
+        }
+        if (resolved === '') {
+          hilog.warn(0x0000, TAG, 'shortlink resolve empty: %{public}s', targetShort);
+          DiagLog.record('LINK', 'shortlink empty=' + targetShort);
+          return;
+        }
+        const finalParsed: ParsedBiliLink | null = parseBiliLink(resolved);
+        if (finalParsed !== null && finalParsed.kind !== 'shortlink') {
+          this.dispatchParsedIncomingLink(finalParsed, seq);
+        } else {
+          hilog.warn(0x0000, TAG, 'shortlink target unrecognized: %{public}s', resolved);
+          DiagLog.record('LINK', 'shortlink unrecognized=' + resolved);
+        }
+      });
+      return;
+    }
+
+    this.dispatchParsedIncomingLink(parsed, seq);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

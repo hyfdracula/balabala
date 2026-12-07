@@ -71,14 +71,45 @@
             ]
           },
           {
+            "entities": [
+              "entity.system.browsable"
+            ],
             "actions": [
               "ohos.want.action.viewData"
             ],
             "uris": [
               {
+                "scheme": "bilibili"
+              },
+              {
                 "scheme": "https",
                 "host": "www.bilibili.com",
                 "pathStartWith": "/video/"
+              },
+              {
+                "scheme": "http",
+                "host": "www.bilibili.com",
+                "pathStartWith": "/video/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "/s/video/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "/bangumi/play/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "/read/"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com",
+                "pathStartWith": "/opus/"
               },
               {
                 "scheme": "https",
@@ -86,11 +117,39 @@
                 "pathStartWith": "/video/"
               },
               {
+                "scheme": "http",
+                "host": "m.bilibili.com",
+                "pathStartWith": "/video/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "/bangumi/play/"
+              },
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com",
+                "pathStartWith": "/space/"
+              },
+              {
                 "scheme": "https",
                 "host": "b23.tv"
               },
               {
-                "scheme": "bilibili"
+                "scheme": "http",
+                "host": "b23.tv"
+              },
+              {
+                "scheme": "https",
+                "host": "b22.top"
+              },
+              {
+                "scheme": "https",
+                "host": "live.bilibili.com"
+              },
+              {
+                "scheme": "https",
+                "host": "space.bilibili.com"
               }
             ]
           }

@@ -1433,7 +1433,7 @@ export struct PlayerPage {
       this.prefetchedCid = this.currentCid;
       const bvNow: string = this.currentBvid;
       const qnNow: number = this.currentQuality;
-      if (this.adoptedFromInAppPip) {
+      if (this.adoptedFromInAppPip || (this.currentCid <= 0 && (this.param.pageIndex ?? 0) > 1)) {
         this.prefetchedDetailTask = BiliVideoApi.fetchDetail(bvNow);
         this.prefetchedStreamTask = null;
         this.prefetchedMp4Task = null;
@@ -6139,7 +6139,24 @@ export struct PlayerPage {
     }
 
     if (detail !== null) {
-      this.applyLoadedDetail(detail, preferredCid > 0 ? preferredCid : detail.cid);
+      let targetCid: number = preferredCid > 0 ? preferredCid : detail.cid;
+      if (preferredCid <= 0 && !isVideoChanged && this.param.pageIndex !== undefined && this.param.pageIndex > 1 && detail.pages.length > 0) {
+        const wantPage: number = Math.floor(this.param.pageIndex);
+        let matchedCid: number = 0;
+        for (let pi = 0; pi < detail.pages.length; pi++) {
+          if (detail.pages[pi].page === wantPage && detail.pages[pi].cid > 0) {
+            matchedCid = detail.pages[pi].cid;
+            break;
+          }
+        }
+        if (matchedCid <= 0 && wantPage >= 1 && wantPage <= detail.pages.length && detail.pages[wantPage - 1].cid > 0) {
+          matchedCid = detail.pages[wantPage - 1].cid;
+        }
+        if (matchedCid > 0) {
+          targetCid = matchedCid;
+        }
+      }
+      this.applyLoadedDetail(detail, targetCid);
     } else if (preferredCid <= 0 && this.currentCid <= 0 && streamTask === null) {
       this.switchingVideoSession = false;
       this.isBuffering = false;

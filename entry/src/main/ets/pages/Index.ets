@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
 import { BigImageZoomPane } from '../common/BigImageZoomPane';
+import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { FloatingBarSpec } from '../common/Chrome';
 import { DiagLog } from '../common/DiagLog';
 import { Format } from '../common/Format';
@@ -103,7 +104,7 @@ struct Index {
   @StorageLink('bigImgCloseReq') @Watch('onBigImgCloseReq') bigImgCloseReq: number = 0;
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
-  @StorageLink('incomingBvidReq') @Watch('onIncomingBvid') incomingBvidReq: string = '';
+  @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
 
   @State private themeMode: string = THEME_AUTO;
   @State private themeVeilOn: boolean = false;
@@ -160,13 +161,15 @@ struct Index {
   private bigImgTimers: number[] = [];
   private bigImgHandoffTimer: number = -1;
   private bigImgSwipeGuardTimer: number = -1;
+  private navMounted: boolean = false;
+  private incomingConsumeTimer: number = -1;
+  private incomingPushTimer: number = -1;
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
     SmartGrip.init(cfg.smartGripOn);
-    this.consumeIncomingBvid();
   }
 
   aboutToDisappear(): void {
@@ -175,11 +178,21 @@ struct Index {
     this.clearBigImgTimers();
     this.clearThemeSwapTimers();
     this.releaseThemeSnap();
+    if (this.incomingConsumeTimer >= 0) {
+      clearTimeout(this.incomingConsumeTimer);
+      this.incomingConsumeTimer = -1;
+    }
+    if (this.incomingPushTimer >= 0) {
+      clearTimeout(this.incomingPushTimer);
+      this.incomingPushTimer = -1;
+    }
   }
 
   onPageShow(): void {
     this.reconcileSystemTheme();
-    this.consumeIncomingBvid();
+    if (this.navMounted && this.incomingLinkReq !== '') {
+      this.scheduleConsumeIncomingLink(0);
+    }
     if (SafeArea.isInDarkSurface()) {
       SafeArea.syncSystemBar(true, '#000000', true);
     } else {
@@ -810,30 +823,141 @@ struct Index {
     }
   }
 
-  private onIncomingBvid(): void {
-    this.consumeIncomingBvid();
+  private onIncomingLink(): void {
+    if (this.navMounted && this.incomingLinkReq !== '') {
+      this.scheduleConsumeIncomingLink(0);
+    }
   }
 
-  private consumeIncomingBvid(): void {
-    const raw: string = this.incomingBvidReq;
+  private scheduleConsumeIncomingLink(delayMs: number): void {
+    if (this.incomingConsumeTimer >= 0) {
+      clearTimeout(this.incomingConsumeTimer);
+      this.incomingConsumeTimer = -1;
+    }
+    this.incomingConsumeTimer = setTimeout(() => {
+      this.incomingConsumeTimer = -1;
+      this.consumeIncomingLink();
+    }, delayMs);
+  }
+
+  private pushIncomingPlayerRoute(p: PlayerRouteParam): void {
+    if (this.incomingPushTimer >= 0) {
+      clearTimeout(this.incomingPushTimer);
+      this.incomingPushTimer = -1;
+    }
+    const allNames: string[] = this.stack.getAllPathName();
+    const topName: string = allNames.length > 0 ? allNames[allNames.length - 1] : '';
+    if (topName === 'player' || topName === 'story') {
+      // 热启动连续唤起新视频时先平滑卸载旧播放页，避免旧页 aboutToDisappear 覆盖新页屏幕常亮与旋转状态
+      this.stack.pop(false);
+      this.incomingPushTimer = setTimeout(() => {
+        this.incomingPushTimer = -1;
+        this.stack.pushPathByName('player', p);
+      }, 32);
+    } else {
+      this.stack.pushPathByName('player', p);
+    }
+  }
+
+  private consumeIncomingLink(): void {
+    if (!this.navMounted) {
+      return;
+    }
+    const raw: string = this.incomingLinkReq;
     if (raw === '') {
       return;
     }
-    this.incomingBvidReq = '';
-    const parts: string[] = raw.split('|');
-    const bvid: string = parts.length > 0 ? parts[0] : '';
-    const startMs: number = parts.length > 2 ? Number(parts[2]) : 0;
-    const cid: number = parts.length > 3 ? Number(parts[3]) : 0;
-    if (bvid.startsWith('BV1')) {
-      HeroTransition.clearPendingPlayerSource();
-      const safeCid: number = Number.isFinite(cid) ? cid : 0;
-      PlayPreloadCache.warmVideo(bvid, safeCid);
+    this.incomingLinkReq = '';
+    let payload: IncomingLinkPayload | null = null;
+    try {
+      payload = JSON.parse(raw) as IncomingLinkPayload;
+    } catch (_e) {
+      DiagLog.record('LINK', 'parse incomingLinkReq failed');
+      return;
+    }
+    if (payload === null || payload.link === undefined || payload.link === null) {
+      return;
+    }
+    const link: ParsedBiliLink = payload.link;
+    if (this.bigImgOpen || this.bigImg !== '') {
+      this.closeBigImg();
+    }
+    if (InAppPipManager.isActive()) {
+      InAppPipManager.close();
+    }
+    HeroTransition.clearPendingPlayerSource();
+
+    if (link.kind === 'video' && link.bvid !== '') {
+      const safeCid: number = Number.isFinite(link.cid) && link.cid > 0 ? Math.floor(link.cid) : 0;
+      const safePage: number = Number.isFinite(link.pageIndex) && link.pageIndex > 1 ? Math.floor(link.pageIndex) : 0;
+      const safeStart: number = Number.isFinite(link.startMs) && link.startMs > 0 ? Math.floor(link.startMs) : 0;
+      if (safeCid > 0 || safePage <= 1) {
+        PlayPreloadCache.warmVideo(link.bvid, safeCid);
+      }
       const p: PlayerRouteParam = {
-        bvid: bvid, aid: 0, cid: safeCid, title: bvid, cover: '',
-        ownerName: '', ownerMid: 0, ownerFace: '', duration: 0,
-        startMs: Number.isFinite(startMs) && startMs > 0 ? startMs : 0
+        bvid: link.bvid,
+        aid: link.aid > 0 ? link.aid : 0,
+        cid: safeCid,
+        title: link.bvid,
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        startMs: safeStart > 0 ? safeStart : undefined,
+        pageIndex: safePage > 1 ? safePage : undefined
       };
-      this.stack.pushPathByName('player', p);
+      this.pushIncomingPlayerRoute(p);
+    } else if (link.kind === 'bangumi' && (link.epId > 0 || link.seasonId > 0)) {
+      const safeSid: number = link.seasonId > 0 ? Math.floor(link.seasonId) : 0;
+      const safeEp: number = link.epId > 0 ? Math.floor(link.epId) : 0;
+      const safeStart: number = Number.isFinite(link.startMs) && link.startMs > 0 ? Math.floor(link.startMs) : 0;
+      PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+      const p: PlayerRouteParam = {
+        bvid: '',
+        aid: 0,
+        cid: 0,
+        title: safeEp > 0 ? ('番剧 ep' + safeEp) : ('番剧 ss' + safeSid),
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        startMs: safeStart > 0 ? safeStart : undefined,
+        isBangumi: true,
+        seasonId: safeSid > 0 ? safeSid : undefined,
+        epId: safeEp > 0 ? safeEp : undefined
+      };
+      this.pushIncomingPlayerRoute(p);
+    } else if (link.kind === 'live' && link.roomId > 0) {
+      const rid: number = Math.floor(link.roomId);
+      const p: PlayerRouteParam = {
+        bvid: '',
+        aid: rid,
+        cid: rid,
+        title: '直播间 ' + rid,
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        isLive: true,
+        roomId: rid
+      };
+      this.pushIncomingPlayerRoute(p);
+    } else if (link.kind === 'space' && link.mid > 0) {
+      const upParam: UpSpaceRouteParam = {
+        mid: Math.floor(link.mid),
+        name: 'UID ' + Math.floor(link.mid),
+        face: ''
+      };
+      this.stack.pushPathByName('up_space', upParam);
+    } else if ((link.kind === 'article' || link.kind === 'opus') && link.articleId !== '') {
+      const artParam: ArticleDetailRouteParam = {
+        id: link.articleId,
+        isOpus: link.kind === 'opus'
+      };
+      this.stack.pushPathByName('article_detail', artParam);
     }
   }
 
@@ -1593,6 +1717,12 @@ struct Index {
       .id('balabala_nav_root')
       .navDestination(this.pageMap)
       .mode(NavigationMode.Stack)
+      .onAppear(() => {
+        this.navMounted = true;
+        if (this.incomingLinkReq !== '') {
+          this.scheduleConsumeIncomingLink(0);
+        }
+      })
       .customNavContentTransition((from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined => {
         if (!HeroTransition.isEnabled()) {
           return undefined;

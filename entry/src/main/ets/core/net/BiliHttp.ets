@@ -978,11 +978,14 @@ export class BiliHttp {
     }
   }
 
-  /** 解析短链重定向（如 https://b23.tv/xxxxx -> 真实 bilibili.com 链接） */
+  /** 解析短链重定向（如 https://b23.tv/xxxxx -> 真实 bilibili.com 链接，最多追踪 3 跳） */
   static async resolveRedirectUrl(shortUrl: string): Promise<string> {
-    const clean: string = shortUrl.trim();
-    if (clean === '') {
+    let curUrl: string = shortUrl.trim();
+    if (curUrl === '') {
       return '';
+    }
+    if (curUrl.startsWith('//')) {
+      curUrl = 'https:' + curUrl;
     }
     let noRedirectSession: rcp.Session | null = null;
     try {
@@ -997,21 +1000,40 @@ export class BiliHttp {
           }
         }
       });
-      const req: rcp.Request = new rcp.Request(clean, 'GET', {
-        'user-agent': BILI_WEB_UA,
-        'accept': 'text/html,*/*'
-      });
-      const res: rcp.Response = await noRedirectSession.fetch(req);
-      if (res.headers !== undefined) {
-        const loc: Object | undefined = res.headers['location'] ?? res.headers['Location'];
-        if (typeof loc === 'string' && loc.trim() !== '') {
-          return loc.trim();
+      let resolved: string = '';
+      for (let hop = 0; hop < 3; hop++) {
+        const req: rcp.Request = new rcp.Request(curUrl, 'GET', {
+          'user-agent': BILI_WEB_UA,
+          'accept': 'text/html,*/*'
+        });
+        const res: rcp.Response = await noRedirectSession.fetch(req);
+        let nextLoc: string = '';
+        if (res.headers !== undefined) {
+          const loc: Object | undefined = res.headers['location'] ?? res.headers['Location'];
+          if (typeof loc === 'string' && loc.trim() !== '') {
+            nextLoc = loc.trim();
+          } else if (Array.isArray(loc) && loc.length > 0) {
+            nextLoc = String(loc[0]).trim();
+          }
         }
-        if (Array.isArray(loc) && loc.length > 0) {
-          return String(loc[0]).trim();
+        if (nextLoc === '') {
+          break;
         }
+        if (nextLoc.startsWith('//')) {
+          nextLoc = 'https:' + nextLoc;
+        } else if (nextLoc.startsWith('/')) {
+          const originMatch: RegExpMatchArray | null = curUrl.match(/^(https?:\/\/[^/?#]+)/i);
+          if (originMatch !== null && originMatch.length > 1) {
+            nextLoc = originMatch[1] + nextLoc;
+          }
+        }
+        resolved = nextLoc;
+        if (!/^https?:\/\/(?:b23\.tv|b22\.top|acg\.tv)\//i.test(nextLoc)) {
+          break;
+        }
+        curUrl = nextLoc;
       }
-      return '';
+      return resolved;
     } catch (_e) {
       return '';
     } finally {

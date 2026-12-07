@@ -28,6 +28,7 @@ export interface PlayerRouteParam {
   isLive?: boolean;
   roomId?: number;
   startMs?: number;
+  pageIndex?: number;
   isBangumi?: boolean;
   seasonId?: number;
   epId?: number;
