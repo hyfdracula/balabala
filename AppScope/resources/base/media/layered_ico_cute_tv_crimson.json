@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:ico_bg_crimson",
+    "foreground": "$media:ico_fg_cute_tv_white"
+  }
+}

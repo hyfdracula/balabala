@@ -23,6 +23,7 @@ const SETTINGS_JSON_KEY: string = 'app_settings_v2';
 
 export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance',
+  'app_icon',
   'play_settings',
   'danmaku',
   'bg_play',
@@ -201,7 +202,7 @@ export interface AppSettings {
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
-  appIcon: string; // '' (默认) | 'tv_pink' (小电视)
+  appIcon: string; // '' (默认) | 'dark_bala' | 'tv_pink' | 'ico_<style>_<bg>'
 
   // 播放行为与窗口接续
   bgPlay: boolean;

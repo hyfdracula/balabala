@@ -15,6 +15,194 @@
       {
         "name": "tv_pink",
         "icon": "$media:layered_tv_pink"
+      },
+      {
+        "name": "ico_play_tv_dark",
+        "icon": "$media:layered_ico_play_tv_dark"
+      },
+      {
+        "name": "ico_play_tv_white",
+        "icon": "$media:layered_ico_play_tv_white"
+      },
+      {
+        "name": "ico_play_tv_blue",
+        "icon": "$media:layered_ico_play_tv_blue"
+      },
+      {
+        "name": "ico_play_tv_emerald",
+        "icon": "$media:layered_ico_play_tv_emerald"
+      },
+      {
+        "name": "ico_play_tv_amber",
+        "icon": "$media:layered_ico_play_tv_amber"
+      },
+      {
+        "name": "ico_play_tv_violet",
+        "icon": "$media:layered_ico_play_tv_violet"
+      },
+      {
+        "name": "ico_play_tv_crimson",
+        "icon": "$media:layered_ico_play_tv_crimson"
+      },
+      {
+        "name": "ico_play_tv_cyan",
+        "icon": "$media:layered_ico_play_tv_cyan"
+      },
+      {
+        "name": "ico_play_tv_slate",
+        "icon": "$media:layered_ico_play_tv_slate"
+      },
+      {
+        "name": "ico_cute_tv_pink",
+        "icon": "$media:layered_ico_cute_tv_pink"
+      },
+      {
+        "name": "ico_cute_tv_dark",
+        "icon": "$media:layered_ico_cute_tv_dark"
+      },
+      {
+        "name": "ico_cute_tv_white",
+        "icon": "$media:layered_ico_cute_tv_white"
+      },
+      {
+        "name": "ico_cute_tv_blue",
+        "icon": "$media:layered_ico_cute_tv_blue"
+      },
+      {
+        "name": "ico_cute_tv_emerald",
+        "icon": "$media:layered_ico_cute_tv_emerald"
+      },
+      {
+        "name": "ico_cute_tv_amber",
+        "icon": "$media:layered_ico_cute_tv_amber"
+      },
+      {
+        "name": "ico_cute_tv_violet",
+        "icon": "$media:layered_ico_cute_tv_violet"
+      },
+      {
+        "name": "ico_cute_tv_crimson",
+        "icon": "$media:layered_ico_cute_tv_crimson"
+      },
+      {
+        "name": "ico_cute_tv_cyan",
+        "icon": "$media:layered_ico_cute_tv_cyan"
+      },
+      {
+        "name": "ico_cute_tv_slate",
+        "icon": "$media:layered_ico_cute_tv_slate"
+      },
+      {
+        "name": "ico_bala_tv_dark",
+        "icon": "$media:layered_ico_bala_tv_dark"
+      },
+      {
+        "name": "ico_bala_tv_white",
+        "icon": "$media:layered_ico_bala_tv_white"
+      },
+      {
+        "name": "ico_bala_tv_blue",
+        "icon": "$media:layered_ico_bala_tv_blue"
+      },
+      {
+        "name": "ico_bala_tv_emerald",
+        "icon": "$media:layered_ico_bala_tv_emerald"
+      },
+      {
+        "name": "ico_bala_tv_amber",
+        "icon": "$media:layered_ico_bala_tv_amber"
+      },
+      {
+        "name": "ico_bala_tv_violet",
+        "icon": "$media:layered_ico_bala_tv_violet"
+      },
+      {
+        "name": "ico_bala_tv_crimson",
+        "icon": "$media:layered_ico_bala_tv_crimson"
+      },
+      {
+        "name": "ico_bala_tv_cyan",
+        "icon": "$media:layered_ico_bala_tv_cyan"
+      },
+      {
+        "name": "ico_bala_tv_slate",
+        "icon": "$media:layered_ico_bala_tv_slate"
+      },
+      {
+        "name": "ico_bala_word_pink",
+        "icon": "$media:layered_ico_bala_word_pink"
+      },
+      {
+        "name": "ico_bala_word_white",
+        "icon": "$media:layered_ico_bala_word_white"
+      },
+      {
+        "name": "ico_bala_word_blue",
+        "icon": "$media:layered_ico_bala_word_blue"
+      },
+      {
+        "name": "ico_bala_word_emerald",
+        "icon": "$media:layered_ico_bala_word_emerald"
+      },
+      {
+        "name": "ico_bala_word_amber",
+        "icon": "$media:layered_ico_bala_word_amber"
+      },
+      {
+        "name": "ico_bala_word_violet",
+        "icon": "$media:layered_ico_bala_word_violet"
+      },
+      {
+        "name": "ico_bala_word_crimson",
+        "icon": "$media:layered_ico_bala_word_crimson"
+      },
+      {
+        "name": "ico_bala_word_cyan",
+        "icon": "$media:layered_ico_bala_word_cyan"
+      },
+      {
+        "name": "ico_bala_word_slate",
+        "icon": "$media:layered_ico_bala_word_slate"
+      },
+      {
+        "name": "ico_minimal_play_pink",
+        "icon": "$media:layered_ico_minimal_play_pink"
+      },
+      {
+        "name": "ico_minimal_play_dark",
+        "icon": "$media:layered_ico_minimal_play_dark"
+      },
+      {
+        "name": "ico_minimal_play_white",
+        "icon": "$media:layered_ico_minimal_play_white"
+      },
+      {
+        "name": "ico_minimal_play_blue",
+        "icon": "$media:layered_ico_minimal_play_blue"
+      },
+      {
+        "name": "ico_minimal_play_emerald",
+        "icon": "$media:layered_ico_minimal_play_emerald"
+      },
+      {
+        "name": "ico_minimal_play_amber",
+        "icon": "$media:layered_ico_minimal_play_amber"
+      },
+      {
+        "name": "ico_minimal_play_violet",
+        "icon": "$media:layered_ico_minimal_play_violet"
+      },
+      {
+        "name": "ico_minimal_play_crimson",
+        "icon": "$media:layered_ico_minimal_play_crimson"
+      },
+      {
+        "name": "ico_minimal_play_cyan",
+        "icon": "$media:layered_ico_minimal_play_cyan"
+      },
+      {
+        "name": "ico_minimal_play_slate",
+        "icon": "$media:layered_ico_minimal_play_slate"
       }
     ]
   }

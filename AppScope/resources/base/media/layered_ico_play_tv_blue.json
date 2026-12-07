@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:ico_bg_blue",
+    "foreground": "$media:foreground"
+  }
+}

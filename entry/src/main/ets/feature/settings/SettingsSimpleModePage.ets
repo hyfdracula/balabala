@@ -43,7 +43,7 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、皮肤与布局' },
       { id: 'motion', title: '交互动效', subtitle: '灵动 / 经典双档动效' },
       { id: 'long_take', title: '一镜到底转场' },
-      { id: 'app_icon', title: '应用图标' }
+      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与桌面图标样式配色自由定制' }
     ]
   },
   {

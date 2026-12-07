@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:ico_bg_dark",
+    "foreground": "$media:ico_fg_play_tv_ondark"
+  }
+}
