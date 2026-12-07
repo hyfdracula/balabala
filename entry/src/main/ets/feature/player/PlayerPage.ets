@@ -4,6 +4,7 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { FloatingBarSpec } from '../../common/Chrome';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
@@ -114,6 +115,10 @@ const VIDEO_SCALE_SNAP_EPS: number = 0.05;
 const AI_SUB_TABS: SegmentOption[] = [
   { id: 'summary', label: 'AI 总结' },
   { id: 'chat', label: 'AI 字幕问答' }
+];
+const COMMENT_SORT_TABS: SegmentOption[] = [
+  { id: '3', label: '按热度' },
+  { id: '2', label: '按时间' }
 ];
 
 /** B 站同款平滑高能曲线 Canvas：紧贴进度条轨道上方绘制连续渐变波峰，并按精确播放比例无级分色 */
@@ -386,6 +391,8 @@ export struct PlayerPage {
   @StorageLink('winMetricsRev') @Watch('onWindowMetricsChange') winMetricsRev: number = 0;
   @StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -396,6 +403,8 @@ export struct PlayerPage {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  @StorageLink('dafeiyuShowCount') dafeiyuShowCount: boolean = PrefsStore.settings().dafeiyuShowCount;
+  @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
 
   // 播放状态
   @State private currentBvid: string = '';
@@ -446,6 +455,7 @@ export struct PlayerPage {
   @State private heroPopSnapOpacity: number = 1;
 
   private navDestId: string = '';
+  private panelNavStack: NavPathStack = new NavPathStack();
   private heroSource: HeroSourceSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
   private heroPushDoneFn: (() => void) | null = null;
@@ -10224,6 +10234,1781 @@ export struct PlayerPage {
         })
   }
 
+  /** 是否启用播放页信息区原生沉浸光感（需用户手动开启 + 视觉皮肤为沉浸光感 + 非流畅档） */
+  private isPlayerPanelImmersiveActive(): boolean {
+    return this.playerPanelImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private isDafeiyuBannerVisible(): boolean {
+    if (this.aiCommentFilterMode === 'off') {
+      return false;
+    }
+    if (this.dafeiyuShowCount) {
+      return true;
+    }
+    const _tick: number = this.dafeiyuStatsTick;
+    if (_tick < 0) {
+      return false;
+    }
+    const oid: string = this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : '');
+    return AiCommentGuard.getScopeSnapshot(oid, 1).totalCount > 0;
+  }
+
+  private commentCountLabel(): string {
+    return '评论 ' + (this.detail !== null && this.detail.aid > 0 && this.detail.aid === this.currentAid && this.detail.replyCount > 0
+      ? Format.count(this.detail.replyCount)
+      : (this.commentsLoading ? '' : String(this.comments.length)));
+  }
+
+  private playerPanelHeaderTopPad(): number {
+    return this.isWideSplitLayout() ? (this.topInset + 8) : 8;
+  }
+
+  private playerPanelHeaderHeight(): number {
+    const topPad: number = this.playerPanelHeaderTopPad();
+    if (this.activeTab === 'comments') {
+      return topPad + (this.isDafeiyuBannerVisible() ? 142 : 98);
+    }
+    if (this.activeTab === 'ai') {
+      return topPad + 98;
+    }
+    return topPad + 54;
+  }
+
+  private playerPanelContentTopPadFor(tabId: string): number {
+    if (!this.isPlayerPanelImmersiveActive()) {
+      return tabId === 'comments' ? 8 : 10;
+    }
+    const topPad: number = this.playerPanelHeaderTopPad();
+    if (tabId === 'comments') {
+      return topPad + (this.isDafeiyuBannerVisible() ? 136 : 92);
+    }
+    if (tabId === 'ai') {
+      return topPad + 92;
+    }
+    return topPad + 50;
+  }
+
+  private playerFabBarHeight(): number {
+    return 56 + this.bottomInset + 32;
+  }
+
+  /**
+   * 播放页信息区悬浮沉浸光感顶栏（挂载于局部 Navigation.title BarStyle.STACK 作用域内）：
+   * - 100% 激活 API 26 原生硬件 ImmersiveMaterial 实时折射光感（与一级界面完全一致）；
+   * - 透明留白区域全透传触摸，下方简介 / 评论 / AI 内容区无缝穿透顶栏滚动。
+   */
+  @Builder
+  playerPanelFloatingHeader() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.isWideSplitLayout() && !this.themeDark) {
+        Row()
+          .width('100%')
+          .height(this.topInset)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [['#1A000000', 0.0], ['#00000000', 1.0]]
+          })
+          .hitTestBehavior(HitTestMode.None)
+      }
+
+      Column({ space: 8 }) {
+        // 第一行：简介 / 评论 / AI 总结 分段胶囊 + 下载圆钮 + 记笔记胶囊
+        Row({ space: 6 }) {
+          Row() {
+            SlidingSegment({
+              options: this.panelTabs,
+              selected: this.activeTab,
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              scrollable: this.isCompactSplitPanel() || this.panelTabs.length >= 4,
+              onSelect: (id: string) => {
+                this.selectPanelTab(id, true);
+              }
+            })
+          }
+          .layoutWeight(1)
+          .hitTestBehavior(HitTestMode.Transparent)
+
+          if (this.param.isLive !== true) {
+            Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                if (this.cachingOffline) {
+                  LoadingProgress().width(15).height(15).color(Tokens.accent)
+                } else {
+                  SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                    .fontSize(17)
+                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                }
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .accessibilityText('下载缓存')
+              .onClick(() => {
+                this.openDownloadSheet();
+              })
+
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                  .fontSize(14)
+                  .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                if (!this.isCompactSplitPanel()) {
+                  Text('记笔记')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .maxLines(1)
+                }
+              }
+              .width(this.isCompactSplitPanel() ? 36 : undefined)
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding(this.isCompactSplitPanel() ? 0 : { left: 11, right: 11 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .accessibilityText('记笔记')
+              .onClick(() => {
+                Haptics.tap();
+                this.noteSheetOpen = true;
+              })
+            }
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        // 评论页第二行 & 第三行：评论数胶囊 + 按热度/按时间分段胶囊 + 大肥鱼净化悬浮胶囊条
+        if (this.activeTab === 'comments') {
+          Row({ space: 8 }) {
+            Row() {
+              Text(this.commentCountLabel())
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .maxLines(1)
+            }
+            .height(33)
+            .padding({ left: 12, right: 12 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.titlePill(this.hdsOn, false, true, this.themeDark, this.materialQuality))
+            .alignItems(VerticalAlign.Center)
+
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
+
+            SlidingSegment({
+              options: COMMENT_SORT_TABS,
+              selected: String(this.commentSortMode),
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              sizePreset: 'compact',
+              onSelect: (id: string) => {
+                const mode: number = id === '2' ? 2 : 3;
+                if (this.commentSortMode !== mode) {
+                  void this.reloadComments(mode);
+                }
+              }
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+
+          DafeiyuCommentBanner({
+            oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
+            commentType: 1,
+            inSheet: false,
+            floatingGlass: true,
+            onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
+            onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+          })
+        } else if (this.activeTab === 'ai') {
+          // AI 页第二行：AI 总结 / AI 字幕问答 悬浮胶囊 + 重新总结胶囊
+          Row({ space: 8 }) {
+            SlidingSegment({
+              options: AI_SUB_TABS,
+              selected: this.aiSubMode,
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              sizePreset: 'compact',
+              onSelect: (id: string) => {
+                this.aiSubMode = id;
+              }
+            })
+
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
+
+            if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
+              Row() {
+                Text('重新总结')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .maxLines(1)
+              }
+              .height(33)
+              .padding({ left: 12, right: 12 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                Haptics.tap();
+                void this.loadAiSummary();
+              })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
+      }
+      .width('100%')
+      .padding({
+        left: Tokens.pagePad,
+        right: Tokens.pagePad,
+        top: this.playerPanelHeaderTopPad(),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮 */
+  @Builder
+  playerBottomFabOrb(immersive: boolean) {
+    if (this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight()) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+          .fontSize(21)
+          .fontColor([immersive
+            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)
+            : Tokens.fg])
+      }
+      .width(56)
+      .height(56)
+      .borderRadius(28)
+      .backgroundColor(immersive
+        ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : (this.hdsOn ? Color.Transparent : Tokens.surface))
+      .backgroundEffect(immersive
+        ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
+        : Mat.glassEffect(this.hdsOn, true))
+      .border(immersive
+        ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.glassRimBorder(this.hdsOn))
+      .shadow(immersive
+        ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.glassFloatShadow(this.hdsOn))
+      .systemMaterial(immersive
+        ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.empty())
+      .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('发表评论')
+      .onClick(() => {
+        Haptics.tap();
+        this.commentComposeOpen = true;
+      })
+    } else if (this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.message_fill'))
+          .fontSize(21)
+          .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+      }
+      .width(52)
+      .height(52)
+      .borderRadius(26)
+      .backgroundColor(immersive
+        ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : (this.hdsOn ? Color.Transparent : Tokens.surface))
+      .backgroundEffect(immersive
+        ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
+        : Mat.glassEffect(this.hdsOn, true))
+      .border(immersive
+        ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.glassRimBorder(this.hdsOn))
+      .shadow(immersive
+        ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.glassFloatShadow(this.hdsOn))
+      .systemMaterial(immersive
+        ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+        : Mat.empty())
+      .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('直达评论区')
+      .onClick(() => {
+        Haptics.tap();
+        this.selectPanelTab('comments', true);
+      })
+    }
+  }
+
+  /** 横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮发布圆钮（100% 激活 API 26 原生 ImmersiveMaterial） */
+  @Builder
+  playerPanelBottomFabBar() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row() {
+        if (this.isGripLeft()) {
+          this.playerBottomFabOrb(true)
+          Blank().hitTestBehavior(HitTestMode.None)
+        } else {
+          Blank().hitTestBehavior(HitTestMode.None)
+          this.playerBottomFabOrb(true)
+        }
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16 })
+      .margin({ bottom: this.bottomInset + 16 })
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  playerPanelSwiper(fillHeight: boolean) {
+            Swiper(this.panelSwiperCtrl) {
+              ForEach(this.panelTabs, (tab: SegmentOption) => {
+                if (tab.id === 'intro') {
+              Scroll(this.introScroller) {
+                Column({ space: 12 }) {
+                  // UP 主 / 番剧信息条（UP 主名字下方展示粉丝数与发布视频数 + 一键关注/追番）
+                  Row({ space: 10 }) {
+                    Image(this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace)
+                      .width(40)
+                      .height(40)
+                      .borderRadius(20)
+                      .objectFit(ImageFit.Cover)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => {
+                        const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+                        if (mid > 0) {
+                          Haptics.tap();
+                          const p: UpSpaceRouteParam = {
+                            mid: mid,
+                            name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+                            face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
+                          };
+                          this.stack.pushPathByName('up_space', p);
+                        }
+                      })
+                    Column({ space: 2 }) {
+                      Text(PrefsStore.formatUpName(
+                        this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
+                        this.detail !== null ? this.detail.ownerName : this.param.ownerName
+                      ))
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (this.ownerSubtitleText() !== '') {
+                        Text(this.ownerSubtitleText())
+                          .fontSize(11.5)
+                          .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+                    .onClick(() => {
+                      const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+                      if (mid > 0) {
+                        Haptics.tap();
+                        const p: UpSpaceRouteParam = {
+                          mid: mid,
+                          name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+                          face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
+                        };
+                        this.stack.pushPathByName('up_space', p);
+                      }
+                    })
+
+                    Text(
+                      this.detail !== null && this.detail.isBangumi === true
+                        ? (this.bangumiFollowed ? '已追番' : '追番')
+                        : (this.ownerFollowed ? '已关注' : '关注')
+                    )
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(
+                        (this.detail !== null && this.detail.isBangumi === true ? this.bangumiFollowed : this.ownerFollowed)
+                          ? Tokens.dim
+                          : Tokens.accentInk
+                      )
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(
+                        (this.detail !== null && this.detail.isBangumi === true ? this.bangumiFollowed : this.ownerFollowed)
+                          ? Tokens.surface2
+                          : Tokens.accent
+                      )
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.toggleOwnerFollow();
+                      })
+                  }
+                  .width('100%')
+
+                  // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
+                  Column({ space: 6 }) {
+                    Row({ space: 6 }) {
+                      Text(this.detail !== null ? this.detail.title : this.param.title)
+                        .fontSize(this.isCompactSplitPanel() ? 15.5 : Tokens.fsSection)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                        .lineHeight(this.isCompactSplitPanel() ? 21 : 23)
+                        .maxLines(this.descExpanded ? 6 : 2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                      SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+                        .fontSize(13)
+                        .fontColor([Tokens.dim2])
+                        .margin({ top: 4 })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top)
+
+                    if (this.detail !== null) {
+                      Column({ space: 3 }) {
+                        Row({ space: 12 }) {
+                          Row({ space: 3 }) {
+                            SymbolGlyph($r('sys.symbol.play_circle'))
+                              .fontSize(12.5)
+                              .fontColor([Tokens.dim2])
+                            Text(Format.count(this.detail.viewCount) + '播放')
+                              .fontSize(12)
+                              .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                          }
+                          .alignItems(VerticalAlign.Center)
+
+                          Row({ space: 3 }) {
+                            SymbolGlyph($r('sys.symbol.message'))
+                              .fontSize(12)
+                              .fontColor([Tokens.dim2])
+                            Text(Format.count(this.detail.danmakuCount) + '弹幕')
+                              .fontSize(12)
+                              .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                          }
+                          .alignItems(VerticalAlign.Center)
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Center)
+
+                        if (this.detail.pubdate > 0) {
+                          Row({ space: 4 }) {
+                            SymbolGlyph($r('sys.symbol.clock'))
+                              .fontSize(11.5)
+                              .fontColor([Tokens.dim2])
+                            Text(Format.pubDateTime(this.detail.pubdate))
+                              .fontSize(11.5)
+                              .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Center)
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start)
+                    }
+
+                    if (this.detail !== null && this.detail.desc !== '') {
+                      Text(this.detail.desc)
+                        .fontSize(Tokens.fsCaption)
+                        .fontColor(Tokens.dim)
+                        .lineHeight(19)
+                        .maxLines(this.descExpanded ? 30 : 2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.getUIContext().animateTo(Motion.readingOpts(), () => {
+                      this.descExpanded = !this.descExpanded;
+                    });
+                  })
+
+                  // 一键互动行（直接绑定 @State + ReplaceSymbolEffect 矢量形变 + 严格正整数数字翻滚）
+                  if (this.param.isLive !== true) {
+                    Row() {
+                      Column({ space: 4 }) {
+                        SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                          .fontSize(21)
+                          .fontColor([(this.liked || this.tripleCharging) ? Tokens.accent : Tokens.fg])
+                          .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
+                        Text(this.tripleCharging ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
+                          .fontSize(11)
+                          .fontColor((this.liked || this.tripleCharging) ? Tokens.accent : Tokens.dim)
+                          .contentTransition(this.tripleCharging ? undefined : Motion.numTransitionIfPos(this.likeCount))
+                      }
+                      .layoutWeight(1)
+                      .padding({ top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .backgroundColor(this.tripleCharging ? Tokens.accentSoft : Color.Transparent)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .gesture(
+                        LongPressGesture({ repeat: false, duration: 350 })
+                          .onAction(() => {
+                            this.startTripleCharge();
+                          })
+                          .onActionEnd(() => {
+                            this.stopTripleCharge();
+                          })
+                          .onActionCancel(() => {
+                            this.stopTripleCharge();
+                          })
+                      )
+                      .onClick(() => {
+                        this.handleLike();
+                      })
+
+                      Column({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.coins_circle'))
+                          .fontSize(21)
+                          .fontColor([this.coined ? Tokens.accent : Tokens.fg])
+                        Text(this.coined ? '已投币' : (this.detail !== null && this.detail.coinCount > 0 ? Format.count(this.detail.coinCount) : '投币'))
+                          .fontSize(11)
+                          .fontColor(this.coined ? Tokens.accent : Tokens.dim)
+                      }
+                      .layoutWeight(1)
+                      .padding({ top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.handleCoin();
+                      })
+
+                      Column({ space: 4 }) {
+                        SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
+                          .fontSize(21)
+                          .fontColor([this.faved ? Tokens.accent : Tokens.fg])
+                          .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
+                        Text(this.faved ? '已收藏' : (this.detail !== null && this.detail.favoriteCount > 0 ? Format.count(this.detail.favoriteCount) : '收藏'))
+                          .fontSize(11)
+                          .fontColor(this.faved ? Tokens.accent : Tokens.dim)
+                      }
+                      .layoutWeight(1)
+                      .padding({ top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.openFavSheet();
+                      })
+
+                      Column({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.bolt_fill'))
+                          .fontSize(21)
+                          .fontColor([(this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.fg])
+                        Text('三连')
+                          .fontSize(11)
+                          .fontColor((this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.dim)
+                      }
+                      .layoutWeight(1)
+                      .padding({ top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                      .onClick(() => {
+                        this.handleTriple();
+                      })
+
+                      Column({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.clock'))
+                          .fontSize(this.isCompactSplitPanel() ? 19 : 21)
+                          .fontColor([Tokens.fg])
+                        Text(this.isCompactSplitPanel() ? '稍后' : '稍后再看')
+                          .fontSize(this.isCompactSplitPanel() ? 10.5 : 11)
+                          .fontColor(Tokens.dim)
+                          .maxLines(1)
+                      }
+                      .layoutWeight(1)
+                      .padding({ top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .onClick(() => {
+                        if (!BiliHttp.hasLoginCookie()) {
+                          Toast.info('登录后即可加入稍后再看');
+                          return;
+                        }
+                        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
+                          if (ok) {
+                            Haptics.success();
+                            Toast.ok('已加入稍后再看');
+                            AppStorage.setOrCreate('mineAssetsTick', Date.now());
+                          }
+                        });
+                      })
+                    }
+                    .width('100%')
+                    .padding({ top: 4, bottom: 4 })
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Mat.cardBg(this.hdsOn))
+                    .border(Mat.cardBorder(this.hdsOn))
+                  }
+
+                  // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集）
+                  if (this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true) {
+                    Column({ space: 8 }) {
+                      Row({ space: 6 }) {
+                        Text('选集（共 ' + this.detail.pages.length + ' P）')
+                          .fontSize(Tokens.fsFoot)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.fg)
+                        Blank()
+                        Row({ space: 2 }) {
+                          Text('P' + (this.currentPartIndex() + 1) + '/' + this.detail.pages.length + ' 全部')
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                          SymbolGlyph($r('sys.symbol.chevron_right'))
+                            .fontSize(12.5)
+                            .fontColor([Tokens.accent])
+                        }
+                        .padding({ left: 8, right: 6, top: 3, bottom: 3 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          this.openEpisodePicker('parts');
+                        })
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                      Scroll() {
+                        Row({ space: 8 }) {
+                          ForEach(this.detail.pages, (pt: VideoPagePart) => {
+                            Text('P' + pt.page + ' ' + pt.part)
+                              .fontSize(Tokens.fsCaption)
+                              .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
+                              .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
+                              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                              .borderRadius(Tokens.rMd)
+                              .backgroundColor(pt.cid === this.currentCid ? Tokens.accentSoft : Tokens.surface2)
+                              .border({
+                                width: pt.cid === this.currentCid ? 1 : 0,
+                                color: Tokens.accent
+                              })
+                              .constraintSize({ maxWidth: 180 })
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .onTouch((ev: TouchEvent) => {
+                                if (pt.cid !== this.currentCid && this.currentBvid !== '') {
+                                  if (ev.type === TouchType.Down) {
+                                    PlayPreloadCache.warmOnTouch(this.currentBvid, pt.cid, this.currentQuality);
+                                  } else if (ev.type === TouchType.Cancel) {
+                                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, pt.cid);
+                                  }
+                                }
+                              })
+                              .onClick(() => {
+                                this.switchPart(pt);
+                              })
+                          }, (pt: VideoPagePart) => String(pt.cid))
+                        }
+                      }
+                      .scrollable(ScrollDirection.Horizontal)
+                      .align(Alignment.Start)
+                      .scrollBar(BarState.Off)
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                  }
+
+                  // UP 主分段章节（view_points 点击直达进度）
+                  if (this.viewPoints.length > 0) {
+                    Column({ space: 6 }) {
+                      Text('视频分段（' + this.viewPoints.length + ' 节）')
+                        .fontSize(Tokens.fsFoot)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Tokens.fg)
+                      Scroll() {
+                        Row({ space: 8 }) {
+                          ForEach(this.viewPoints, (vp: VideoViewPoint, vIdx: number) => {
+                            Row({ space: 5 }) {
+                              Text(Format.duration(vp.fromSec))
+                                .fontSize(11)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Tokens.accent)
+                              Text(vp.content)
+                                .fontSize(Tokens.fsCaption)
+                                .fontColor(Tokens.fg)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .constraintSize({ maxWidth: 160 })
+                            }
+                            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                            .borderRadius(Tokens.rMd)
+                            .backgroundColor(Tokens.surface2)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                            .onClick(() => {
+                              Haptics.tick();
+                              this.seekAndSync(vp.fromSec * 1000);
+                              Toast.info('跳转分段：' + vp.content);
+                            })
+                          }, (vp: VideoViewPoint, vIdx: number) => 'vp_' + vIdx + '_' + vp.fromSec)
+                        }
+                      }
+                      .scrollable(ScrollDirection.Horizontal)
+                      .align(Alignment.Start)
+                      .scrollBar(BarState.Off)
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                  }
+
+                  // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
+                  if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 1) {
+                    Column({ space: 10 }) {
+                      // 顶部合集横条（带官方风格图标、合集角标、当前集数与右箭头，点击展开完整选集列表）
+                      Row({ space: 8 }) {
+                        SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                          .fontSize(15)
+                          .fontColor([Tokens.accent])
+                        Text(this.detail.isBangumi === true ? '正片' : '合集')
+                          .fontSize(10)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.accentInk)
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .borderRadius(5)
+                          .backgroundColor(Tokens.accent)
+                        Text(this.detail.seasonTitle !== undefined && this.detail.seasonTitle !== ''
+                          ? this.detail.seasonTitle
+                          : '视频合集')
+                          .fontSize(Tokens.fsFoot)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.fg)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                        Row({ space: 2 }) {
+                          Text((this.currentSeasonEpisodeIndex() + 1) + '/' + this.detail.seasonEpisodes.length)
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                          SymbolGlyph($r('sys.symbol.chevron_right'))
+                            .fontSize(13)
+                            .fontColor([Tokens.accent])
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        this.openEpisodePicker('season');
+                      })
+
+                      // 卡片内剧集快选条（优先带封面缩略图卡片，无封面时降级为序号文本胶囊）
+                      Scroll() {
+                        Row({ space: 8 }) {
+                          ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
+                            if (this.seasonEpisodesHaveCover()) {
+                              Column({ space: 0 }) {
+                                Stack({ alignContent: Alignment.TopStart }) {
+                                  if (ep.cover !== '') {
+                                    Image(ep.cover)
+                                      .width('100%')
+                                      .height('100%')
+                                      .objectFit(ImageFit.Cover)
+                                      .backgroundColor(Tokens.surface2)
+                                  } else {
+                                    Stack({ alignContent: Alignment.Center }) {
+                                      SymbolGlyph($r('sys.symbol.play_square'))
+                                        .fontSize(22)
+                                        .fontColor([Tokens.dim2])
+                                    }
+                                    .width('100%')
+                                    .height('100%')
+                                    .backgroundColor(Tokens.surface2)
+                                  }
+
+                                  Row()
+                                    .width('100%')
+                                    .height(26)
+                                    .linearGradient({
+                                      angle: 180,
+                                      colors: [['#00000000', 0.0], ['#8A000000', 1.0]]
+                                    })
+                                    .position({ left: 0, bottom: 0 })
+                                    .hitTestBehavior(HitTestMode.None)
+
+                                  Text(this.isCurrentSeasonEpisode(ep) ? '播放中' : String(epIdx + 1))
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : '#FFFFFF')
+                                    .textAlign(TextAlign.Center)
+                                    .constraintSize({ minWidth: 18 })
+                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                    .borderRadius(6)
+                                    .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : '#A6000000')
+                                    .margin({ left: 5, top: 5 })
+
+                                  if (ep.badge !== undefined && ep.badge !== '') {
+                                    Text(ep.badge)
+                                      .fontSize(8.5)
+                                      .fontWeight(FontWeight.Medium)
+                                      .fontColor('#FFFFFF')
+                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                      .borderRadius(4)
+                                      .backgroundColor(Tokens.accent)
+                                      .position({ right: 5, top: 5 })
+                                  }
+
+                                  if (ep.duration > 0) {
+                                    Text(Format.duration(ep.duration))
+                                      .fontSize(9.5)
+                                      .fontColor('#FFFFFF')
+                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                      .borderRadius(4)
+                                      .backgroundColor('#8C000000')
+                                      .position({ right: 5, bottom: 5 })
+                                  }
+                                }
+                                .width('100%')
+                                .height(78)
+                                .clip(true)
+
+                                Column() {
+                                  Text(ep.title)
+                                    .fontSize(11.5)
+                                    .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
+                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
+                                    .maxLines(2)
+                                    .lineHeight(15.5)
+                                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                    .width('100%')
+                                }
+                                .width('100%')
+                                .height(42)
+                                .padding({ left: 7, right: 7, top: 5, bottom: 6 })
+                                .alignItems(HorizontalAlign.Start)
+                                .justifyContent(FlexAlign.Start)
+                              }
+                              .width(138)
+                              .borderRadius(Tokens.rMd)
+                              .clip(true)
+                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                              .border({
+                                width: this.isCurrentSeasonEpisode(ep) ? 1.5 : 0.5,
+                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
+                              })
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                              .onClick(() => {
+                                this.switchSeasonEpisode(ep);
+                              })
+                            } else {
+                              Row({ space: 6 }) {
+                                Text(String(epIdx + 1))
+                                  .fontSize(10.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : Tokens.dim)
+                                  .textAlign(TextAlign.Center)
+                                  .width(20)
+                                  .height(20)
+                                  .borderRadius(10)
+                                  .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.surface2)
+                                Text(ep.title)
+                                  .fontSize(Tokens.fsCaption)
+                                  .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
+                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
+                                  .maxLines(1)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                  .constraintSize({ maxWidth: 168 })
+                                if (ep.badge !== undefined && ep.badge !== '') {
+                                  Text(ep.badge)
+                                    .fontSize(9)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accent)
+                                }
+                              }
+                              .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                              .borderRadius(Tokens.rSm)
+                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
+                              .border({
+                                width: this.isCurrentSeasonEpisode(ep) ? 1 : 0.5,
+                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
+                              })
+                              .onClick(() => {
+                                this.switchSeasonEpisode(ep);
+                              })
+                            }
+                          }, (ep: VideoSeasonEpisode, epIdx: number) => 'sep_' + epIdx + '_' + ep.cid)
+                        }
+                      }
+                      .scrollable(ScrollDirection.Horizontal)
+                      .align(Alignment.Start)
+                      .scrollBar(BarState.Off)
+                      .width('100%')
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .borderRadius(Tokens.rCard)
+                    .backgroundColor(Tokens.accentTintCard)
+                    .border({ width: 1, color: Tokens.accentTintBorder })
+                    .alignItems(HorizontalAlign.Start)
+                  }
+
+                  // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）
+                  if (this.videoTags.length > 0) {
+                    Scroll() {
+                      Row({ space: 6 }) {
+                        ForEach(this.videoTags, (tag: string) => {
+                          Text('# ' + tag)
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.surface2)
+                            .border({ width: 0.5, color: Tokens.lineSoft })
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              HeroTransition.clearPendingSearchSource();
+                              const sp: SearchRouteParam = { initialKeyword: tag };
+                              this.stack.pushPathByName('search', sp);
+                            })
+                        }, (tag: string) => tag)
+                      }
+                    }
+                    .scrollable(ScrollDirection.Horizontal)
+                    .align(Alignment.Start)
+                    .scrollBar(BarState.Off)
+                    .width('100%')
+                  }
+
+                  // 相关推荐
+                  if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
+                    Text('相关推荐')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .width('100%')
+                      .padding({ top: 4 })
+
+                    if (this.relatedGridCols() <= 1) {
+                      Column({ space: 10 }) {
+                        ForEach(this.related, (item: VideoCardItem) => {
+                          VideoCardView({
+                            item: item,
+                            columns: 1,
+                            compactList: this.isCompactSplitPanel(),
+                            entered: true,
+                            onOpen: (v: VideoCardItem) => {
+                              this.switchToVideo(v);
+                            },
+                            onBlockUp: (v: VideoCardItem) => {
+                              this.handleRelatedBlockUp(v);
+                            },
+                            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                              this.handleRelatedNotInterested(v, reason);
+                            }
+                          })
+                        }, (item: VideoCardItem) => item.id)
+                      }
+                      .width('100%')
+                    } else {
+                      Column({ space: 10 }) {
+                        ForEach(this.relatedRows(), (rowItems: VideoCardItem[], rIdx: number) => {
+                          Row({ space: 10 }) {
+                            ForEach(rowItems, (item: VideoCardItem) => {
+                              Column() {
+                                VideoCardView({
+                                  item: item,
+                                  columns: 1,
+                                  compactList: this.winWidthVp < 740,
+                                  entered: true,
+                                  onOpen: (v: VideoCardItem) => {
+                                    this.switchToVideo(v);
+                                  },
+                                  onBlockUp: (v: VideoCardItem) => {
+                                    this.handleRelatedBlockUp(v);
+                                  },
+                                  onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                                    this.handleRelatedNotInterested(v, reason);
+                                  }
+                                })
+                              }
+                              .layoutWeight(1)
+                            }, (item: VideoCardItem) => 'rel_' + item.id)
+                            if (rowItems.length < this.relatedGridCols()) {
+                              Blank().layoutWeight(this.relatedGridCols() - rowItems.length)
+                            }
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Top)
+                        }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.map((v: VideoCardItem) => v.id).join('|') + '_' + this.relatedGridCols())
+                      }
+                      .width('100%')
+                    }
+                  }
+
+                  Blank().height(this.bottomInset + 24)
+                }
+                .width('100%')
+                .padding({
+                  left: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
+                  right: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
+                  top: this.playerPanelContentTopPadFor('intro')
+                })
+              }
+              .width('100%')
+              .height('100%')
+              .align(Alignment.Top)
+              .scrollBar(BarState.Off)
+              .onDidScroll(() => {
+                const sc: boolean = this.introScroller.currentOffset().yOffset > 140;
+                if (sc !== this.introScrolled) {
+                  this.introScrolled = sc;
+                }
+              })
+            } else if (tab.id === 'comments') {
+              Column() {
+                // 常规屏固定排序栏与大肥鱼净化条；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏
+                if (!this.isPlayerPanelImmersiveActive() && (!this.isCompactPanelHeight() || this.commentsLoading || this.comments.length === 0)) {
+                  this.commentSortBar(false)
+                  this.commentDafeiyuBar(false)
+                }
+
+                if (this.commentsLoading) {
+                  Column() {
+                    LoadingProgress().width(28).height(28).color(Tokens.accent)
+                  }
+                  .layoutWeight(1)
+                  .width('100%')
+                  .padding({ top: this.isPlayerPanelImmersiveActive() ? this.playerPanelContentTopPadFor('comments') : 0 })
+                  .justifyContent(FlexAlign.Center)
+                } else if (this.comments.length === 0) {
+                  Column({ space: 10 }) {
+                    if (this.commentClosed) {
+                      Text('该视频已关闭评论区')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim2)
+                    } else if (this.commentLoadError !== '') {
+                      Text('评论加载失败：' + this.commentLoadError)
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim)
+                        .textAlign(TextAlign.Center)
+                        .padding({ left: 24, right: 24 })
+                      Text('重新加载')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.accentInk)
+                        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accent)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.reloadComments(this.commentSortMode);
+                        })
+                    } else if (this.commentFilteredOutCount > 0) {
+                      Text('当前页 ' + this.commentFilteredOutCount + ' 条评论已被筛选规则隐藏')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim)
+                        .textAlign(TextAlign.Center)
+                        .padding({ left: 24, right: 24 })
+                      Row({ space: 10 }) {
+                        if (this.commentHasMore) {
+                          Text(this.commentLoadingMore ? '加载中...' : '加载下一页')
+                            .fontSize(12)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              void this.loadMoreComments();
+                            })
+                        }
+                        Text('调整筛选')
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.stack.pushPathByName('settings_dyn_comment', null);
+                          })
+                      }
+                    } else {
+                      Text('暂无评论，来抢个沙发')
+                        .fontSize(Tokens.fsFoot)
+                        .fontColor(Tokens.dim2)
+                      if (this.detail !== null && this.detail.replyCount > 0) {
+                        Text('刷新评论')
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(Tokens.accentSoft)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            void this.reloadComments(this.commentSortMode);
+                          })
+                      }
+                    }
+                  }
+                  .layoutWeight(1)
+                  .width('100%')
+                  .padding({ top: this.isPlayerPanelImmersiveActive() ? this.playerPanelContentTopPadFor('comments') : 0 })
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Center)
+                } else {
+                  List({ space: this.isCompactPanelHeight() ? 8 : 10 }) {
+                    if (this.isCompactPanelHeight() && !this.isPlayerPanelImmersiveActive()) {
+                      ListItem() {
+                        Column({ space: 4 }) {
+                          this.commentSortBar(true)
+                          this.commentDafeiyuBar(true)
+                        }
+                        .width('100%')
+                      }
+                    }
+                    ForEach(this.comments, (c: CommentItem, cIdx: number) => {
+                      ListItem() {
+                        if (this.isAiFolded(c, c.rpid) && c.rpid !== this.highlightMainRpid) {
+                          AiCommentFoldBar({
+                            reason: c.aiBotReason ?? '',
+                            score: c.aiBotScore ?? 0,
+                            isRuleHit: c.aiBotRuleHit === true,
+                            canBlock: c.mid > 0,
+                            onExpand: () => { this.unfoldAiComment(c.rpid); },
+                            onBlock: () => { this.blockAiCommentUser(c); }
+                          })
+                        } else {
+                        Row({ space: 10 }) {
+                          Image(c.avatar)
+                            .width(34)
+                            .height(34)
+                            .borderRadius(17)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                            .onClick(() => {
+                              if (c.mid > 0) {
+                                Haptics.tap();
+                                const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+                                this.stack.pushPathByName('up_space', up);
+                              }
+                            })
+                          Column({ space: 5 }) {
+                            Row({ space: 6 }) {
+                              Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                                Text(PrefsStore.formatUpName(c.mid, c.uname))
+                                  .fontSize(Tokens.fsCaption)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(Tokens.dim)
+                                  .maxLines(1)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                  .flexShrink(1)
+                                if (this.isUpComment(c)) {
+                                  Text('UP')
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accent)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.level > 0) {
+                                  Text('LV' + c.level)
+                                    .fontSize(9)
+                                    .fontWeight(FontWeight.Bold)
+                                    .fontColor('#FFFFFF')
+                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.levelBg)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.isTop) {
+                                  Text('置顶')
+                                    .fontSize(9.5)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (c.upLiked === true) {
+                                  Text('UP赞过')
+                                    .fontSize(9.5)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                                if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
+                                  Text('定位评论')
+                                    .fontSize(9.5)
+                                    .fontWeight(FontWeight.Medium)
+                                    .fontColor(Tokens.accent)
+                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                    .borderRadius(4)
+                                    .backgroundColor(Tokens.accentSoft)
+                                    .margin({ left: 5 })
+                                    .flexShrink(0)
+                                }
+                              }
+                              .layoutWeight(1)
+                              Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
+                                .fontSize(10.5)
+                                .fontColor(Tokens.dim2)
+                                .maxLines(1)
+                                .flexShrink(0)
+                            }
+                            .width('100%')
+                            .alignItems(VerticalAlign.Center)
+
+                            RichEmoteText({
+                              content: c.content,
+                              fontSizeVal: Tokens.fsBody,
+                              fontColorVal: Tokens.fg,
+                              lineHeightVal: 20,
+                              maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
+                                ? PrefsStore.settings().commentFoldLines : 0
+                            })
+
+                            if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
+                              Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
+                                .fontSize(11.5)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.accent)
+                                .padding({ top: 2, bottom: 2 })
+                                .onClick(() => {
+                                  this.toggleCommentExpanded(c.rpid);
+                                })
+                            }
+
+                            // 评论中带时间轴（如 03:45）快捷空降跳转胶囊
+                            if (Format.extractTimestampSec(c.content) >= 0) {
+                              Text('空降至 ' + Format.duration(Format.extractTimestampSec(c.content)))
+                                .fontSize(11)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(Tokens.accentSoft)
+                                .onClick(() => {
+                                  const ts: number = Format.extractTimestampSec(c.content);
+                                  if (ts >= 0) {
+                                    Haptics.tick();
+                                    this.seekAndSync(ts * 1000);
+                                    Toast.info('已跳转至 ' + Format.duration(ts));
+                                  }
+                                })
+                            }
+
+                            // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）
+                            if (c.images !== undefined && c.images.length > 0) {
+                              CommentImageStrip({
+                                images: c.images,
+                                thumbSize: 84,
+                                keyPrefix: 'pcmt_' + c.rpid
+                              })
+                            }
+
+                            Row({ space: 12 }) {
+                              if (PrefsStore.settings().swapCommentLikeDislike) {
+                                Row() {
+                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                    .fontSize(15)
+                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                }
+                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
+                                .onClick(() => {
+                                  if (!BiliHttp.hasLoginCookie()) {
+                                    Toast.info('登录后即可操作');
+                                    return;
+                                  }
+                                  const nextDis: boolean = c.isDisliked !== true;
+                                  Haptics.tick();
+                                  void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
+                                    if (ok) {
+                                      const arr: CommentItem[] = this.comments.slice();
+                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
+                                        arr[cIdx] = {
+                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+                                          avatar: c.avatar, level: c.level, content: c.content,
+                                          likeCount: c.likeCount,
+                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
+                                          isDisliked: nextDis, ctime: c.ctime,
+                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          upLiked: c.upLiked, upReplied: c.upReplied,
+                                          sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
+                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
+                                        };
+                                        this.comments = arr;
+                                      }
+                                    } else {
+                                      Toast.err('操作失败，请稍后重试');
+                                    }
+                                  });
+                                })
+                              }
+
+                              Row({ space: 4 }) {
+                                SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                                  .fontSize(15)
+                                  .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                                Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                                  .fontSize(11.5)
+                                  .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                                  .contentTransition(Motion.numTransitionIfPos(c.likeCount))
+                              }
+                              .padding({ left: 2, right: 8, top: 5, bottom: 5 })
+                              .onClick(() => {
+                                if (!BiliHttp.hasLoginCookie()) {
+                                  Toast.info('登录后即可点赞评论');
+                                  return;
+                                }
+                                const nextLike: boolean = !c.isLiked;
+                                Haptics.tap();
+                                void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+                                  if (ok) {
+                                    const arr: CommentItem[] = this.comments.slice();
+                                    if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
+                                      arr[cIdx] = {
+                                        rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+                                        avatar: c.avatar, level: c.level, content: c.content,
+                                        likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
+                                        replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
+                                        location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
+                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                        upLiked: c.upLiked, upReplied: c.upReplied,
+                                        sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
+                                        aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
+                                      };
+                                      this.comments = arr;
+                                    }
+                                  } else {
+                                    Toast.err('点赞失败，请检查登录状态');
+                                  }
+                                });
+                              })
+
+                              if (!PrefsStore.settings().swapCommentLikeDislike) {
+                                Row() {
+                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                    .fontSize(15)
+                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                                }
+                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
+                                .onClick(() => {
+                                  if (!BiliHttp.hasLoginCookie()) {
+                                    Toast.info('登录后即可操作');
+                                    return;
+                                  }
+                                  const nextDis: boolean = c.isDisliked !== true;
+                                  Haptics.tick();
+                                  void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
+                                    if (ok) {
+                                      const arr: CommentItem[] = this.comments.slice();
+                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
+                                        arr[cIdx] = {
+                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
+                                          avatar: c.avatar, level: c.level, content: c.content,
+                                          likeCount: c.likeCount,
+                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
+                                          isDisliked: nextDis, ctime: c.ctime,
+                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          upLiked: c.upLiked, upReplied: c.upReplied,
+                                          sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
+                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
+                                        };
+                                        this.comments = arr;
+                                      }
+                                    } else {
+                                      Toast.err('操作失败，请稍后重试');
+                                    }
+                                  });
+                                })
+                              }
+
+                              Text('回复')
+                                .fontSize(11.5)
+                                .fontColor(Tokens.dim2)
+                                .padding({ left: 4, right: 6, top: 5, bottom: 5 })
+                                .onClick(() => {
+                                  this.openSubReplies(c);
+                                })
+
+                              if (c.replyCount > 0) {
+                                Text('共 ' + c.replyCount + ' 条回复 >')
+                                  .fontSize(11.5)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 4, right: 4, top: 5, bottom: 5 })
+                                  .onClick(() => {
+                                    this.openSubReplies(c);
+                                  })
+                              }
+                            }
+                            .width('100%')
+                            .alignItems(VerticalAlign.Center)
+                          }
+                          .layoutWeight(1)
+                          .alignItems(HorizontalAlign.Start)
+                        }
+                        .width('100%')
+                        .alignItems(VerticalAlign.Top)
+                        .padding(12)
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
+                          ? { width: 1.2, color: Tokens.accent }
+                          : Mat.cardBorder(this.hdsOn))
+                        .parallelGesture(
+                          LongPressGesture({ repeat: false, duration: 420 })
+                            .onAction(() => {
+                              if (Format.copyText(c.content)) {
+                                Haptics.success();
+                                Toast.ok('已复制评论内容');
+                              }
+                            })
+                        )
+                        }
+                      }
+                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                    ListItem() {
+                      Column({ space: 6 }) {
+                        if (this.commentLoadingMore) {
+                          LoadingProgress().width(20).height(20).color(Tokens.accent)
+                        } else if (!this.commentHasMore && this.comments.length > 0) {
+                          Text('已加载全部评论').fontSize(11).fontColor(Tokens.dim2)
+                        }
+                      }
+                      .width('100%')
+                      .height(this.isCompactPanelHeight() ? Math.max(16, this.bottomInset + 12) : (this.bottomInset + 86))
+                      .padding({ top: 10 })
+                      .alignItems(HorizontalAlign.Center)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .width('100%')
+                  .contentStartOffset(this.isPlayerPanelImmersiveActive() ? this.playerPanelContentTopPadFor('comments') : 0)
+                  .padding({
+                    left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    top: this.isPlayerPanelImmersiveActive() ? 0 : (this.isCompactPanelHeight() ? 4 : 8),
+                    bottom: 0
+                  })
+                  .scrollBar(BarState.Off)
+                  .edgeEffect(EdgeEffect.Spring)
+                  .onReachEnd(() => {
+                    void this.loadMoreComments();
+                  })
+                }
+              }
+              .width('100%')
+              .height('100%')
+            } else if (tab.id === 'related') {
+              Scroll() {
+                Column({ space: 10 }) {
+                  ForEach(this.related, (item: VideoCardItem) => {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      compactList: this.isCompactSplitPanel(),
+                      entered: true,
+                      onOpen: (v: VideoCardItem) => {
+                        this.switchToVideo(v);
+                      },
+                      onBlockUp: (v: VideoCardItem) => {
+                        this.handleRelatedBlockUp(v);
+                      },
+                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                        this.handleRelatedNotInterested(v, reason);
+                      }
+                    })
+                  }, (item: VideoCardItem) => 'rtab_' + item.id)
+                  Blank().height(this.bottomInset + 24)
+                }
+                .width('100%')
+                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.playerPanelContentTopPadFor('related') })
+              }
+              .width('100%')
+              .height('100%')
+              .align(Alignment.Top)
+              .scrollBar(BarState.Off)
+            } else {
+              // AI 总结 + AI 字幕流式多轮问答（对齐 PiliNara）
+              Column() {
+                if (!this.isPlayerPanelImmersiveActive()) {
+                  Row() {
+                    SlidingSegment({
+                      options: AI_SUB_TABS,
+                      selected: this.aiSubMode,
+                      compact: true,
+                      onSelect: (id: string) => {
+                        this.aiSubMode = id;
+                      }
+                    })
+                    Blank()
+                    if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
+                      Text('重新总结')
+                        .fontSize(11)
+                        .fontColor(Tokens.accent)
+                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .onClick(() => {
+                          Haptics.tap();
+                          void this.loadAiSummary();
+                        })
+                    }
+                  }
+                  .width('100%')
+                  .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
+                }
+
+                if (this.aiSubMode === 'chat') {
+                  AiSubtitleChatView({
+                    bvid: this.currentBvid,
+                    title: this.detail !== null ? this.detail.title : this.param.title,
+                    desc: this.detail !== null ? this.detail.desc : '',
+                    subtitleCues: this.subtitleCues,
+                    onSeekSec: (sec: number) => {
+                      this.seekAndSync(sec * 1000, false);
+                      Toast.info('已跳转至 ' + Format.duration(sec));
+                    },
+                    onOpenSettings: () => {
+                      this.stack.pushPathByName('settings_ai', null);
+                    }
+                  })
+                    .layoutWeight(1)
+                    .width('100%')
+                    .padding({ top: this.isPlayerPanelImmersiveActive() ? this.playerPanelContentTopPadFor('ai') : 0 })
+                } else {
+                  Scroll() {
+                    Column({ space: 12 }) {
+                      if (this.aiLoading) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          AiFlowGlow({ radius: Tokens.rCard })
+                          Column({ space: 10 }) {
+                            LoadingProgress().width(30).height(30).color(Tokens.accent)
+                            Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                          }
+                          .width('100%')
+                          .padding(this.isCompactPanelHeight()
+                            ? { top: 16, bottom: 16, left: 16, right: 16 }
+                            : { top: 56, bottom: 56, left: 20, right: 20 })
+                          .alignItems(HorizontalAlign.Center)
+                        }
+                        .width('100%')
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .clip(true)
+                      } else if (this.aiSummary !== null) {
+                        Column({ space: 8 }) {
+                          Row({ space: 6 }) {
+                            SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                              .fontSize(17)
+                              .fontColor([Tokens.accent])
+                            Text('一句话核心结论')
+                              .fontSize(Tokens.fsSub)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor(Tokens.fg)
+                          }
+                          Text(this.aiSummary.summary)
+                            .fontSize(Tokens.fsBody)
+                            .fontColor(Tokens.fg)
+                            .lineHeight(22)
+                        }
+                        .width('100%')
+                        .padding(14)
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Tokens.accentTintCard)
+                        .border({ width: 1, color: Tokens.accentTintBorder })
+                        .alignItems(HorizontalAlign.Start)
+
+                        ForEach(this.aiSummary.outline, (part: AiOutlinePart, idx: number) => {
+                          Column({ space: 6 }) {
+                            Row({ space: 8 }) {
+                              Text(Format.duration(part.timestamp))
+                                .fontSize(11.5)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(Tokens.accentSoft)
+                              Text(part.title)
+                                .fontSize(Tokens.fsBody)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Tokens.fg)
+                                .layoutWeight(1)
+                            }
+                            .width('100%')
+
+                            ForEach(part.points, (pt: string, pi: number) => {
+                              Row({ space: 7 }) {
+                                Row()
+                                  .width(4)
+                                  .height(4)
+                                  .borderRadius(2)
+                                  .backgroundColor(Tokens.accent)
+                                  .margin({ top: 8 })
+                                Text(pt)
+                                  .fontSize(Tokens.fsFoot)
+                                  .fontColor(Tokens.dim)
+                                  .lineHeight(20)
+                                  .layoutWeight(1)
+                              }
+                              .width('100%')
+                              .alignItems(VerticalAlign.Top)
+                            }, (_pt: string, pi: number) => idx + '_' + pi)
+                          }
+                          .width('100%')
+                          .padding(14)
+                          .borderRadius(Tokens.rCard)
+                          .backgroundColor(Mat.cardBg(this.hdsOn))
+                          .border(Mat.cardBorder(this.hdsOn))
+                          .alignItems(HorizontalAlign.Start)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                          .onClick(() => {
+                            Haptics.tick();
+                            this.seekAndSync(part.timestamp * 1000);
+                            Toast.info('已跳转至 ' + Format.duration(part.timestamp));
+                          })
+                        }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
+                      } else {
+                        Column({ space: 12 }) {
+                          Text(this.aiError !== '' ? this.aiError : '点击下方按钮读取该视频的 AI 总结与章节时间轴')
+                            .fontSize(Tokens.fsFoot)
+                            .fontColor(Tokens.dim2)
+                            .textAlign(TextAlign.Center)
+                          Text('立即获取 AI 总结')
+                            .fontSize(Tokens.fsBody)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accentInk)
+                            .padding({ left: 20, right: 20, top: 10, bottom: 10 })
+                            .borderRadius(Tokens.rPill)
+                            .backgroundColor(Tokens.accent)
+                            .onClick(() => {
+                              Haptics.tap();
+                              void this.loadAiSummary();
+                            })
+                        }
+                        .width('100%')
+                        .padding(this.isCompactPanelHeight()
+                          ? { top: 16, bottom: 16, left: 16, right: 16 }
+                          : { top: 64, bottom: 64, left: 24, right: 24 })
+                        .alignItems(HorizontalAlign.Center)
+                      }
+                      Blank().height(this.bottomInset + 24)
+                    }
+                    .width('100%')
+                    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.isPlayerPanelImmersiveActive() ? this.playerPanelContentTopPadFor('ai') : 6 })
+                  }
+                  .layoutWeight(1)
+                  .align(Alignment.Top)
+                  .scrollBar(BarState.Off)
+                }
+              }
+              .width('100%')
+              .height('100%')
+            }
+              }, (tab: SegmentOption) => 'ptab_' + tab.id)
+            }
+            .index(this.panelSwiperInitIdx)
+            .loop(false)
+            .indicator(false)
+            .cachedCount(2)
+            .effectMode(EdgeEffect.Spring)
+            .duration(260)
+            .curve(Curve.FastOutSlowIn)
+            .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+              if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
+                this.panelSwiperInitIdx = targetIdx;
+                const nextId: string = this.panelTabs[targetIdx].id;
+                if (this.activeTab !== nextId) {
+                  this.activeTab = nextId;
+                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                    this.flushPendingSecondaryLoads();
+                  }
+                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+                    void this.loadAiSummary();
+                  }
+                }
+              }
+            })
+            .onChange((idx: number) => {
+              if (idx >= 0 && idx < this.panelTabs.length) {
+                this.panelSwiperInitIdx = idx;
+                const nextId: string = this.panelTabs[idx].id;
+                if (this.activeTab !== nextId) {
+                  Haptics.tick();
+                  this.activeTab = nextId;
+                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                    this.flushPendingSecondaryLoads();
+                  }
+                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+                    void this.loadAiSummary();
+                  }
+                }
+              }
+            })
+            .layoutWeight(fillHeight ? 0 : 1)
+            .height(fillHeight ? '100%' : undefined)
+            .width('100%')
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -12795,1583 +14580,153 @@ export struct PlayerPage {
           .opacity(this.heroPanelOpacity)
           .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
         } else if (!this.isFullscreen || this.infoPanelMounted) {
-          Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
-          Column() {
-            if (this.isWideSplitLayout()) {
-              Row()
-                .width('100%')
-                .height(this.topInset)
-                .linearGradient(this.themeDark
-                  ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
-                  : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
-            }
-            Row({ space: 6 }) {
-              Row() {
-                SlidingSegment({
-                  options: this.panelTabs,
-                  selected: this.activeTab,
-                  compact: true,
-                  scrollable: this.isCompactSplitPanel(),
-                  sizePreset: this.isCompactSplitPanel() ? 'compact' : '',
-                  onSelect: (id: string) => {
-                    this.selectPanelTab(id, true);
+          if (this.isPlayerPanelImmersiveActive()) {
+            Stack() {
+              Navigation(this.panelNavStack) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    this.playerPanelSwiper(true)
                   }
-                })
-              }
-              .layoutWeight(1)
-              if (this.param.isLive !== true) {
-                Row({ space: 6 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    if (this.cachingOffline) {
-                      LoadingProgress().width(14).height(14).color(Tokens.accent)
-                    } else {
-                      SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                        .fontSize(15)
-                        .fontColor([Tokens.accent])
-                    }
-                  }
-                  .width(28)
-                  .height(28)
-                  .borderRadius(14)
-                  .backgroundColor(Tokens.accentSoft)
-                  .accessibilityText('离线缓存')
-                  .onClick(() => {
-                    this.openDownloadSheet();
-                  })
-
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                      .fontSize(14)
-                      .fontColor([Tokens.accent])
-                    if (!this.isCompactSplitPanel()) {
-                      Text('记笔记')
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
-                    }
-                  }
-                  .width(this.isCompactSplitPanel() ? 28 : undefined)
-                  .height(this.isCompactSplitPanel() ? 28 : undefined)
-                  .justifyContent(FlexAlign.Center)
-                  .padding(this.isCompactSplitPanel()
-                    ? { left: 0, right: 0, top: 0, bottom: 0 }
-                    : { left: 10, right: 10, top: 6, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .accessibilityText('记笔记')
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.noteSheetOpen = true;
-                  })
+                  .tabBar(this.playerPanelBottomFabBar())
                 }
-                .flexShrink(0)
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight(this.playerFabBarHeight())
+                .divider(null)
+                .width('100%')
+                .height('100%')
+                .backgroundColor(Tokens.bg)
               }
+              .mode(NavigationMode.Stack)
+              .title(
+                {
+                  builder: () => {
+                    this.playerPanelFloatingHeader();
+                  },
+                  height: this.playerPanelHeaderHeight()
+                },
+                FloatingBarSpec.titleOpts()
+              )
+              .hideBackButton(true)
+              .hideToolBar(true)
+              .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+              .width('100%')
+              .height('100%')
+              .backgroundColor(Tokens.bg)
             }
+            .layoutWeight(1)
             .width('100%')
-            .padding({
-              left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-              right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-              top: this.isCompactPanelHeight() ? 6 : 10,
-              bottom: this.isCompactPanelHeight() ? 6 : 8
-            })
-            .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
-
-            Swiper(this.panelSwiperCtrl) {
-              ForEach(this.panelTabs, (tab: SegmentOption) => {
-                if (tab.id === 'intro') {
-              Scroll(this.introScroller) {
-                Column({ space: 12 }) {
-                  // UP 主 / 番剧信息条（UP 主名字下方展示粉丝数与发布视频数 + 一键关注/追番）
-                  Row({ space: 10 }) {
-                    Image(this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace)
-                      .width(40)
-                      .height(40)
-                      .borderRadius(20)
-                      .objectFit(ImageFit.Cover)
-                      .backgroundColor(Tokens.surface2)
-                      .onClick(() => {
-                        const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
-                        if (mid > 0) {
-                          Haptics.tap();
-                          const p: UpSpaceRouteParam = {
-                            mid: mid,
-                            name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
-                            face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
-                          };
-                          this.stack.pushPathByName('up_space', p);
-                        }
-                      })
-                    Column({ space: 2 }) {
-                      Text(PrefsStore.formatUpName(
-                        this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
-                        this.detail !== null ? this.detail.ownerName : this.param.ownerName
-                      ))
-                        .fontSize(Tokens.fsBody)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      if (this.ownerSubtitleText() !== '') {
-                        Text(this.ownerSubtitleText())
-                          .fontSize(11.5)
-                          .fontColor(Tokens.dim2)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      }
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-                    .onClick(() => {
-                      const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
-                      if (mid > 0) {
-                        Haptics.tap();
-                        const p: UpSpaceRouteParam = {
-                          mid: mid,
-                          name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
-                          face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
-                        };
-                        this.stack.pushPathByName('up_space', p);
+            .height(this.isWideSplitLayout() ? '100%' : undefined)
+            .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .opacity(this.heroPanelOpacity)
+            .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
+          } else {
+            Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
+              Column() {
+                if (this.isWideSplitLayout()) {
+                  Row()
+                    .width('100%')
+                    .height(this.topInset)
+                    .linearGradient(this.themeDark
+                      ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
+                      : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
+                }
+                Row({ space: 6 }) {
+                  Row() {
+                    SlidingSegment({
+                      options: this.panelTabs,
+                      selected: this.activeTab,
+                      compact: true,
+                      scrollable: this.isCompactSplitPanel(),
+                      sizePreset: this.isCompactSplitPanel() ? 'compact' : '',
+                      onSelect: (id: string) => {
+                        this.selectPanelTab(id, true);
                       }
                     })
-
-                    Text(
-                      this.detail !== null && this.detail.isBangumi === true
-                        ? (this.bangumiFollowed ? '已追番' : '追番')
-                        : (this.ownerFollowed ? '已关注' : '关注')
-                    )
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(
-                        (this.detail !== null && this.detail.isBangumi === true ? this.bangumiFollowed : this.ownerFollowed)
-                          ? Tokens.dim
-                          : Tokens.accentInk
-                      )
-                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(
-                        (this.detail !== null && this.detail.isBangumi === true ? this.bangumiFollowed : this.ownerFollowed)
-                          ? Tokens.surface2
-                          : Tokens.accent
-                      )
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.toggleOwnerFollow();
-                      })
                   }
-                  .width('100%')
-
-                  // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
-                  Column({ space: 6 }) {
-                    Row({ space: 6 }) {
-                      Text(this.detail !== null ? this.detail.title : this.param.title)
-                        .fontSize(this.isCompactSplitPanel() ? 15.5 : Tokens.fsSection)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                        .lineHeight(this.isCompactSplitPanel() ? 21 : 23)
-                        .maxLines(this.descExpanded ? 6 : 2)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .layoutWeight(1)
-                      SymbolGlyph(this.descExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
-                        .fontSize(13)
-                        .fontColor([Tokens.dim2])
-                        .margin({ top: 4 })
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Top)
-
-                    if (this.detail !== null) {
-                      Column({ space: 3 }) {
-                        Row({ space: 12 }) {
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.play_circle'))
-                              .fontSize(12.5)
-                              .fontColor([Tokens.dim2])
-                            Text(Format.count(this.detail.viewCount) + '播放')
-                              .fontSize(12)
-                              .fontColor(Tokens.dim2)
-                              .maxLines(1)
-                          }
-                          .alignItems(VerticalAlign.Center)
-
-                          Row({ space: 3 }) {
-                            SymbolGlyph($r('sys.symbol.message'))
-                              .fontSize(12)
-                              .fontColor([Tokens.dim2])
-                            Text(Format.count(this.detail.danmakuCount) + '弹幕')
-                              .fontSize(12)
-                              .fontColor(Tokens.dim2)
-                              .maxLines(1)
-                          }
-                          .alignItems(VerticalAlign.Center)
-                        }
-                        .width('100%')
-                        .alignItems(VerticalAlign.Center)
-
-                        if (this.detail.pubdate > 0) {
-                          Row({ space: 4 }) {
-                            SymbolGlyph($r('sys.symbol.clock'))
-                              .fontSize(11.5)
-                              .fontColor([Tokens.dim2])
-                            Text(Format.pubDateTime(this.detail.pubdate))
-                              .fontSize(11.5)
-                              .fontColor(Tokens.dim2)
-                              .maxLines(1)
-                          }
-                          .width('100%')
-                          .alignItems(VerticalAlign.Center)
-                        }
-                      }
-                      .width('100%')
-                      .alignItems(HorizontalAlign.Start)
-                    }
-
-                    if (this.detail !== null && this.detail.desc !== '') {
-                      Text(this.detail.desc)
-                        .fontSize(Tokens.fsCaption)
-                        .fontColor(Tokens.dim)
-                        .lineHeight(19)
-                        .maxLines(this.descExpanded ? 30 : 2)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .width('100%')
-                    }
-                  }
-                  .width('100%')
-                  .alignItems(HorizontalAlign.Start)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.getUIContext().animateTo(Motion.readingOpts(), () => {
-                      this.descExpanded = !this.descExpanded;
-                    });
-                  })
-
-                  // 一键互动行（直接绑定 @State + ReplaceSymbolEffect 矢量形变 + 严格正整数数字翻滚）
+                  .layoutWeight(1)
                   if (this.param.isLive !== true) {
-                    Row() {
-                      Column({ space: 4 }) {
-                        SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(21)
-                          .fontColor([(this.liked || this.tripleCharging) ? Tokens.accent : Tokens.fg])
-                          .symbolEffect(Motion.replaceEffect(), this.liked ? 1 : 0)
-                        Text(this.tripleCharging ? '三连充能...' : (this.likeCount > 0 ? Format.count(this.likeCount) : '点赞'))
-                          .fontSize(11)
-                          .fontColor((this.liked || this.tripleCharging) ? Tokens.accent : Tokens.dim)
-                          .contentTransition(this.tripleCharging ? undefined : Motion.numTransitionIfPos(this.likeCount))
-                      }
-                      .layoutWeight(1)
-                      .padding({ top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
-                      .backgroundColor(this.tripleCharging ? Tokens.accentSoft : Color.Transparent)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .gesture(
-                        LongPressGesture({ repeat: false, duration: 350 })
-                          .onAction(() => {
-                            this.startTripleCharge();
-                          })
-                          .onActionEnd(() => {
-                            this.stopTripleCharge();
-                          })
-                          .onActionCancel(() => {
-                            this.stopTripleCharge();
-                          })
-                      )
-                      .onClick(() => {
-                        this.handleLike();
-                      })
-
-                      Column({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.coins_circle'))
-                          .fontSize(21)
-                          .fontColor([this.coined ? Tokens.accent : Tokens.fg])
-                        Text(this.coined ? '已投币' : (this.detail !== null && this.detail.coinCount > 0 ? Format.count(this.detail.coinCount) : '投币'))
-                          .fontSize(11)
-                          .fontColor(this.coined ? Tokens.accent : Tokens.dim)
-                      }
-                      .layoutWeight(1)
-                      .padding({ top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.handleCoin();
-                      })
-
-                      Column({ space: 4 }) {
-                        SymbolGlyph(this.faved ? $r('sys.symbol.star_fill') : $r('sys.symbol.star'))
-                          .fontSize(21)
-                          .fontColor([this.faved ? Tokens.accent : Tokens.fg])
-                          .symbolEffect(Motion.replaceEffect(), this.faved ? 1 : 0)
-                        Text(this.faved ? '已收藏' : (this.detail !== null && this.detail.favoriteCount > 0 ? Format.count(this.detail.favoriteCount) : '收藏'))
-                          .fontSize(11)
-                          .fontColor(this.faved ? Tokens.accent : Tokens.dim)
-                      }
-                      .layoutWeight(1)
-                      .padding({ top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.openFavSheet();
-                      })
-
-                      Column({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.bolt_fill'))
-                          .fontSize(21)
-                          .fontColor([(this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.fg])
-                        Text('三连')
-                          .fontSize(11)
-                          .fontColor((this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.dim)
-                      }
-                      .layoutWeight(1)
-                      .padding({ top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .onClick(() => {
-                        this.handleTriple();
-                      })
-
-                      Column({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.clock'))
-                          .fontSize(this.isCompactSplitPanel() ? 19 : 21)
-                          .fontColor([Tokens.fg])
-                        Text(this.isCompactSplitPanel() ? '稍后' : '稍后再看')
-                          .fontSize(this.isCompactSplitPanel() ? 10.5 : 11)
-                          .fontColor(Tokens.dim)
-                          .maxLines(1)
-                      }
-                      .layoutWeight(1)
-                      .padding({ top: 8, bottom: 8 })
-                      .borderRadius(Tokens.rMd)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-                      .onClick(() => {
-                        if (!BiliHttp.hasLoginCookie()) {
-                          Toast.info('登录后即可加入稍后再看');
-                          return;
-                        }
-                        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
-                          if (ok) {
-                            Haptics.success();
-                            Toast.ok('已加入稍后再看');
-                            AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                          }
-                        });
-                      })
-                    }
-                    .width('100%')
-                    .padding({ top: 4, bottom: 4 })
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                  }
-
-                  // 分 P 选集横滑条（番剧由下方专属「正片」合集卡片统一承载，避免重复出现两份选集）
-                  if (this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true) {
-                    Column({ space: 8 }) {
-                      Row({ space: 6 }) {
-                        Text('选集（共 ' + this.detail.pages.length + ' P）')
-                          .fontSize(Tokens.fsFoot)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.fg)
-                        Blank()
-                        Row({ space: 2 }) {
-                          Text('P' + (this.currentPartIndex() + 1) + '/' + this.detail.pages.length + ' 全部')
-                            .fontSize(11.5)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
-                          SymbolGlyph($r('sys.symbol.chevron_right'))
-                            .fontSize(12.5)
+                    Row({ space: 6 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (this.cachingOffline) {
+                          LoadingProgress().width(14).height(14).color(Tokens.accent)
+                        } else {
+                          SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                            .fontSize(15)
                             .fontColor([Tokens.accent])
                         }
-                        .padding({ left: 8, right: 6, top: 3, bottom: 3 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
-                        .onClick(() => {
-                          this.openEpisodePicker('parts');
-                        })
                       }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center)
-                      Scroll() {
-                        Row({ space: 8 }) {
-                          ForEach(this.detail.pages, (pt: VideoPagePart) => {
-                            Text('P' + pt.page + ' ' + pt.part)
-                              .fontSize(Tokens.fsCaption)
-                              .fontWeight(pt.cid === this.currentCid ? FontWeight.Bold : FontWeight.Normal)
-                              .fontColor(pt.cid === this.currentCid ? Tokens.accent : Tokens.fg)
-                              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                              .borderRadius(Tokens.rMd)
-                              .backgroundColor(pt.cid === this.currentCid ? Tokens.accentSoft : Tokens.surface2)
-                              .border({
-                                width: pt.cid === this.currentCid ? 1 : 0,
-                                color: Tokens.accent
-                              })
-                              .constraintSize({ maxWidth: 180 })
-                              .maxLines(1)
-                              .textOverflow({ overflow: TextOverflow.Ellipsis })
-                              .onTouch((ev: TouchEvent) => {
-                                if (pt.cid !== this.currentCid && this.currentBvid !== '') {
-                                  if (ev.type === TouchType.Down) {
-                                    PlayPreloadCache.warmOnTouch(this.currentBvid, pt.cid, this.currentQuality);
-                                  } else if (ev.type === TouchType.Cancel) {
-                                    PlayPreloadCache.cancelTouchPrewarm(this.currentBvid, pt.cid);
-                                  }
-                                }
-                              })
-                              .onClick(() => {
-                                this.switchPart(pt);
-                              })
-                          }, (pt: VideoPagePart) => String(pt.cid))
-                        }
-                      }
-                      .scrollable(ScrollDirection.Horizontal)
-                      .align(Alignment.Start)
-                      .scrollBar(BarState.Off)
-                      .width('100%')
-                    }
-                    .width('100%')
-                    .alignItems(HorizontalAlign.Start)
-                  }
+                      .width(28)
+                      .height(28)
+                      .borderRadius(14)
+                      .backgroundColor(Tokens.accentSoft)
+                      .accessibilityText('离线缓存')
+                      .onClick(() => {
+                        this.openDownloadSheet();
+                      })
 
-                  // UP 主分段章节（view_points 点击直达进度）
-                  if (this.viewPoints.length > 0) {
-                    Column({ space: 6 }) {
-                      Text('视频分段（' + this.viewPoints.length + ' 节）')
-                        .fontSize(Tokens.fsFoot)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                      Scroll() {
-                        Row({ space: 8 }) {
-                          ForEach(this.viewPoints, (vp: VideoViewPoint, vIdx: number) => {
-                            Row({ space: 5 }) {
-                              Text(Format.duration(vp.fromSec))
-                                .fontSize(11)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor(Tokens.accent)
-                              Text(vp.content)
-                                .fontSize(Tokens.fsCaption)
-                                .fontColor(Tokens.fg)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .constraintSize({ maxWidth: 160 })
-                            }
-                            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                            .borderRadius(Tokens.rMd)
-                            .backgroundColor(Tokens.surface2)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                            .onClick(() => {
-                              Haptics.tick();
-                              this.seekAndSync(vp.fromSec * 1000);
-                              Toast.info('跳转分段：' + vp.content);
-                            })
-                          }, (vp: VideoViewPoint, vIdx: number) => 'vp_' + vIdx + '_' + vp.fromSec)
-                        }
-                      }
-                      .scrollable(ScrollDirection.Horizontal)
-                      .align(Alignment.Start)
-                      .scrollBar(BarState.Off)
-                      .width('100%')
-                    }
-                    .width('100%')
-                    .alignItems(HorizontalAlign.Start)
-                  }
-
-                  // 官方风格视频合集 / 番剧正片剧集卡片（独立强调色卡片 + 合集角标 + 第 X/N 集 + 右箭头，与下方中性标签彻底区分）
-                  if (this.detail !== null && this.detail.seasonEpisodes !== undefined && this.detail.seasonEpisodes.length > 1) {
-                    Column({ space: 10 }) {
-                      // 顶部合集横条（带官方风格图标、合集角标、当前集数与右箭头，点击展开完整选集列表）
-                      Row({ space: 8 }) {
-                        SymbolGlyph($r('sys.symbol.rectangle_stack'))
-                          .fontSize(15)
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                          .fontSize(14)
                           .fontColor([Tokens.accent])
-                        Text(this.detail.isBangumi === true ? '正片' : '合集')
-                          .fontSize(10)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.accentInk)
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(5)
-                          .backgroundColor(Tokens.accent)
-                        Text(this.detail.seasonTitle !== undefined && this.detail.seasonTitle !== ''
-                          ? this.detail.seasonTitle
-                          : '视频合集')
-                          .fontSize(Tokens.fsFoot)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.fg)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .layoutWeight(1)
-                        Row({ space: 2 }) {
-                          Text((this.currentSeasonEpisodeIndex() + 1) + '/' + this.detail.seasonEpisodes.length)
-                            .fontSize(11.5)
+                        if (!this.isCompactSplitPanel()) {
+                          Text('记笔记')
+                            .fontSize(Tokens.fsCaption)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(Tokens.accent)
-                          SymbolGlyph($r('sys.symbol.chevron_right'))
-                            .fontSize(13)
-                            .fontColor([Tokens.accent])
                         }
                       }
-                      .width('100%')
-                      .alignItems(VerticalAlign.Center)
+                      .width(this.isCompactSplitPanel() ? 28 : undefined)
+                      .height(this.isCompactSplitPanel() ? 28 : undefined)
+                      .justifyContent(FlexAlign.Center)
+                      .padding(this.isCompactSplitPanel()
+                        ? { left: 0, right: 0, top: 0, bottom: 0 }
+                        : { left: 10, right: 10, top: 6, bottom: 6 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .accessibilityText('记笔记')
                       .onClick(() => {
-                        this.openEpisodePicker('season');
+                        Haptics.tap();
+                        this.noteSheetOpen = true;
                       })
-
-                      // 卡片内剧集快选条（优先带封面缩略图卡片，无封面时降级为序号文本胶囊）
-                      Scroll() {
-                        Row({ space: 8 }) {
-                          ForEach(this.detail.seasonEpisodes, (ep: VideoSeasonEpisode, epIdx: number) => {
-                            if (this.seasonEpisodesHaveCover()) {
-                              Column({ space: 0 }) {
-                                Stack({ alignContent: Alignment.TopStart }) {
-                                  if (ep.cover !== '') {
-                                    Image(ep.cover)
-                                      .width('100%')
-                                      .height('100%')
-                                      .objectFit(ImageFit.Cover)
-                                      .backgroundColor(Tokens.surface2)
-                                  } else {
-                                    Stack({ alignContent: Alignment.Center }) {
-                                      SymbolGlyph($r('sys.symbol.play_square'))
-                                        .fontSize(22)
-                                        .fontColor([Tokens.dim2])
-                                    }
-                                    .width('100%')
-                                    .height('100%')
-                                    .backgroundColor(Tokens.surface2)
-                                  }
-
-                                  Row()
-                                    .width('100%')
-                                    .height(26)
-                                    .linearGradient({
-                                      angle: 180,
-                                      colors: [['#00000000', 0.0], ['#8A000000', 1.0]]
-                                    })
-                                    .position({ left: 0, bottom: 0 })
-                                    .hitTestBehavior(HitTestMode.None)
-
-                                  Text(this.isCurrentSeasonEpisode(ep) ? '播放中' : String(epIdx + 1))
-                                    .fontSize(9.5)
-                                    .fontWeight(FontWeight.Bold)
-                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : '#FFFFFF')
-                                    .textAlign(TextAlign.Center)
-                                    .constraintSize({ minWidth: 18 })
-                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                                    .borderRadius(6)
-                                    .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : '#A6000000')
-                                    .margin({ left: 5, top: 5 })
-
-                                  if (ep.badge !== undefined && ep.badge !== '') {
-                                    Text(ep.badge)
-                                      .fontSize(8.5)
-                                      .fontWeight(FontWeight.Medium)
-                                      .fontColor('#FFFFFF')
-                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                      .borderRadius(4)
-                                      .backgroundColor(Tokens.accent)
-                                      .position({ right: 5, top: 5 })
-                                  }
-
-                                  if (ep.duration > 0) {
-                                    Text(Format.duration(ep.duration))
-                                      .fontSize(9.5)
-                                      .fontColor('#FFFFFF')
-                                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                      .borderRadius(4)
-                                      .backgroundColor('#8C000000')
-                                      .position({ right: 5, bottom: 5 })
-                                  }
-                                }
-                                .width('100%')
-                                .height(78)
-                                .clip(true)
-
-                                Column() {
-                                  Text(ep.title)
-                                    .fontSize(11.5)
-                                    .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
-                                    .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
-                                    .maxLines(2)
-                                    .lineHeight(15.5)
-                                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                    .width('100%')
-                                }
-                                .width('100%')
-                                .height(42)
-                                .padding({ left: 7, right: 7, top: 5, bottom: 6 })
-                                .alignItems(HorizontalAlign.Start)
-                                .justifyContent(FlexAlign.Start)
-                              }
-                              .width(138)
-                              .borderRadius(Tokens.rMd)
-                              .clip(true)
-                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
-                              .border({
-                                width: this.isCurrentSeasonEpisode(ep) ? 1.5 : 0.5,
-                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
-                              })
-                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                              .onClick(() => {
-                                this.switchSeasonEpisode(ep);
-                              })
-                            } else {
-                              Row({ space: 6 }) {
-                                Text(String(epIdx + 1))
-                                  .fontSize(10.5)
-                                  .fontWeight(FontWeight.Bold)
-                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentInk : Tokens.dim)
-                                  .textAlign(TextAlign.Center)
-                                  .width(20)
-                                  .height(20)
-                                  .borderRadius(10)
-                                  .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.surface2)
-                                Text(ep.title)
-                                  .fontSize(Tokens.fsCaption)
-                                  .fontWeight(this.isCurrentSeasonEpisode(ep) ? FontWeight.Bold : FontWeight.Normal)
-                                  .fontColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.fg)
-                                  .maxLines(1)
-                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                  .constraintSize({ maxWidth: 168 })
-                                if (ep.badge !== undefined && ep.badge !== '') {
-                                  Text(ep.badge)
-                                    .fontSize(9)
-                                    .fontColor('#FFFFFF')
-                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.accent)
-                                }
-                              }
-                              .padding({ left: 8, right: 10, top: 7, bottom: 7 })
-                              .borderRadius(Tokens.rSm)
-                              .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accentSoft : Mat.cardBg(this.hdsOn))
-                              .border({
-                                width: this.isCurrentSeasonEpisode(ep) ? 1 : 0.5,
-                                color: this.isCurrentSeasonEpisode(ep) ? Tokens.accent : Tokens.lineSoft
-                              })
-                              .onClick(() => {
-                                this.switchSeasonEpisode(ep);
-                              })
-                            }
-                          }, (ep: VideoSeasonEpisode, epIdx: number) => 'sep_' + epIdx + '_' + ep.cid)
-                        }
-                      }
-                      .scrollable(ScrollDirection.Horizontal)
-                      .align(Alignment.Start)
-                      .scrollBar(BarState.Off)
-                      .width('100%')
                     }
-                    .width('100%')
-                    .padding(12)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Tokens.accentTintCard)
-                    .border({ width: 1, color: Tokens.accentTintBorder })
-                    .alignItems(HorizontalAlign.Start)
+                    .flexShrink(0)
                   }
-
-                  // 视频标签（独立中性灰描边胶囊，与上方强调色合集卡片形成清晰视觉层级）
-                  if (this.videoTags.length > 0) {
-                    Scroll() {
-                      Row({ space: 6 }) {
-                        ForEach(this.videoTags, (tag: string) => {
-                          Text('# ' + tag)
-                            .fontSize(11)
-                            .fontColor(Tokens.dim2)
-                            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.surface2)
-                            .border({ width: 0.5, color: Tokens.lineSoft })
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                            .onClick(() => {
-                              Haptics.tap();
-                              HeroTransition.clearPendingSearchSource();
-                              const sp: SearchRouteParam = { initialKeyword: tag };
-                              this.stack.pushPathByName('search', sp);
-                            })
-                        }, (tag: string) => tag)
-                      }
-                    }
-                    .scrollable(ScrollDirection.Horizontal)
-                    .align(Alignment.Start)
-                    .scrollBar(BarState.Off)
-                    .width('100%')
-                  }
-
-                  // 相关推荐
-                  if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
-                    Text('相关推荐')
-                      .fontSize(Tokens.fsSub)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .width('100%')
-                      .padding({ top: 4 })
-
-                    if (this.relatedGridCols() <= 1) {
-                      Column({ space: 10 }) {
-                        ForEach(this.related, (item: VideoCardItem) => {
-                          VideoCardView({
-                            item: item,
-                            columns: 1,
-                            compactList: this.isCompactSplitPanel(),
-                            entered: true,
-                            onOpen: (v: VideoCardItem) => {
-                              this.switchToVideo(v);
-                            },
-                            onBlockUp: (v: VideoCardItem) => {
-                              this.handleRelatedBlockUp(v);
-                            },
-                            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                              this.handleRelatedNotInterested(v, reason);
-                            }
-                          })
-                        }, (item: VideoCardItem) => item.id)
-                      }
-                      .width('100%')
-                    } else {
-                      Column({ space: 10 }) {
-                        ForEach(this.relatedRows(), (rowItems: VideoCardItem[], rIdx: number) => {
-                          Row({ space: 10 }) {
-                            ForEach(rowItems, (item: VideoCardItem) => {
-                              Column() {
-                                VideoCardView({
-                                  item: item,
-                                  columns: 1,
-                                  compactList: this.winWidthVp < 740,
-                                  entered: true,
-                                  onOpen: (v: VideoCardItem) => {
-                                    this.switchToVideo(v);
-                                  },
-                                  onBlockUp: (v: VideoCardItem) => {
-                                    this.handleRelatedBlockUp(v);
-                                  },
-                                  onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                                    this.handleRelatedNotInterested(v, reason);
-                                  }
-                                })
-                              }
-                              .layoutWeight(1)
-                            }, (item: VideoCardItem) => 'rel_' + item.id)
-                            if (rowItems.length < this.relatedGridCols()) {
-                              Blank().layoutWeight(this.relatedGridCols() - rowItems.length)
-                            }
-                          }
-                          .width('100%')
-                          .alignItems(VerticalAlign.Top)
-                        }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.map((v: VideoCardItem) => v.id).join('|') + '_' + this.relatedGridCols())
-                      }
-                      .width('100%')
-                    }
-                  }
-
-                  Blank().height(this.bottomInset + 24)
                 }
                 .width('100%')
                 .padding({
-                  left: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
-                  right: this.isCompactSplitPanel() ? 10 : (this.isWideSplitLayout() ? Tokens.pagePad : resolvePagePad(this.winWidthVp)),
-                  top: 10
+                  left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                  right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                  top: this.isCompactPanelHeight() ? 6 : 10,
+                  bottom: this.isCompactPanelHeight() ? 6 : 8
                 })
+                .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+                this.playerPanelSwiper(false)
               }
               .width('100%')
               .height('100%')
-              .align(Alignment.Top)
-              .scrollBar(BarState.Off)
-              .onDidScroll(() => {
-                const sc: boolean = this.introScroller.currentOffset().yOffset > 140;
-                if (sc !== this.introScrolled) {
-                  this.introScrolled = sc;
-                }
-              })
-            } else if (tab.id === 'comments') {
-              Column() {
-                // 常规屏固定排序栏与大肥鱼净化条；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动，释放全部阅读可视区
-                if (!this.isCompactPanelHeight() || this.commentsLoading || this.comments.length === 0) {
-                  this.commentSortBar(false)
-                  this.commentDafeiyuBar(false)
-                }
+              .backgroundColor(Tokens.bg)
 
-                if (this.commentsLoading) {
-                  Column() {
-                    LoadingProgress().width(28).height(28).color(Tokens.accent)
-                  }
-                  .layoutWeight(1)
-                  .width('100%')
-                  .justifyContent(FlexAlign.Center)
-                } else if (this.comments.length === 0) {
-                  Column({ space: 10 }) {
-                    if (this.commentClosed) {
-                      Text('该视频已关闭评论区')
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim2)
-                    } else if (this.commentLoadError !== '') {
-                      Text('评论加载失败：' + this.commentLoadError)
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 24, right: 24 })
-                      Text('重新加载')
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accentInk)
-                        .padding({ left: 16, right: 16, top: 7, bottom: 7 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accent)
-                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          void this.reloadComments(this.commentSortMode);
-                        })
-                    } else if (this.commentFilteredOutCount > 0) {
-                      Text('当前页 ' + this.commentFilteredOutCount + ' 条评论已被筛选规则隐藏')
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim)
-                        .textAlign(TextAlign.Center)
-                        .padding({ left: 24, right: 24 })
-                      Row({ space: 10 }) {
-                        if (this.commentHasMore) {
-                          Text(this.commentLoadingMore ? '加载中...' : '加载下一页')
-                            .fontSize(12)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accentInk)
-                            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.accent)
-                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                            .onClick(() => {
-                              Haptics.tap();
-                              void this.loadMoreComments();
-                            })
-                        }
-                        Text('调整筛选')
-                          .fontSize(12)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                          .onClick(() => {
-                            Haptics.tap();
-                            this.stack.pushPathByName('settings_dyn_comment', null);
-                          })
-                      }
-                    } else {
-                      Text('暂无评论，来抢个沙发')
-                        .fontSize(Tokens.fsFoot)
-                        .fontColor(Tokens.dim2)
-                      if (this.detail !== null && this.detail.replyCount > 0) {
-                        Text('刷新评论')
-                          .fontSize(12)
-                          .fontWeight(FontWeight.Medium)
-                          .fontColor(Tokens.accent)
-                          .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.accentSoft)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-                          .onClick(() => {
-                            Haptics.tap();
-                            void this.reloadComments(this.commentSortMode);
-                          })
-                      }
-                    }
-                  }
-                  .layoutWeight(1)
-                  .width('100%')
-                  .justifyContent(FlexAlign.Center)
-                  .alignItems(HorizontalAlign.Center)
-                } else {
-                  List({ space: this.isCompactPanelHeight() ? 8 : 10 }) {
-                    if (this.isCompactPanelHeight()) {
-                      ListItem() {
-                        Column({ space: 4 }) {
-                          this.commentSortBar(true)
-                          this.commentDafeiyuBar(true)
-                        }
-                        .width('100%')
-                      }
-                    }
-                    ForEach(this.comments, (c: CommentItem, cIdx: number) => {
-                      ListItem() {
-                        if (this.isAiFolded(c, c.rpid) && c.rpid !== this.highlightMainRpid) {
-                          AiCommentFoldBar({
-                            reason: c.aiBotReason ?? '',
-                            score: c.aiBotScore ?? 0,
-                            isRuleHit: c.aiBotRuleHit === true,
-                            canBlock: c.mid > 0,
-                            onExpand: () => { this.unfoldAiComment(c.rpid); },
-                            onBlock: () => { this.blockAiCommentUser(c); }
-                          })
-                        } else {
-                        Row({ space: 10 }) {
-                          Image(c.avatar)
-                            .width(34)
-                            .height(34)
-                            .borderRadius(17)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .onClick(() => {
-                              if (c.mid > 0) {
-                                Haptics.tap();
-                                const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-                                this.stack.pushPathByName('up_space', up);
-                              }
-                            })
-                          Column({ space: 5 }) {
-                            Row({ space: 6 }) {
-                              Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                                Text(PrefsStore.formatUpName(c.mid, c.uname))
-                                  .fontSize(Tokens.fsCaption)
-                                  .fontWeight(FontWeight.Medium)
-                                  .fontColor(Tokens.dim)
-                                  .maxLines(1)
-                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                  .flexShrink(1)
-                                if (this.isUpComment(c)) {
-                                  Text('UP')
-                                    .fontSize(9.5)
-                                    .fontWeight(FontWeight.Bold)
-                                    .fontColor('#FFFFFF')
-                                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.accent)
-                                    .margin({ left: 5 })
-                                    .flexShrink(0)
-                                }
-                                if (c.level > 0) {
-                                  Text('LV' + c.level)
-                                    .fontSize(9)
-                                    .fontWeight(FontWeight.Bold)
-                                    .fontColor('#FFFFFF')
-                                    .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.levelBg)
-                                    .margin({ left: 5 })
-                                    .flexShrink(0)
-                                }
-                                if (c.isTop) {
-                                  Text('置顶')
-                                    .fontSize(9.5)
-                                    .fontColor(Tokens.accent)
-                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.accentSoft)
-                                    .margin({ left: 5 })
-                                    .flexShrink(0)
-                                }
-                                if (c.upLiked === true) {
-                                  Text('UP赞过')
-                                    .fontSize(9.5)
-                                    .fontColor(Tokens.accent)
-                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.accentSoft)
-                                    .margin({ left: 5 })
-                                    .flexShrink(0)
-                                }
-                                if (this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid) {
-                                  Text('定位评论')
-                                    .fontSize(9.5)
-                                    .fontWeight(FontWeight.Medium)
-                                    .fontColor(Tokens.accent)
-                                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                                    .borderRadius(4)
-                                    .backgroundColor(Tokens.accentSoft)
-                                    .margin({ left: 5 })
-                                    .flexShrink(0)
-                                }
-                              }
-                              .layoutWeight(1)
-                              Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
-                                .fontSize(10.5)
-                                .fontColor(Tokens.dim2)
-                                .maxLines(1)
-                                .flexShrink(0)
-                            }
-                            .width('100%')
-                            .alignItems(VerticalAlign.Center)
-
-                            RichEmoteText({
-                              content: c.content,
-                              fontSizeVal: Tokens.fsBody,
-                              fontColorVal: Tokens.fg,
-                              lineHeightVal: 20,
-                              maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
-                                ? PrefsStore.settings().commentFoldLines : 0
-                            })
-
-                            if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
-                              Text(this.isCommentExpanded(c.rpid) ? '收起' : '展开全文')
-                                .fontSize(11.5)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.accent)
-                                .padding({ top: 2, bottom: 2 })
-                                .onClick(() => {
-                                  this.toggleCommentExpanded(c.rpid);
-                                })
-                            }
-
-                            // 评论中带时间轴（如 03:45）快捷空降跳转胶囊
-                            if (Format.extractTimestampSec(c.content) >= 0) {
-                              Text('空降至 ' + Format.duration(Format.extractTimestampSec(c.content)))
-                                .fontSize(11)
-                                .fontWeight(FontWeight.Medium)
-                                .fontColor(Tokens.accent)
-                                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                                .borderRadius(Tokens.rPill)
-                                .backgroundColor(Tokens.accentSoft)
-                                .onClick(() => {
-                                  const ts: number = Format.extractTimestampSec(c.content);
-                                  if (ts >= 0) {
-                                    Haptics.tick();
-                                    this.seekAndSync(ts * 1000);
-                                    Toast.info('已跳转至 ' + Format.duration(ts));
-                                  }
-                                })
-                            }
-
-                            // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）
-                            if (c.images !== undefined && c.images.length > 0) {
-                              CommentImageStrip({
-                                images: c.images,
-                                thumbSize: 84,
-                                keyPrefix: 'pcmt_' + c.rpid
-                              })
-                            }
-
-                            Row({ space: 12 }) {
-                              if (PrefsStore.settings().swapCommentLikeDislike) {
-                                Row() {
-                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                                    .fontSize(15)
-                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
-                                }
-                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
-                                .onClick(() => {
-                                  if (!BiliHttp.hasLoginCookie()) {
-                                    Toast.info('登录后即可操作');
-                                    return;
-                                  }
-                                  const nextDis: boolean = c.isDisliked !== true;
-                                  Haptics.tick();
-                                  void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
-                                    if (ok) {
-                                      const arr: CommentItem[] = this.comments.slice();
-                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
-                                        arr[cIdx] = {
-                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
-                                          avatar: c.avatar, level: c.level, content: c.content,
-                                          likeCount: c.likeCount,
-                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
-                                          isDisliked: nextDis, ctime: c.ctime,
-                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
-                                          upLiked: c.upLiked, upReplied: c.upReplied,
-                                          sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
-                                        };
-                                        this.comments = arr;
-                                      }
-                                    } else {
-                                      Toast.err('操作失败，请稍后重试');
-                                    }
-                                  });
-                                })
-                              }
-
-                              Row({ space: 4 }) {
-                                SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                                  .fontSize(15)
-                                  .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
-                                Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                                  .fontSize(11.5)
-                                  .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
-                                  .contentTransition(Motion.numTransitionIfPos(c.likeCount))
-                              }
-                              .padding({ left: 2, right: 8, top: 5, bottom: 5 })
-                              .onClick(() => {
-                                if (!BiliHttp.hasLoginCookie()) {
-                                  Toast.info('登录后即可点赞评论');
-                                  return;
-                                }
-                                const nextLike: boolean = !c.isLiked;
-                                Haptics.tap();
-                                void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
-                                  if (ok) {
-                                    const arr: CommentItem[] = this.comments.slice();
-                                    if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
-                                      arr[cIdx] = {
-                                        rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
-                                        avatar: c.avatar, level: c.level, content: c.content,
-                                        likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
-                                        replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
-                                        location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
-                                        upLiked: c.upLiked, upReplied: c.upReplied,
-                                        sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                        aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
-                                      };
-                                      this.comments = arr;
-                                    }
-                                  } else {
-                                    Toast.err('点赞失败，请检查登录状态');
-                                  }
-                                });
-                              })
-
-                              if (!PrefsStore.settings().swapCommentLikeDislike) {
-                                Row() {
-                                  SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                                    .fontSize(15)
-                                    .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
-                                }
-                                .padding({ left: 2, right: 6, top: 5, bottom: 5 })
-                                .onClick(() => {
-                                  if (!BiliHttp.hasLoginCookie()) {
-                                    Toast.info('登录后即可操作');
-                                    return;
-                                  }
-                                  const nextDis: boolean = c.isDisliked !== true;
-                                  Haptics.tick();
-                                  void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
-                                    if (ok) {
-                                      const arr: CommentItem[] = this.comments.slice();
-                                      if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
-                                        arr[cIdx] = {
-                                          rpid: c.rpid, oid: c.oid, type: c.type, mid: c.mid, uname: c.uname,
-                                          avatar: c.avatar, level: c.level, content: c.content,
-                                          likeCount: c.likeCount,
-                                          replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
-                                          isDisliked: nextDis, ctime: c.ctime,
-                                          location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
-                                          upLiked: c.upLiked, upReplied: c.upReplied,
-                                          sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
-                                          aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
-                                        };
-                                        this.comments = arr;
-                                      }
-                                    } else {
-                                      Toast.err('操作失败，请稍后重试');
-                                    }
-                                  });
-                                })
-                              }
-
-                              Text('回复')
-                                .fontSize(11.5)
-                                .fontColor(Tokens.dim2)
-                                .padding({ left: 4, right: 6, top: 5, bottom: 5 })
-                                .onClick(() => {
-                                  this.openSubReplies(c);
-                                })
-
-                              if (c.replyCount > 0) {
-                                Text('共 ' + c.replyCount + ' 条回复 >')
-                                  .fontSize(11.5)
-                                  .fontColor(Tokens.accent)
-                                  .padding({ left: 4, right: 4, top: 5, bottom: 5 })
-                                  .onClick(() => {
-                                    this.openSubReplies(c);
-                                  })
-                              }
-                            }
-                            .width('100%')
-                            .alignItems(VerticalAlign.Center)
-                          }
-                          .layoutWeight(1)
-                          .alignItems(HorizontalAlign.Start)
-                        }
-                        .width('100%')
-                        .alignItems(VerticalAlign.Top)
-                        .padding(12)
-                        .borderRadius(Tokens.rCard)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
-                          ? { width: 1.2, color: Tokens.accent }
-                          : Mat.cardBorder(this.hdsOn))
-                        .parallelGesture(
-                          LongPressGesture({ repeat: false, duration: 420 })
-                            .onAction(() => {
-                              if (Format.copyText(c.content)) {
-                                Haptics.success();
-                                Toast.ok('已复制评论内容');
-                              }
-                            })
-                        )
-                        }
-                      }
-                    }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
-                    ListItem() {
-                      Column({ space: 6 }) {
-                        if (this.commentLoadingMore) {
-                          LoadingProgress().width(20).height(20).color(Tokens.accent)
-                        } else if (!this.commentHasMore && this.comments.length > 0) {
-                          Text('已加载全部评论').fontSize(11).fontColor(Tokens.dim2)
-                        }
-                      }
-                      .width('100%')
-                      .height(this.isCompactPanelHeight() ? Math.max(16, this.bottomInset + 12) : (this.bottomInset + 86))
-                      .padding({ top: 10 })
-                      .alignItems(HorizontalAlign.Center)
-                    }
-                  }
-                  .layoutWeight(1)
-                  .width('100%')
-                  .padding({
-                    left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                    right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                    top: this.isCompactPanelHeight() ? 4 : 8,
-                    bottom: 0
-                  })
-                  .scrollBar(BarState.Off)
-                  .edgeEffect(EdgeEffect.Spring)
-                  .onReachEnd(() => {
-                    void this.loadMoreComments();
-                  })
-                }
+              // 评论页：悬浮液态玻璃圆形发评论键（默认非沉浸态保持轻量高斯模糊，并随智感握姿左右切换）
+              Row() {
+                this.playerBottomFabOrb(false)
               }
-              .width('100%')
-              .height('100%')
-            } else if (tab.id === 'related') {
-              Scroll() {
-                Column({ space: 10 }) {
-                  ForEach(this.related, (item: VideoCardItem) => {
-                    VideoCardView({
-                      item: item,
-                      columns: 1,
-                      compactList: this.isCompactSplitPanel(),
-                      entered: true,
-                      onOpen: (v: VideoCardItem) => {
-                        this.switchToVideo(v);
-                      },
-                      onBlockUp: (v: VideoCardItem) => {
-                        this.handleRelatedBlockUp(v);
-                      },
-                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                        this.handleRelatedNotInterested(v, reason);
-                      }
-                    })
-                  }, (item: VideoCardItem) => 'rtab_' + item.id)
-                  Blank().height(this.bottomInset + 24)
-                }
-                .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10 })
-              }
-              .width('100%')
-              .height('100%')
-              .align(Alignment.Top)
-              .scrollBar(BarState.Off)
-            } else {
-              // AI 总结 + AI 字幕流式多轮问答（对齐 PiliNara）
-              Column() {
-                Row() {
-                  SlidingSegment({
-                    options: AI_SUB_TABS,
-                    selected: this.aiSubMode,
-                    compact: true,
-                    onSelect: (id: string) => {
-                      this.aiSubMode = id;
-                    }
-                  })
-                  Blank()
-                  if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
-                    Text('重新总结')
-                      .fontSize(11)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
-                      .onClick(() => {
-                        Haptics.tap();
-                        void this.loadAiSummary();
-                      })
-                  }
-                }
-                .width('100%')
-                .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 8, bottom: 4 })
-
-                if (this.aiSubMode === 'chat') {
-                  AiSubtitleChatView({
-                    bvid: this.currentBvid,
-                    title: this.detail !== null ? this.detail.title : this.param.title,
-                    desc: this.detail !== null ? this.detail.desc : '',
-                    subtitleCues: this.subtitleCues,
-                    onSeekSec: (sec: number) => {
-                      this.seekAndSync(sec * 1000, false);
-                      Toast.info('已跳转至 ' + Format.duration(sec));
-                    },
-                    onOpenSettings: () => {
-                      this.stack.pushPathByName('settings_ai', null);
-                    }
-                  })
-                    .layoutWeight(1)
-                    .width('100%')
-                } else {
-                  Scroll() {
-                    Column({ space: 12 }) {
-                      if (this.aiLoading) {
-                        Stack({ alignContent: Alignment.Center }) {
-                          AiFlowGlow({ radius: Tokens.rCard })
-                          Column({ space: 10 }) {
-                            LoadingProgress().width(30).height(30).color(Tokens.accent)
-                            Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
-                          }
-                          .width('100%')
-                          .padding(this.isCompactPanelHeight()
-                            ? { top: 16, bottom: 16, left: 16, right: 16 }
-                            : { top: 56, bottom: 56, left: 20, right: 20 })
-                          .alignItems(HorizontalAlign.Center)
-                        }
-                        .width('100%')
-                        .borderRadius(Tokens.rCard)
-                        .backgroundColor(Mat.cardBg(this.hdsOn))
-                        .border(Mat.cardBorder(this.hdsOn))
-                        .clip(true)
-                      } else if (this.aiSummary !== null) {
-                        Column({ space: 8 }) {
-                          Row({ space: 6 }) {
-                            SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                              .fontSize(17)
-                              .fontColor([Tokens.accent])
-                            Text('一句话核心结论')
-                              .fontSize(Tokens.fsSub)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor(Tokens.fg)
-                          }
-                          Text(this.aiSummary.summary)
-                            .fontSize(Tokens.fsBody)
-                            .fontColor(Tokens.fg)
-                            .lineHeight(22)
-                        }
-                        .width('100%')
-                        .padding(14)
-                        .borderRadius(Tokens.rCard)
-                        .backgroundColor(Tokens.accentTintCard)
-                        .border({ width: 1, color: Tokens.accentTintBorder })
-                        .alignItems(HorizontalAlign.Start)
-
-                        ForEach(this.aiSummary.outline, (part: AiOutlinePart, idx: number) => {
-                          Column({ space: 6 }) {
-                            Row({ space: 8 }) {
-                              Text(Format.duration(part.timestamp))
-                                .fontSize(11.5)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor(Tokens.accent)
-                                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                                .borderRadius(Tokens.rPill)
-                                .backgroundColor(Tokens.accentSoft)
-                              Text(part.title)
-                                .fontSize(Tokens.fsBody)
-                                .fontWeight(FontWeight.Bold)
-                                .fontColor(Tokens.fg)
-                                .layoutWeight(1)
-                            }
-                            .width('100%')
-
-                            ForEach(part.points, (pt: string, pi: number) => {
-                              Row({ space: 7 }) {
-                                Row()
-                                  .width(4)
-                                  .height(4)
-                                  .borderRadius(2)
-                                  .backgroundColor(Tokens.accent)
-                                  .margin({ top: 8 })
-                                Text(pt)
-                                  .fontSize(Tokens.fsFoot)
-                                  .fontColor(Tokens.dim)
-                                  .lineHeight(20)
-                                  .layoutWeight(1)
-                              }
-                              .width('100%')
-                              .alignItems(VerticalAlign.Top)
-                            }, (_pt: string, pi: number) => idx + '_' + pi)
-                          }
-                          .width('100%')
-                          .padding(14)
-                          .borderRadius(Tokens.rCard)
-                          .backgroundColor(Mat.cardBg(this.hdsOn))
-                          .border(Mat.cardBorder(this.hdsOn))
-                          .alignItems(HorizontalAlign.Start)
-                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                          .onClick(() => {
-                            Haptics.tick();
-                            this.seekAndSync(part.timestamp * 1000);
-                            Toast.info('已跳转至 ' + Format.duration(part.timestamp));
-                          })
-                        }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
-                      } else {
-                        Column({ space: 12 }) {
-                          Text(this.aiError !== '' ? this.aiError : '点击下方按钮读取该视频的 AI 总结与章节时间轴')
-                            .fontSize(Tokens.fsFoot)
-                            .fontColor(Tokens.dim2)
-                            .textAlign(TextAlign.Center)
-                          Text('立即获取 AI 总结')
-                            .fontSize(Tokens.fsBody)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accentInk)
-                            .padding({ left: 20, right: 20, top: 10, bottom: 10 })
-                            .borderRadius(Tokens.rPill)
-                            .backgroundColor(Tokens.accent)
-                            .onClick(() => {
-                              Haptics.tap();
-                              void this.loadAiSummary();
-                            })
-                        }
-                        .width('100%')
-                        .padding(this.isCompactPanelHeight()
-                          ? { top: 16, bottom: 16, left: 16, right: 16 }
-                          : { top: 64, bottom: 64, left: 24, right: 24 })
-                        .alignItems(HorizontalAlign.Center)
-                      }
-                      Blank().height(this.bottomInset + 24)
-                    }
-                    .width('100%')
-                    .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 6 })
-                  }
-                  .layoutWeight(1)
-                  .align(Alignment.Top)
-                  .scrollBar(BarState.Off)
-                }
-              }
-              .width('100%')
-              .height('100%')
+              .margin(this.isGripLeft()
+                ? { left: 16, bottom: this.bottomInset + 16 }
+                : { right: 16, bottom: this.bottomInset + 16 })
             }
-              }, (tab: SegmentOption) => 'ptab_' + tab.id)
-            }
-            .index(this.panelSwiperInitIdx)
-            .loop(false)
-            .indicator(false)
-            .cachedCount(2)
-            .effectMode(EdgeEffect.Spring)
-            .duration(260)
-            .curve(Curve.FastOutSlowIn)
-            .onAnimationStart((_fromIdx: number, targetIdx: number) => {
-              if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
-                this.panelSwiperInitIdx = targetIdx;
-                const nextId: string = this.panelTabs[targetIdx].id;
-                if (this.activeTab !== nextId) {
-                  this.activeTab = nextId;
-                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
-                    this.flushPendingSecondaryLoads();
-                  }
-                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                    void this.loadAiSummary();
-                  }
-                }
-              }
-            })
-            .onChange((idx: number) => {
-              if (idx >= 0 && idx < this.panelTabs.length) {
-                this.panelSwiperInitIdx = idx;
-                const nextId: string = this.panelTabs[idx].id;
-                if (this.activeTab !== nextId) {
-                  Haptics.tick();
-                  this.activeTab = nextId;
-                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
-                    this.flushPendingSecondaryLoads();
-                  }
-                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                    void this.loadAiSummary();
-                  }
-                }
-              }
-            })
             .layoutWeight(1)
             .width('100%')
+            .height(this.isWideSplitLayout() ? '100%' : undefined)
+            .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
+            .opacity(this.heroPanelOpacity)
+            .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
           }
-          .width('100%')
-          .height('100%')
-          .backgroundColor(Tokens.bg)
-
-          // 评论页：悬浮液态玻璃圆形发评论键（与首页搜索圆钮完全一致，不占底部评论行，并随智感握姿左右切换；小折叠外屏/矮屏已收至排序栏内联按钮避免遮挡）
-          if (this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight()) {
-            if (this.isGripLeft()) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-                  .fontSize(21)
-                  .fontColor([Tokens.fg])
-              }
-              .width(56)
-              .height(56)
-              .borderRadius(28)
-              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-              .border(Mat.glassRimBorder(this.hdsOn))
-              .shadow(Mat.glassFloatShadow(this.hdsOn))
-              .margin({ left: 16, bottom: this.bottomInset + 16 })
-              .transition(SmartGrip.edgeTransition(true))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tap();
-                this.commentComposeOpen = true;
-              })
-            } else {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-                  .fontSize(21)
-                  .fontColor([Tokens.fg])
-              }
-              .width(56)
-              .height(56)
-              .borderRadius(28)
-              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-              .border(Mat.glassRimBorder(this.hdsOn))
-              .shadow(Mat.glassFloatShadow(this.hdsOn))
-              .margin({ right: 16, bottom: this.bottomInset + 16 })
-              .transition(SmartGrip.edgeTransition(false))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tap();
-                this.commentComposeOpen = true;
-              })
-            }
-          } else if (this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled) {
-            // 简介页开启智感握姿且下滑离顶栏较远时，大拇指侧浮现同款液态玻璃圆钮一键直达评论区
-            if (this.isGripLeft()) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.message_fill'))
-                  .fontSize(21)
-                  .fontColor([Tokens.accent])
-              }
-              .width(52)
-              .height(52)
-              .borderRadius(26)
-              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-              .border(Mat.glassRimBorder(this.hdsOn))
-              .shadow(Mat.glassFloatShadow(this.hdsOn))
-              .margin({ left: 16, bottom: this.bottomInset + 16 })
-              .transition(SmartGrip.edgeTransition(true))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tap();
-                this.selectPanelTab('comments', true);
-              })
-            } else {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.message_fill'))
-                  .fontSize(21)
-                  .fontColor([Tokens.accent])
-              }
-              .width(52)
-              .height(52)
-              .borderRadius(26)
-              .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-              .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-              .border(Mat.glassRimBorder(this.hdsOn))
-              .shadow(Mat.glassFloatShadow(this.hdsOn))
-              .margin({ right: 16, bottom: this.bottomInset + 16 })
-              .transition(SmartGrip.edgeTransition(false))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                Haptics.tap();
-                this.selectPanelTab('comments', true);
-              })
-            }
-          }
-          }
-          .layoutWeight(1)
-          .width('100%')
-          .height(this.isWideSplitLayout() ? '100%' : undefined)
-          .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-          .opacity(this.heroPanelOpacity)
-          .visibility(this.isFullscreen ? Visibility.None : Visibility.Visible)
         }
         }
         .layoutWeight(1)

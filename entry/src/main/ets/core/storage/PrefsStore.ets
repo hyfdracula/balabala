@@ -205,6 +205,7 @@ export interface AppSettings {
   darkCoverDim: boolean; // 深色模式封面压暗护眼
   topBarGlassMask: boolean; // 顶部栏目渐变玻璃遮罩（可选，默认关闭）
   topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
+  playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -474,6 +475,7 @@ export function defaultAppSettings(): AppSettings {
     darkCoverDim: false,
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
+    playerPanelImmersive: false,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1387,6 +1389,7 @@ export class PrefsStore {
           out.topBarGlassMask = false;
           out.topBarGlassMaskMigratedV2 = true;
         }
+        out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -1932,6 +1935,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
+    AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);

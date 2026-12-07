@@ -1417,6 +1417,27 @@ export struct SettingsAppearancePage {
                       Toast.ok(v ? '已开启顶部栏渐变玻璃遮罩' : '已关闭顶部栏渐变玻璃遮罩');
                     }
                   })
+                  SettingsDivider()
+                  SettingsToggleRow({
+                    icon: $r('sys.symbol.sun_max'),
+                    title: '播放页按钮沉浸光感',
+                    subtitle: '为播放页标签栏、评论筛选区与右下发布按钮适配一级界面同款实时折射光感（默认关闭，开启即认可额外渲染功耗增加）',
+                    isOn: this.cfg.playerPanelImmersive,
+                    entered: this.entered,
+                    cardDelay: this.cardDelayOf('c_motion', 180),
+                    onChanged: (v: boolean) => {
+                      this.save((c: AppSettings) => { c.playerPanelImmersive = v; });
+                      if (v) {
+                        if (!this.hdsOn || this.cfg.materialQuality === 'smooth') {
+                          Toast.info('已开启播放页按钮沉浸光感（需视觉皮肤为「沉浸光感」且非流畅档生效，将增加额外功耗）');
+                        } else {
+                          Toast.info('已开启播放页按钮沉浸光感（将增加额外渲染功耗）');
+                        }
+                      } else {
+                        Toast.ok('已关闭播放页按钮沉浸光感');
+                      }
+                    }
+                  })
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)

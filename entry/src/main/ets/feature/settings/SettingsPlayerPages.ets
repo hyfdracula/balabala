@@ -897,6 +897,24 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  title: '播放页按钮沉浸光感',
+                  subtitle: '标签栏、评论筛选与右下发布键适配一级界面实时折射光感（默认关闭，开启即认可额外功耗增加）',
+                  isOn: this.cfg.playerPanelImmersive,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerPanelImmersive = v; });
+                    if (v) {
+                      if (!this.hdsOn || this.cfg.materialQuality === 'smooth') {
+                        Toast.info('已开启播放页按钮沉浸光感（需外观皮肤为「沉浸光感」且非流畅档生效，将增加额外功耗）');
+                      } else {
+                        Toast.info('已开启播放页按钮沉浸光感（将增加额外渲染功耗）');
+                      }
+                    } else {
+                      Toast.ok('已关闭播放页按钮沉浸光感');
+                    }
+                  }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
                   title: '默认展开视频简介',
                   isOn: this.cfg.defaultExpandDesc,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.defaultExpandDesc = v; }); }
