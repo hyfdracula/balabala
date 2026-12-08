@@ -627,7 +627,7 @@ export function defaultAppSettings(): AppSettings {
     dafeiyuSubMode: 'only',
     dafeiyuWords: [],
     dafeiyuNames: [],
-    dafeiyuShowCount: true,
+    dafeiyuShowCount: false,
 
     upRemarks: {},
     remarkReplaceName: false,
@@ -1696,6 +1696,12 @@ export class PrefsStore {
           out.dafeiyuNames = cleanDfyNames;
         }
         out.dafeiyuShowCount = mergeBool('dafeiyuShowCount', def.dafeiyuShowCount);
+        if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
+          out.dafeiyuShowCount = false;
+          PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+          PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
+          PrefsStore.flushPrefSync();
+        }
 
         const rawRemarks = parsed['upRemarks'];
         if (rawRemarks !== undefined && rawRemarks !== null && typeof rawRemarks === 'object' && !Array.isArray(rawRemarks)) {

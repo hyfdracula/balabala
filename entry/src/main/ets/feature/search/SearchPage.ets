@@ -3,6 +3,7 @@ import { EmptyStateView, FloatingBarSpec, FloatingTextPill, GlassSymbolButton, T
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -87,7 +88,6 @@ export struct SearchPage {
   @State private discoverRefreshing: boolean = false;
   @State private discoverSpinAngle: number = 0;
   @State private hotWords: string[] = [];
-  @State private displaySheetOpen: boolean = false;
   @State private autoFocusInput: boolean = false;
   @State private history: string[] = [];
   @State private videos: VideoCardItem[] = [];
@@ -122,6 +122,7 @@ export struct SearchPage {
 
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   private navDestId: string = '';
+  private readonly shortcutId: string = KeyboardShortcuts.allocId('search');
   private ownStackIndex: number = -1;
   private heroSource: HeroSearchSnapshot | null = null;
   private heroHandlerObj: HeroPlayerHandler | null = null;
@@ -168,6 +169,8 @@ export struct SearchPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
     this.clearHeroTimers();
     this.clearBackPopTimer();
     this.pendingBackPop = false;
@@ -595,7 +598,7 @@ export struct SearchPage {
     if (!hidden && this.discoverWords.length === 0) {
       void this.loadDiscoverWords();
     }
-    Toast.ok(hidden ? '已关闭「搜索发现」，可在搜索显示设置中重新开启' : '已开启「搜索发现」');
+    Toast.ok(hidden ? '已关闭「搜索发现」，可在「设置 → 搜索与过滤」中重新开启' : '已开启「搜索发现」');
   }
 
   private setHideHot(hidden: boolean): void {
@@ -609,7 +612,7 @@ export struct SearchPage {
     if (!hidden && this.hotWords.length === 0) {
       void this.loadHotWords();
     }
-    Toast.ok(hidden ? '已关闭「B 站热搜」，可在搜索显示设置中重新开启' : '已开启「B 站热搜」');
+    Toast.ok(hidden ? '已关闭「B 站热搜」，可在「设置 → 搜索与过滤」中重新开启' : '已开启「B 站热搜」');
   }
 
   private async loadDiscoverWords(manualRefresh: boolean = false): Promise<void> {
@@ -1383,82 +1386,6 @@ export struct SearchPage {
   }
 
   @Builder
-  searchDisplaySheet() {
-    Column({ space: 12 }) {
-      Text('搜索主页显示设置')
-        .fontSize(Tokens.fsTitle)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-
-      Column() {
-        Row({ space: 12 }) {
-          SymbolGlyph($r('sys.symbol.wand_and_stars'))
-            .fontSize(18)
-            .fontColor([Tokens.accent])
-          Column({ space: 2 }) {
-            Text('搜索发现')
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
-            Text('在搜索主页展示推荐发现关键词')
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-          Toggle({ type: ToggleType.Switch, isOn: !this.hideDiscover })
-            .selectedColor(Tokens.accent)
-            .onChange((isOn: boolean) => {
-              Haptics.toggle(isOn);
-              this.setHideDiscover(!isOn);
-            })
-        }
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .alignItems(VerticalAlign.Center)
-
-        Row()
-          .width('100%')
-          .height(0.5)
-          .backgroundColor(Tokens.lineSoft)
-
-        Row({ space: 12 }) {
-          SymbolGlyph($r('sys.symbol.flame_fill'))
-            .fontSize(18)
-            .fontColor([Tokens.accent])
-          Column({ space: 2 }) {
-            Text('B 站热搜')
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
-            Text('在搜索主页展示实时热门搜索榜单')
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.dim2)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-          Toggle({ type: ToggleType.Switch, isOn: !this.hideHot })
-            .selectedColor(Tokens.accent)
-            .onChange((isOn: boolean) => {
-              Haptics.toggle(isOn);
-              this.setHideHot(!isOn);
-            })
-        }
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .alignItems(VerticalAlign.Center)
-      }
-      .width('100%')
-      .borderRadius(Tokens.rCard)
-      .backgroundColor(Mat.cardBg(this.hdsOn))
-      .border(Mat.cardBorder(this.hdsOn))
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: this.bottomInset + 22 })
-  }
-
-  @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.isResultImmersiveActive() || this.topBarGlassMask) {
@@ -2013,28 +1940,6 @@ export struct SearchPage {
                   }
                   .width('100%')
                 }
-
-                // 搜索发现 / B 站热搜独立显示开关入口（即便全部关闭也可随时在搜索页内一键恢复）
-                Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-                    .fontSize(13)
-                    .fontColor([Tokens.dim2])
-                  Text(this.hideDiscover && this.hideHot
-                    ? '已关闭搜索发现与热搜 · 显示设置'
-                    : ((this.hideDiscover || this.hideHot) ? '已隐藏部分榜单 · 显示设置' : '搜索发现 / 热搜显示设置'))
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                }
-                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                .onClick(() => {
-                  Haptics.tap();
-                  this.blurSearchInput();
-                  this.displaySheetOpen = true;
-                })
               }
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 24 })
@@ -2325,11 +2230,6 @@ export struct SearchPage {
         .clip(this.heroActive)
         .opacity(this.heroShellOpacity)
         .translate({ x: this.heroTx, y: this.heroTy })
-
-        Row().width(0).height(0)
-          .bindSheet($$this.displaySheetOpen, this.searchDisplaySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-            this.displaySheetOpen = false;
-          }))
       }
       .width('100%')
       .height('100%')
@@ -2370,11 +2270,28 @@ export struct SearchPage {
       }
     })
     .onWillDisappear(() => {
+      KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+      KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
       this.pendingBackPop = false;
       this.clearBackPopTimer();
     })
+    .onHidden(() => {
+      KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+      KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
+    })
     .onShown(() => {
       this.pageShown = true;
+      KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+        this.handleBackTap();
+        return true;
+      });
+      KeyboardShortcuts.registerSearchFocusHandler(this.shortcutId, (): boolean => {
+        try {
+          this.getUIContext().getFocusController().requestFocus('balabala_search_input');
+        } catch (_e) {
+        }
+        return true;
+      });
       this.pendingBackPop = false;
       this.clearBackPopTimer();
       if (this.heroActive && !this.heroPushRunning && this.heroPushStarted) {

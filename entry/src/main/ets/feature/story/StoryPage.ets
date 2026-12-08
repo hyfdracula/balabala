@@ -9,6 +9,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -383,6 +384,8 @@ export struct StoryPage {
   private readonly aiSubScopeKey: string = 'story_sub_' + String(Date.now());
   @State private subRoot: CommentItem | null = null;
   private commentListScroller: Scroller = new Scroller();
+  private readonly shortcutId: string = KeyboardShortcuts.allocId('story');
+  private lastCommentLinkTapAt: number = 0;
   private savedCommentScrollY: number = 0;
   private commentScrollRestoreTimer: number = -1;
   @State private subReplies: CommentItem[] = [];
@@ -2932,6 +2935,7 @@ export struct StoryPage {
   }
 
   aboutToDisappear(): void {
+    KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.reportActiveStoryHeartbeat();
     this.pageActive = false;
     this.pageDisposed = true;
@@ -4275,6 +4279,7 @@ export struct StoryPage {
                       enableLinks: true,
                       jumpLinks: sc.jumpLinks ?? [],
                       onLinkClick: (link: CommentJumpLink) => {
+                        this.lastCommentLinkTapAt = Date.now();
                         void BiliLinkNavigator.open({
                           stack: this.stack,
                           rawUrl: link.url !== '' ? link.url : link.key,
@@ -4763,6 +4768,7 @@ export struct StoryPage {
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
                       onLinkClick: (link: CommentJumpLink) => {
+                        this.lastCommentLinkTapAt = Date.now();
                         void BiliLinkNavigator.open({
                           stack: this.stack,
                           rawUrl: link.url !== '' ? link.url : link.key,
@@ -4896,6 +4902,13 @@ export struct StoryPage {
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 .alignItems(VerticalAlign.Top)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+                .onClick(() => {
+                  if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
+                    return;
+                  }
+                  this.openStorySubReplies(c);
+                })
                 }
               }
             }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
@@ -6323,8 +6336,71 @@ export struct StoryPage {
         }
         void ctrl.handleForegroundReturn(active !== null ? this.effectiveSlotSurfaceId(active) : '');
       }
+      KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+        if (this.commentSheetOpen) {
+          if (this.subRoot !== null) {
+            this.closeStorySubReplies();
+          } else {
+            this.commentSheetOpen = false;
+          }
+          return true;
+        }
+        if (this.favSheetOpen) {
+          this.favSheetOpen = false;
+          return true;
+        }
+        if (this.dmComposeOpen) {
+          this.dmComposeOpen = false;
+          return true;
+        }
+        if (this.qualitySheetOpen) {
+          this.qualitySheetOpen = false;
+          return true;
+        }
+        if (this.dmSettingsSheetOpen) {
+          this.dmSettingsSheetOpen = false;
+          return true;
+        }
+        if (this.pureImmersiveMode) {
+          this.setPureImmersiveMode(false);
+          return true;
+        }
+        if (this.vrDragLocked) {
+          this.vrDragLocked = false;
+          Toast.info('已恢复上下滑切换视频');
+          return true;
+        }
+        if (this.popCommitted) {
+          return true;
+        }
+        const hadPushInFlight: boolean = this.heroPushRunning;
+        if (hadPushInFlight) {
+          this.finishActiveHeroPushIfAny();
+        }
+        this.popCommitted = true;
+        this.pageActive = false;
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+        this.clearPendingNextPrefetch();
+        if (this.canHeroPopToOrb()) {
+          this.prepareHeroPopVisuals();
+        }
+        this.silenceAllSlots(true);
+        if (hadPushInFlight) {
+          this.heroDeferredPopTimer = setTimeout(() => {
+            this.heroDeferredPopTimer = -1;
+            if (!this.pageDisposed) {
+              this.stack.pop();
+            }
+          }, 24);
+          return true;
+        }
+        return false;
+      });
     })
     .onHidden((reason?: VisibilityChangeReason) => {
+      if (reason !== VisibilityChangeReason.CONTENT_COVER) {
+        KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+      }
       const navWillHide: boolean = this.willHideNavPending;
       this.willHideNavPending = false;
       if (reason === VisibilityChangeReason.CONTENT_COVER) {

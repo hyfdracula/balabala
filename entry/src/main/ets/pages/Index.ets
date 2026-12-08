@@ -15,6 +15,7 @@ import { Haptics } from '../common/Haptics';
 import { BigImageOpenSnapshot, HeroPlayerHandler, HeroRectVp, HeroTransition } from '../common/HeroTransition';
 import { ImageSaveHelper, ImageSaveResult } from '../common/ImageSaveHelper';
 import { InAppPipManager, InAppPipOverlay } from '../common/InAppPip';
+import { KeyboardShortcuts } from '../common/KeyboardShortcuts';
 import { Motion, MOTION_VIVID } from '../common/Motion';
 import { SafeArea } from '../common/SafeArea';
 import { SmartGrip } from '../common/SmartGrip';
@@ -274,6 +275,107 @@ struct Index {
     // 首页（或开启「返回时直接退出」的根页）按返回弹出二次确认，防止误触直接退出应用
     this.showExitConfirmDialog();
     return true;
+  }
+
+  private handleShortcutBack(fromAltLeft: boolean): void {
+    if (this.bigImgOpen || this.bigImg !== '') {
+      this.closeBigImg();
+      return;
+    }
+    if (KeyboardShortcuts.dispatchBack()) {
+      return;
+    }
+    if (this.stack.size() > 0) {
+      Haptics.soft();
+      this.stack.pop();
+      return;
+    }
+    if (!fromAltLeft) {
+      const curTab: number = AppStorage.get<number>('shellTab') ?? 0;
+      if (curTab !== 0) {
+        Haptics.soft();
+        AppStorage.setOrCreate('shellTab', 0);
+      }
+    }
+  }
+
+  private handleShortcutSearch(): void {
+    if (this.bigImgOpen || this.bigImg !== '') {
+      return;
+    }
+    if (KeyboardShortcuts.dispatchSearchFocus()) {
+      return;
+    }
+    HeroTransition.clearPendingSearchSource();
+    Haptics.tap();
+    const p: SearchRouteParam = { initialKeyword: '' };
+    this.stack.pushPathByName('search', p);
+  }
+
+  private handleShortcutSettings(): void {
+    if (this.bigImgOpen || this.bigImg !== '') {
+      return;
+    }
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      if (names.length > 0 && names[names.length - 1] === 'settings') {
+        return;
+      }
+    } catch (_e) {
+    }
+    Haptics.tap();
+    this.stack.pushPathByName('settings', null);
+  }
+
+  private handleShortcutTab(tabIdx: number): void {
+    if (this.bigImgOpen || this.bigImg !== '') {
+      this.closeBigImg();
+    }
+    if (this.stack.size() > 0) {
+      try {
+        const names: string[] = this.stack.getAllPathName();
+        const topName: string = names.length > 0 ? names[names.length - 1] : '';
+        if (topName === 'player' || topName === 'story') {
+          return;
+        }
+      } catch (_e) {
+      }
+      this.stack.clear(true);
+    }
+    if (this.shellTab !== tabIdx) {
+      Haptics.tick();
+      AppStorage.setOrCreate('shellTab', tabIdx);
+    }
+  }
+
+  private handleShortcutRefresh(): void {
+    if (this.bigImgOpen || this.bigImg !== '') {
+      return;
+    }
+    if (KeyboardShortcuts.dispatchRefresh()) {
+      return;
+    }
+    if (this.stack.size() === 0 && this.shellTab === 0) {
+      Haptics.soft();
+      AppStorage.setOrCreate('appForegroundTick', Date.now());
+    }
+  }
+
+  private handleBigImgStep(delta: number): void {
+    if (!this.bigImgOpen || this.bigImgClosing || this.bigImgUrls.length <= 1) {
+      return;
+    }
+    if (delta < 0) {
+      if (this.bigImgIndex > 0) {
+        Haptics.tick();
+        this.bigImgSwiperCtrl.showPrevious();
+      }
+    } else if (delta > 0) {
+      if (this.bigImgIndex < this.bigImgUrls.length - 1) {
+        Haptics.tick();
+        this.bigImgSwiperCtrl.showNext();
+      }
+    }
   }
 
   private clearBigImgTimers(): void {
@@ -1993,11 +2095,61 @@ struct Index {
             }
           }
         })
+      // 大图查看器左右方向键切图锚点（仅在多图大图打开时启用，避免抢占常规输入框方向键）
+      Row()
+        .width(0)
+        .height(0)
+        .enabled(this.bigImgOpen && this.bigImgUrls.length > 1)
+        .keyboardShortcut(FunctionKey.DPAD_LEFT, [], () => {
+          this.handleBigImgStep(-1);
+        })
+        .keyboardShortcut(FunctionKey.DPAD_RIGHT, [], () => {
+          this.handleBigImgStep(1);
+        })
     }
     .id('balabala_theme_root')
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)
     .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
+    .keyboardShortcut(FunctionKey.ESC, [], () => {
+      this.handleShortcutBack(false);
+    })
+    .keyboardShortcut(FunctionKey.DPAD_LEFT, [ModifierKey.ALT], () => {
+      this.handleShortcutBack(true);
+    })
+    .keyboardShortcut('k', [ModifierKey.CTRL], () => {
+      this.handleShortcutSearch();
+    })
+    .keyboardShortcut('f', [ModifierKey.CTRL], () => {
+      this.handleShortcutSearch();
+    })
+    .keyboardShortcut(',', [ModifierKey.CTRL], () => {
+      this.handleShortcutSettings();
+    })
+    .keyboardShortcut('1', [ModifierKey.CTRL], () => {
+      this.handleShortcutTab(0);
+    })
+    .keyboardShortcut('2', [ModifierKey.CTRL], () => {
+      this.handleShortcutTab(1);
+    })
+    .keyboardShortcut('3', [ModifierKey.CTRL], () => {
+      this.handleShortcutTab(2);
+    })
+    .keyboardShortcut(FunctionKey.F11, [], () => {
+      KeyboardShortcuts.dispatchPlayerAction('fullscreen');
+    })
+    .keyboardShortcut(FunctionKey.F5, [], () => {
+      this.handleShortcutRefresh();
+    })
+    .keyboardShortcut('r', [ModifierKey.CTRL], () => {
+      this.handleShortcutRefresh();
+    })
+    .keyboardShortcut('m', [ModifierKey.CTRL], () => {
+      KeyboardShortcuts.dispatchPlayerAction('mute');
+    })
+    .keyboardShortcut('d', [ModifierKey.CTRL], () => {
+      KeyboardShortcuts.dispatchPlayerAction('danmaku');
+    })
   }
 }

@@ -112,10 +112,7 @@ export struct DafeiyuCommentBanner {
     if (this.aiCommentFilterMode === 'off') {
       return this.inlineExpanded || this.quickSheetOpen;
     }
-    if (this.dafeiyuShowCount) {
-      return true;
-    }
-    return this.currentSnapshot().totalCount > 0 || this.inlineExpanded || this.quickSheetOpen;
+    return this.dafeiyuShowCount || this.inlineExpanded || this.quickSheetOpen;
   }
 
   private modeShortLabel(): string {

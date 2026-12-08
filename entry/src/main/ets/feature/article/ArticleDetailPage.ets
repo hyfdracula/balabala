@@ -7,6 +7,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
+import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
@@ -136,6 +137,8 @@ export struct ArticleDetailPage {
   private lastAiFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiScopeKey: string = 'article_cmt_' + String(Date.now());
+  private readonly shortcutId: string = KeyboardShortcuts.allocId('art');
+  private lastCommentLinkTapAt: number = 0;
 
   aboutToAppear(): void {
     this.title = this.param.title ?? '';
@@ -154,6 +157,7 @@ export struct ArticleDetailPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     AiCommentGuard.invalidateScope(this.aiScopeKey);
   }
 
@@ -797,6 +801,7 @@ export struct ArticleDetailPage {
   }
 
   private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
+    this.lastCommentLinkTapAt = Date.now();
     void BiliLinkNavigator.open({
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
@@ -1497,6 +1502,13 @@ export struct ArticleDetailPage {
                       ? { width: 1.2, color: Tokens.accent }
                       : Mat.cardBorder(this.hdsOn))
                     .alignItems(VerticalAlign.Top)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+                    .onClick(() => {
+                      if ((Date.now() - this.lastCommentLinkTapAt) < 280) {
+                        return;
+                      }
+                      this.openSubReplies(c);
+                    })
                     }
                   }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
                   }
@@ -1616,6 +1628,18 @@ export struct ArticleDetailPage {
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+        if (this.subSheetOpen) {
+          this.subSheetOpen = false;
+          return true;
+        }
+        return false;
+      });
+    })
+    .onHidden(() => {
+      KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+    })
     .onBackPressed(() => {
       const openImg: string | undefined = AppStorage.get<string>('bigImg');
       if (openImg !== undefined && openImg !== '') {

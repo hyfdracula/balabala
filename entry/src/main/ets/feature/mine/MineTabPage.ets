@@ -26,85 +26,8 @@ import { BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
-import {
-  ALL_MINE_MODULES,
-  AppSettings,
-  DEFAULT_MINE_MODULES,
-  PrefsStore
-} from '../../core/storage/PrefsStore';
+import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
-
-function mineModuleTitle(id: string): string {
-  if (id === 'watch_later') {
-    return '稍后再看';
-  }
-  if (id === 'favorites') {
-    return '我的收藏';
-  }
-  if (id === 'history') {
-    return '历史记录';
-  }
-  if (id === 'bangumi') {
-    return '追番 · 影视';
-  }
-  if (id === 'offline') {
-    return '离线缓存';
-  }
-  if (id === 'ai_summary') {
-    return 'AI 总结';
-  }
-  if (id === 'notes') {
-    return '视频笔记';
-  }
-  return id;
-}
-
-function mineModuleDesc(id: string): string {
-  if (id === 'watch_later') {
-    return '横向预览稍后再看视频与进度';
-  }
-  if (id === 'favorites') {
-    return '收藏夹封面卡片与追番 · 影视入口';
-  }
-  if (id === 'history') {
-    return '继续观看横向轨道与播放进度条';
-  }
-  if (id === 'bangumi') {
-    return '我的追番与追剧海报横向预览';
-  }
-  if (id === 'offline') {
-    return '本机已缓存视频快速点播';
-  }
-  if (id === 'ai_summary') {
-    return '最近保存的视频 AI 总结卡片';
-  }
-  if (id === 'notes') {
-    return '最近记录的时间戳视频笔记';
-  }
-  return '';
-}
-
-function mineModuleIcon(id: string): Resource {
-  if (id === 'watch_later') {
-    return $r('sys.symbol.clock');
-  }
-  if (id === 'favorites') {
-    return $r('sys.symbol.star_fill');
-  }
-  if (id === 'history') {
-    return $r('sys.symbol.clock_fill');
-  }
-  if (id === 'bangumi') {
-    return $r('sys.symbol.film');
-  }
-  if (id === 'offline') {
-    return $r('sys.symbol.arrow_down_circle');
-  }
-  if (id === 'ai_summary') {
-    return $r('sys.symbol.wand_and_stars');
-  }
-  return $r('sys.symbol.square_and_pencil');
-}
 
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
@@ -158,7 +81,6 @@ export struct MineTabPage {
   @State private scrolled: boolean = false;
   @State private refreshing: boolean = false;
   @State private profileSheetOpen: boolean = false;
-  @State private moduleSheetOpen: boolean = false;
   @State private hdrEntered: boolean = true;
   @State private entered: boolean = true;
 
@@ -294,69 +216,6 @@ export struct MineTabPage {
       out.push(id);
     }
     return out;
-  }
-
-  private orderedSheetModuleIds(): string[] {
-    const out: string[] = [];
-    for (let i = 0; i < this.mineModules.length; i++) {
-      const id: string = this.mineModules[i];
-      if (ALL_MINE_MODULES.indexOf(id) >= 0 && out.indexOf(id) < 0) {
-        out.push(id);
-      }
-    }
-    for (let i = 0; i < ALL_MINE_MODULES.length; i++) {
-      const id: string = ALL_MINE_MODULES[i];
-      if (out.indexOf(id) < 0) {
-        out.push(id);
-      }
-    }
-    return out;
-  }
-
-  private toggleMineModule(modId: string, enable: boolean): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    const next: string[] = cfg.mineModules.filter((x: string) => x !== modId);
-    if (enable) {
-      next.push(modId);
-      if (cfg.simpleSettingsMode) {
-        if (modId === 'watch_later' && cfg.simpleMineVisibleIds.indexOf('mine_watch_later') < 0) {
-          cfg.simpleMineVisibleIds = cfg.simpleMineVisibleIds.concat(['mine_watch_later']);
-        } else if (modId === 'favorites' && cfg.simpleMineVisibleIds.indexOf('mine_favorites') < 0) {
-          cfg.simpleMineVisibleIds = cfg.simpleMineVisibleIds.concat(['mine_favorites']);
-        }
-      }
-    }
-    cfg.mineModules = next;
-    PrefsStore.saveSettings(cfg);
-    this.mineModules = next.slice();
-    if (enable && modId === 'bangumi' && this.profile.isLogin && this.profile.mid > 0 && this.bangumiItems.length === 0) {
-      void this.loadBangumiPreview(this.profile.mid);
-    }
-  }
-
-  private moveMineModule(modId: string, delta: number): void {
-    const cfg: AppSettings = PrefsStore.settings();
-    const cur: string[] = cfg.mineModules.slice();
-    const idx: number = cur.indexOf(modId);
-    const target: number = idx + delta;
-    if (idx < 0 || target < 0 || target >= cur.length) {
-      return;
-    }
-    const tmp: string = cur[idx];
-    cur[idx] = cur[target];
-    cur[target] = tmp;
-    cfg.mineModules = cur;
-    PrefsStore.saveSettings(cfg);
-    this.mineModules = cur.slice();
-  }
-
-  private resetMineModules(): void {
-    Haptics.tick();
-    const cfg: AppSettings = PrefsStore.settings();
-    cfg.mineModules = DEFAULT_MINE_MODULES.slice();
-    PrefsStore.saveSettings(cfg);
-    this.mineModules = DEFAULT_MINE_MODULES.slice();
-    Toast.info('已恢复默认模块（稍后再看 · 我的收藏）');
   }
 
   private async loadBangumiPreview(mid: number): Promise<void> {
@@ -633,101 +492,6 @@ export struct MineTabPage {
       return 0;
     }
     return Math.min(1, Math.max(0.04, item.progressSec / item.duration));
-  }
-
-  @Builder
-  mineModulesSheet() {
-    Column({ space: 12 }) {
-      Row() {
-        Text('自定义「我的」页模块')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-        Blank()
-        Text('恢复默认')
-          .fontSize(Tokens.fsCaption)
-          .fontColor(Tokens.accent)
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Tokens.accentSoft)
-          .onClick(() => {
-            this.resetMineModules();
-          })
-      }
-      .width('100%')
-
-      Text('开启或关闭底部展示模块，点击上下箭头调整顺序：')
-        .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.dim2)
-        .width('100%')
-
-      Column({ space: 8 }) {
-        ForEach(this.orderedSheetModuleIds(), (modId: string) => {
-          Row({ space: 10 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph(mineModuleIcon(modId))
-                .fontSize(17)
-                .fontColor([this.mineModules.indexOf(modId) >= 0 ? Tokens.accent : Tokens.dim2])
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(10)
-            .backgroundColor(this.mineModules.indexOf(modId) >= 0 ? Tokens.accentSoft : Tokens.surface3)
-
-            Column({ space: 2 }) {
-              Text(mineModuleTitle(modId))
-                .fontSize(Tokens.fsBody)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-              Text(mineModuleDesc(modId))
-                .fontSize(11)
-                .fontColor(Tokens.dim2)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-
-            if (this.mineModules.indexOf(modId) >= 0 && this.mineModules.length > 1) {
-              SymbolGlyph($r('sys.symbol.chevron_up'))
-                .fontSize(15)
-                .fontColor([this.mineModules.indexOf(modId) > 0 ? Tokens.dim : Tokens.line])
-                .padding(5)
-                .onClick(() => {
-                  if (this.mineModules.indexOf(modId) > 0) {
-                    Haptics.tick();
-                    this.moveMineModule(modId, -1);
-                  }
-                })
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(15)
-                .fontColor([this.mineModules.indexOf(modId) < this.mineModules.length - 1 ? Tokens.dim : Tokens.line])
-                .padding(5)
-                .onClick(() => {
-                  if (this.mineModules.indexOf(modId) < this.mineModules.length - 1) {
-                    Haptics.tick();
-                    this.moveMineModule(modId, 1);
-                  }
-                })
-            }
-
-            Toggle({ type: ToggleType.Switch, isOn: this.mineModules.indexOf(modId) >= 0 })
-              .selectedColor(Tokens.accent)
-              .onChange((val: boolean) => {
-                Haptics.toggle(val);
-                this.toggleMineModule(modId, val);
-              })
-          }
-          .width('100%')
-          .padding({ left: 12, right: 10, top: 8, bottom: 8 })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-        }, (modId: string) => 'mm_' + modId + '_' + this.mineModules.join(','))
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.bottomInset + 14) })
   }
 
   @Builder
@@ -2243,31 +2007,6 @@ export struct MineTabPage {
               }
             }, (modId: string) => 'mine_mod_' + modId)
 
-            // 模块自定义入口（即便全部模块关闭也始终保留，随时可一键开启与排序）
-            Row() {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-                  .fontSize(14)
-                  .fontColor([Tokens.dim])
-                Text('自定义显示模块')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.dim)
-              }
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-              .onClick(() => {
-                Haptics.tap();
-                this.moduleSheetOpen = true;
-              })
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .padding({ top: 4 })
-
             // 留足悬浮底栏呼吸空间，首屏干净无遮挡
             Blank().height(this.bottomInset + Tokens.dockReserve + 22)
           }
@@ -2304,18 +2043,6 @@ export struct MineTabPage {
           this.profileDetailSheet(),
           Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.profileSheetOpen = false;
-          })
-        )
-
-      // 独立 0x0 锚点挂载「我的」页模块自定义半模态
-      Row()
-        .width(0)
-        .height(0)
-        .bindSheet(
-          $$this.moduleSheetOpen,
-          this.mineModulesSheet(),
-          Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-            this.moduleSheetOpen = false;
           })
         )
     }

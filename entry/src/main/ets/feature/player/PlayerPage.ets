@@ -15,6 +15,23 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerGeom, HeroPlayerHandler, HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
+import {
+  hasModifierKey,
+  KEY_D,
+  KEY_DPAD_DOWN,
+  KEY_DPAD_LEFT,
+  KEY_DPAD_RIGHT,
+  KEY_DPAD_UP,
+  KEY_F,
+  KEY_J,
+  KEY_K,
+  KEY_L,
+  KEY_LEFT_BRACKET,
+  KEY_M,
+  KEY_RIGHT_BRACKET,
+  KEY_SPACE,
+  KeyboardShortcuts
+} from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { AiFlowGlow } from '../../common/MotionWidgets';
@@ -311,6 +328,7 @@ export struct PlayerPage {
   @State private volPanelMounted: boolean = false;
   @State private dataSaverHold: boolean = false;
   @State private cellularConfirmHold: boolean = false;
+  @State private videoCollapsed: boolean = false;
   @State @Watch('syncCommentTabLabel') private panelTabs: SegmentOption[] = [
     { id: 'intro', label: '简介' },
     { id: 'comments', label: '评论' },
@@ -561,6 +579,19 @@ export struct PlayerPage {
   private hideCtrlTimer: number = -1;
   private sleepInterval: number = -1;
   private lastHeartbeatSec: number = 0;
+  private lastCommentLinkTapAt: number = 0;
+  private lastCommentLongPressAt: number = 0;
+  private readonly shortcutId: string = KeyboardShortcuts.allocId('player');
+  private commentListScroller: Scroller = new Scroller();
+  private videoCollapseChangedAt: number = 0;
+  private commentCollapseDragAccum: number = 0;
+  private commentExpandPullAccum: number = 0;
+  private commentScrolledDownAfterCollapse: boolean = false;
+  private commentTouchStartY: number = 0;
+  private commentTouchStartFromTop: number = 0;
+  private commentTouchActioned: boolean = false;
+  private preMuteVolRatio: number = 0.6;
+  private isKeyboardMuted: boolean = false;
   private loadedDmSegments: Set<number> = new Set<number>();
   private speedBeforeBoost: number = 1.0;
   private gestureStartMs: number = 0;
@@ -835,6 +866,9 @@ export struct PlayerPage {
           this.isBuffering = false;
           this.playError = '';
           this.liveEosReconnectCount = 0;
+          if (this.videoCollapsed) {
+            this.setVideoCollapsed(false, true);
+          }
           this.flushPendingSecondaryLoads();
           this.scheduleAutoHideControls();
         }
@@ -1434,6 +1468,7 @@ export struct PlayerPage {
   }
 
   aboutToDisappear(): void {
+    this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
@@ -1598,6 +1633,9 @@ export struct PlayerPage {
     }
     const wantPlay: boolean = forcePlay || !this.isPlaying;
     if (wantPlay) {
+      if (this.videoCollapsed) {
+        this.setVideoCollapsed(false, true);
+      }
       this.pageActive = true;
       this.appBackgrounded = false;
       this.playError = '';
@@ -1634,7 +1672,7 @@ export struct PlayerPage {
 
   private canHeroPopToCard(): boolean {
     if (this.heroSource === null || !HeroTransition.isEnabled() || this.isFullscreen ||
-      this.switchedInPlace || this.enteringPip ||
+      this.videoCollapsed || this.switchedInPlace || this.enteringPip ||
       this.exitingToMiniWindow) {
       return false;
     }
@@ -2457,6 +2495,413 @@ export struct PlayerPage {
     const maxRatio: number = (w >= BREAKPOINT_SM_END && h >= BREAKPOINT_SM_END) ? 0.50 : 0.44;
     const maxH: number = Math.max(200, Math.round(h * maxRatio));
     return Math.max(180, Math.min(byRatio, maxH));
+  }
+
+  private isVideoCollapsedActive(): boolean {
+    return this.videoCollapsed && !this.isFullscreen && !this.isWideSplitLayout() && this.param.isLive !== true;
+  }
+
+  private canCollapseVideoForComments(): boolean {
+    return !this.isFullscreen &&
+      !this.isWideSplitLayout() &&
+      !this.heroActive &&
+      !this.heroPushRunning &&
+      this.param.isLive !== true &&
+      !this.isPlaying;
+  }
+
+  private activePortraitStageHeight(): number {
+    return this.isVideoCollapsedActive() ? 48 : this.portraitStageHeight();
+  }
+
+  private setVideoCollapsed(collapsed: boolean, animate: boolean = true): void {
+    if (this.videoCollapsed === collapsed) {
+      return;
+    }
+    this.videoCollapseChangedAt = Date.now();
+    this.commentCollapseDragAccum = 0;
+    this.commentExpandPullAccum = 0;
+    if (collapsed) {
+      this.commentScrolledDownAfterCollapse = false;
+    }
+    const apply = (): void => {
+      this.videoCollapsed = collapsed;
+      if (!collapsed) {
+        this.controlsVisible = true;
+      }
+    };
+    if (animate) {
+      try {
+        this.getUIContext().animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, apply);
+        return;
+      } catch (_e) {
+      }
+    }
+    apply();
+  }
+
+  private resumeOrStartFromCollapsedBar(): void {
+    Haptics.tap();
+    this.setVideoCollapsed(false, true);
+    if (this.dataSaverHold || this.cellularConfirmHold) {
+      this.bypassNetworkHold = true;
+      this.dataSaverHold = false;
+      this.cellularConfirmHold = false;
+      void this.loadVideoSession(this.currentBvid, this.currentCid, this.currentAid);
+    } else {
+      this.handleUserPlayPause(true);
+    }
+  }
+
+  private commentListScrolledFromTop(): number {
+    try {
+      const y: number = this.commentListScroller.currentOffset().yOffset;
+      if (!Number.isFinite(y)) {
+        return 0;
+      }
+      const baseTop: number = this.isPlayerPanelImmersiveActive()
+        ? -this.playerPanelContentTopPadFor('comments')
+        : 0;
+      return y - baseTop;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  private handleCommentTouch(ev: TouchEvent): void {
+    if (ev.touches === undefined || ev.touches.length === 0) {
+      return;
+    }
+    const ty: number = ev.touches[0].windowY;
+    if (ev.type === TouchType.Down) {
+      this.commentTouchStartY = ty;
+      this.commentTouchStartFromTop = this.commentListScrolledFromTop();
+      this.commentTouchActioned = false;
+      return;
+    }
+    if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+      this.commentTouchActioned = false;
+      return;
+    }
+    if (ev.type !== TouchType.Move || this.commentTouchActioned) {
+      return;
+    }
+    if ((Date.now() - this.videoCollapseChangedAt) < 380) {
+      return;
+    }
+    const dy: number = ty - this.commentTouchStartY;
+    if (!this.videoCollapsed) {
+      if (this.canCollapseVideoForComments() && dy <= -28) {
+        this.commentTouchActioned = true;
+        this.setVideoCollapsed(true, true);
+      }
+      return;
+    }
+    const curTop: number = this.commentListScrolledFromTop();
+    if (this.commentTouchStartFromTop <= 2 && curTop <= 2 && dy >= 42) {
+      this.commentTouchActioned = true;
+      this.setVideoCollapsed(false, true);
+    } else if (this.commentTouchStartFromTop > 20 && curTop <= 2 && dy >= 24) {
+      this.commentTouchActioned = true;
+      this.setVideoCollapsed(false, true);
+    }
+  }
+
+  private handleCommentWillScroll(scrollOffset: number, scrollSource: ScrollSource): void {
+    const isUserSource: boolean =
+      scrollSource === ScrollSource.DRAG ||
+      scrollSource === ScrollSource.FLING ||
+      scrollSource === ScrollSource.OTHER_USER_INPUT ||
+      scrollSource === ScrollSource.SCROLL_BAR ||
+      scrollSource === ScrollSource.SCROLL_BAR_FLING;
+    if (!isUserSource) {
+      return;
+    }
+    const fromTop: number = this.commentListScrolledFromTop();
+    if (this.videoCollapsed && scrollSource === ScrollSource.DRAG && fromTop > 80) {
+      this.commentScrolledDownAfterCollapse = true;
+    }
+    const now: number = Date.now();
+    if ((now - this.videoCollapseChangedAt) < 380) {
+      return;
+    }
+    if (!this.videoCollapsed) {
+      if (this.canCollapseVideoForComments() && scrollOffset > 0) {
+        this.commentCollapseDragAccum += scrollOffset;
+        if (fromTop > 18 || this.commentCollapseDragAccum >= 24) {
+          this.setVideoCollapsed(true, true);
+        }
+      } else if (scrollOffset < 0) {
+        this.commentCollapseDragAccum = 0;
+      }
+      return;
+    }
+    // 已缩小时，仅在滑回到评论区最顶部时恢复
+    if (scrollOffset < -0.5 && fromTop <= 2 && this.commentScrolledDownAfterCollapse) {
+      this.setVideoCollapsed(false, true);
+    }
+  }
+
+  private handleCommentReachStart(): void {
+    if (!this.videoCollapsed || !this.commentScrolledDownAfterCollapse) {
+      return;
+    }
+    if ((Date.now() - this.videoCollapseChangedAt) < 380) {
+      return;
+    }
+    this.setVideoCollapsed(false, true);
+  }
+
+  private hasAnySheetOpen(): boolean {
+    return this.qualitySheetOpen ||
+      this.speedSheetOpen ||
+      this.noteSheetOpen ||
+      this.dmSheetOpen ||
+      this.favSheetOpen ||
+      this.subSheetOpen ||
+      this.episodeSheetOpen ||
+      this.dmSettingsSheetOpen ||
+      this.dmListSheetOpen ||
+      this.moreSheetOpen ||
+      this.commentComposeOpen ||
+      this.medalSheetOpen ||
+      this.castSheetOpen ||
+      this.downloadSheetOpen;
+  }
+
+  private closeTopOpenSheet(): boolean {
+    if (this.commentComposeOpen) {
+      this.commentComposeOpen = false;
+      return true;
+    }
+    if (this.dmSheetOpen) {
+      this.dmSheetOpen = false;
+      return true;
+    }
+    if (this.noteSheetOpen) {
+      this.noteSheetOpen = false;
+      return true;
+    }
+    if (this.subSheetOpen) {
+      this.subSheetOpen = false;
+      return true;
+    }
+    if (this.moreSheetOpen) {
+      this.moreSheetOpen = false;
+      this.dafeiyuToolboxToggleTick = 0;
+      return true;
+    }
+    if (this.dmSettingsSheetOpen) {
+      this.dmSettingsSheetOpen = false;
+      return true;
+    }
+    if (this.dmListSheetOpen) {
+      this.dmListSheetOpen = false;
+      return true;
+    }
+    if (this.qualitySheetOpen) {
+      this.qualitySheetOpen = false;
+      return true;
+    }
+    if (this.speedSheetOpen) {
+      this.speedSheetOpen = false;
+      return true;
+    }
+    if (this.episodeSheetOpen) {
+      this.episodeSheetOpen = false;
+      return true;
+    }
+    if (this.favSheetOpen) {
+      this.favSheetOpen = false;
+      return true;
+    }
+    if (this.downloadSheetOpen) {
+      this.downloadSheetOpen = false;
+      return true;
+    }
+    if (this.castSheetOpen) {
+      this.castSheetOpen = false;
+      return true;
+    }
+    if (this.medalSheetOpen) {
+      this.medalSheetOpen = false;
+      return true;
+    }
+    return false;
+  }
+
+  private toggleKeyboardMute(): void {
+    const curRatio: number = this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+    if (!this.isKeyboardMuted && curRatio > 0.01) {
+      this.preMuteVolRatio = Math.max(0.15, curRatio);
+      this.isKeyboardMuted = true;
+      this.applySteplessVolume(0.0, false);
+      Toast.info('已静音');
+    } else {
+      this.isKeyboardMuted = false;
+      const restore: number = Math.max(0.2, Math.min(1.0, this.preMuteVolRatio));
+      this.applySteplessVolume(restore, false);
+      Toast.info('已恢复音量 ' + Math.round(restore * 100) + '%');
+    }
+    this.gestureHudKind = '';
+    this.gestureHudText = '';
+  }
+
+  private adjustKeyboardVolume(delta: number): void {
+    const base: number = this.hasSteplessVol ? this.volContinuousRatio : this.volumeVal;
+    const next: number = Math.max(0.0, Math.min(1.0, base + delta));
+    this.isKeyboardMuted = next <= 0.005;
+    if (next > 0.01) {
+      this.preMuteVolRatio = next;
+    }
+    this.applySteplessVolume(next, false);
+    Toast.info('音量 ' + Math.round(next * 100) + '%');
+    this.gestureHudKind = '';
+    this.gestureHudText = '';
+  }
+
+  private toggleKeyboardDanmaku(): void {
+    this.danmakuOn = !this.danmakuOn;
+    Haptics.toggle(this.danmakuOn);
+    this.saveDanmakuPrefs();
+    if (this.danmakuOn && this.currentCid > 0) {
+      const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
+      if (!this.loadedDmSegments.has(curSeg)) {
+        void this.loadDanmakuSegment(this.currentCid, curSeg);
+      }
+    }
+    Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
+  }
+
+  private handlePlayerShortcutAction(action: string): boolean {
+    if (!this.pageActive || this.pageDisposed) {
+      return false;
+    }
+    if (this.screenLocked) {
+      Toast.info('请先点击左侧锁屏图标解锁');
+      return true;
+    }
+    if (action === 'fullscreen') {
+      if (this.hasAnySheetOpen()) {
+        this.closeTopOpenSheet();
+      }
+      this.toggleFullscreen();
+      return true;
+    }
+    if (action === 'mute') {
+      this.toggleKeyboardMute();
+      return true;
+    }
+    if (action === 'danmaku') {
+      this.toggleKeyboardDanmaku();
+      return true;
+    }
+    if (action === 'play_pause') {
+      if (this.isVideoCollapsedActive()) {
+        this.resumeOrStartFromCollapsedBar();
+      } else if (this.dataSaverHold || this.cellularConfirmHold) {
+        this.resumeOrStartFromCollapsedBar();
+      } else {
+        Haptics.tap();
+        this.handleUserPlayPause(false);
+        this.controlsVisible = true;
+        this.scheduleAutoHideControls();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private handlePlayerKeyEvent(ev: KeyEvent): boolean {
+    if (ev.type !== KeyType.Down || !this.pageActive || this.pageDisposed) {
+      return false;
+    }
+    if (hasModifierKey(ev)) {
+      return false;
+    }
+    const openImg: string | undefined = AppStorage.get<string>('bigImg');
+    if ((openImg !== undefined && openImg !== '') || this.hasAnySheetOpen()) {
+      return false;
+    }
+    const code: number = ev.keyCode;
+    if (code === KEY_SPACE || code === KEY_K) {
+      return this.handlePlayerShortcutAction('play_pause');
+    }
+    if (code === KEY_F) {
+      return this.handlePlayerShortcutAction('fullscreen');
+    }
+    if (code === KEY_M) {
+      return this.handlePlayerShortcutAction('mute');
+    }
+    if (code === KEY_D) {
+      return this.handlePlayerShortcutAction('danmaku');
+    }
+    if (this.screenLocked) {
+      return false;
+    }
+    if ((code === KEY_DPAD_LEFT || code === KEY_J) && this.param.isLive !== true && this.durationMs > 0) {
+      const stepMs: number = code === KEY_J ? 10000 : 5000;
+      const target: number = Math.max(0, this.currentMs - stepMs);
+      this.seekAndSync(target, true);
+      Toast.info('后退 ' + (stepMs / 1000) + ' 秒 · ' + Format.durationMs(target));
+      return true;
+    }
+    if ((code === KEY_DPAD_RIGHT || code === KEY_L) && this.param.isLive !== true && this.durationMs > 0) {
+      const stepMs: number = code === KEY_L ? 10000 : 5000;
+      const target: number = Math.min(this.durationMs, this.currentMs + stepMs);
+      this.seekAndSync(target, true);
+      Toast.info('前进 ' + (stepMs / 1000) + ' 秒 · ' + Format.durationMs(target));
+      return true;
+    }
+    if (code === KEY_DPAD_UP && this.isFullscreen) {
+      this.adjustKeyboardVolume(0.1);
+      return true;
+    }
+    if (code === KEY_DPAD_DOWN && this.isFullscreen) {
+      this.adjustKeyboardVolume(-0.1);
+      return true;
+    }
+    if (code === KEY_LEFT_BRACKET && this.hasPrevPartOrEp()) {
+      this.switchPrevPartOrEp();
+      return true;
+    }
+    if (code === KEY_RIGHT_BRACKET && this.hasNextPartOrEp()) {
+      this.switchNextPartOrEp();
+      return true;
+    }
+    return false;
+  }
+
+  private registerPlayerShortcuts(): void {
+    KeyboardShortcuts.registerBackHandler(this.shortcutId, (): boolean => {
+      if (this.closeTopOpenSheet()) {
+        Haptics.soft();
+        return true;
+      }
+      if (this.screenLocked) {
+        Toast.info('请先点击左侧锁屏图标解锁');
+        return true;
+      }
+      this.handleBackAction();
+      return true;
+    });
+    KeyboardShortcuts.registerPlayerActionHandler(this.shortcutId, (action: string): boolean => {
+      return this.handlePlayerShortcutAction(action);
+    });
+    KeyboardShortcuts.registerRefreshHandler(this.shortcutId, (): boolean => {
+      if (this.activeTab === 'comments' && !this.commentsLoading) {
+        Haptics.soft();
+        void this.reloadComments(this.commentSortMode);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  private unregisterPlayerShortcuts(): void {
+    KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterPlayerActionHandler(this.shortcutId);
+    KeyboardShortcuts.unregisterRefreshHandler(this.shortcutId);
   }
 
   private showTopBarTitle(): boolean {
@@ -6888,6 +7333,7 @@ export struct PlayerPage {
     }
     this.persistCurrentProgressNow();
     this.switchingVideoSession = true;
+    this.videoCollapsed = false;
     this.isPlaying = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
@@ -6959,6 +7405,7 @@ export struct PlayerPage {
     this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry());
     this.persistCurrentProgressNow();
     this.switchingVideoSession = true;
+    this.videoCollapsed = false;
     this.isPlaying = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
@@ -7030,6 +7477,7 @@ export struct PlayerPage {
   }
 
   private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
+    this.lastCommentLinkTapAt = Date.now();
     void BiliLinkNavigator.open({
       stack: this.stack,
       rawUrl: link.url !== '' ? link.url : link.key,
@@ -7097,6 +7545,7 @@ export struct PlayerPage {
     if (targetBvid === '') {
       return;
     }
+    this.videoCollapsed = false;
     const isSameVideo: boolean = targetBvid === this.currentBvid && (item.cid <= 0 || item.cid === this.currentCid);
     if (pushHistory && !isSameVideo) {
       this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry(prevPlaylistIdx));
@@ -7112,6 +7561,7 @@ export struct PlayerPage {
     }
     this.persistCurrentProgressNow();
     this.switchingVideoSession = true;
+    this.videoCollapsed = false;
     this.isPlaying = false;
     this.isBuffering = true;
     this.firstFrameReady = false;
@@ -7757,6 +8207,9 @@ export struct PlayerPage {
     this.clearPendingFullscreenTimers();
     if (this.isFullscreen === targetFullscreen) {
       return;
+    }
+    if (targetFullscreen && this.videoCollapsed) {
+      this.videoCollapsed = false;
     }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.settleHeroIfActiveForRotation();
@@ -11393,7 +11846,7 @@ export struct PlayerPage {
                   .justifyContent(FlexAlign.Center)
                   .alignItems(HorizontalAlign.Center)
                 } else {
-                  List({ space: this.isCompactPanelHeight() ? 8 : 10 }) {
+                  List({ space: this.isCompactPanelHeight() ? 8 : 10, scroller: this.commentListScroller }) {
                     if (this.isCompactPanelHeight() && !this.isPlayerPanelImmersiveActive()) {
                       ListItem() {
                         Column({ space: 4 }) {
@@ -11540,6 +11993,9 @@ export struct PlayerPage {
                                   const ts: number = Format.extractTimestampSec(c.content);
                                   if (ts >= 0) {
                                     Haptics.tick();
+                                    if (this.videoCollapsed) {
+                                      this.setVideoCollapsed(false, true);
+                                    }
                                     this.seekAndSync(ts * 1000);
                                     Toast.info('已跳转至 ' + Format.duration(ts));
                                   }
@@ -11706,9 +12162,18 @@ export struct PlayerPage {
                         .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
                           ? { width: 1.2, color: Tokens.accent }
                           : Mat.cardBorder(this.hdsOn))
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.99 })
+                        .onClick(() => {
+                          const now: number = Date.now();
+                          if ((now - this.lastCommentLinkTapAt) < 280 || (now - this.lastCommentLongPressAt) < 450) {
+                            return;
+                          }
+                          this.openSubReplies(c);
+                        })
                         .parallelGesture(
                           LongPressGesture({ repeat: false, duration: 420 })
                             .onAction(() => {
+                              this.lastCommentLongPressAt = Date.now();
                               if (Format.copyText(c.content)) {
                                 Haptics.success();
                                 Toast.ok('已复制评论内容');
@@ -11743,6 +12208,19 @@ export struct PlayerPage {
                   })
                   .scrollBar(BarState.Off)
                   .edgeEffect(EdgeEffect.Spring)
+                  .onTouch((ev: TouchEvent) => {
+                    this.handleCommentTouch(ev);
+                  })
+                  .onWillScroll((scrollOffset: number, _scrollState: ScrollState, scrollSource: ScrollSource) => {
+                    this.handleCommentWillScroll(scrollOffset, scrollSource);
+                  })
+                  .onReachStart(() => {
+                    this.handleCommentReachStart();
+                  })
+                  .onScrollStop(() => {
+                    this.commentCollapseDragAccum = 0;
+                    this.commentExpandPullAccum = 0;
+                  })
                   .onReachEnd(() => {
                     void this.loadMoreComments();
                   })
@@ -12114,7 +12592,7 @@ export struct PlayerPage {
             items: this.danmakus,
             isLive: this.param.isLive === true,
             isPlaying: this.isPlaying || (this.param.isLive === true && this.liveWsConnected),
-            dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold,
+            dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
             seekRevision: this.danmakuSeekRev,
             currentMs: this.param.isLive === true ? 0 : this.currentMs,
             playbackSpeed: this.playbackSpeed,
@@ -13408,8 +13886,8 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
           }
 
-          // 顶部与底部播放控制条（锁屏时隐藏以免误触）
-          if (this.controlsVisible && !this.screenLocked) {
+          // 顶部与底部播放控制条（锁屏或评论收起为顶栏时隐藏以免误触）
+          if (this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive()) {
             Column() {
               // 顶部条（返回键与顶栏适度上移紧贴安全区，展示实时观看人数胶囊并拆分「弹幕开关 + 样式设置」直达入口）
               Column({ space: this.isFullscreen ? 6 : 4 }) {
@@ -14328,12 +14806,95 @@ export struct PlayerPage {
             .position({ x: this.isLandscapeFullscreen() ? 20 : 12, y: '100%' })
             .translate({ y: this.controlsVisible ? -108 : -62 })
           }
+          // 视频未播放时上滑评论区收起的紧凑顶栏（仅保留返回 / 立即播放 / 标题 / 展开，不遮挡底层保活 Surface）
+          if (this.isVideoCollapsedActive()) {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(20)
+                  .fontColor(['#FFFFFF'])
+              }
+              .id('player_collapsed_back_btn')
+              .accessibilityText('返回上一页')
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor('#26FFFFFF')
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                this.handleBackAction();
+              })
+
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.play_fill'))
+                  .fontSize(12.5)
+                  .fontColor(['#FFFFFF'])
+                Text(this.dataSaverHold || this.cellularConfirmHold || !this.firstFrameReady ? '立即播放' : '继续播放')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .maxLines(1)
+              }
+              .id('player_collapsed_play_btn')
+              .padding({ left: 12, right: 14, top: 6.5, bottom: 6.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .alignItems(VerticalAlign.Center)
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.resumeOrStartFromCollapsedBar();
+              })
+
+              Text(this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title)
+                .fontSize(12.5)
+                .fontColor('#D9FFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+                .onClick(() => {
+                  Haptics.tick();
+                  this.setVideoCollapsed(false, true);
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.chevron_down'))
+                  .fontSize(16)
+                  .fontColor(['#E6FFFFFF'])
+              }
+              .id('player_collapsed_expand_btn')
+              .accessibilityText('展开视频窗口')
+              .width(32)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor('#26FFFFFF')
+              .flexShrink(0)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                this.setVideoCollapsed(false, true);
+              })
+            }
+            .width('100%')
+            .height('100%')
+            .padding({ left: 12, right: 12 })
+            .backgroundColor('#000000')
+            .border({ width: { bottom: 0.5 }, color: '#1FFFFFFF' })
+            .alignItems(VerticalAlign.Center)
+            .zIndex(50)
+            .onClick(() => {})
+            .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.EaseOut }))
+          }
         }
         .width(this.isWideSplitLayout() ? this.splitStageWidth() : '100%')
-        .height((this.isFullscreen || this.isWideSplitLayout()) ? '100%' : this.portraitStageHeight())
+        .height((this.isFullscreen || this.isWideSplitLayout()) ? '100%' : this.activePortraitStageHeight())
         .backgroundColor('#000000')
         .clip(true)
         .onAreaChange((_o: Area, n: Area) => {
+          if (this.isVideoCollapsedActive()) {
+            return;
+          }
           const nw: number = Math.max(100, Number(n.width));
           const nh: number = Math.max(100, Number(n.height));
           if (Math.abs(nw - this.stageW) >= 1) {
@@ -15219,8 +15780,14 @@ export struct PlayerPage {
             this.downloadSheetOpen = false;
           })))
       }
+      .id('balabala_player_key_host')
       .width('100%')
       .height('100%')
+      .focusable(true)
+      .defaultFocus(true)
+      .onKeyEvent((ev: KeyEvent): boolean => {
+        return this.handlePlayerKeyEvent(ev);
+      })
       .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
@@ -15339,8 +15906,18 @@ export struct PlayerPage {
         this.scheduleLiveChatScrollToBottom(false, false);
       }
       this.syncAutoSystemPiP();
+      this.registerPlayerShortcuts();
+      if (!this.hasAnySheetOpen()) {
+        try {
+          this.getUIContext().getFocusController().requestFocus('balabala_player_key_host');
+        } catch (_fe) {
+        }
+      }
     })
     .onHidden((reason?: VisibilityChangeReason) => {
+      if (reason !== VisibilityChangeReason.CONTENT_COVER) {
+        this.unregisterPlayerShortcuts();
+      }
       const navWillHide: boolean = this.willHideNavPending;
       this.willHideNavPending = false;
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
