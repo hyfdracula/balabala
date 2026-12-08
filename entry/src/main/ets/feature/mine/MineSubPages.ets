@@ -7,12 +7,21 @@ import {
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import {
+  EmptyStateView,
+  FloatingBarSpec,
+  FloatingTextPill,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  SubPageHeader,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -350,7 +359,9 @@ interface LiveHistoryEnrichResult {
   batch: LiveRoomsStatusBatchResult | null;
 }
 
-/** 观看历史页（支持横向滑动切换全部/视频/直播、历史搜索、单条删除与一键清空，对齐 PiliPlus） */
+const HISTORY_PAGE_SIZE: number = 30;
+
+/** 观看历史页（支持横向滑动切换全部/视频/直播、历史搜索、单条删除、一键清空与触底自动续载） */
 @Component
 export struct HistoryPage {
   @Consume('stack') stack: NavPathStack;
@@ -358,7 +369,11 @@ export struct HistoryPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private allItems: VideoCardItem[] = [];
   @State private archiveItems: VideoCardItem[] = [];
@@ -366,6 +381,9 @@ export struct HistoryPage {
   @State private allLoading: boolean = true;
   @State private archiveLoading: boolean = false;
   @State private liveLoading: boolean = false;
+  @State private allLoadingMore: boolean = false;
+  @State private archiveLoadingMore: boolean = false;
+  @State private liveLoadingMore: boolean = false;
   @State private allHasMore: boolean = false;
   @State private archiveHasMore: boolean = false;
   @State private liveHasMore: boolean = false;
@@ -373,6 +391,7 @@ export struct HistoryPage {
   @State private historyTab: string = 'all';
   @State private dragProgress: number = -1;
   @State private liveStatusRefreshing: boolean = false;
+  @State private hdrEntered: boolean = true;
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
@@ -384,17 +403,32 @@ export struct HistoryPage {
   private tabNextViewAt: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
   private tabNextBusiness: Record<string, string> = { 'all': '', 'archive': '', 'live': '' };
   private tabLoadSeq: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabLastAutoLoadMs: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
   private liveStatusRefreshSeq: number = 0;
   private lastLiveStatusRefreshMs: number = 0;
+  private sweepTimer: number = -1;
   private pageDisposed: boolean = false;
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
     void this.loadTab('all', true);
   }
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
   }
 
   private tabIndexOf(tabId: string): number {
@@ -450,6 +484,26 @@ export struct HistoryPage {
       this.liveLoading = v;
     } else {
       this.allLoading = v;
+    }
+  }
+
+  private loadingMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveLoadingMore;
+    }
+    if (tab === 'live') {
+      return this.liveLoadingMore;
+    }
+    return this.allLoadingMore;
+  }
+
+  private setLoadingMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveLoadingMore = v;
+    } else if (tab === 'live') {
+      this.liveLoadingMore = v;
+    } else {
+      this.allLoadingMore = v;
     }
   }
 
@@ -779,39 +833,64 @@ export struct HistoryPage {
     }
   }
 
+  private maybeAutoLoadMore(tab: string): void {
+    if (this.pageDisposed || this.historyTab !== tab || this.keyword.trim() !== '') {
+      return;
+    }
+    if (!this.hasMoreOf(tab) || this.loadingOf(tab) || this.loadingMoreOf(tab)) {
+      return;
+    }
+    const now: number = Date.now();
+    const lastMs: number = this.tabLastAutoLoadMs[tab] ?? 0;
+    if ((now - lastMs) < 400) {
+      return;
+    }
+    this.tabLastAutoLoadMs[tab] = now;
+    void this.loadTab(tab, false);
+  }
+
   private async loadTab(tab: string, reset: boolean): Promise<void> {
+    if (!reset && (this.loadingOf(tab) || this.loadingMoreOf(tab) || !this.hasMoreOf(tab))) {
+      return;
+    }
     const seq: number = (this.tabLoadSeq[tab] ?? 0) + 1;
     this.tabLoadSeq[tab] = seq;
     if (reset) {
       this.setLoadingOf(tab, true);
+      this.setLoadingMoreOf(tab, false);
       this.tabNextMax[tab] = 0;
       this.tabNextViewAt[tab] = 0;
       this.tabNextBusiness[tab] = '';
+      this.tabLastAutoLoadMs[tab] = 0;
+    } else {
+      this.setLoadingMoreOf(tab, true);
     }
     let nextItems: VideoCardItem[] = [];
     if (BiliHttp.hasLoginCookie()) {
-      const res: HistoryPageResult = await BiliUserApi.fetchHistory(
-        this.tabNextMax[tab] ?? 0,
-        this.tabNextViewAt[tab] ?? 0,
-        20,
-        tab,
-        this.tabNextBusiness[tab] ?? ''
-      );
-      if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
-        return;
+      const merged: VideoCardItem[] = reset ? [] : this.itemsOf(tab).slice();
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < merged.length; i++) {
+        seen.add(this.historyKeyOf(merged[i]));
       }
-      this.tabNextMax[tab] = res.nextMax;
-      this.tabNextViewAt[tab] = res.nextViewAt;
-      this.tabNextBusiness[tab] = res.nextBusiness;
-      this.setHasMoreOf(tab, res.hasMore);
-      if (reset) {
-        nextItems = this.mergeFirstPageWithLocal(res.items, tab);
-      } else {
-        const merged: VideoCardItem[] = this.itemsOf(tab).slice();
-        const seen: Set<string> = new Set<string>();
-        for (let i = 0; i < merged.length; i++) {
-          seen.add(this.historyKeyOf(merged[i]));
+      const initialCount: number = merged.length;
+      let rounds: number = 0;
+      let hasMoreNow: boolean = false;
+      while (rounds < 2) {
+        rounds += 1;
+        const res: HistoryPageResult = await BiliUserApi.fetchHistory(
+          this.tabNextMax[tab] ?? 0,
+          this.tabNextViewAt[tab] ?? 0,
+          HISTORY_PAGE_SIZE,
+          tab,
+          this.tabNextBusiness[tab] ?? ''
+        );
+        if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
+          return;
         }
+        this.tabNextMax[tab] = res.nextMax;
+        this.tabNextViewAt[tab] = res.nextViewAt;
+        this.tabNextBusiness[tab] = res.nextBusiness;
+        hasMoreNow = res.hasMore;
         for (let i = 0; i < res.items.length; i++) {
           const k: string = this.historyKeyOf(res.items[i]);
           if (!seen.has(k)) {
@@ -819,8 +898,15 @@ export struct HistoryPage {
             merged.push(res.items[i]);
           }
         }
-        nextItems = merged;
+        const added: number = merged.length - initialCount;
+        // 若首屏因非视频项被过滤导致不足 20 条，或翻页当批无新增条目且仍有游标，自动再续拉一页（最多 2 轮）
+        const needOneMore: boolean = hasMoreNow && (reset ? merged.length < 20 : added === 0);
+        if (!needOneMore) {
+          break;
+        }
       }
+      this.setHasMoreOf(tab, hasMoreNow);
+      nextItems = reset ? this.mergeFirstPageWithLocal(merged, tab) : merged;
     } else {
       nextItems = this.localHistoryForTab(tab);
       this.setHasMoreOf(tab, false);
@@ -847,6 +933,7 @@ export struct HistoryPage {
     }
     this.tabLoaded[tab] = true;
     this.setLoadingOf(tab, false);
+    this.setLoadingMoreOf(tab, false);
   }
 
   private refreshProgressInList(list: VideoCardItem[]): VideoCardItem[] | null {
@@ -931,6 +1018,9 @@ export struct HistoryPage {
 
   private clearAll(): void {
     Haptics.warn();
+    this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
+    this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
+    this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
     PrefsStore.clearLocalHistory();
     this.allItems = [];
     this.archiveItems = [];
@@ -938,33 +1028,149 @@ export struct HistoryPage {
     this.allHasMore = false;
     this.archiveHasMore = false;
     this.liveHasMore = false;
+    this.allLoadingMore = false;
+    this.archiveLoadingMore = false;
+    this.liveLoadingMore = false;
     if (BiliHttp.hasLoginCookie()) {
       void BiliUserApi.clearHistory();
     }
     Toast.ok('已清空观看历史');
   }
 
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private hasHistorySearchRow(): boolean {
+    return this.hasAnyItems() || this.keyword !== '';
+  }
+
+  private historyTitleH(): number {
+    return this.topInset + (this.hasHistorySearchRow() ? 154 : 108);
+  }
+
+  private historyContentTopPad(): number {
+    return this.topInset + (this.hasHistorySearchRow() ? 148 : 102);
+  }
+
+  private historyTitlePillMaxW(): number {
+    const rightReserve: number = this.hasAnyItems() ? 92 : 12;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(132, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+  }
+
   @Builder
   historyLoadMoreFooter(tab: string) {
-    Column() {
-      if (this.hasMoreOf(tab) && this.keyword.trim() === '') {
-        Row() {
-          Text('加载更早记录')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => {
-              void this.loadTab(tab, false);
-            })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Center)
-        .padding({ top: 10, bottom: this.bottomInset + 20 })
+    Row({ space: 8 }) {
+      if (this.loadingMoreOf(tab)) {
+        LoadingProgress().width(18).height(18).color(Tokens.accent)
+        Text('正在加载更早记录...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      } else if (this.hasMoreOf(tab)) {
+        Text(this.keyword.trim() !== '' ? '加载更早记录继续筛选' : '加载更早记录')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            void this.loadTab(tab, false);
+          })
+      } else if (this.filteredItemsOf(tab).length > 0) {
+        Text('已展示全部 ' + this.filteredItemsOf(tab).length + ' 条记录')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
       }
     }
     .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: this.bottomInset + 20 })
+  }
+
+  @Builder
+  liveHistoryStatusBar() {
+    Row({ space: 6 }) {
+      Row()
+        .width(6)
+        .height(6)
+        .borderRadius(3)
+        .backgroundColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.accent : Tokens.dim2)
+      Text(
+        this.countLiveNowItems(this.filteredItemsOf('live')) > 0
+          ? ('正在直播 ' + this.countLiveNowItems(this.filteredItemsOf('live')) + ' · 已置顶排列')
+          : '当前暂无正在开播的直播间'
+      )
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.fg : Tokens.dim2)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(11.5)
+          .fontColor([this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent])
+        Text(this.liveStatusRefreshing ? '刷新中' : '刷新状态')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent)
+      }
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Tokens.accentSoft)
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        if (!this.liveStatusRefreshing) {
+          Haptics.tap();
+          void this.refreshLiveStatusesInPlace(true);
+        }
+      })
+    }
+    .width('100%')
+    .padding({ bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  historyCardRow(item: VideoCardItem) {
+    Row({ space: 8 }) {
+      Column() {
+        VideoCardView({
+          item: item,
+          columns: 1,
+          compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+          narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
+          entered: true,
+          onOpen: (v: VideoCardItem) => {
+            pushVideoFromCard(this.stack, v);
+          }
+        })
+      }
+      .layoutWeight(1)
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.trash'))
+          .fontSize(15)
+          .fontColor([Tokens.dim2])
+      }
+      .width(32)
+      .height(32)
+      .borderRadius(16)
+      .backgroundColor(Tokens.surface2)
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        this.deleteOne(item);
+      })
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -976,6 +1182,7 @@ export struct HistoryPage {
         }
         .width('100%')
         .height('100%')
+        .padding({ top: this.historyContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else if (this.filteredItemsOf(tab).length === 0) {
         Column() {
@@ -989,96 +1196,56 @@ export struct HistoryPage {
         }
         .width('100%')
         .height('100%')
+        .padding({ top: this.historyContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
-        if (tab === 'live') {
-          Row({ space: 6 }) {
-            Row()
-              .width(6)
-              .height(6)
-              .borderRadius(3)
-              .backgroundColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.accent : Tokens.dim2)
-            Text(
-              this.countLiveNowItems(this.filteredItemsOf('live')) > 0
-                ? ('正在直播 ' + this.countLiveNowItems(this.filteredItemsOf('live')) + ' · 已置顶排列')
-                : '当前暂无正在开播的直播间'
-            )
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.fg : Tokens.dim2)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-
-            Row({ space: 4 }) {
-              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                .fontSize(11.5)
-                .fontColor([this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent])
-              Text(this.liveStatusRefreshing ? '刷新中' : '刷新状态')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent)
-            }
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
-            .flexShrink(0)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-            .onClick(() => {
-              if (!this.liveStatusRefreshing) {
-                Haptics.tap();
-                void this.refreshLiveStatusesInPlace(true);
-              }
-            })
-          }
-          .width('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 8 })
-          .alignItems(VerticalAlign.Center)
-        }
-
         List({ space: 10 }) {
-          ListItemGroup({ space: 10, footer: () => { this.historyLoadMoreFooter(tab); } }) {
-            ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
-              ListItem() {
-                Row({ space: 8 }) {
-                  Column() {
-                    VideoCardView({
-                      item: item,
-                      columns: 1,
-                      compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
-                      narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
-                      entered: true,
-                      onOpen: (v: VideoCardItem) => {
-                        pushVideoFromCard(this.stack, v);
-                      }
-                    })
-                  }
-                  .layoutWeight(1)
-
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.trash'))
-                      .fontSize(15)
-                      .fontColor([Tokens.dim2])
-                  }
-                  .width(32)
-                  .height(32)
-                  .borderRadius(16)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    this.deleteOne(item);
-                  })
+          if (tab === 'live') {
+            ListItemGroup({
+              space: 10,
+              header: () => { this.liveHistoryStatusBar(); },
+              footer: () => { this.historyLoadMoreFooter(tab); }
+            }) {
+              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+                ListItem() {
+                  this.historyCardRow(item)
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-            }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+            }
+          } else {
+            ListItemGroup({
+              space: 10,
+              footer: () => { this.historyLoadMoreFooter(tab); }
+            }) {
+              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+                ListItem() {
+                  this.historyCardRow(item)
+                }
+              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+            }
           }
         }
         .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+        .contentStartOffset(this.historyContentTopPad())
         .width('100%')
-        .layoutWeight(1)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
+        .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+          const total: number = this.filteredItemsOf(tab).length;
+          if (total <= 0) {
+            return;
+          }
+          if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+            (end.itemIndexInGroup !== undefined && total >= 6 && end.itemIndexInGroup >= total - 4)) {
+            this.maybeAutoLoadMore(tab);
+          }
+        })
+        .onReachEnd(() => {
+          if (this.filteredItemsOf(tab).length > 0) {
+            this.maybeAutoLoadMore(tab);
+          }
+        })
       }
     }
     .width('100%')
@@ -1087,157 +1254,247 @@ export struct HistoryPage {
 
   @Builder
   pageTopBar() {
-    SubPageHeader({
-      title: '观看历史',
-      subtitle: '',
-      onBack: () => {
-        this.stack.pop();
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.historyTitleH(),
+          topInset: this.topInset,
+          immersive: false
+        })
+          .zIndex(0)
       }
-    })
-  }
 
-  build() {
-    NavDestination() {
-      Column() {
-        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 标题胶囊 + 右侧悬浮清空玻璃胶囊
+        Row({ space: 10 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
+          Row() {
+            FloatingTitlePill({
+              title: '观看历史',
+              subtitle: '',
+              maxWidthVp: this.historyTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          if (this.hasAnyItems()) {
+            Row() {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(13)
+                  .maxFontScale(1.15)
+                  .fontColor([Tokens.err])
+                Text('清空')
+                  .fontSize(Tokens.fsFoot)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.err)
+                  .maxLines(1)
+              }
+              .height(40)
+              .padding({ left: 13, right: 14 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .accessibilityText('清空观看历史')
+              .onClick(() => {
+                this.clearAll();
+              })
+            }
+            .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          }
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：全部 / 视频 / 直播 悬浮液态玻璃分段胶囊（对齐首页与搜索页原生沉浸光感）
         Row() {
           SlidingSegment({
             options: HISTORY_FILTER_TABS,
             selected: this.historyTab,
             dragProgress: this.dragProgress,
             compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
             onSelect: (id: string) => {
               this.selectTabById(id);
             }
           })
         }
         .width('100%')
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
+        .hitTestBehavior(HitTestMode.Transparent)
 
-        if (this.hasAnyItems() || this.keyword !== '') {
+        // 第三行：悬浮液态玻璃历史搜索胶囊
+        if (this.hasHistorySearchRow()) {
           Row({ space: 8 }) {
-            Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+            TextInput({ text: this.keyword, placeholder: '搜索历史标题或 UP 主...' })
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundColor(Color.Transparent)
+              .onChange((v: string) => {
+                this.keyword = v;
+              })
+            if (this.keyword !== '') {
+              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
-                .fontColor([Tokens.dim2])
-              TextInput({ text: this.keyword, placeholder: '搜索历史标题或 UP 主...' })
-                .layoutWeight(1)
-                .height(34)
-                .fontSize(Tokens.fsFoot)
-                .fontColor(Tokens.fg)
-                .placeholderColor(Tokens.dim2)
-                .backgroundColor(Color.Transparent)
-                .onChange((v: string) => {
-                  this.keyword = v;
+                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                .onClick(() => {
+                  Haptics.tap();
+                  this.keyword = '';
                 })
             }
-            .layoutWeight(1)
-            .padding({ left: 12, right: 10 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-
-            Text('清空')
-              .fontSize(Tokens.fsCaption)
-              .fontColor(Tokens.err)
-              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .onClick(() => {
-                this.clearAll();
-              })
           }
           .width('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
+          .height(38)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
           .alignItems(VerticalAlign.Center)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
         }
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
 
-        Swiper(this.tabSwiperCtrl) {
-          this.historyTabPane('all')
-          this.historyTabPane('archive')
-          this.historyTabPane('live')
-        }
-        .index(this.tabSwiperInitIdx)
-        .loop(false)
-        .indicator(false)
-        .cachedCount(2)
-        .effectMode(EdgeEffect.Spring)
-        .duration(260)
-        .curve(Curve.FastOutSlowIn)
-        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
-          if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
-            if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
-              const startX: number = event.fingerList[0].globalX;
-              if (startX < 24 || startX > (this.winWidthVp - 24)) {
-                return GestureJudgeResult.REJECT;
-              }
-            }
-            const panEvt: PanGestureEvent = event as PanGestureEvent;
-            const absX: number = Math.abs(panEvt.offsetX);
-            const absY: number = Math.abs(panEvt.offsetY);
-            if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
+  build() {
+    NavDestination() {
+      Swiper(this.tabSwiperCtrl) {
+        this.historyTabPane('all')
+        this.historyTabPane('archive')
+        this.historyTabPane('live')
+      }
+      .index(this.tabSwiperInitIdx)
+      .loop(false)
+      .indicator(false)
+      .cachedCount(2)
+      .effectMode(EdgeEffect.Spring)
+      .duration(260)
+      .curve(Curve.FastOutSlowIn)
+      .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+        if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+          if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+            const startX: number = event.fingerList[0].globalX;
+            if (startX < 24 || startX > (this.winWidthVp - 24)) {
               return GestureJudgeResult.REJECT;
             }
           }
-          return GestureJudgeResult.CONTINUE;
-        })
-        .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+          const panEvt: PanGestureEvent = event as PanGestureEvent;
+          const absX: number = Math.abs(panEvt.offsetX);
+          const absY: number = Math.abs(panEvt.offsetY);
+          if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
+            return GestureJudgeResult.REJECT;
+          }
+        }
+        return GestureJudgeResult.CONTINUE;
+      })
+      .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+        this.programmaticTargetIdx = -1;
+        this.gestureSwipeActive = true;
+        const off: number = extraInfo.currentOffset;
+        const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+        const rawProg: number = index - (off / width);
+        const clampedProg: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, rawProg));
+        if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
+          this.lastDragProg = clampedProg;
+          this.dragProgress = clampedProg;
+        }
+        if (off < -6 && (index + 1) < HISTORY_FILTER_TABS.length) {
+          this.ensureTabLoaded(this.tabIdAt(index + 1));
+        } else if (off > 6 && (index - 1) >= 0) {
+          this.ensureTabLoaded(this.tabIdAt(index - 1));
+        }
+      })
+      .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+        this.dragProgress = -1;
+        this.lastDragProg = -1;
+        if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+          return;
+        }
+        this.commitTabIndex(targetIdx, this.gestureSwipeActive);
+      })
+      .onAnimationEnd((idx: number) => {
+        this.gestureSwipeActive = false;
+        this.dragProgress = -1;
+        this.lastDragProg = -1;
+        if (this.programmaticTargetIdx >= 0) {
+          if (idx !== this.programmaticTargetIdx) {
+            return;
+          }
           this.programmaticTargetIdx = -1;
-          this.gestureSwipeActive = true;
-          const off: number = extraInfo.currentOffset;
-          const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-          const rawProg: number = index - (off / width);
-          const clampedProg: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, rawProg));
-          if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
-            this.lastDragProg = clampedProg;
-            this.dragProgress = clampedProg;
-          }
-          if (off < -6 && (index + 1) < HISTORY_FILTER_TABS.length) {
-            this.ensureTabLoaded(this.tabIdAt(index + 1));
-          } else if (off > 6 && (index - 1) >= 0) {
-            this.ensureTabLoaded(this.tabIdAt(index - 1));
-          }
-        })
-        .onAnimationStart((_fromIdx: number, targetIdx: number) => {
-          this.dragProgress = -1;
-          this.lastDragProg = -1;
-          if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
-            return;
-          }
-          this.commitTabIndex(targetIdx, this.gestureSwipeActive);
-        })
-        .onAnimationEnd((idx: number) => {
-          this.gestureSwipeActive = false;
-          this.dragProgress = -1;
-          this.lastDragProg = -1;
-          if (this.programmaticTargetIdx >= 0) {
-            if (idx !== this.programmaticTargetIdx) {
-              return;
-            }
-            this.programmaticTargetIdx = -1;
-          }
-          this.commitTabIndex(idx, false);
-        })
-        .onChange((idx: number) => {
-          if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
-            return;
-          }
-          if (idx === this.programmaticTargetIdx) {
-            this.programmaticTargetIdx = -1;
-          }
-          this.commitTabIndex(idx, true);
-        })
-        .layoutWeight(1)
-        .width('100%')
-      }
+        }
+        this.commitTabIndex(idx, false);
+      })
+      .onChange((idx: number) => {
+        if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+          return;
+        }
+        if (idx === this.programmaticTargetIdx) {
+          this.programmaticTargetIdx = -1;
+        }
+        this.commitTabIndex(idx, true);
+      })
       .width('100%')
       .height('100%')
       .backgroundColor(Tokens.bg)
     }
     .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      { builder: () => { this.pageTopBar(); }, height: this.historyTitleH() },
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
@@ -4556,8 +4813,13 @@ export struct PersonalHubPage {
   @Prop mode: string = 'ai'; // 'ai' | 'notes' | 'offline'
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
   @State private summaries: AiSummaryItem[] = [];
   @State private notes: VideoNoteItem[] = [];
@@ -4569,9 +4831,28 @@ export struct PersonalHubPage {
   @State private createFolderOpen: boolean = false;
   @State private movingCache: OfflineCacheItem | null = null;
   @State private moveSheetOpen: boolean = false;
+  @State private hdrEntered: boolean = true;
+
+  private sweepTimer: number = -1;
 
   aboutToAppear(): void {
     this.reload();
+    if (this.mode === 'offline' && Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
   }
 
   private reload(): void {
@@ -4797,14 +5078,207 @@ export struct PersonalHubPage {
     this.stack.pushPathByName('player', p);
   }
 
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private activeOfflineCaches(): OfflineCacheItem[] {
+    return this.activeFolderId !== '' ? this.cachesInFolder(this.activeFolderId) : this.caches;
+  }
+
+  private hasOfflineFolderBackRow(): boolean {
+    return this.offlineTab === 'folders' && this.activeFolderId !== '';
+  }
+
+  private hasOfflineRightAction(): boolean {
+    return (this.offlineTab === 'folders' && this.activeFolderId === '') || this.activeOfflineCaches().length > 0;
+  }
+
+  private offlineTitleH(): number {
+    return this.topInset + (this.hasOfflineFolderBackRow() ? 150 : 108);
+  }
+
+  private offlineContentTopPad(): number {
+    return this.topInset + (this.hasOfflineFolderBackRow() ? 144 : 102);
+  }
+
+  private offlineTitlePillMaxW(): number {
+    const rightReserve: number = this.hasOfflineRightAction() ? 124 : 12;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(108, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+  }
+
+  @Builder
+  offlineTopBar() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.offlineTitleH(),
+          topInset: this.topInset,
+          immersive: false
+        })
+          .zIndex(0)
+      }
+
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 离线缓存标题胶囊 + 右侧悬浮操作玻璃胶囊（新建文件夹 / 全部连播 / 连播此文件夹）
+        Row({ space: 10 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+
+          Row() {
+            FloatingTitlePill({
+              title: '离线缓存',
+              subtitle: '',
+              maxWidthVp: this.offlineTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          if (this.offlineTab === 'folders' && this.activeFolderId === '') {
+            Row() {
+              FloatingTextPill({
+                label: '新建文件夹',
+                leadingSymbol: $r('sys.symbol.plus'),
+                accentText: true,
+                onTap: () => {
+                  this.createFolderOpen = true;
+                }
+              })
+            }
+            .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          } else if (this.activeOfflineCaches().length > 0) {
+            Row() {
+              FloatingTextPill({
+                label: this.activeFolderId !== '' ? '连播此文件夹' : '全部连播',
+                leadingSymbol: $r('sys.symbol.play_fill'),
+                accentText: true,
+                onTap: () => {
+                  HeroTransition.clearPendingPlayerSource();
+                  Haptics.confirm();
+                  this.playCacheList(this.activeOfflineCaches(), 0);
+                }
+              })
+            }
+            .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          }
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：全部缓存 / 文件夹 悬浮液态玻璃分段胶囊（对齐首页与搜索页原生沉浸光感）
+        Row() {
+          SlidingSegment({
+            options: OFFLINE_VIEW_TABS,
+            selected: this.offlineTab,
+            compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
+            onSelect: (id: string) => {
+              this.offlineTab = id;
+              if (id === 'all') {
+                this.activeFolderId = '';
+              }
+            }
+          })
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        // 第三行（仅在查看子文件夹时出现）：悬浮液态玻璃返回文件夹胶囊
+        if (this.hasOfflineFolderBackRow()) {
+          Row() {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.chevron_left'))
+                .fontSize(13)
+                .maxFontScale(1.15)
+                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+              Text('返回文件夹列表 · ' + this.folderNameOf(this.activeFolderId))
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: Math.max(180, this.winWidthVp - resolvePagePad(this.winWidthVp) * 2 - 48) })
+            }
+            .height(34)
+            .padding({ left: 12, right: 14 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tick();
+              this.activeFolderId = '';
+            })
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
   @Builder
   pageTopBar() {
-    SubPageHeader({
-      title: this.pageTitle(),
-      onBack: () => {
-        this.stack.pop();
-      }
-    })
+    if (this.mode === 'offline') {
+      this.offlineTopBar()
+    } else {
+      SubPageHeader({
+        title: this.pageTitle(),
+        onBack: () => {
+          this.stack.pop();
+        }
+      })
+    }
   }
 
   build() {
@@ -4926,71 +5400,8 @@ export struct PersonalHubPage {
             .scrollBar(BarState.Off)
           }
         } else {
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-          // 离线缓存管理（全部缓存 / 文件夹双视图 + 新建/移动/删除文件夹 + 连播此文件夹，对齐 PiliNara）
-          Column({ space: 8 }) {
-            Row({ space: 8 }) {
-              SlidingSegment({
-                options: OFFLINE_VIEW_TABS,
-                selected: this.offlineTab,
-                compact: true,
-                onSelect: (id: string) => {
-                  this.offlineTab = id;
-                  if (id === 'all') {
-                    this.activeFolderId = '';
-                  }
-                }
-              })
-              Blank()
-              if (this.offlineTab === 'folders' && this.activeFolderId === '') {
-                Text('+ 新建文件夹')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.createFolderOpen = true;
-                  })
-              } else if (this.caches.length > 0) {
-                Text(this.activeFolderId !== '' ? '连播此文件夹' : '全部连播')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    HeroTransition.clearPendingPlayerSource();
-                    Haptics.confirm();
-                    const list: OfflineCacheItem[] = this.activeFolderId !== ''
-                      ? this.cachesInFolder(this.activeFolderId)
-                      : this.caches;
-                    this.playCacheList(list, 0);
-                  })
-              }
-            }
-            .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: 2 })
-
-            if (this.offlineTab === 'folders' && this.activeFolderId !== '') {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(14).fontColor([Tokens.accent])
-                Text('返回文件夹列表 · ' + this.folderNameOf(this.activeFolderId))
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-              }
-              .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2, bottom: 4 })
-              .onClick(() => {
-                Haptics.tick();
-                this.activeFolderId = '';
-              })
-            }
-
+          // 离线缓存管理（内容全屏穿透顶栏羽化模糊与悬浮液态玻璃胶囊）
+          Column() {
             if (this.offlineTab === 'folders' && this.activeFolderId === '') {
               List({ space: 10 }) {
                 // 默认未归档文件夹
@@ -5025,6 +5436,7 @@ export struct PersonalHubPage {
                   .borderRadius(Tokens.rCard)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
                   .border(Mat.cardBorder(this.hdsOn))
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                   .onClick(() => {
                     Haptics.tap();
                     this.offlineTab = 'all';
@@ -5060,6 +5472,7 @@ export struct PersonalHubPage {
                         .fontSize(15)
                         .fontColor([Tokens.dim2])
                         .padding(6)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
                         .onClick(() => {
                           Haptics.soft();
                           this.cacheFolders = PrefsStore.deleteCacheFolder(f.id);
@@ -5072,6 +5485,7 @@ export struct PersonalHubPage {
                     .borderRadius(Tokens.rCard)
                     .backgroundColor(Mat.cardBg(this.hdsOn))
                     .border(Mat.cardBorder(this.hdsOn))
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                     .onClick(() => {
                       Haptics.tap();
                       this.activeFolderId = f.id;
@@ -5079,22 +5493,31 @@ export struct PersonalHubPage {
                   }
                 }, (f: OfflineCacheFolder) => f.id + '_' + this.cachesInFolder(f.id).length)
               }
+              .lanes(resolveListColumns(this.winWidthVp, 760), 10)
+              .contentStartOffset(this.offlineContentTopPad())
+              .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
-            } else if ((this.activeFolderId !== '' ? this.cachesInFolder(this.activeFolderId) : this.caches).length === 0) {
-              EmptyStateView({
-                symbol: $r('sys.symbol.arrow_down_circle'),
-                title: this.activeFolderId !== '' ? '该文件夹暂无视频' : '暂无离线缓存',
-                desc: this.activeFolderId !== ''
-                  ? '在「全部缓存」中点击视频右侧文件夹图标即可归档移入'
-                  : '在视频播放页点击「缓存」即可保存至本机离线观看'
-              })
+            } else if (this.activeOfflineCaches().length === 0) {
+              Column() {
+                EmptyStateView({
+                  symbol: $r('sys.symbol.arrow_down_circle'),
+                  title: this.activeFolderId !== '' ? '该文件夹暂无视频' : '暂无离线缓存',
+                  desc: this.activeFolderId !== ''
+                    ? '在「全部缓存」中点击视频右侧文件夹图标即可归档移入'
+                    : '在视频播放页点击「缓存」即可保存至本机离线观看'
+                })
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ top: this.offlineContentTopPad() })
+              .justifyContent(FlexAlign.Center)
             } else {
               List({ space: 10 }) {
                 ForEach(
-                  this.activeFolderId !== '' ? this.cachesInFolder(this.activeFolderId) : this.caches,
+                  this.activeOfflineCaches(),
                   (c: OfflineCacheItem, cIdx: number) => {
                     ListItem() {
                       Row({ space: 10 }) {
@@ -5111,49 +5534,60 @@ export struct PersonalHubPage {
                             .fontWeight(FontWeight.Medium)
                             .fontColor(Tokens.fg)
                             .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
                           Text(
                             c.qualityLabel + ' · ' + Format.bytes(c.sizeBytes) +
                             ((c.folderId ?? '') !== '' ? (' · ' + this.folderNameOf(c.folderId ?? '')) : '')
                           )
                             .fontSize(11)
                             .fontColor(Tokens.dim2)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
                         }
                         .layoutWeight(1)
                         .alignItems(HorizontalAlign.Start)
 
-                        SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                          .fontSize(16)
-                          .fontColor([Tokens.dim])
-                          .padding(6)
-                          .onClick(() => {
-                            void this.exportCacheToSystemFolder(c);
-                          })
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                            .fontSize(16)
+                            .fontColor([Tokens.dim])
+                            .padding(6)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                            .onClick(() => {
+                              void this.exportCacheToSystemFolder(c);
+                            })
 
-                        SymbolGlyph($r('sys.symbol.folder'))
-                          .fontSize(16)
-                          .fontColor([Tokens.accent])
-                          .padding(6)
-                          .onClick(() => {
-                            Haptics.tap();
-                            this.movingCache = c;
-                            this.moveSheetOpen = true;
-                          })
+                          SymbolGlyph($r('sys.symbol.folder'))
+                            .fontSize(16)
+                            .fontColor([Tokens.accent])
+                            .padding(6)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              this.movingCache = c;
+                              this.moveSheetOpen = true;
+                            })
 
-                        SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(16)
-                          .fontColor([Tokens.dim2])
-                          .padding(6)
-                          .onClick(() => {
-                            Haptics.soft();
-                            this.caches = PrefsStore.deleteOfflineCache(c.bvid, c.cid);
-                            Toast.ok('已清理缓存记录');
-                          })
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(16)
+                            .fontColor([Tokens.dim2])
+                            .padding(6)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                            .onClick(() => {
+                              Haptics.soft();
+                              this.caches = PrefsStore.deleteOfflineCache(c.bvid, c.cid);
+                              Toast.ok('已清理缓存记录');
+                            })
+                        }
+                        .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
                       }
                       .width('100%')
                       .padding(10)
                       .borderRadius(Tokens.rCard)
                       .backgroundColor(Mat.cardBg(this.hdsOn))
                       .border(Mat.cardBorder(this.hdsOn))
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                       .onClick(() => {
                         Haptics.tap();
                         HeroTransition.captureForPlayer(
@@ -5162,19 +5596,19 @@ export struct PersonalHubPage {
                           Tokens.rMd,
                           HeroTransition.playerMatchKey(c.bvid)
                         );
-                        const list: OfflineCacheItem[] = this.activeFolderId !== ''
-                          ? this.cachesInFolder(this.activeFolderId)
-                          : this.caches;
-                        this.playCacheList(list, cIdx);
+                        this.playCacheList(this.activeOfflineCaches(), cIdx);
                       })
                     }
                   },
                   (c: OfflineCacheItem) => c.bvid + '_' + c.cid + '_' + (c.folderId ?? '')
                 )
               }
+              .lanes(resolveListColumns(this.winWidthVp, 760), 10)
+              .contentStartOffset(this.offlineContentTopPad())
+              .contentEndOffset(this.bottomInset + 20)
               .layoutWeight(1)
               .width('100%')
-              .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
             }
 
@@ -5196,12 +5630,18 @@ export struct PersonalHubPage {
       .backgroundColor(Tokens.bg)
     }
     .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      {
+        builder: () => { this.pageTopBar(); },
+        height: this.mode === 'offline' ? this.offlineTitleH() : FloatingBarSpec.titleH(this.topInset, false)
+      },
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      this.reload();
+    })
   }
 }
 

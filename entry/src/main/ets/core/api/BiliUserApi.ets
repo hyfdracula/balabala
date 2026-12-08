@@ -1475,13 +1475,14 @@ export class BiliUserApi {
   static async fetchHistory(
     max: number = 0,
     viewAt: number = 0,
-    ps: number = 20,
+    ps: number = 30,
     historyType: string = 'all',
     business: string = ''
   ): Promise<HistoryPageResult> {
+    const safePs: number = Math.max(1, Math.min(30, ps));
     const reqParams: Record<string, string> = {
       'type': historyType !== '' ? historyType : 'all',
-      'ps': String(ps),
+      'ps': String(safePs),
       'max': String(max),
       'view_at': String(viewAt)
     };
@@ -1588,12 +1589,15 @@ export class BiliUserApi {
     const nextMaxVal: number = cursor !== null ? asNum(cursor['max']) : 0;
     const nextViewAtVal: number = cursor !== null ? asNum(cursor['view_at']) : 0;
     const nextBizVal: string = cursor !== null ? asStr(cursor['business']) : '';
+    const cursorPs: number = cursor !== null ? asNum(cursor['ps'], -1) : -1;
+    const cursorAdvanced: boolean = nextMaxVal > 0 &&
+      (nextMaxVal !== max || nextViewAtVal !== viewAt || nextBizVal !== business);
     return {
       items: out,
       nextMax: nextMaxVal,
       nextViewAt: nextViewAtVal,
       nextBusiness: nextBizVal,
-      hasMore: rawCount >= ps && nextMaxVal > 0
+      hasMore: rawCount > 0 && cursorAdvanced && cursorPs !== 0
     };
   }
 
