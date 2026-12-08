@@ -735,7 +735,7 @@ export class Mat {
     dragBar: boolean = true
   ): SheetOptions {
     const native: boolean = glass && Mat.isNativeSupported();
-    const winW: number = AppStorage.get<number>('winWidthVp') ?? 390;
+    const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
     const opts: SheetOptions = {
       height: height,
       preferType: SheetType.BOTTOM,

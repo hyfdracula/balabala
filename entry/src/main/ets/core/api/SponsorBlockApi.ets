@@ -1,7 +1,18 @@
+import { util } from '@kit.ArkTS';
 import { SponsorSegment, SponsorServerStatus } from '../../common/Types';
-import { BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
+import { BiliHttp, HttpBytesResult } from '../net/BiliHttp';
 
-export const DEFAULT_SPONSOR_SERVER: string = 'https://bsbsb.top';
+export const DEFAULT_SPONSOR_SERVER: string = 'https://bsb.prts.cc';
+export const SECONDARY_SPONSOR_SERVER: string = 'https://bsb.mugendaimewtype.com';
+export const SPONSOR_FALLBACK_SERVERS: string[] = [
+  DEFAULT_SPONSOR_SERVER,
+  SECONDARY_SPONSOR_SERVER
+];
+
+const LEGACY_DISCONTINUED_HOSTS: string[] = [
+  'bsbsb.top',
+  'www.bsbsb.top'
+];
 
 export function normalizeSponsorServer(raw: string): string {
   let clean: string = raw.trim();
@@ -35,6 +46,34 @@ function extractHostLabel(baseUrl: string): string {
   const noProto: string = baseUrl.replace(/^https?:\/\//i, '');
   const slashIdx: number = noProto.indexOf('/');
   return slashIdx >= 0 ? noProto.slice(0, slashIdx) : noProto;
+}
+
+export function isLegacyDiscontinuedSponsorServer(raw: string): boolean {
+  const host: string = extractHostLabel(normalizeSponsorServer(raw)).toLowerCase();
+  for (let i = 0; i < LEGACY_DISCONTINUED_HOSTS.length; i++) {
+    if (host === LEGACY_DISCONTINUED_HOSTS[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function migrateLegacySponsorServer(raw: string): string {
+  const normalized: string = normalizeSponsorServer(raw);
+  if (isLegacyDiscontinuedSponsorServer(normalized)) {
+    return DEFAULT_SPONSOR_SERVER;
+  }
+  return normalized;
+}
+
+function isBuiltinSponsorServer(baseUrl: string): boolean {
+  const clean: string = normalizeSponsorServer(baseUrl).toLowerCase();
+  for (let i = 0; i < SPONSOR_FALLBACK_SERVERS.length; i++) {
+    if (SPONSOR_FALLBACK_SERVERS[i].toLowerCase() === clean) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface SponsorCategoryMeta {
@@ -77,6 +116,37 @@ export function sponsorActionLabel(action: string): string {
   return '不启用';
 }
 
+/** 统一解析空降片段生效策略，兼容 filler 与 tangents 共用服务端 filler 类别 */
+export function resolveSponsorAction(actions: Record<string, string> | undefined, category: string): string {
+  if (actions !== undefined) {
+    const direct: string | undefined = actions[category];
+    if (direct !== undefined && direct !== 'off') {
+      return direct;
+    }
+    if (category === 'filler') {
+      const tangentAct: string | undefined = actions['tangents'];
+      if (tangentAct !== undefined && tangentAct !== 'off') {
+        return tangentAct;
+      }
+    }
+    if (direct !== undefined) {
+      return direct;
+    }
+  }
+  for (let i = 0; i < SPONSOR_CATEGORIES.length; i++) {
+    if (SPONSOR_CATEGORIES[i].id === category) {
+      return SPONSOR_CATEGORIES[i].defaultAction;
+    }
+  }
+  return 'manual';
+}
+
+/** 判断当前播放时间（秒）是否命中空降片段（兼容 1 秒短片段，并避免贴近尾端重复触发） */
+export function isSponsorSegmentHit(sec: number, seg: SponsorSegment): boolean {
+  const upperBound: number = Math.max(seg.startSec + 0.25, seg.endSec - 0.35);
+  return sec >= seg.startSec && sec < upperBound && seg.endSec > sec + 0.15;
+}
+
 function categoryLabel(cat: string): string {
   for (let i = 0; i < SPONSOR_CATEGORIES.length; i++) {
     if (SPONSOR_CATEGORIES[i].id === cat) {
@@ -105,82 +175,154 @@ function asObj(v: Object | undefined | null): Record<string, Object> | null {
   return null;
 }
 
+function decodeUtf8Bytes(buf: ArrayBuffer | null): string {
+  if (buf === null || buf.byteLength === 0) {
+    return '';
+  }
+  try {
+    const dec: util.TextDecoder = util.TextDecoder.create('utf-8');
+    return dec.decodeToString(new Uint8Array(buf));
+  } catch (_e) {
+    const bytes: Uint8Array = new Uint8Array(buf);
+    let text: string = '';
+    for (let i = 0; i < bytes.length; i++) {
+      text += String.fromCharCode(bytes[i]);
+    }
+    return text;
+  }
+}
+
+function looksLikeHtml(text: string): boolean {
+  const trimmed: string = text.trim().toLowerCase();
+  if (trimmed === '') {
+    return false;
+  }
+  return trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('<head') ||
+    trimmed.indexOf('<title>') >= 0 ||
+    trimmed.indexOf('</html>') >= 0;
+}
+
+interface SegmentQueryOutcome {
+  reachable: boolean;
+  segments: SponsorSegment[];
+}
+
 /**
- * 空降助手客户端（默认 bsbsb.top，支持用户自定义服务器地址）：
+ * 空降助手客户端（默认社区可用节点，内置自动容灾回退与自定义镜像支持）：
  * - 完整支持 9 大类别独立策略（自动跳过 / 手动跳过 / 进度条展示 / 不启用）；
- * - 实时探测所选节点健康状态、延迟、数据库与 Redis 指标（非标准状态端点自动回退接口连通性探测）。
+ * - 剥离 B 站 Cookie / Referer，避免向第三方节点泄露账号凭据；
+ * - 实时探测所选节点健康状态、延迟、数据库与 Redis 指标（严格校验 JSON / 非 HTML 响应，杜绝失效站点误报在线）。
  */
 export class SponsorBlockApi {
   private static customServerUrl: string = DEFAULT_SPONSOR_SERVER;
+  private static activeBuiltinUrl: string = DEFAULT_SPONSOR_SERVER;
+
+  private static requestHeaders(): Record<string, string> {
+    return {
+      '__no_cookie__': '1',
+      'origin': 'BalaBala',
+      'x-ext-version': '1.0.0'
+    };
+  }
 
   static setServerUrl(raw: string): void {
-    SponsorBlockApi.customServerUrl = normalizeSponsorServer(raw);
+    const clean: string = normalizeSponsorServer(raw);
+    SponsorBlockApi.customServerUrl = clean;
+    if (isBuiltinSponsorServer(clean)) {
+      SponsorBlockApi.activeBuiltinUrl = clean;
+    }
   }
 
   static getServerUrl(): string {
     return SponsorBlockApi.customServerUrl;
   }
 
-  static async fetchSegments(
-    bvid: string,
-    cid: number,
-    actions?: Record<string, string>,
-    serverOverride?: string
-  ): Promise<SponsorSegment[]> {
-    if (bvid === '') {
-      return [];
-    }
-    const cats: string[] = [];
-    for (let i = 0; i < SPONSOR_CATEGORIES.length; i++) {
-      const id: string = SPONSOR_CATEGORIES[i].id;
-      const act: string = actions !== undefined && actions[id] !== undefined
-        ? actions[id]
-        : SPONSOR_CATEGORIES[i].defaultAction;
-      if (act !== 'off') {
-        cats.push(id === 'tangents' ? 'filler' : id);
+  private static buildServerCandidates(serverOverride?: string): string[] {
+    const configured: string = normalizeSponsorServer(
+      serverOverride !== undefined ? serverOverride : SponsorBlockApi.customServerUrl
+    );
+    const out: string[] = [];
+    const addUnique = (u: string): void => {
+      for (let i = 0; i < out.length; i++) {
+        if (out[i].toLowerCase() === u.toLowerCase()) {
+          return;
+        }
       }
+      out.push(u);
+    };
+
+    if (isLegacyDiscontinuedSponsorServer(configured)) {
+      addUnique(SponsorBlockApi.activeBuiltinUrl);
+      for (let i = 0; i < SPONSOR_FALLBACK_SERVERS.length; i++) {
+        addUnique(SPONSOR_FALLBACK_SERVERS[i]);
+      }
+      return out;
     }
-    if (cats.length === 0) {
-      return [];
+
+    if (isBuiltinSponsorServer(configured)) {
+      if (configured.toLowerCase() === DEFAULT_SPONSOR_SERVER.toLowerCase() &&
+        SponsorBlockApi.activeBuiltinUrl.toLowerCase() !== configured.toLowerCase()) {
+        addUnique(SponsorBlockApi.activeBuiltinUrl);
+      }
+      addUnique(configured);
+      for (let i = 0; i < SPONSOR_FALLBACK_SERVERS.length; i++) {
+        addUnique(SPONSOR_FALLBACK_SERVERS[i]);
+      }
+      return out;
     }
-    const base: string = normalizeSponsorServer(serverOverride !== undefined ? serverOverride : SponsorBlockApi.customServerUrl);
-    const url: string = base + '/api/skipSegments?videoID=' + encodeURIComponent(bvid) +
-      (cid > 0 ? '&cid=' + encodeURIComponent(String(cid)) : '') +
-      '&categories=' + encodeURIComponent(JSON.stringify(cats));
-    const res: HttpBytesResult = await BiliHttp.getBytes(url, {
-      'origin': 'BalaBala',
-      'x-ext-version': '1.0.0'
-    });
-    if (!res.ok || res.data === null || res.statusCode !== 200) {
-      return [];
-    }
+
+    // 用户显式配置的自定义/自建镜像优先且仅请求该镜像
+    addUnique(configured);
+    return out;
+  }
+
+  private static parseSegmentsJson(
+    text: string,
+    actions: Record<string, string> | undefined,
+    filterCid: number
+  ): SponsorSegment[] | null {
     try {
-      const bytes: Uint8Array = new Uint8Array(res.data);
-      let text: string = '';
-      for (let i = 0; i < bytes.length; i++) {
-        text += String.fromCharCode(bytes[i]);
-      }
-      const parsed = JSON.parse(text) as Object[];
+      const parsed = JSON.parse(text) as Object;
       if (!Array.isArray(parsed)) {
-        return [];
+        return null;
       }
+      const list: Object[] = parsed as Object[];
       const out: SponsorSegment[] = [];
-      for (let i = 0; i < parsed.length; i++) {
-        const obj = parsed[i] as Record<string, Object>;
+      const seenUuid: Set<string> = new Set<string>();
+      const cidStr: string = filterCid > 0 ? String(filterCid) : '';
+      for (let i = 0; i < list.length; i++) {
+        const obj: Record<string, Object> | null = asObj(list[i]);
+        if (obj === null) {
+          continue;
+        }
         const seg = obj['segment'] as number[] | undefined;
         const actionType: string = String(obj['actionType'] ?? 'skip');
         if ((actionType !== 'skip' && actionType !== 'mute') || !Array.isArray(seg) || seg.length < 2) {
           continue;
         }
+        if (cidStr !== '') {
+          const rawSegCid: Object | undefined = obj['cid'];
+          const segCid: string = rawSegCid !== undefined && rawSegCid !== null ? String(rawSegCid).trim() : '';
+          if (segCid !== '' && segCid !== '0' && segCid !== cidStr) {
+            continue;
+          }
+        }
         const startSec: number = Number(seg[0]);
         const endSec: number = Number(seg[1]);
         const cat: string = String(obj['category'] ?? 'sponsor');
-        if (actions !== undefined && actions[cat] === 'off') {
+        if (resolveSponsorAction(actions, cat) === 'off') {
           continue;
         }
-        if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec + 0.5) {
+        const uuid: string = String(obj['UUID'] ?? ('sb_' + i));
+        if (seenUuid.has(uuid)) {
+          continue;
+        }
+        if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec + 0.3) {
+          seenUuid.add(uuid);
           out.push({
-            uuid: String(obj['UUID'] ?? ('sb_' + i)),
+            uuid: uuid,
             startSec: startSec,
             endSec: endSec,
             category: cat,
@@ -193,29 +335,179 @@ export class SponsorBlockApi {
       out.sort((a: SponsorSegment, b: SponsorSegment) => a.startSec - b.startSec);
       return out;
     } catch (_e) {
-      return [];
+      return null;
     }
   }
 
-  /** 实时检测当前空降助手服务器延迟与服务健康指标（兼容自定义镜像站） */
+  private static async querySegmentsFromServer(
+    base: string,
+    bvid: string,
+    cid: number,
+    catsJson: string,
+    actions: Record<string, string> | undefined,
+    filterCid: number
+  ): Promise<SegmentQueryOutcome> {
+    const url: string = base + '/api/skipSegments?videoID=' + encodeURIComponent(bvid) +
+      (cid > 0 ? '&cid=' + encodeURIComponent(String(cid)) : '') +
+      '&categories=' + encodeURIComponent(catsJson);
+    const res: HttpBytesResult = await BiliHttp.getBytes(url, SponsorBlockApi.requestHeaders());
+    if (!res.ok) {
+      return { reachable: false, segments: [] };
+    }
+    const text: string = decodeUtf8Bytes(res.data);
+    if (res.statusCode === 200) {
+      if (looksLikeHtml(text)) {
+        return { reachable: false, segments: [] };
+      }
+      const parsed: SponsorSegment[] | null = SponsorBlockApi.parseSegmentsJson(text, actions, filterCid);
+      if (parsed === null) {
+        return { reachable: false, segments: [] };
+      }
+      return { reachable: true, segments: parsed };
+    }
+    // 标准 SponsorBlock 服务端在无片段时返回纯文本 404（非 HTML 404 页）
+    if (res.statusCode === 404 && !looksLikeHtml(text)) {
+      return { reachable: true, segments: [] };
+    }
+    return { reachable: false, segments: [] };
+  }
+
+  static async fetchSegments(
+    bvid: string,
+    cid: number,
+    actions?: Record<string, string>,
+    serverOverride?: string,
+    allowNoCidFallback: boolean = true
+  ): Promise<SponsorSegment[]> {
+    if (bvid === '') {
+      return [];
+    }
+    const cats: string[] = [];
+    const seenCats: Set<string> = new Set<string>();
+    for (let i = 0; i < SPONSOR_CATEGORIES.length; i++) {
+      const id: string = SPONSOR_CATEGORIES[i].id;
+      const act: string = actions !== undefined && actions[id] !== undefined
+        ? actions[id]
+        : SPONSOR_CATEGORIES[i].defaultAction;
+      if (act !== 'off') {
+        const apiCat: string = id === 'tangents' ? 'filler' : id;
+        if (!seenCats.has(apiCat)) {
+          seenCats.add(apiCat);
+          cats.push(apiCat);
+        }
+      }
+    }
+    if (cats.length === 0) {
+      return [];
+    }
+    const catsJson: string = JSON.stringify(cats);
+    const candidates: string[] = SponsorBlockApi.buildServerCandidates(serverOverride);
+
+    for (let i = 0; i < candidates.length; i++) {
+      const base: string = candidates[i];
+      const primary: SegmentQueryOutcome = await SponsorBlockApi.querySegmentsFromServer(
+        base,
+        bvid,
+        cid,
+        catsJson,
+        actions,
+        cid
+      );
+      if (!primary.reachable) {
+        continue;
+      }
+      if (isBuiltinSponsorServer(base)) {
+        SponsorBlockApi.activeBuiltinUrl = base;
+      }
+      if (primary.segments.length > 0 || cid <= 0 || !allowNoCidFallback) {
+        return primary.segments;
+      }
+      // 部分历史投稿或社区库片段未写入 cid：单 P 场景回退不带 cid 查询，并严格按 cid 匹配/空 cid 过滤防止分 P 串台
+      const fallback: SegmentQueryOutcome = await SponsorBlockApi.querySegmentsFromServer(
+        base,
+        bvid,
+        0,
+        catsJson,
+        actions,
+        cid
+      );
+      return fallback.reachable ? fallback.segments : [];
+    }
+    return [];
+  }
+
+  /** 实时检测当前空降助手服务器延迟与服务健康指标（兼容自定义镜像站，拒绝失效 HTML 404 误报在线） */
   static async fetchServerStatus(serverOverride?: string): Promise<SponsorServerStatus> {
     const base: string = normalizeSponsorServer(serverOverride !== undefined ? serverOverride : SponsorBlockApi.customServerUrl);
     const hostLabel: string = extractHostLabel(base);
+    const isBuiltin: boolean = isBuiltinSponsorServer(base);
     const t0: number = Date.now();
-    const res: HttpJsonResult = await BiliHttp.getJson(base + '/api/status');
+    const statusRes: HttpBytesResult = await BiliHttp.getBytes(base + '/api/status', SponsorBlockApi.requestHeaders());
     const rtt: number = Date.now() - t0;
-    if (res.raw === null) {
-      // 部分自建/第三方空降镜像未开放 /api/status，回退探测 /api/skipSegments 连通性（200 或 404 均代表服务在线）
-      const t1: number = Date.now();
-      const probe: HttpBytesResult = await BiliHttp.getBytes(
-        base + '/api/skipSegments?videoID=BV1xx411c7mD&categories=' + encodeURIComponent('["sponsor"]'),
-        {
-          'origin': 'BalaBala',
-          'x-ext-version': '1.0.0'
+
+    if (statusRes.ok && statusRes.statusCode === 200) {
+      const statusText: string = decodeUtf8Bytes(statusRes.data);
+      if (!looksLikeHtml(statusText)) {
+        try {
+          const parsedObj: Record<string, Object> | null = asObj(JSON.parse(statusText) as Object);
+          if (parsedObj !== null &&
+            (parsedObj['uptime'] !== undefined ||
+              parsedObj['processTime'] !== undefined ||
+              parsedObj['db'] !== undefined ||
+              parsedObj['hostname'] !== undefined)) {
+            const pg: Record<string, Object> | null = asObj(parsedObj['postgresStats']);
+            const loadArr = parsedObj['loadavg'];
+            let loadStr: string = '--';
+            if (Array.isArray(loadArr) && loadArr.length > 0) {
+              loadStr = Number(loadArr[0] ?? 0).toFixed(2);
+            }
+            if (isBuiltin) {
+              SponsorBlockApi.activeBuiltinUrl = base;
+            }
+            return {
+              ok: true,
+              hostname: hostLabel,
+              role: isBuiltin ? 'primary' : String(parsedObj['role'] ?? 'custom_full'),
+              rttMs: rtt,
+              processTimeMs: Math.round(Number(parsedObj['processTime'] ?? 0)),
+              redisTimeMs: Math.round(Number(parsedObj['redisProcessTime'] ?? 0)),
+              dbAvgReadMs: pg !== null ? Math.round(Number(pg['avgReadTime'] ?? 0) * 10) / 10 : 0,
+              connections: Math.round(Number(parsedObj['connections'] ?? 0)),
+              loadAvg: loadStr,
+              uptimeHours: Math.round(Number(parsedObj['uptime'] ?? 0) / 3600),
+              checkedAt: Date.now(),
+              errorMsg: ''
+            };
+          }
+        } catch (_e) {
         }
-      );
-      const probeRtt: number = Date.now() - t1;
-      if (probe.statusCode === 200 || probe.statusCode === 404) {
+      }
+    }
+
+    // 部分自建/第三方空降镜像未开放 /api/status，回退探测 /api/skipSegments（严格排除 HTML 404 停服页）
+    const t1: number = Date.now();
+    const probe: HttpBytesResult = await BiliHttp.getBytes(
+      base + '/api/skipSegments?videoID=BV1xx411c7mD&categories=' + encodeURIComponent('["sponsor"]'),
+      SponsorBlockApi.requestHeaders()
+    );
+    const probeRtt: number = Date.now() - t1;
+    if (probe.ok) {
+      const probeText: string = decodeUtf8Bytes(probe.data);
+      const isHtml: boolean = looksLikeHtml(probeText);
+      let probeValid: boolean = false;
+      if (probe.statusCode === 200 && !isHtml) {
+        try {
+          probeValid = Array.isArray(JSON.parse(probeText) as Object);
+        } catch (_pe) {
+          probeValid = false;
+        }
+      } else if (probe.statusCode === 404 && !isHtml) {
+        probeValid = true;
+      }
+      if (probeValid) {
+        if (isBuiltin) {
+          SponsorBlockApi.activeBuiltinUrl = base;
+        }
         return {
           ok: true,
           hostname: hostLabel,
@@ -231,41 +523,28 @@ export class SponsorBlockApi {
           errorMsg: ''
         };
       }
-      return {
-        ok: false,
-        hostname: hostLabel,
-        role: 'primary',
-        rttMs: rtt,
-        processTimeMs: 0,
-        redisTimeMs: 0,
-        dbAvgReadMs: 0,
-        connections: 0,
-        loadAvg: '--',
-        uptimeHours: 0,
-        checkedAt: Date.now(),
-        errorMsg: res.message !== '' ? res.message : ('无法连接到空降助手服务器：' + hostLabel)
-      };
     }
-    const raw: Record<string, Object> = res.raw;
-    const pg: Record<string, Object> | null = asObj(raw['postgresStats']);
-    const loadArr = raw['loadavg'];
-    let loadStr: string = '--';
-    if (Array.isArray(loadArr) && loadArr.length > 0) {
-      loadStr = Number(loadArr[0] ?? 0).toFixed(2);
-    }
+
+    const failCode: number = probe.statusCode > 0 ? probe.statusCode : statusRes.statusCode;
+    const discontinuedTip: string = isLegacyDiscontinuedSponsorServer(base)
+      ? '原官服 bsbsb.top 已停止维护，请切换至下方可用社区节点或自建镜像'
+      : (failCode > 0
+        ? ('接口响应异常 (HTTP ' + failCode + ')：' + hostLabel)
+        : ('无法连接到空降助手服务器：' + hostLabel));
+
     return {
-      ok: true,
-      hostname: String(raw['hostname'] ?? hostLabel),
-      role: String(raw['role'] ?? 'primary'),
+      ok: false,
+      hostname: hostLabel,
+      role: 'primary',
       rttMs: rtt,
-      processTimeMs: Math.round(Number(raw['processTime'] ?? 0)),
-      redisTimeMs: Math.round(Number(raw['redisProcessTime'] ?? 0)),
-      dbAvgReadMs: pg !== null ? Math.round(Number(pg['avgReadTime'] ?? 0) * 10) / 10 : 0,
-      connections: Math.round(Number(raw['connections'] ?? 0)),
-      loadAvg: loadStr,
-      uptimeHours: Math.round(Number(raw['uptime'] ?? 0) / 3600),
+      processTimeMs: 0,
+      redisTimeMs: 0,
+      dbAvgReadMs: 0,
+      connections: 0,
+      loadAvg: '--',
+      uptimeHours: 0,
       checkedAt: Date.now(),
-      errorMsg: ''
+      errorMsg: discontinuedTip
     };
   }
 }

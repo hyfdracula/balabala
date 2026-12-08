@@ -4873,7 +4873,7 @@ export struct PersonalHubPage {
             EmptyStateView({
               symbol: $r('sys.symbol.square_and_pencil'),
               title: '还没有视频笔记',
-              desc: '在视频播放页点击「记笔记」即可记录带时间戳的灵感'
+              desc: '在视频播放页评论区点击「记笔记」即可记录带时间戳的灵感'
             })
           } else {
             List({ space: 10 }) {

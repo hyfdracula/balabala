@@ -1,3 +1,4 @@
+import { promptAction } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { common, Configuration } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -87,6 +88,7 @@ interface BigImgNaturalSize {
 struct Index {
   @Provide('stack') stack: NavPathStack = new NavPathStack();
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
+  @StorageLink('playerFullscreenActive') playerFullscreenActive: boolean = false;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -164,6 +166,7 @@ struct Index {
   private navMounted: boolean = false;
   private incomingConsumeTimer: number = -1;
   private incomingPushTimer: number = -1;
+  private exitConfirmOpen: boolean = false;
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
   aboutToAppear(): void {
@@ -173,6 +176,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.exitConfirmOpen = false;
     SmartGrip.dispose();
     SafeArea.leaveDarkSurface(this.bigImgDarkToken, Tokens.isDark, Tokens.bg);
     this.clearBigImgTimers();
@@ -200,10 +204,62 @@ struct Index {
     }
   }
 
+  private showExitConfirmDialog(): void {
+    if (this.exitConfirmOpen) {
+      return;
+    }
+    this.exitConfirmOpen = true;
+    Haptics.soft();
+    try {
+      const opts: promptAction.ShowDialogOptions = {
+        title: '退出应用',
+        message: '确定要退出 BalaBala 吗？',
+        buttons: [
+          { text: '取消', color: Tokens.dim },
+          { text: '退出', color: Tokens.accent }
+        ]
+      };
+      this.getUIContext().getPromptAction().showDialog(opts).then((res: promptAction.ShowDialogSuccessResponse) => {
+        this.exitConfirmOpen = false;
+        if (res.index === 1) {
+          this.performConfirmedExit();
+        }
+      }).catch((_e: BusinessError) => {
+        this.exitConfirmOpen = false;
+      });
+    } catch (_err) {
+      this.exitConfirmOpen = false;
+      this.performConfirmedExit();
+    }
+  }
+
+  private performConfirmedExit(): void {
+    const ability: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+    if (ability === null) {
+      return;
+    }
+    try {
+      ability.moveAbilityToBackground().catch(() => {
+        try {
+          void ability.terminateSelf();
+        } catch (_te) {
+        }
+      });
+    } catch (_e) {
+      try {
+        void ability.terminateSelf();
+      } catch (_te) {
+      }
+    }
+  }
+
   onBackPress(): boolean {
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
       return true;
+    }
+    if (this.stack.size() > 0) {
+      return false;
     }
     // 对齐 PiliNara「返回时直接退出」：关闭时在动态/我的页按返回先回到首页
     if (!PrefsStore.settings().backExitDirect) {
@@ -214,7 +270,9 @@ struct Index {
         return true;
       }
     }
-    return false;
+    // 首页（或开启「返回时直接退出」的根页）按返回弹出二次确认，防止误触直接退出应用
+    this.showExitConfirmDialog();
+    return true;
   }
 
   private clearBigImgTimers(): void {
@@ -1840,8 +1898,11 @@ struct Index {
       .hideTitleBar(this.isShellTopBarCollapsed(), true)
       .hideBackButton(true)
       .hideToolBar(true)
-      .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-      .backgroundColor(this.themeBg)
+      .ignoreLayoutSafeArea(
+        [LayoutSafeAreaType.SYSTEM],
+        [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
+      )
+      .backgroundColor(this.playerFullscreenActive ? '#000000' : this.themeBg)
       .width('100%')
       .height('100%')
 

@@ -155,12 +155,12 @@ export class HeroTransition {
   }
 
   static currentWinW(): number {
-    const w: number | undefined = AppStorage.get<number>('winWidthVp');
+    const w: number | undefined = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp');
     return w !== undefined && Number.isFinite(w) && w > 100 ? w : 390;
   }
 
   static currentWinH(): number {
-    const h: number | undefined = AppStorage.get<number>('winHeightVp');
+    const h: number | undefined = AppStorage.get<number>('playerWinHeightVp') ?? AppStorage.get<number>('winHeightVp');
     return h !== undefined && Number.isFinite(h) && h > 100 ? h : 844;
   }
 

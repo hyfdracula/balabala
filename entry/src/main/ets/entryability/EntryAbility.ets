@@ -99,6 +99,7 @@ export default class EntryAbility extends UIAbility {
       SafeArea.syncWindowBackground('#000000', false);
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+    void SafeArea.syncKeepScreenOnAsync(true);
     if (resumedFromBackground && PrefsStore.settings().enterAutoRefresh) {
       AppStorage.setOrCreate('appForegroundTick', Date.now());
     } else {
@@ -285,6 +286,7 @@ export default class EntryAbility extends UIAbility {
         } else {
           AvPlayerController.notifyAppBackground(false);
         }
+        void SafeArea.syncKeepScreenOnAsync(true);
       }
     };
     this.windowStageEventCb = stageCb;

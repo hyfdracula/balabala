@@ -560,6 +560,7 @@ export struct MorphVideoCard {
   @Consume('homeMorphAnchor') morphAnchorIdx: number;
   @Consume('homeListEntered') listEntered: boolean;
   @Consume('homeBloomSession') bloomSession: number;
+  @Consume('homeBloomActive') bloomActive: boolean;
   @Consume('homeIndexMapRev') indexMapRev: number;
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -596,8 +597,8 @@ export struct MorphVideoCard {
   aboutToAppear(): void {
     this.syncLatchedMedia(true);
     const order: number = this.lookupAppendOrder(this.item.id);
-    if (order >= 0 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
-      this.appendOrder = Math.min(order, 10);
+    if (order >= 0 && order < 8 && Motion.isItemEnterAnimEnabled(this.itemEnterAnim) && !Motion.isEnterSuppressed()) {
+      this.appendOrder = order;
       this.appendRevealed = false;
       this.appendRevealTimer = setTimeout(() => {
         this.appendRevealTimer = -1;
@@ -697,7 +698,7 @@ export struct MorphVideoCard {
 
   private shouldSyncLoadCover(): boolean {
     const src: string = this.resolvedCoverSrc();
-    return src.startsWith('file://') && this.currentIndex() < 16;
+    return src.startsWith('file://') && this.currentIndex() < 8 && this.appendOrder < 0 && !HomeRcmdCache.isUserScrolling();
   }
 
   private handleCardTouch(ev: TouchEvent): void {
@@ -855,7 +856,7 @@ export struct MorphVideoCard {
   }
 
   private enableBloom(): boolean {
-    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim)) {
+    if (!this.bloomActive || !Motion.isItemEnterAnimEnabled(this.itemEnterAnim)) {
       return false;
     }
     const idx: number = this.currentIndex();
@@ -863,8 +864,7 @@ export struct MorphVideoCard {
   }
 
   private bloomDistVp(): number {
-    const idx: number = this.currentIndex();
-    return this.lookupDistanceVp(this.item.id, idx * 56);
+    return this.currentRect().y;
   }
 
   private isCardRevealed(): boolean {
@@ -1511,12 +1511,6 @@ export struct MorphVideoCard {
     .height(this.currentRect().h)
     .zIndex(this.morphActive ? Math.max(1, 80 - this.currentIndex()) : 0)
     .animation(this.morphAnim())
-    .onAreaChange((_o: Area, n: Area) => {
-      const idx: number = this.currentIndex();
-      if (idx < Motion.BLOOM_MAX_ITEMS) {
-        this.onReportArea(this.item.id, idx, n);
-      }
-    })
   }
 }
 

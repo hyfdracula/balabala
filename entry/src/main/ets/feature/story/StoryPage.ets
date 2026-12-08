@@ -282,9 +282,9 @@ export struct StoryPage {
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
-  @State private isPlaying: boolean = false;
-  @State private isBuffering: boolean = true;
-  @State private playError: string = '';
+  @State @Watch('onKeepScreenOnDepChange') private isPlaying: boolean = false;
+  @State @Watch('onKeepScreenOnDepChange') private isBuffering: boolean = true;
+  @State @Watch('onKeepScreenOnDepChange') private playError: string = '';
   @State private currentMs: number = 0;
   @State private durationMs: number = 0;
   @State private isSeeking: boolean = false;
@@ -438,6 +438,27 @@ export struct StoryPage {
 
   private readonly darkBarToken: string = SafeArea.newDarkToken('story');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
+  private readonly keepScreenOnToken: string = SafeArea.newDarkToken('story_kso');
+
+  private syncKeepScreenOnState(force: boolean = false): void {
+    const keepOn: boolean = !this.pageDisposed &&
+      this.pageActive &&
+      !this.appBackgrounded &&
+      this.playError === '' &&
+      (this.isPlaying || this.isBuffering);
+    if (keepOn) {
+      SafeArea.enterKeepScreenOn(this.keepScreenOnToken);
+      if (force) {
+        void SafeArea.syncKeepScreenOnAsync(true);
+      }
+    } else {
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+    }
+  }
+
+  private onKeepScreenOnDepChange(): void {
+    this.syncKeepScreenOnState(false);
+  }
   private commentPage: number = 1;
   private commentOid: string = '';
   private commentReqSeq: number = 0;
@@ -2854,7 +2875,7 @@ export struct StoryPage {
       InAppPipManager.close();
     }
     SafeArea.enterDarkSurface(this.darkBarToken);
-    void SafeArea.setKeepScreenOn(true);
+    this.syncKeepScreenOnState(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.syncDanmakuFromPrefs();
     this.commentSortMode = PrefsStore.settings().defaultCommentSort === 2 ? 2 : 3;
@@ -2934,7 +2955,7 @@ export struct StoryPage {
     this.clearVrFovHudTimer();
     this.clearCommentScrollRestoreTimer();
     this.sessionSeq += 1;
-    void SafeArea.setKeepScreenOn(false);
+    SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
     this.releaseAllSlots();
@@ -5907,6 +5928,7 @@ export struct StoryPage {
               }
               this.popCommitted = true;
               this.pageActive = false;
+              SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
               this.clearPendingNextPrefetch();
               if (this.canHeroPopToOrb()) {
                 this.prepareHeroPopVisuals();
@@ -6241,6 +6263,7 @@ export struct StoryPage {
         InAppPipManager.close();
       }
       SafeArea.enterDarkSurface(this.darkBarToken);
+      this.syncKeepScreenOnState(true);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
       }
@@ -6272,6 +6295,7 @@ export struct StoryPage {
         (reason === undefined && !navWillHide && !this.willDisappearPending);
       if (isAppBackground) {
         this.appBackgrounded = true;
+        SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearSingleTapTimer();
         this.clearStallWatchdog();
         this.clearPendingNextPrefetch();
@@ -6306,6 +6330,7 @@ export struct StoryPage {
         return;
       }
       this.pageActive = false;
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearSingleTapTimer();
       this.clearStallWatchdog();
       this.clearPendingNextPrefetch();
@@ -6361,6 +6386,7 @@ export struct StoryPage {
       }
       this.popCommitted = true;
       this.pageActive = false;
+      SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearPendingNextPrefetch();
       if (this.canHeroPopToOrb()) {
         this.prepareHeroPopVisuals();

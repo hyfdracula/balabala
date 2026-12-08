@@ -129,6 +129,7 @@ export class Motion {
   private static cachedNumTrans: NumericTextTransition | undefined = undefined;
   private static cachedReplaceFx: ReplaceSymbolEffect | undefined = undefined;
   private static cachedHdsVisual: boolean | undefined = undefined;
+  private static cachedPopupTrans: Map<string, TransitionEffect> = new Map<string, TransitionEffect>();
 
   static normalize(raw: string): string {
     return raw === MOTION_CLASSIC ? MOTION_CLASSIC : MOTION_VIVID;
@@ -531,26 +532,33 @@ export class Motion {
     );
   }
 
-  /** 锚点液态玻璃弹窗菜单转场 */
+  /** 锚点液态玻璃弹窗菜单转场（按档位与锚向缓存复用，避免高频卡片构建反复分配转场对象） */
   static popupMenuTransition(mode: string, anchorRight: boolean = true): TransitionEffect {
+    const flagship: boolean = Motion.isFlagship(mode);
+    const cacheKey: string = (flagship ? '1' : '0') + '_' + (anchorRight ? '1' : '0');
+    const cached: TransitionEffect | undefined = Motion.cachedPopupTrans.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
     const cx: string = anchorRight ? '94%' : '6%';
-    if (!Motion.isFlagship(mode)) {
-      return TransitionEffect.asymmetric(
+    const fx: TransitionEffect = !flagship
+      ? TransitionEffect.asymmetric(
         TransitionEffect.OPACITY.animation({ duration: 120, curve: Motion.std })
           .combine(TransitionEffect.scale({ x: 0.94, y: 0.94, centerX: cx, centerY: '0%' })
             .animation({ curve: Motion.springSnappy })),
         TransitionEffect.OPACITY.animation({ duration: 100, curve: Motion.std })
+      )
+      : TransitionEffect.asymmetric(
+        TransitionEffect.OPACITY.animation({ duration: 130, curve: Motion.std })
+          .combine(TransitionEffect.scale({ x: 0.84, y: 0.84, centerX: cx, centerY: '0%' })
+            .animation({ curve: Motion.springSnappy }))
+          .combine(TransitionEffect.translate({ y: -5 }).animation({ curve: Motion.springSnappy })),
+        TransitionEffect.OPACITY.animation({ duration: 100, curve: Motion.std })
+          .combine(TransitionEffect.scale({ x: 0.90, y: 0.90, centerX: cx, centerY: '0%' })
+            .animation({ duration: 100, curve: Motion.std }))
       );
-    }
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: 130, curve: Motion.std })
-        .combine(TransitionEffect.scale({ x: 0.84, y: 0.84, centerX: cx, centerY: '0%' })
-          .animation({ curve: Motion.springSnappy }))
-        .combine(TransitionEffect.translate({ y: -5 }).animation({ curve: Motion.springSnappy })),
-      TransitionEffect.OPACITY.animation({ duration: 100, curve: Motion.std })
-        .combine(TransitionEffect.scale({ x: 0.90, y: 0.90, centerX: cx, centerY: '0%' })
-          .animation({ duration: 100, curve: Motion.std }))
-    );
+    Motion.cachedPopupTrans.set(cacheKey, fx);
+    return fx;
   }
 
   /** 悬浮胶囊（空降跳过按钮、回到顶部按钮等）进出场转场 */

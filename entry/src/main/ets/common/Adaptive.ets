@@ -281,7 +281,19 @@ export class Adaptive {
   private static displayMode: number = 0;
   private static lastLargeScreen: boolean = false;
   private static metricsRev: number = 0;
+  private static playerMetricsRev: number = 0;
   private static foldRev: number = 0;
+  private static lastPublishedBgW: number = 0;
+  private static lastPublishedBgH: number = 0;
+  private static bgViewportDirty: boolean = false;
+
+  static currentWidthVp(): number {
+    return Adaptive.widthVp;
+  }
+
+  static currentHeightVp(): number {
+    return Adaptive.heightVp;
+  }
 
   private static readCurrentDisplayMode(): number {
     try {
@@ -297,7 +309,8 @@ export class Adaptive {
     const prevW: number = Adaptive.widthVp;
     const prevH: number = Adaptive.heightVp;
     Adaptive.updateFromPx(size.width, size.height, false);
-    if (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20) {
+    if (!SafeArea.isFullscreenActive() && !SafeArea.isRotationInProgress() &&
+      (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20)) {
       SafeArea.refreshCurrentInsets();
     }
   };
@@ -439,6 +452,26 @@ export class Adaptive {
     Adaptive.publish(sizeChanged, bumpFoldRev);
   }
 
+  static flushDeferredBackgroundViewport(): void {
+    if (!Adaptive.bgViewportDirty) {
+      return;
+    }
+    Adaptive.bgViewportDirty = false;
+    if (Adaptive.widthVp === Adaptive.lastPublishedBgW && Adaptive.heightVp === Adaptive.lastPublishedBgH) {
+      return;
+    }
+    const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
+    const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
+    Adaptive.lastPublishedBgW = Adaptive.widthVp;
+    Adaptive.lastPublishedBgH = Adaptive.heightVp;
+    AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
+    AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
+    AppStorage.setOrCreate('wideScreen', wide);
+    AppStorage.setOrCreate('wideAspect', wideAspect);
+    Adaptive.metricsRev += 1;
+    AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
+  }
+
   private static publish(bumpMetricsRev: boolean = false, bumpFoldRev: boolean = false): void {
     // 仅以真实视口宽度判断大屏分栏，防止华为 Pura X 等 16:10 阔折叠展开时因 fold==='expanded' 误触平板双栏导致裁切
     const wide: boolean = Adaptive.widthVp >= BREAKPOINT_SM_END;
@@ -446,15 +479,47 @@ export class Adaptive {
     const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
     const largeChanged: boolean = nowLarge !== Adaptive.lastLargeScreen;
     Adaptive.lastLargeScreen = nowLarge;
-    AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
-    AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
-    AppStorage.setOrCreate('foldState', Adaptive.fold);
-    AppStorage.setOrCreate('foldDisplayMode', Adaptive.displayMode);
-    AppStorage.setOrCreate('wideScreen', wide);
-    AppStorage.setOrCreate('wideAspect', wideAspect);
-    if (bumpMetricsRev || AppStorage.get<number>('winMetricsRev') === undefined) {
-      Adaptive.metricsRev += 1;
-      AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
+
+    // 播放页专用视口键始终同步实时刷新，确保旋转首帧零延迟响应
+    AppStorage.setOrCreate('playerWinWidthVp', Adaptive.widthVp);
+    AppStorage.setOrCreate('playerWinHeightVp', Adaptive.heightVp);
+    if (bumpMetricsRev || AppStorage.get<number>('playerWinMetricsRev') === undefined) {
+      Adaptive.playerMetricsRev += 1;
+      AppStorage.setOrCreate('playerWinMetricsRev', Adaptive.playerMetricsRev);
+    }
+
+    // 播放页独占前台全屏/旋转期间暂缓向栈底不可见页面（首页瀑布流/底栏/动态/我的）广播视口尺寸变化，
+    // 避免旋转 SyncTransaction 内同步重排 5 个后台频道引发主线程阻塞与半屏露壁纸；离页或折叠形态变更时自动补同步
+    const deferBgViewport: boolean = !bumpFoldRev &&
+      !largeChanged &&
+      SafeArea.isPlayerOrientationManaged() &&
+      !SafeArea.isCurrentMultiWindow() &&
+      Adaptive.lastPublishedBgW > 0;
+    if (deferBgViewport) {
+      Adaptive.bgViewportDirty = true;
+    } else {
+      Adaptive.bgViewportDirty = false;
+      const bgSizeChanged: boolean = Adaptive.widthVp !== Adaptive.lastPublishedBgW ||
+        Adaptive.heightVp !== Adaptive.lastPublishedBgH;
+      Adaptive.lastPublishedBgW = Adaptive.widthVp;
+      Adaptive.lastPublishedBgH = Adaptive.heightVp;
+      if (bgSizeChanged || AppStorage.get<number>('winWidthVp') === undefined) {
+        AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
+        AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
+        AppStorage.setOrCreate('wideScreen', wide);
+        AppStorage.setOrCreate('wideAspect', wideAspect);
+      }
+      if (bumpMetricsRev || bgSizeChanged || AppStorage.get<number>('winMetricsRev') === undefined) {
+        Adaptive.metricsRev += 1;
+        AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
+      }
+    }
+
+    if (AppStorage.get<string>('foldState') !== Adaptive.fold) {
+      AppStorage.setOrCreate('foldState', Adaptive.fold);
+    }
+    if (AppStorage.get<number>('foldDisplayMode') !== Adaptive.displayMode) {
+      AppStorage.setOrCreate('foldDisplayMode', Adaptive.displayMode);
     }
     if (bumpFoldRev || largeChanged || AppStorage.get<number>('foldChangeRev') === undefined) {
       Adaptive.foldRev += 1;
@@ -475,6 +540,9 @@ export class Adaptive {
     }
     Adaptive.boundWin = win;
     AppCtx.bindWindow(win);
+    SafeArea.setPlayerScopeEmptyHook(() => {
+      Adaptive.flushDeferredBackgroundViewport();
+    });
     try {
       Adaptive.fold = display.isFoldable() ? foldStateOf(display.getFoldStatus() as number) : 'folded';
     } catch (_e) {

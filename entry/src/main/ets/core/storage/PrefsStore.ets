@@ -22,7 +22,13 @@ import { Haptics } from '../../common/Haptics';
 import { DOCK_GLASS_STRENGTH_DEFAULT, normalizeDockGlassStrength } from '../../common/Mat';
 import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
 import { THEME_AUTO } from '../../common/Theme';
-import { DEFAULT_SPONSOR_SERVER, SponsorBlockApi, defaultSponsorActions, normalizeSponsorServer } from '../api/SponsorBlockApi';
+import {
+  DEFAULT_SPONSOR_SERVER,
+  SponsorBlockApi,
+  defaultSponsorActions,
+  migrateLegacySponsorServer,
+  normalizeSponsorServer
+} from '../api/SponsorBlockApi';
 
 const STORE_NAME: string = 'balabala_cfg';
 const AUTH_STORE_NAME: string = 'balabala_auth';
@@ -1098,6 +1104,8 @@ export class PrefsStore {
   private static lastSettingsRev: number = 0;
   private static cachedDislikedKeys: string[] | null = null;
   private static cachedDislikedSet: Set<string> | null = null;
+  private static cachedHomeSnap: VideoCardItem[] | null = null;
+  private static cachedHomeSnapCtx: string = '';
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -1520,7 +1528,7 @@ export class PrefsStore {
 
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
-        out.sponsorBlockServer = normalizeSponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
+        out.sponsorBlockServer = migrateLegacySponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
         const rawSb = parsed['sponsorActions'];
         if (rawSb !== undefined && rawSb !== null && typeof rawSb === 'object') {
           const sbObj = rawSb as Record<string, string>;
@@ -2228,19 +2236,29 @@ export class PrefsStore {
   // ===================== 首页冷启动快照 =====================
 
   static loadHomeSnapshot(expectedContextKey?: string): VideoCardItem[] {
+    const savedCtx: string = PrefsStore.cachedHomeSnap !== null
+      ? PrefsStore.cachedHomeSnapCtx
+      : PrefsStore.getStr('home_rcmd_snap_ctx', '');
     if (expectedContextKey !== undefined && expectedContextKey !== '') {
-      const savedCtx: string = PrefsStore.getStr('home_rcmd_snap_ctx', '');
-      if (savedCtx !== '' && savedCtx !== expectedContextKey) {
+      if (savedCtx !== expectedContextKey) {
         return [];
       }
     }
+    if (PrefsStore.cachedHomeSnap !== null) {
+      return PrefsStore.cachedHomeSnap.slice();
+    }
     const raw: string = PrefsStore.getStr('home_rcmd_snap', '');
     if (raw === '') {
+      PrefsStore.cachedHomeSnap = [];
+      PrefsStore.cachedHomeSnapCtx = savedCtx;
       return [];
     }
     try {
       const arr = JSON.parse(raw) as VideoCardItem[];
-      return Array.isArray(arr) ? arr : [];
+      const out: VideoCardItem[] = Array.isArray(arr) ? arr : [];
+      PrefsStore.cachedHomeSnap = out;
+      PrefsStore.cachedHomeSnapCtx = savedCtx;
+      return out.slice();
     } catch (_e) {
       return [];
     }
@@ -2248,13 +2266,23 @@ export class PrefsStore {
 
   static saveHomeSnapshot(items: VideoCardItem[], contextKey?: string): void {
     const trimmed: VideoCardItem[] = items.slice(0, 24);
-    PrefsStore.putStr('home_rcmd_snap', JSON.stringify(trimmed));
-    if (trimmed.length === 0) {
-      PrefsStore.putStr('home_rcmd_snap_ctx', '');
-    } else if (contextKey !== undefined) {
-      PrefsStore.putStr('home_rcmd_snap_ctx', contextKey);
+    const nextCtx: string = trimmed.length === 0
+      ? ''
+      : (contextKey !== undefined ? contextKey : PrefsStore.cachedHomeSnapCtx);
+    PrefsStore.cachedHomeSnap = trimmed;
+    PrefsStore.cachedHomeSnapCtx = nextCtx;
+    if (PrefsStore.pref === null) {
+      return;
     }
-    PrefsStore.flushPrefSync();
+    try {
+      PrefsStore.pref.putSync('home_rcmd_snap', JSON.stringify(trimmed));
+      if (trimmed.length === 0 || contextKey !== undefined) {
+        PrefsStore.pref.putSync('home_rcmd_snap_ctx', nextCtx);
+      }
+      // 异步落盘，避免首页下拉刷新/上滑预拉取期间在 UI 主线程执行阻塞式 flushSync
+      void PrefsStore.pref.flush();
+    } catch (_e) {
+    }
   }
 
   // ===================== 搜索历史与屏蔽 =====================

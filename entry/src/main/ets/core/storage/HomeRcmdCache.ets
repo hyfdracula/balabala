@@ -25,7 +25,7 @@ interface PoolIndexDisk {
 
 const CACHE_SUBDIR: string = 'rcmd_covers';
 const INDEX_FILE_NAME: string = 'pool_index.json';
-const INDEX_VERSION: number = 2;
+const INDEX_VERSION: number = 3;
 const MAX_POOL_SETS_WIFI: number = 4;
 const MAX_POOL_SETS_CELL: number = 2;
 const SET_TTL_MS: number = 72 * 60 * 60 * 1000;
@@ -154,6 +154,7 @@ export class HomeRcmdCache {
   private static lastConsumedItems: VideoCardItem[] = [];
   private static pendingRefillItems: VideoCardItem[] = [];
   private static hashToFileName: Map<string, string> = new Map<string, string>();
+  private static urlToHashCache: Map<string, string> = new Map<string, string>();
   private static urlToUriCache: Map<string, string> = new Map<string, string>();
   private static inflightDownloads: Map<string, Promise<boolean>> = new Map<string, Promise<boolean>>();
   private static recentPrefetchHashes: string[] = [];
@@ -164,6 +165,51 @@ export class HomeRcmdCache {
   private static generation: number = 0;
   private static batchSeq: number = 0;
   private static persistPending: boolean = false;
+  private static persistDeferredByScroll: boolean = false;
+  private static refillDeferredByScroll: boolean = false;
+  private static userScrolling: boolean = false;
+  private static scrollIdleTimer: number = -1;
+
+  private static hashUrl(url: string): string {
+    const cached: string | undefined = HomeRcmdCache.urlToHashCache.get(url);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const h: string = md5Hex(url);
+    if (HomeRcmdCache.urlToHashCache.size > 600) {
+      HomeRcmdCache.urlToHashCache.clear();
+    }
+    HomeRcmdCache.urlToHashCache.set(url, h);
+    return h;
+  }
+
+  /** 告知预缓存引擎用户是否正在滑动首页：滑动期间暂停后台补池与孤儿清理，杜绝抢占 UI 主线程与磁盘 IO 导致掉帧 */
+  static setScrollActive(active: boolean): void {
+    if (HomeRcmdCache.scrollIdleTimer >= 0) {
+      clearTimeout(HomeRcmdCache.scrollIdleTimer);
+      HomeRcmdCache.scrollIdleTimer = -1;
+    }
+    if (active) {
+      HomeRcmdCache.userScrolling = true;
+      return;
+    }
+    HomeRcmdCache.scrollIdleTimer = setTimeout(() => {
+      HomeRcmdCache.scrollIdleTimer = -1;
+      HomeRcmdCache.userScrolling = false;
+      if (HomeRcmdCache.persistDeferredByScroll) {
+        HomeRcmdCache.persistDeferredByScroll = false;
+        HomeRcmdCache.schedulePersistAndPrune();
+      }
+      if (HomeRcmdCache.refillDeferredByScroll) {
+        HomeRcmdCache.refillDeferredByScroll = false;
+        HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
+      }
+    }, 420);
+  }
+
+  static isUserScrolling(): boolean {
+    return HomeRcmdCache.userScrolling;
+  }
 
   static init(ctx: common.UIAbilityContext): void {
     HomeRcmdCache.cacheDirPath = ctx.cacheDir + '/' + CACHE_SUBDIR;
@@ -259,9 +305,6 @@ export class HomeRcmdCache {
       if (parsed.version !== INDEX_VERSION) {
         return;
       }
-      if (typeof parsed.nextFreshIdx === 'number' && Number.isFinite(parsed.nextFreshIdx) && parsed.nextFreshIdx >= 1) {
-        HomeRcmdCache.nextFreshIdx = Math.floor(parsed.nextFreshIdx);
-      }
       if (Array.isArray(parsed.sets)) {
         const now: number = Date.now();
         for (let i = 0; i < parsed.sets.length && HomeRcmdCache.poolSets.length < MAX_POOL_SETS_WIFI; i++) {
@@ -325,6 +368,10 @@ export class HomeRcmdCache {
   }
 
   private static schedulePersistAndPrune(): void {
+    if (HomeRcmdCache.userScrolling) {
+      HomeRcmdCache.persistDeferredByScroll = true;
+      return;
+    }
     if (HomeRcmdCache.persistPending) {
       return;
     }
@@ -335,24 +382,43 @@ export class HomeRcmdCache {
       if (gen !== HomeRcmdCache.generation) {
         return;
       }
-      HomeRcmdCache.pruneOrphanCoverFiles();
-      void HomeRcmdCache.persistIndexAsync(gen);
-    }, 80);
+      if (HomeRcmdCache.userScrolling) {
+        HomeRcmdCache.persistDeferredByScroll = true;
+        return;
+      }
+      void HomeRcmdCache.pruneOrphanCoverFilesAsync(gen).then(() => {
+        if (gen === HomeRcmdCache.generation) {
+          void HomeRcmdCache.persistIndexAsync(gen);
+        }
+      });
+    }, 180);
+  }
+
+  private static authIdentityTag(): string {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      return 'u_' + String(mid);
+    }
+    if (BiliHttp.hasLoginCookie()) {
+      const sess: string = BiliHttp.getCookie('SESSDATA');
+      return 's_' + md5Hex(sess).substring(0, 8);
+    }
+    return 'guest';
   }
 
   /** 生成首页快照隔离上下文指纹（隔离账号、推荐源与游客模式，筛选规则由恢复时实时过滤） */
   static snapshotContextKey(): string {
     const cfg: AppSettings = PrefsStore.settings();
-    const mid: number = BiliHttp.cookieMid();
+    const authTag: string = HomeRcmdCache.authIdentityTag();
     const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
     const guest: string = cfg.guestRcmdMode ? '1' : '0';
-    return String(mid) + '|' + mode + '|' + guest;
+    return authTag + '|' + mode + '|' + guest;
   }
 
   /** 生成推荐上下文指纹：隔离账号、推荐源（web/app/merge）、游客模式及筛选阈值/白名单配置 */
   static currentContextKey(): string {
     const cfg: AppSettings = PrefsStore.settings();
-    const mid: number = BiliHttp.cookieMid();
+    const authTag: string = HomeRcmdCache.authIdentityTag();
     const mode: string = cfg.rcmdSourceMode !== '' ? cfg.rcmdSourceMode : (cfg.useAppRcmd ? 'app' : 'web');
     const guest: string = cfg.guestRcmdMode ? '1' : '0';
     const hf: HomeFilterConfig = cfg.homeFilter;
@@ -374,12 +440,12 @@ export class HomeRcmdCache {
       ].join('|');
       filterSig = md5Hex(rawFilter).substring(0, 10);
     }
-    return String(mid) + '|' + mode + '|' + guest + '|' + filterSig;
+    return authTag + '|' + mode + '|' + guest + '|' + filterSig;
   }
 
   static nextFreshIndex(): number {
     const idx: number = HomeRcmdCache.nextFreshIdx;
-    HomeRcmdCache.nextFreshIdx = idx >= 9999 ? 1 : (idx + 1);
+    HomeRcmdCache.nextFreshIdx = idx >= 20 ? 1 : (idx + 1);
     return idx;
   }
 
@@ -409,7 +475,7 @@ export class HomeRcmdCache {
     if (cachedUri !== undefined) {
       return cachedUri;
     }
-    const hash: string = md5Hex(remoteUrl);
+    const hash: string = HomeRcmdCache.hashUrl(remoteUrl);
     const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
     if (fileName === undefined) {
       return remoteUrl;
@@ -430,7 +496,7 @@ export class HomeRcmdCache {
     if (HomeRcmdCache.urlToUriCache.has(remoteUrl)) {
       return true;
     }
-    return HomeRcmdCache.hashToFileName.has(md5Hex(remoteUrl));
+    return HomeRcmdCache.hashToFileName.has(HomeRcmdCache.hashUrl(remoteUrl));
   }
 
   /** 若本地封面文件损坏或已被系统清理，立即摘除索引以便 UI 优雅回退网络图 */
@@ -439,7 +505,7 @@ export class HomeRcmdCache {
       return;
     }
     HomeRcmdCache.urlToUriCache.delete(remoteUrl);
-    const hash: string = md5Hex(remoteUrl);
+    const hash: string = HomeRcmdCache.hashUrl(remoteUrl);
     const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
     if (fileName !== undefined) {
       HomeRcmdCache.hashToFileName.delete(hash);
@@ -495,7 +561,7 @@ export class HomeRcmdCache {
       if (!isValidHttpUrl(cov)) {
         continue;
       }
-      const hash: string = md5Hex(cov);
+      const hash: string = HomeRcmdCache.hashUrl(cov);
       const fileName: string | undefined = HomeRcmdCache.hashToFileName.get(hash);
       if (fileName === undefined) {
         continue;
@@ -693,12 +759,14 @@ export class HomeRcmdCache {
     }
   }
 
-  /** 账号切换或登出时清理旧上下文缓存并重建 */
+  /** 账号切换、推荐源变更或登出时清理旧上下文缓存并重置推荐会话状态 */
   static onContextChanged(): void {
     HomeRcmdCache.generation += 1;
+    HomeRcmdCache.nextFreshIdx = 1;
     HomeRcmdCache.sessionItems = [];
     HomeRcmdCache.sessionContextKey = '';
     HomeRcmdCache.lastConsumedItems = [];
+    BiliFeedApi.resetRcmdSession();
     const changed: boolean = HomeRcmdCache.pruneInvalidSets();
     if (changed) {
       HomeRcmdCache.schedulePersistAndPrune();
@@ -721,7 +789,7 @@ export class HomeRcmdCache {
     if (!HomeRcmdCache.ensureDirExists()) {
       return false;
     }
-    const hash: string = md5Hex(url);
+    const hash: string = HomeRcmdCache.hashUrl(url);
     if (HomeRcmdCache.hashToFileName.has(hash)) {
       return true;
     }
@@ -837,7 +905,7 @@ export class HomeRcmdCache {
   }
 
   private static rememberRecentPrefetchHash(url: string): void {
-    const hash: string = md5Hex(url);
+    const hash: string = HomeRcmdCache.hashUrl(url);
     const existingIdx: number = HomeRcmdCache.recentPrefetchHashes.indexOf(hash);
     if (existingIdx >= 0) {
       HomeRcmdCache.recentPrefetchHashes.splice(existingIdx, 1);
@@ -928,11 +996,11 @@ export class HomeRcmdCache {
       return;
     }
     setTimeout(() => {
-      if (gen !== HomeRcmdCache.generation) {
+      if (gen !== HomeRcmdCache.generation || HomeRcmdCache.userScrolling) {
         return;
       }
       void HomeRcmdCache.downloadUrlsWithLimit(urls, gen);
-    }, 320);
+    }, 480);
   }
 
   /** 收集当前屏幕、持久化快照与缓存池中全部活跃视频的去重键 */
@@ -953,19 +1021,19 @@ export class HomeRcmdCache {
     return seen;
   }
 
-  /** 清理磁盘中已不再被当前展示/快照/预缓存池引用的孤儿封面文件，严控磁盘占用 */
-  private static pruneOrphanCoverFiles(): void {
-    if (HomeRcmdCache.cacheDirPath === '' || !HomeRcmdCache.ensureInitialized()) {
+  /** 异步清理磁盘中已不再被当前展示/快照/预缓存池引用的孤儿封面文件，严控磁盘占用且不阻塞 UI 主线程 */
+  private static async pruneOrphanCoverFilesAsync(expectedGen: number): Promise<void> {
+    if (HomeRcmdCache.cacheDirPath === '' || !HomeRcmdCache.ensureInitialized() || expectedGen !== HomeRcmdCache.generation) {
       return;
     }
     const keepHashes: Set<string> = new Set<string>();
     const markList = (arr: VideoCardItem[]): void => {
       for (let i = 0; i < arr.length; i++) {
         if (isValidHttpUrl(arr[i].cover)) {
-          keepHashes.add(md5Hex(arr[i].cover));
+          keepHashes.add(HomeRcmdCache.hashUrl(arr[i].cover));
         }
         if (isValidHttpUrl(arr[i].ownerFace)) {
-          keepHashes.add(md5Hex(arr[i].ownerFace));
+          keepHashes.add(HomeRcmdCache.hashUrl(arr[i].ownerFace));
         }
       }
     };
@@ -980,25 +1048,43 @@ export class HomeRcmdCache {
       keepHashes.add(HomeRcmdCache.recentPrefetchHashes[i]);
     }
 
-    const toDelete: string[] = [];
+    const toDeleteHashes: string[] = [];
+    const toDeleteFiles: string[] = [];
     HomeRcmdCache.hashToFileName.forEach((fileName: string, hash: string) => {
       if (!keepHashes.has(hash) && !HomeRcmdCache.inflightDownloads.has(hash)) {
-        toDelete.push(hash);
-        try {
-          fileIo.unlinkSync(HomeRcmdCache.cacheDirPath + '/' + fileName);
-        } catch (_e) {
-        }
+        toDeleteHashes.push(hash);
+        toDeleteFiles.push(HomeRcmdCache.cacheDirPath + '/' + fileName);
       }
     });
-    for (let i = 0; i < toDelete.length; i++) {
-      HomeRcmdCache.hashToFileName.delete(toDelete[i]);
+    if (toDeleteHashes.length === 0) {
+      return;
     }
-    if (toDelete.length > 0) {
-      HomeRcmdCache.urlToUriCache.clear();
+    const removedSet: Set<string> = new Set<string>(toDeleteHashes);
+    for (let i = 0; i < toDeleteHashes.length; i++) {
+      HomeRcmdCache.hashToFileName.delete(toDeleteHashes[i]);
+    }
+    // 精准剔除失效 URI 缓存，避免整表清空引发后续封面重复哈希解析
+    const staleUrls: string[] = [];
+    HomeRcmdCache.urlToUriCache.forEach((_uri: string, url: string) => {
+      if (removedSet.has(HomeRcmdCache.hashUrl(url))) {
+        staleUrls.push(url);
+      }
+    });
+    for (let i = 0; i < staleUrls.length; i++) {
+      HomeRcmdCache.urlToUriCache.delete(staleUrls[i]);
+    }
+    for (let i = 0; i < toDeleteFiles.length; i++) {
+      if (expectedGen !== HomeRcmdCache.generation) {
+        break;
+      }
+      try {
+        await fileIo.unlink(toDeleteFiles[i]);
+      } catch (_e) {
+      }
     }
   }
 
-  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 4 套 / 蜂窝 2 套）；immediate=true 时 80ms 内快速补池 */
+  /** 延时调度后台预加载，将多套推荐及封面补齐至目标套数（每套目标 20 个视频，默认 Wi-Fi 4 套 / 蜂窝 2 套）；滑动期间自动让行 */
   static scheduleRefill(pageSize: number = 20, currentItems?: VideoCardItem[], immediate: boolean = false): void {
     if (!HomeRcmdCache.ensureInitialized()) {
       return;
@@ -1009,6 +1095,10 @@ export class HomeRcmdCache {
     }
     const target: number = HomeRcmdCache.targetPoolSize();
     if (target <= 0) {
+      return;
+    }
+    if (HomeRcmdCache.userScrolling) {
+      HomeRcmdCache.refillDeferredByScroll = true;
       return;
     }
     if (HomeRcmdCache.refillRunning) {
@@ -1026,6 +1116,10 @@ export class HomeRcmdCache {
     HomeRcmdCache.refillTimer = setTimeout(() => {
       HomeRcmdCache.refillTimer = -1;
       if (gen !== HomeRcmdCache.generation) {
+        return;
+      }
+      if (HomeRcmdCache.userScrolling) {
+        HomeRcmdCache.refillDeferredByScroll = true;
         return;
       }
       void HomeRcmdCache.runRefillLoop();
@@ -1067,11 +1161,20 @@ export class HomeRcmdCache {
           if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
             break;
           }
+          if (HomeRcmdCache.userScrolling) {
+            HomeRcmdCache.refillDeferredByScroll = true;
+            break;
+          }
           attempts += 1;
           const idx: number = HomeRcmdCache.nextFreshIndex();
           const targetPerSet: number = Math.max(TARGET_ITEMS_PER_SET, HomeRcmdCache.refillPageSize);
-          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, targetPerSet);
+          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, targetPerSet, false);
           if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
+            break;
+          }
+          if (res.degradedToGuest === true) {
+            // 登录态退化为游客热门流时严禁写入 72 小时预缓存池，防止污染后续推荐
+            DiagLog.record('CACHE', 'RCMD_POOL skip_degraded_guest');
             break;
           }
           if (res.items.length === 0) {
@@ -1096,11 +1199,11 @@ export class HomeRcmdCache {
           if (uniqueItems.length < targetPerSet && myGen === HomeRcmdCache.generation &&
             HomeRcmdCache.currentContextKey() === myCtxKey) {
             const topUpIdx: number = HomeRcmdCache.nextFreshIndex();
-            const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet);
+            const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet, false);
             if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
               break;
             }
-            if (topUpRes.items.length > 0) {
+            if (topUpRes.degradedToGuest !== true && topUpRes.items.length > 0) {
               appendUnique(topUpRes.items);
             }
           }
@@ -1152,7 +1255,7 @@ export class HomeRcmdCache {
             items: finalSetItems
           });
           HomeRcmdCache.pendingRefillItems = [];
-          HomeRcmdCache.pruneOrphanCoverFiles();
+          await HomeRcmdCache.pruneOrphanCoverFilesAsync(myGen);
           await HomeRcmdCache.persistIndexAsync(myGen);
           DiagLog.record(
             'CACHE',
@@ -1175,10 +1278,18 @@ export class HomeRcmdCache {
   /** 清空全部多套推荐缓存、内存映射与封面磁盘目录（由设置页「清除缓存」联动触发） */
   static clearAll(): void {
     HomeRcmdCache.generation += 1;
+    HomeRcmdCache.nextFreshIdx = 1;
     if (HomeRcmdCache.refillTimer >= 0) {
       clearTimeout(HomeRcmdCache.refillTimer);
       HomeRcmdCache.refillTimer = -1;
     }
+    if (HomeRcmdCache.scrollIdleTimer >= 0) {
+      clearTimeout(HomeRcmdCache.scrollIdleTimer);
+      HomeRcmdCache.scrollIdleTimer = -1;
+    }
+    HomeRcmdCache.userScrolling = false;
+    HomeRcmdCache.persistDeferredByScroll = false;
+    HomeRcmdCache.refillDeferredByScroll = false;
     HomeRcmdCache.refillQueued = false;
     HomeRcmdCache.poolSets = [];
     HomeRcmdCache.sessionItems = [];
@@ -1186,9 +1297,11 @@ export class HomeRcmdCache {
     HomeRcmdCache.lastConsumedItems = [];
     HomeRcmdCache.pendingRefillItems = [];
     HomeRcmdCache.hashToFileName.clear();
+    HomeRcmdCache.urlToHashCache.clear();
     HomeRcmdCache.urlToUriCache.clear();
     HomeRcmdCache.inflightDownloads.clear();
     HomeRcmdCache.recentPrefetchHashes = [];
+    BiliFeedApi.resetRcmdSession();
     if (HomeRcmdCache.cacheDirPath !== '') {
       try {
         if (fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {

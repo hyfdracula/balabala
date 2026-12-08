@@ -188,10 +188,20 @@ export class BiliAuthApi {
       BiliAuthApi.clearSessionAppKeyCache();
       return '';
     }
-    const mid: number = BiliHttp.cookieMid();
+    let mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      const cachedProf: AccountProfile | null = PrefsStore.loadCachedProfile();
+      if (cachedProf !== null && cachedProf.isLogin && cachedProf.mid > 0) {
+        mid = Math.floor(cachedProf.mid);
+      }
+    }
     const csrf: string = BiliHttp.csrfToken();
     if (mid <= 0) {
-      return '';
+      await BiliHttp.getWbiMixinKey(true);
+      mid = BiliHttp.cookieMid();
+      if (mid <= 0) {
+        return '';
+      }
     }
     if (!forceRefresh) {
       const cached: string = PrefsStore.loadAppAccessKey(mid);
@@ -256,7 +266,7 @@ export class BiliAuthApi {
         );
         if (!authRes.ok || authRes.raw === null) {
           BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
           DiagLog.record('AUTH', 'app_ak auth_code fail code=' + String(authRes.code));
           return '';
         }
@@ -264,7 +274,7 @@ export class BiliAuthApi {
         const authCode: string = authData !== undefined ? String(authData['auth_code'] ?? '').trim() : '';
         if (authCode === '') {
           BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
           return '';
         }
         const confirmRes: HttpJsonResult = await BiliHttp.postFormJson(
@@ -318,7 +328,7 @@ export class BiliAuthApi {
         return '';
       } catch (_e) {
         BiliAuthApi.appAccessKeyFailMid = mid;
-        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 5 * 60 * 1000;
+        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 60 * 1000;
         return '';
       } finally {
         BiliAuthApi.appAccessKeyPending = null;

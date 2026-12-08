@@ -8,6 +8,7 @@ import { Tokens } from '../../common/Tokens';
 import { SponsorServerStatus } from '../../common/Types';
 import {
   DEFAULT_SPONSOR_SERVER,
+  SECONDARY_SPONSOR_SERVER,
   SPONSOR_CATEGORIES,
   SponsorBlockApi,
   SponsorCategoryMeta,
@@ -1684,6 +1685,7 @@ export struct SettingsSponsorPage {
   @State private sheetOpen: boolean = false;
   @State private probing: boolean = false;
   @State private serverStatus: SponsorServerStatus | null = null;
+  private probeSeq: number = 0;
 
   aboutToAppear(): void {
     this.serverDraft = this.cfg.sponsorBlockServer !== '' ? this.cfg.sponsorBlockServer : DEFAULT_SPONSOR_SERVER;
@@ -1691,11 +1693,13 @@ export struct SettingsSponsorPage {
   }
 
   private async probeServer(): Promise<void> {
-    if (this.probing) {
+    const seq: number = ++this.probeSeq;
+    this.probing = true;
+    const status: SponsorServerStatus = await SponsorBlockApi.fetchServerStatus(this.cfg.sponsorBlockServer);
+    if (seq !== this.probeSeq) {
       return;
     }
-    this.probing = true;
-    this.serverStatus = await SponsorBlockApi.fetchServerStatus(this.cfg.sponsorBlockServer);
+    this.serverStatus = status;
     this.probing = false;
   }
 
@@ -1796,7 +1800,7 @@ export struct SettingsSponsorPage {
 
             SettingsGroupTitle({ label: '服务器地址' })
             Column({ space: 10 }) {
-              Text('支持填写自建或镜像空降助手地址（自动拼接 /api/skipSegments）')
+              Text('原官服 bsbsb.top 已停服，默认已切换至社区节点并支持自动容灾；也可填写自建镜像地址（自动拼接 /api/skipSegments）')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
                 .width('100%')
@@ -1825,27 +1829,30 @@ export struct SettingsSponsorPage {
               }
               .width('100%')
 
-              Row({ space: 8 }) {
-                Text('默认 bsbsb.top')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                Text('社区节点 bsb.prts.cc')
                   .fontSize(11.5)
-                  .fontColor(this.cfg.sponsorBlockServer === 'https://bsbsb.top' ? Tokens.accent : Tokens.dim)
+                  .fontColor(this.cfg.sponsorBlockServer === DEFAULT_SPONSOR_SERVER ? Tokens.accent : Tokens.dim)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.cfg.sponsorBlockServer === 'https://bsbsb.top' ? Tokens.accentSoft : Tokens.surface2)
-                  .onClick(() => { this.applyServerUrl('https://bsbsb.top'); })
+                  .backgroundColor(this.cfg.sponsorBlockServer === DEFAULT_SPONSOR_SERVER ? Tokens.accentSoft : Tokens.surface2)
+                  .onClick(() => { this.applyServerUrl(DEFAULT_SPONSOR_SERVER); })
 
-                Text('www.bsbsb.top')
+                Text('备用节点 mugendaimewtype')
                   .fontSize(11.5)
-                  .fontColor(this.cfg.sponsorBlockServer === 'https://www.bsbsb.top' ? Tokens.accent : Tokens.dim)
+                  .fontColor(this.cfg.sponsorBlockServer === SECONDARY_SPONSOR_SERVER ? Tokens.accent : Tokens.dim)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ right: 8, bottom: 6 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.cfg.sponsorBlockServer === 'https://www.bsbsb.top' ? Tokens.accentSoft : Tokens.surface2)
-                  .onClick(() => { this.applyServerUrl('https://www.bsbsb.top'); })
+                  .backgroundColor(this.cfg.sponsorBlockServer === SECONDARY_SPONSOR_SERVER ? Tokens.accentSoft : Tokens.surface2)
+                  .onClick(() => { this.applyServerUrl(SECONDARY_SPONSOR_SERVER); })
 
                 Text('恢复默认')
                   .fontSize(11.5)
                   .fontColor(Tokens.dim)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .margin({ bottom: 6 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface2)
                   .onClick(() => { this.applyServerUrl(DEFAULT_SPONSOR_SERVER); })
@@ -1904,7 +1911,8 @@ export struct SettingsSponsorPage {
                       .fontSize(12)
                       .fontColor(Tokens.dim)
                   } else {
-                    Text('主站 · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
+                    Text((this.serverStatus.role === 'primary' ? '社区节点' : '自定义节点') +
+                      ' · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
                       .fontSize(12)
                       .fontColor(Tokens.dim)
                     Text('API 正常 (' + this.serverStatus.processTimeMs + 'ms) · 数据库 正常 (' + this.serverStatus.dbAvgReadMs + 'ms) · Redis 正常 (' + this.serverStatus.redisTimeMs + 'ms)')

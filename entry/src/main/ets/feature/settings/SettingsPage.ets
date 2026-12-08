@@ -12,6 +12,7 @@ import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
+import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import {
   ALL_MINE_MODULES,
   AppSettings,
@@ -562,6 +563,7 @@ export struct SettingsPage {
           c.rcmdSourceMode = id;
           c.useAppRcmd = id === 'app';
         });
+        HomeRcmdCache.onContextChanged();
         this.rcmdSourceSheetOpen = false;
         Toast.info('已切换为「' + this.rcmdSourceLabel() + '」，首页下拉刷新生效');
       }
@@ -995,6 +997,7 @@ export struct SettingsPage {
                       cardDelay: this.cardDelayOf('sc_home', 600),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.guestRcmdMode = v; });
+                        HomeRcmdCache.onContextChanged();
                         Toast.info(v ? '已开启游客推荐，首页下拉刷新生效' : '已恢复登录态个性化推荐');
                       }
                     })

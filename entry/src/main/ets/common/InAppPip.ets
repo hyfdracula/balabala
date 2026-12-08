@@ -6,7 +6,7 @@ import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { InAppPipPayload, LivePlayInfo, PlayerRouteParam, PlayStreamBundle, SponsorSegment } from './Types';
 import { BiliVideoApi } from '../core/api/BiliVideoApi';
-import { SponsorBlockApi } from '../core/api/SponsorBlockApi';
+import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../core/api/SponsorBlockApi';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
@@ -717,8 +717,8 @@ export struct InAppPipOverlay {
     const sec: number = ms / 1000;
     for (let i = 0; i < this.sponsorSegs.length; i++) {
       const s: SponsorSegment = this.sponsorSegs[i];
-      const act: string = cfg.sponsorActions[s.category] ?? 'manual';
-      if (act === 'auto' && !s.skipped && sec >= s.startSec && sec < s.endSec - 0.8) {
+      const act: string = resolveSponsorAction(cfg.sponsorActions, s.category);
+      if (act === 'auto' && !s.skipped && isSponsorSegmentHit(sec, s)) {
         s.skipped = true;
         this.avCtrl.seekTo(s.endSec * 1000);
         Toast.info('小窗空降已跳过：' + s.label);

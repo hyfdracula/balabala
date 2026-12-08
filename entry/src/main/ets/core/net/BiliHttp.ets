@@ -45,6 +45,8 @@ export class BiliHttp {
   private static cookies: Map<string, string> = new Map<string, string>();
   private static cookiesLoaded: boolean = false;
   private static wbiMixin: string = '';
+  private static wbiMixinDay: string = '';
+  private static wbiFetchedAt: number = 0;
   private static wbiPending: Promise<string> | null = null;
   private static buvidBootstrapped: boolean = false;
   private static buvidPending: Promise<void> | null = null;
@@ -103,6 +105,10 @@ export class BiliHttp {
     }
     BiliHttp.cookies = PrefsStore.loadCookiesMap();
     BiliHttp.wbiMixin = PrefsStore.loadWbiKey();
+    if (BiliHttp.wbiMixin !== '') {
+      BiliHttp.wbiMixinDay = new Date().toDateString();
+      BiliHttp.wbiFetchedAt = Date.now();
+    }
     BiliHttp.cookiesLoaded = true;
   }
 
@@ -480,10 +486,18 @@ export class BiliHttp {
   static async ensureBuvid(): Promise<void> {
     BiliHttp.initCookies();
     if (BiliHttp.buvidBootstrapped && BiliHttp.cookies.has('buvid3') && BiliHttp.cookies.has('buvid4')) {
+      if (!BiliHttp.cookies.has('b_nut')) {
+        BiliHttp.cookies.set('b_nut', String(Math.floor(Date.now() / 1000)));
+        PrefsStore.saveCookiesMap(BiliHttp.cookies);
+      }
       return;
     }
     if (BiliHttp.cookies.has('buvid3') && BiliHttp.cookies.has('buvid4')) {
       BiliHttp.buvidBootstrapped = true;
+      if (!BiliHttp.cookies.has('b_nut')) {
+        BiliHttp.cookies.set('b_nut', String(Math.floor(Date.now() / 1000)));
+        PrefsStore.saveCookiesMap(BiliHttp.cookies);
+      }
       return;
     }
     if (BiliHttp.buvidPending !== null) {
@@ -502,6 +516,9 @@ export class BiliHttp {
             }
             if (b4 !== '') {
               BiliHttp.cookies.set('buvid4', b4);
+            }
+            if (!BiliHttp.cookies.has('b_nut')) {
+              BiliHttp.cookies.set('b_nut', String(Math.floor(Date.now() / 1000)));
             }
             if (BiliHttp.cookies.has('buvid3')) {
               BiliHttp.buvidBootstrapped = true;
@@ -550,7 +567,11 @@ export class BiliHttp {
 
   static async getWbiMixinKey(forceRefresh: boolean = false): Promise<string> {
     BiliHttp.initCookies();
-    if (!forceRefresh && BiliHttp.wbiMixin !== '') {
+    const today: string = new Date().toDateString();
+    const freshInMem: boolean = BiliHttp.wbiMixin !== '' &&
+      BiliHttp.wbiMixinDay === today &&
+      (Date.now() - BiliHttp.wbiFetchedAt) < 6 * 60 * 60 * 1000;
+    if (!forceRefresh && freshInMem) {
       return BiliHttp.wbiMixin;
     }
     if (!forceRefresh && BiliHttp.wbiPending !== null) {
@@ -562,6 +583,12 @@ export class BiliHttp {
         if (res.raw !== null) {
           const data = res.raw['data'] as Record<string, Object> | undefined;
           if (data !== undefined) {
+            if (data['isLogin'] === true) {
+              const navMid: number = Number(data['mid'] ?? 0);
+              if (Number.isFinite(navMid) && navMid > 0 && BiliHttp.cookieMid() !== Math.floor(navMid)) {
+                BiliHttp.setCookiePair('DedeUserID', String(Math.floor(navMid)));
+              }
+            }
             const wbi = data['wbi_img'] as Record<string, Object> | undefined;
             if (wbi !== undefined) {
               const imgUrl: string = String(wbi['img_url'] ?? '');
@@ -571,6 +598,8 @@ export class BiliHttp {
                 const mixin: string = BiliHttp.computeMixinKey(orig);
                 if (mixin.length === 32) {
                   BiliHttp.wbiMixin = mixin;
+                  BiliHttp.wbiMixinDay = new Date().toDateString();
+                  BiliHttp.wbiFetchedAt = Date.now();
                   PrefsStore.saveWbiKey(mixin);
                   return mixin;
                 }
@@ -630,7 +659,8 @@ export class BiliHttp {
     guestMode: boolean = false,
     noCookie: boolean = false
   ): rcp.RequestHeaders {
-    const headers: rcp.RequestHeaders = noCookie
+    const stripCookie: boolean = noCookie || (extra !== undefined && extra['__no_cookie__'] === '1');
+    const headers: rcp.RequestHeaders = stripCookie
       ? {
           'user-agent': BILI_WEB_UA,
           'accept': 'application/json, text/plain, */*',
@@ -642,7 +672,7 @@ export class BiliHttp {
           'accept': 'application/json, text/plain, */*',
           'accept-language': 'zh-CN,zh;q=0.9'
         };
-    if (!noCookie) {
+    if (!stripCookie) {
       const ck: string = guestMode ? BiliHttp.guestCookieHeader() : BiliHttp.cookieHeader();
       if (ck !== '') {
         headers['cookie'] = ck;

@@ -19,11 +19,19 @@ export type DeviceGravityOrient = 'portrait' | 'landscape' | 'landscape_inverted
 export class SafeArea {
   private static mainWin: window.Window | null = null;
   private static avoidBound: boolean = false;
+  private static rotationBound: boolean = false;
   private static hasPendingBar: boolean = false;
   private static lastDark: boolean = false;
   private static lastBg: string = '#F4F6F9';
   private static appThemeBg: string = '#F4F6F9';
   private static fullscreenActive: boolean = false;
+  private static rotationInProgress: boolean = false;
+  private static rotationGuardTimer: number = -1;
+  private static pendingPostRotateExitRestore: boolean = false;
+  private static pendingPostRotateOrient: window.Orientation | null = null;
+  private static postRotateOrientTimer: number = -1;
+  private static lastPersistedTop: number = -1;
+  private static lastPersistedBot: number = -1;
   private static barApplied: boolean = false;
   private static appliedBarDark: boolean = false;
   private static appliedBarBg: string = '';
@@ -31,11 +39,15 @@ export class SafeArea {
   private static activeDarkTokens: Set<string> = new Set<string>();
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
+  private static keepScreenOnTokens: Set<string> = new Set<string>();
+  private static keepScreenOnApplied: boolean = false;
+  private static keepScreenOnReqSeq: number = 0;
   private static fullscreenReqSeq: number = 0;
   private static forcedLandscapeFromLargePortrait: boolean = false;
   private static playerPortraitLocked: boolean = false;
   private static playerScreenLocked: boolean = false;
   private static playerOrientationTokens: Set<string> = new Set<string>();
+  private static onPlayerScopeEmptyHook: (() => void) | null = null;
   private static gravityOwnerToken: string = '';
   private static gravityCallback: ((orient: DeviceGravityOrient) => void) | null = null;
   private static gravitySensorMode: string = 'none'; // 'none' | 'gravity' | 'accel'
@@ -332,6 +344,39 @@ export class SafeArea {
     }
   }
 
+  static enterKeepScreenOn(token: string): void {
+    if (token !== '') {
+      SafeArea.keepScreenOnTokens.add(token);
+    }
+    void SafeArea.syncKeepScreenOnAsync(false);
+  }
+
+  static leaveKeepScreenOn(token: string): void {
+    if (token !== '') {
+      SafeArea.keepScreenOnTokens.delete(token);
+    }
+    void SafeArea.syncKeepScreenOnAsync(false);
+  }
+
+  static async syncKeepScreenOnAsync(force: boolean = false): Promise<void> {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    const wantOn: boolean = SafeArea.keepScreenOnTokens.size > 0;
+    if (!force && wantOn === SafeArea.keepScreenOnApplied) {
+      return;
+    }
+    const seq: number = ++SafeArea.keepScreenOnReqSeq;
+    const win: window.Window = SafeArea.mainWin;
+    try {
+      await win.setWindowKeepScreenOn(wantOn);
+      if (seq === SafeArea.keepScreenOnReqSeq && SafeArea.mainWin === win) {
+        SafeArea.keepScreenOnApplied = wantOn;
+      }
+    } catch (_e) {
+    }
+  }
+
   static newDarkToken(prefix: string): string {
     SafeArea.darkTokenSeq += 1;
     return prefix + '_' + SafeArea.darkTokenSeq;
@@ -375,6 +420,9 @@ export class SafeArea {
   }
 
   private static persistInsets(topVp: number, bottomVp: number): void {
+    if (SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp) {
+      return;
+    }
     try {
       const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
       if (ctx === null) {
@@ -385,6 +433,8 @@ export class SafeArea {
       const prevBot: string = p.getSync('lastBottomInset', '') as string;
       const nextTop: string = String(topVp);
       const nextBot: string = String(bottomVp);
+      SafeArea.lastPersistedTop = topVp;
+      SafeArea.lastPersistedBot = bottomVp;
       if (prevTop !== nextTop || prevBot !== nextBot) {
         p.putSync('lastTopInset', nextTop);
         p.putSync('lastBottomInset', nextBot);
@@ -394,9 +444,92 @@ export class SafeArea {
     }
   }
 
+  private static clearRotationGuardTimer(): void {
+    if (SafeArea.rotationGuardTimer >= 0) {
+      clearTimeout(SafeArea.rotationGuardTimer);
+      SafeArea.rotationGuardTimer = -1;
+    }
+  }
+
+  private static clearPostRotateOrientTimer(): void {
+    if (SafeArea.postRotateOrientTimer >= 0) {
+      clearTimeout(SafeArea.postRotateOrientTimer);
+      SafeArea.postRotateOrientTimer = -1;
+    }
+  }
+
+  private static markRotationStarted(): void {
+    SafeArea.rotationInProgress = true;
+    SafeArea.clearRotationGuardTimer();
+    SafeArea.clearPostRotateOrientTimer();
+    if (SafeArea.isPlayerOrientationManaged() || SafeArea.fullscreenActive) {
+      SafeArea.syncWindowBackground('#000000', false);
+    }
+    SafeArea.rotationGuardTimer = setTimeout(() => {
+      SafeArea.rotationGuardTimer = -1;
+      SafeArea.markRotationFinished();
+    }, 900);
+  }
+
+  private static markRotationFinished(): void {
+    const wasRotating: boolean = SafeArea.rotationInProgress;
+    SafeArea.rotationInProgress = false;
+    SafeArea.clearRotationGuardTimer();
+    const win: window.Window | null = SafeArea.mainWin;
+    if (win === null) {
+      SafeArea.pendingPostRotateExitRestore = false;
+      SafeArea.pendingPostRotateOrient = null;
+      return;
+    }
+    if (SafeArea.pendingPostRotateExitRestore) {
+      SafeArea.pendingPostRotateExitRestore = false;
+      if (!SafeArea.fullscreenActive) {
+        SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
+        SafeArea.refreshInsets(win, true);
+        void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      }
+    } else if (wasRotating && !SafeArea.fullscreenActive) {
+      SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
+      SafeArea.refreshInsets(win, true);
+    }
+    if (SafeArea.pendingPostRotateOrient !== null) {
+      const target: window.Orientation = SafeArea.pendingPostRotateOrient;
+      SafeArea.pendingPostRotateOrient = null;
+      if (SafeArea.fullscreenActive && SafeArea.isPlayerOrientationManaged()) {
+        void SafeArea.applyOrientationIfNeeded(win, target).catch(() => {});
+      }
+    }
+  }
+
+  private static readonly onRotationChange: (info: window.RotationChangeInfo) => window.RotationChangeResult | void =
+    (info: window.RotationChangeInfo): window.RotationChangeResult | void => {
+      if (info.type === window.RotationChangeType.WINDOW_WILL_ROTATE) {
+        SafeArea.markRotationStarted();
+        return {
+          rectType: window.RectType.RELATIVE_TO_SCREEN,
+          windowRect: info.displayRect
+        };
+      }
+      if (info.type === window.RotationChangeType.WINDOW_DID_ROTATE) {
+        SafeArea.markRotationFinished();
+      }
+      return undefined;
+    };
+
+  static isRotationInProgress(): boolean {
+    return SafeArea.rotationInProgress;
+  }
+
+  static setPlayerScopeEmptyHook(fn: (() => void) | null): void {
+    SafeArea.onPlayerScopeEmptyHook = fn;
+  }
+
   private static readonly onAvoidChange: (opts: window.AvoidAreaOptions) => void =
     (opts: window.AvoidAreaOptions): void => {
       if (SafeArea.mainWin === null) {
+        return;
+      }
+      if (SafeArea.fullscreenActive || SafeArea.rotationInProgress) {
         return;
       }
       if (opts.type === window.AvoidAreaType.TYPE_SYSTEM ||
@@ -448,7 +581,10 @@ export class SafeArea {
     }
   }
 
-  static refreshInsets(win: window.Window): void {
+  static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
+    if (!forceWrite && (SafeArea.fullscreenActive || SafeArea.rotationInProgress)) {
+      return;
+    }
     const sysTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const cutTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_CUTOUT);
     const rawTop: number = SafeArea.toVp(win, Math.max(sysTop, cutTop));
@@ -467,9 +603,13 @@ export class SafeArea {
       : 20;
     const botVp: number = rawBot <= 0 ? safePrevBot : Math.min(60, Math.max(8, Math.ceil(rawBot)));
 
-    AppStorage.setOrCreate('topInset', topVp);
-    AppStorage.setOrCreate('bottomInset', botVp);
-    if (rawTop > 0 || rawBot > 0) {
+    if (prevTop !== topVp) {
+      AppStorage.setOrCreate('topInset', topVp);
+    }
+    if (prevBot !== botVp) {
+      AppStorage.setOrCreate('bottomInset', botVp);
+    }
+    if ((rawTop > 0 || rawBot > 0) && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp);
     }
   }
@@ -500,13 +640,17 @@ export class SafeArea {
     }
   }
 
-  private static async setFullscreenSystemBars(win: window.Window, fullscreen: boolean): Promise<void> {
+  private static async setFullscreenSystemBars(
+    win: window.Window,
+    fullscreen: boolean,
+    enableAnimation: boolean = false
+  ): Promise<void> {
     try {
       if (canIUse('SystemCapability.Window.SessionManager')) {
         await Promise.all([
-          win.setSpecificSystemBarEnabled('status', !fullscreen, true).catch(() => {}),
+          win.setSpecificSystemBarEnabled('status', !fullscreen, enableAnimation).catch(() => {}),
           win.setSpecificSystemBarEnabled('navigation', false, false).catch(() => {}),
-          win.setSpecificSystemBarEnabled('navigationIndicator', !fullscreen, true).catch(() => {})
+          win.setSpecificSystemBarEnabled('navigationIndicator', !fullscreen, enableAnimation).catch(() => {})
         ]);
         return;
       }
@@ -519,19 +663,38 @@ export class SafeArea {
   }
 
   static attach(win: window.Window): void {
-    if (SafeArea.mainWin !== null && SafeArea.mainWin !== win && SafeArea.avoidBound) {
-      try {
-        SafeArea.mainWin.off('avoidAreaChange', SafeArea.onAvoidChange);
-      } catch (_e) {
+    if (SafeArea.mainWin !== null && SafeArea.mainWin !== win) {
+      if (SafeArea.avoidBound) {
+        try {
+          SafeArea.mainWin.off('avoidAreaChange', SafeArea.onAvoidChange);
+        } catch (_e) {
+        }
+        SafeArea.avoidBound = false;
       }
-      SafeArea.avoidBound = false;
+      if (SafeArea.rotationBound) {
+        try {
+          SafeArea.mainWin.off('rotationChange', SafeArea.onRotationChange);
+        } catch (_e) {
+        }
+        SafeArea.rotationBound = false;
+      }
     }
     SafeArea.mainWin = win;
-    SafeArea.refreshInsets(win);
+    SafeArea.keepScreenOnApplied = false;
+    SafeArea.refreshInsets(win, true);
     if (!SafeArea.avoidBound) {
       try {
         win.on('avoidAreaChange', SafeArea.onAvoidChange);
         SafeArea.avoidBound = true;
+      } catch (_e) {
+      }
+    }
+    if (!SafeArea.rotationBound) {
+      try {
+        if (canIUse('SystemCapability.Window.SessionManager')) {
+          win.on('rotationChange', SafeArea.onRotationChange);
+          SafeArea.rotationBound = true;
+        }
       } catch (_e) {
       }
     }
@@ -542,19 +705,39 @@ export class SafeArea {
     if (SafeArea.wideGamutTokens.size > 0) {
       void SafeArea.syncWideGamutAsync();
     }
+    if (SafeArea.keepScreenOnTokens.size > 0) {
+      void SafeArea.syncKeepScreenOnAsync(true);
+    }
   }
 
   static detach(): void {
-    if (SafeArea.mainWin !== null && SafeArea.avoidBound) {
-      try {
-        SafeArea.mainWin.off('avoidAreaChange', SafeArea.onAvoidChange);
-      } catch (_e) {
+    if (SafeArea.mainWin !== null) {
+      if (SafeArea.avoidBound) {
+        try {
+          SafeArea.mainWin.off('avoidAreaChange', SafeArea.onAvoidChange);
+        } catch (_e) {
+        }
+        SafeArea.avoidBound = false;
       }
-      SafeArea.avoidBound = false;
+      if (SafeArea.rotationBound) {
+        try {
+          SafeArea.mainWin.off('rotationChange', SafeArea.onRotationChange);
+        } catch (_e) {
+        }
+        SafeArea.rotationBound = false;
+      }
     }
+    SafeArea.clearRotationGuardTimer();
+    SafeArea.clearPostRotateOrientTimer();
+    SafeArea.rotationInProgress = false;
+    SafeArea.pendingPostRotateExitRestore = false;
+    SafeArea.pendingPostRotateOrient = null;
     SafeArea.barApplied = false;
     SafeArea.fullscreenActive = false;
+    AppStorage.setOrCreate('playerFullscreenActive', false);
     SafeArea.wideGamutActive = false;
+    SafeArea.keepScreenOnApplied = false;
+    SafeArea.keepScreenOnTokens.clear();
     SafeArea.forcedLandscapeFromLargePortrait = false;
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
@@ -610,6 +793,9 @@ export class SafeArea {
   static leavePlayerOrientationScope(token: string): void {
     if (token !== '') {
       SafeArea.playerOrientationTokens.delete(token);
+    }
+    if (SafeArea.playerOrientationTokens.size === 0 && SafeArea.onPlayerScopeEmptyHook !== null) {
+      SafeArea.onPlayerScopeEmptyHook();
     }
   }
 
@@ -697,8 +883,8 @@ export class SafeArea {
       }
     } catch (_e) {
     }
-    const w: number = AppStorage.get<number>('winWidthVp') ?? 0;
-    const h: number = AppStorage.get<number>('winHeightVp') ?? 0;
+    const w: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 0;
+    const h: number = AppStorage.get<number>('playerWinHeightVp') ?? AppStorage.get<number>('winHeightVp') ?? 0;
     if (w > 0 && h > 0) {
       return (Math.max(w, h) / Math.min(w, h)) < 1.2;
     }
@@ -778,8 +964,8 @@ export class SafeArea {
       }
     } catch (_e) {
     }
-    const w: number = AppStorage.get<number>('winWidthVp') ?? 0;
-    const h: number = AppStorage.get<number>('winHeightVp') ?? 0;
+    const w: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 0;
+    const h: number = AppStorage.get<number>('playerWinHeightVp') ?? AppStorage.get<number>('winHeightVp') ?? 0;
     return w > h && w > 0;
   }
 
@@ -1005,22 +1191,20 @@ export class SafeArea {
     }
 
     SafeArea.fullscreenActive = isFullscreen;
+    AppStorage.setOrCreate('playerFullscreenActive', isFullscreen);
     SafeArea.syncWindowBackground(isFullscreen ? '#000000' : SafeArea.appThemeBg, false);
     const foldTasks: Array<Promise<void>> = [
       SafeArea.applyOrientationIfNeeded(win, targetOrient, forceApply).catch(() => {}),
-      SafeArea.setFullscreenSystemBars(win, isFullscreen).catch(() => {})
+      SafeArea.setFullscreenSystemBars(win, isFullscreen, false).catch(() => {})
     ];
     await Promise.all(foldTasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
       return;
     }
-    try {
-      await win.setWindowKeepScreenOn(isFullscreen);
-    } catch (_e) {
-    }
+    await SafeArea.syncKeepScreenOnAsync(true);
     if (!isFullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-      SafeArea.refreshInsets(win);
+      SafeArea.refreshInsets(win, true);
       await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
   }
@@ -1043,6 +1227,7 @@ export class SafeArea {
     const isCurrentlyLandscape: boolean = SafeArea.isWindowLandscape(win);
 
     let targetOrient: window.Orientation | null = null;
+    let deferredOrientAlign: window.Orientation | null = null;
     if (!preserveOrientation) {
       if (fullscreen) {
         SafeArea.playerPortraitLocked = false;
@@ -1106,7 +1291,8 @@ export class SafeArea {
       SafeArea.playerPortraitLocked = false;
       SafeArea.playerScreenLocked = false;
       if (!isLargeScreen && !isMultiWin && !portraitVideo && autoRotateEnabled && isCurrentlyLandscape) {
-        // 系统自然横屏触发自动全屏时对齐为对应的 USER_ROTATION_LANDSCAPE*，后续下拉控制中心开启旋转锁定时不致弹回竖屏
+        // 系统自然横屏触发自动全屏时，延后至本次旋转动画结束后再对齐 USER_ROTATION_LANDSCAPE*，
+        // 避免旋转中段重复下发方向策略打断系统同步事务
         try {
           const rot: number = display.getDefaultDisplaySync().rotation;
           if (rot === 1 || rot === 3) {
@@ -1114,7 +1300,7 @@ export class SafeArea {
               ? window.Orientation.USER_ROTATION_LANDSCAPE_INVERTED
               : window.Orientation.USER_ROTATION_LANDSCAPE;
             if (win.getPreferredOrientation() !== desired) {
-              targetOrient = desired;
+              deferredOrientAlign = desired;
             }
           }
         } catch (_e) {
@@ -1124,10 +1310,25 @@ export class SafeArea {
       SafeArea.playerScreenLocked = false;
     }
 
+    const expectsRotation: boolean = targetOrient !== null && (
+      (fullscreen && !portraitVideo && !isCurrentlyLandscape) ||
+      (!fullscreen && isCurrentlyLandscape)
+    );
+    const keepBlackDuringRotation: boolean = fullscreen || expectsRotation || SafeArea.rotationInProgress;
+
     SafeArea.fullscreenActive = fullscreen;
-    SafeArea.syncWindowBackground(fullscreen ? '#000000' : SafeArea.appThemeBg, false);
+    AppStorage.setOrCreate('playerFullscreenActive', fullscreen);
+    SafeArea.clearPostRotateOrientTimer();
+    SafeArea.pendingPostRotateOrient = deferredOrientAlign;
+    SafeArea.pendingPostRotateExitRestore = !fullscreen && (expectsRotation || SafeArea.rotationInProgress);
+    SafeArea.syncWindowBackground(keepBlackDuringRotation ? '#000000' : SafeArea.appThemeBg, false);
+
+    if (expectsRotation) {
+      SafeArea.markRotationStarted();
+    }
+
     const fsTasks: Array<Promise<void>> = [
-      SafeArea.setFullscreenSystemBars(win, fullscreen).catch(() => {})
+      SafeArea.setFullscreenSystemBars(win, fullscreen, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
     ];
     if (targetOrient !== null) {
       fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));
@@ -1136,25 +1337,33 @@ export class SafeArea {
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {
       return;
     }
-    try {
-      await win.setWindowKeepScreenOn(fullscreen);
-    } catch (_e) {
+    await SafeArea.syncKeepScreenOnAsync(true);
+    if (deferredOrientAlign !== null && !SafeArea.rotationInProgress) {
+      const targetAlign: window.Orientation = deferredOrientAlign;
+      SafeArea.postRotateOrientTimer = setTimeout(() => {
+        SafeArea.postRotateOrientTimer = -1;
+        if (SafeArea.pendingPostRotateOrient === targetAlign &&
+          SafeArea.fullscreenActive &&
+          SafeArea.mainWin === win) {
+          SafeArea.pendingPostRotateOrient = null;
+          void SafeArea.applyOrientationIfNeeded(win, targetAlign).catch(() => {});
+        }
+      }, 450);
     }
-    if (!fullscreen && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
+    if (!fullscreen && !SafeArea.pendingPostRotateExitRestore && reqSeq === SafeArea.fullscreenReqSeq && SafeArea.mainWin === win) {
       SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
-      SafeArea.refreshInsets(win);
+      SafeArea.refreshInsets(win, true);
       await SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
     }
   }
 
   static async setKeepScreenOn(on: boolean): Promise<void> {
-    if (SafeArea.mainWin === null) {
-      return;
+    if (on) {
+      SafeArea.enterKeepScreenOn('__legacy__');
+    } else {
+      SafeArea.leaveKeepScreenOn('__legacy__');
     }
-    try {
-      await SafeArea.mainWin.setWindowKeepScreenOn(on);
-    } catch (_e) {
-    }
+    await SafeArea.syncKeepScreenOnAsync(false);
   }
 
   static getScreenBrightness(fallback: number = 0.5): number {
