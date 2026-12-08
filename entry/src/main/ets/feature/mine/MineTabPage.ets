@@ -55,6 +55,7 @@ export struct MineTabPage {
   @StorageLink('authRefreshTick') @Watch('onRefreshSignal') authRefreshTick: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onForegroundResume') appForegroundResumeTick: number = 0;
   @StorageLink('mineAssetsTick') @Watch('onAssetsSignal') mineAssetsTick: number = 0;
+  @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
@@ -89,6 +90,7 @@ export struct MineTabPage {
   private enterTimer: number = -1;
   private profileNeedsRetry: boolean = false;
   private reloadSeq: number = 0;
+  private pendingAssetsReload: boolean = false;
 
   private buildHydratedLocalProfile(): AccountProfile | null {
     if (!BiliHttp.hasLoginCookie()) {
@@ -143,8 +145,25 @@ export struct MineTabPage {
   private onShellTabChange(): void {
     if (this.shellTab === 2) {
       this.triggerEntrance();
+      if (this.pendingAssetsReload && !this.playerRouteActive) {
+        this.pendingAssetsReload = false;
+        this.reloadLocalCounts();
+        if (BiliHttp.hasLoginCookie()) {
+          void this.refreshWatchLaterCount();
+        }
+      }
       if (BiliHttp.hasLoginCookie() && (!this.profile.isLogin || this.profileNeedsRetry) && !this.refreshing) {
         void this.reloadAll();
+      }
+    }
+  }
+
+  private onPlayerRouteActiveChange(): void {
+    if (!this.playerRouteActive && this.shellTab === 2 && this.pendingAssetsReload) {
+      this.pendingAssetsReload = false;
+      this.reloadLocalCounts();
+      if (BiliHttp.hasLoginCookie()) {
+        void this.refreshWatchLaterCount();
       }
     }
   }
@@ -183,6 +202,12 @@ export struct MineTabPage {
   }
 
   private onAssetsSignal(): void {
+    // 非「我的」页签或播放页位于栈顶时延后刷新本地历史/资产，避免视频打开/关闭动画首帧在后台同步 JSON 解析与重绘
+    if (this.shellTab !== 2 || this.playerRouteActive) {
+      this.pendingAssetsReload = true;
+      return;
+    }
+    this.pendingAssetsReload = false;
     this.reloadLocalCounts();
     if (BiliHttp.hasLoginCookie()) {
       void this.refreshWatchLaterCount();

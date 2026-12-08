@@ -61,6 +61,7 @@ export struct DynamicTabPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -161,10 +162,13 @@ export struct DynamicTabPage {
   private hdrTimer: number = -1;
   private layoutScrollTimer: number = -1;
   private upCenterTimer: number = -1;
+  private lastAppliedWinW: number = 390;
+  private pendingWinWidthSync: boolean = false;
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
     this.lastDynFilterSig = this.computeDynFilterSig(PrefsStore.settings());
+    this.lastAppliedWinW = this.winWidthVp;
     this.recomputeLayout(false, false);
     this.syncTopBarState();
     void this.initLoad();
@@ -435,7 +439,23 @@ export struct DynamicTabPage {
     }
   }
 
+  private onPlayerRouteActiveChange(): void {
+    if (!this.playerRouteActive && this.pendingWinWidthSync) {
+      this.pendingWinWidthSync = false;
+      if (Math.abs(this.winWidthVp - this.lastAppliedWinW) > 1) {
+        this.onWinWidthChange();
+      }
+    }
+  }
+
   private onWinWidthChange(): void {
+    // 播放页位于栈顶时（含横竖屏切换）跳过后台动态瀑布流重排分桶，返回后再按需对齐
+    if (this.playerRouteActive) {
+      this.pendingWinWidthSync = true;
+      return;
+    }
+    this.pendingWinWidthSync = false;
+    this.lastAppliedWinW = this.winWidthVp;
     this.recomputeLayout(true, false);
     if (this.selectedUpIdx > 0) {
       this.centerSelectedUp(this.selectedUpIdx, false, 36);

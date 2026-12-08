@@ -464,10 +464,18 @@ export class Adaptive {
     const wideAspect: boolean = Adaptive.heightVp > 0 && (Adaptive.widthVp / Adaptive.heightVp) >= 0.57;
     Adaptive.lastPublishedBgW = Adaptive.widthVp;
     Adaptive.lastPublishedBgH = Adaptive.heightVp;
-    AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
-    AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
-    AppStorage.setOrCreate('wideScreen', wide);
-    AppStorage.setOrCreate('wideAspect', wideAspect);
+    if (AppStorage.get<number>('winWidthVp') !== Adaptive.widthVp) {
+      AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
+    }
+    if (AppStorage.get<number>('winHeightVp') !== Adaptive.heightVp) {
+      AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
+    }
+    if (AppStorage.get<boolean>('wideScreen') !== wide) {
+      AppStorage.setOrCreate('wideScreen', wide);
+    }
+    if (AppStorage.get<boolean>('wideAspect') !== wideAspect) {
+      AppStorage.setOrCreate('wideAspect', wideAspect);
+    }
     Adaptive.metricsRev += 1;
     AppStorage.setOrCreate('winMetricsRev', Adaptive.metricsRev);
   }
@@ -479,10 +487,13 @@ export class Adaptive {
     const nowLarge: boolean = SafeArea.isLargeScreenFormFactor();
     const largeChanged: boolean = nowLarge !== Adaptive.lastLargeScreen;
     Adaptive.lastLargeScreen = nowLarge;
-
     // 播放页专用视口键始终同步实时刷新，确保旋转首帧零延迟响应
-    AppStorage.setOrCreate('playerWinWidthVp', Adaptive.widthVp);
-    AppStorage.setOrCreate('playerWinHeightVp', Adaptive.heightVp);
+    if (AppStorage.get<number>('playerWinWidthVp') !== Adaptive.widthVp) {
+      AppStorage.setOrCreate('playerWinWidthVp', Adaptive.widthVp);
+    }
+    if (AppStorage.get<number>('playerWinHeightVp') !== Adaptive.heightVp) {
+      AppStorage.setOrCreate('playerWinHeightVp', Adaptive.heightVp);
+    }
     if (bumpMetricsRev || AppStorage.get<number>('playerWinMetricsRev') === undefined) {
       Adaptive.playerMetricsRev += 1;
       AppStorage.setOrCreate('playerWinMetricsRev', Adaptive.playerMetricsRev);
@@ -504,9 +515,17 @@ export class Adaptive {
       Adaptive.lastPublishedBgW = Adaptive.widthVp;
       Adaptive.lastPublishedBgH = Adaptive.heightVp;
       if (bgSizeChanged || AppStorage.get<number>('winWidthVp') === undefined) {
-        AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
-        AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
+        if (AppStorage.get<number>('winWidthVp') !== Adaptive.widthVp) {
+          AppStorage.setOrCreate('winWidthVp', Adaptive.widthVp);
+        }
+        if (AppStorage.get<number>('winHeightVp') !== Adaptive.heightVp) {
+          AppStorage.setOrCreate('winHeightVp', Adaptive.heightVp);
+        }
+      }
+      if (AppStorage.get<boolean>('wideScreen') !== wide) {
         AppStorage.setOrCreate('wideScreen', wide);
+      }
+      if (AppStorage.get<boolean>('wideAspect') !== wideAspect) {
         AppStorage.setOrCreate('wideAspect', wideAspect);
       }
       if (bumpMetricsRev || bgSizeChanged || AppStorage.get<number>('winMetricsRev') === undefined) {

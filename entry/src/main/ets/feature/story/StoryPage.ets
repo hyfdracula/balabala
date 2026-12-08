@@ -438,6 +438,7 @@ export struct StoryPage {
   private heroGuardTimer: number = -1;
   private heroFallbackTimer: number = -1;
   private heroDeferredPopTimer: number = -1;
+  private heroPopSnapSeq: number = 0;
   private popCommitted: boolean = false;
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
@@ -2544,6 +2545,7 @@ export struct StoryPage {
   }
 
   private releaseHeroPopSnap(): void {
+    this.heroPopSnapSeq += 1;
     const old: image.PixelMap | null = this.heroPopSnap;
     this.heroPopSnap = null;
     if (old !== null) {
@@ -2621,10 +2623,19 @@ export struct StoryPage {
     return true;
   }
 
-  private prepareHeroPopVisuals(): void {
+  private currentStoryCover(): string {
+    if (this.currentIndex >= 0 && this.currentIndex < this.items.length) {
+      return this.items[this.currentIndex].cover;
+    }
+    return '';
+  }
+
+  private prepareHeroPopVisualsSyncFallback(): void {
     this.releaseHeroPopSnap();
     const active: StoryPlayerSlot | null = this.activeSlot();
-    if (active !== null && active.surfaceId !== '' && active.firstFrameReady) {
+    const hasCover: boolean = this.currentStoryCover().length > 0;
+    const highResOrHdr: boolean = active !== null && (active.isHdr || Math.max(active.videoW, active.videoH) > 1280);
+    if (active !== null && active.surfaceId !== '' && active.firstFrameReady && (!hasCover || !highResOrHdr)) {
       try {
         this.heroPopSnap = image.createPixelMapFromSurfaceSync(active.surfaceId);
       } catch (_e) {
@@ -2632,6 +2643,109 @@ export struct StoryPage {
       }
     }
     this.heroPopFrozen = true;
+  }
+
+  private prepareHeroPopVisualsAsync(onDone: () => void): void {
+    this.releaseHeroPopSnap();
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    const hasCover: boolean = this.currentStoryCover().length > 0;
+    if (active === null || active.surfaceId === '' || !active.firstFrameReady || (active.isHdr && hasCover)) {
+      this.heroPopFrozen = true;
+      onDone();
+      return;
+    }
+    const snapSeq: number = ++this.heroPopSnapSeq;
+    const snapSid: string = active.surfaceId;
+    let settled: boolean = false;
+    let deadlineTimer: number = -1;
+    const finish = (pm: image.PixelMap | null): void => {
+      if (settled) {
+        if (pm !== null) {
+          try {
+            void pm.release();
+          } catch (_e) {
+          }
+        }
+        return;
+      }
+      settled = true;
+      if (deadlineTimer >= 0) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = -1;
+      }
+      if (this.pageDisposed || this.heroPopSnapSeq !== snapSeq) {
+        if (pm !== null) {
+          try {
+            void pm.release();
+          } catch (_e) {
+          }
+        }
+        return;
+      }
+      this.heroPopSnap = pm;
+      this.heroPopFrozen = true;
+      onDone();
+    };
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = -1;
+      finish(null);
+    }, 42);
+    try {
+      image.createPixelMapFromSurface(snapSid).then((pm: image.PixelMap) => {
+        if (settled || this.pageDisposed || this.heroPopSnapSeq !== snapSeq) {
+          try {
+            void pm.release();
+          } catch (_e) {
+          }
+          return;
+        }
+        let maxSide: number = 0;
+        try {
+          const info: image.ImageInfo = pm.getImageInfoSync();
+          maxSide = Math.max(info.size.width, info.size.height);
+        } catch (_e) {
+          maxSide = 0;
+        }
+        if (maxSide > 720) {
+          const ratio: number = 720 / maxSide;
+          pm.scale(ratio, ratio).then(() => {
+            finish(pm);
+          }).catch(() => {
+            finish(pm);
+          });
+          return;
+        }
+        finish(pm);
+      }).catch(() => {
+        finish(null);
+      });
+    } catch (_e) {
+      finish(null);
+    }
+  }
+
+  private triggerPopWithVisualPrep(hadPushInFlight: boolean): void {
+    const commitPop = (): void => {
+      if (this.pageDisposed) {
+        return;
+      }
+      this.silenceAllSlots(true);
+      if (hadPushInFlight) {
+        this.heroDeferredPopTimer = setTimeout(() => {
+          this.heroDeferredPopTimer = -1;
+          if (!this.pageDisposed) {
+            this.stack.pop();
+          }
+        }, 24);
+      } else {
+        this.stack.pop();
+      }
+    };
+    if (this.canHeroPopToOrb()) {
+      this.prepareHeroPopVisualsAsync(commitPop);
+      return;
+    }
+    commitPop();
   }
 
   private armHeroPushIfAvailable(): void {
@@ -2772,7 +2886,7 @@ export struct StoryPage {
         }
         this.clearHeroTimers();
         if (!this.heroPopFrozen) {
-          this.prepareHeroPopVisuals();
+          this.prepareHeroPopVisualsSyncFallback();
         }
         const snap: HeroSearchSnapshot | null = this.heroSource;
         DiagLog.record('HERO', 'story_pop start');
@@ -5181,6 +5295,7 @@ export struct StoryPage {
                       .width('100%')
                       .height('100%')
                       .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
+                      .syncLoad(this.heroPopFrozen)
                       .backgroundColor('#000000')
                   }
 
@@ -5202,6 +5317,7 @@ export struct StoryPage {
                   DanmakuOverlay({
                     items: this.danmakus,
                     isPlaying: this.isPlaying,
+                    pausedForTransition: this.heroActive,
                     dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
                     seekRevision: this.danmakuSeekRev,
                     currentMs: this.currentMs,
@@ -5985,20 +6101,7 @@ export struct StoryPage {
               this.pageActive = false;
               SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
               this.clearPendingNextPrefetch();
-              if (this.canHeroPopToOrb()) {
-                this.prepareHeroPopVisuals();
-              }
-              this.silenceAllSlots(true);
-              if (hadPushInFlight) {
-                this.heroDeferredPopTimer = setTimeout(() => {
-                  this.heroDeferredPopTimer = -1;
-                  if (!this.pageDisposed) {
-                    this.stack.pop();
-                  }
-                }, 24);
-              } else {
-                this.stack.pop();
-              }
+              this.triggerPopWithVisualPrep(hadPushInFlight);
             })
 
             Blank()
@@ -6382,7 +6485,8 @@ export struct StoryPage {
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearPendingNextPrefetch();
         if (this.canHeroPopToOrb()) {
-          this.prepareHeroPopVisuals();
+          this.triggerPopWithVisualPrep(hadPushInFlight);
+          return true;
         }
         this.silenceAllSlots(true);
         if (hadPushInFlight) {
@@ -6507,7 +6611,8 @@ export struct StoryPage {
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearPendingNextPrefetch();
       if (this.canHeroPopToOrb()) {
-        this.prepareHeroPopVisuals();
+        this.triggerPopWithVisualPrep(hadPushInFlight);
+        return true;
       }
       this.silenceAllSlots(true);
       if (hadPushInFlight) {

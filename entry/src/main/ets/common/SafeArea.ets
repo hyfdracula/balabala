@@ -60,6 +60,16 @@ export class SafeArea {
   private static accelFilterReady: boolean = false;
   private static gravitySampleSeen: boolean = false;
   private static gravityFallbackTimer: number = -1;
+  private static persistInsetsTimer: number = -1;
+  private static pendingPersistTop: number = -1;
+  private static pendingPersistBot: number = -1;
+
+  private static clearPersistInsetsTimer(): void {
+    if (SafeArea.persistInsetsTimer >= 0) {
+      clearTimeout(SafeArea.persistInsetsTimer);
+      SafeArea.persistInsetsTimer = -1;
+    }
+  }
 
   private static clearGravityFallbackTimer(): void {
     if (SafeArea.gravityFallbackTimer >= 0) {
@@ -420,28 +430,42 @@ export class SafeArea {
   }
 
   private static persistInsets(topVp: number, bottomVp: number): void {
-    if (SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp) {
+    if ((SafeArea.lastPersistedTop === topVp && SafeArea.lastPersistedBot === bottomVp) ||
+      (SafeArea.pendingPersistTop === topVp && SafeArea.pendingPersistBot === bottomVp)) {
       return;
     }
-    try {
-      const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
-      if (ctx === null) {
+    SafeArea.pendingPersistTop = topVp;
+    SafeArea.pendingPersistBot = bottomVp;
+    SafeArea.clearPersistInsetsTimer();
+    // 延后落盘，避免横竖屏旋转帧在主线程同步调用 preferences.getPreferencesSync / putSync / flush 导致掉帧
+    SafeArea.persistInsetsTimer = setTimeout(() => {
+      SafeArea.persistInsetsTimer = -1;
+      const saveTop: number = SafeArea.pendingPersistTop;
+      const saveBot: number = SafeArea.pendingPersistBot;
+      if ((saveTop <= 0 && saveBot <= 0) ||
+        (SafeArea.lastPersistedTop === saveTop && SafeArea.lastPersistedBot === saveBot)) {
         return;
       }
-      const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
-      const prevTop: string = p.getSync('lastTopInset', '') as string;
-      const prevBot: string = p.getSync('lastBottomInset', '') as string;
-      const nextTop: string = String(topVp);
-      const nextBot: string = String(bottomVp);
-      SafeArea.lastPersistedTop = topVp;
-      SafeArea.lastPersistedBot = bottomVp;
-      if (prevTop !== nextTop || prevBot !== nextBot) {
-        p.putSync('lastTopInset', nextTop);
-        p.putSync('lastBottomInset', nextBot);
-        void p.flush();
+      try {
+        const ctx: common.UIAbilityContext | null = AppCtx.abilityOrNull();
+        if (ctx === null) {
+          return;
+        }
+        const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
+        const prevTop: string = p.getSync('lastTopInset', '') as string;
+        const prevBot: string = p.getSync('lastBottomInset', '') as string;
+        const nextTop: string = String(saveTop);
+        const nextBot: string = String(saveBot);
+        SafeArea.lastPersistedTop = saveTop;
+        SafeArea.lastPersistedBot = saveBot;
+        if (prevTop !== nextTop || prevBot !== nextBot) {
+          p.putSync('lastTopInset', nextTop);
+          p.putSync('lastBottomInset', nextBot);
+          void p.flush();
+        }
+      } catch (_e) {
       }
-    } catch (_e) {
-    }
+    }, 600);
   }
 
   private static clearRotationGuardTimer(): void {
@@ -582,6 +606,7 @@ export class SafeArea {
   }
 
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
+    // 全屏态系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
     if (!forceWrite && (SafeArea.fullscreenActive || SafeArea.rotationInProgress)) {
       return;
     }
@@ -742,6 +767,8 @@ export class SafeArea {
     SafeArea.playerPortraitLocked = false;
     SafeArea.playerScreenLocked = false;
     SafeArea.playerOrientationTokens.clear();
+    AppStorage.setOrCreate('playerRouteActive', false);
+    SafeArea.clearPersistInsetsTimer();
     SafeArea.stopGravityRotationWatch();
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.mainWin = null;
@@ -788,13 +815,20 @@ export class SafeArea {
     if (token !== '') {
       SafeArea.playerOrientationTokens.add(token);
     }
+    if (AppStorage.get<boolean>('playerRouteActive') !== true) {
+      AppStorage.setOrCreate('playerRouteActive', true);
+    }
   }
 
   static leavePlayerOrientationScope(token: string): void {
     if (token !== '') {
       SafeArea.playerOrientationTokens.delete(token);
     }
-    if (SafeArea.playerOrientationTokens.size === 0 && SafeArea.onPlayerScopeEmptyHook !== null) {
+    const activeNow: boolean = SafeArea.playerOrientationTokens.size > 0;
+    if (AppStorage.get<boolean>('playerRouteActive') !== activeNow) {
+      AppStorage.setOrCreate('playerRouteActive', activeNow);
+    }
+    if (!activeNow && SafeArea.onPlayerScopeEmptyHook !== null) {
       SafeArea.onPlayerScopeEmptyHook();
     }
   }

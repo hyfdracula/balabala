@@ -154,7 +154,6 @@ struct HomeFeedCanvas {
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -458,11 +457,11 @@ struct HomeFeedCanvas {
   }
 
   private pagePadVp(): number {
-    return resolvePagePad(this.winWidthVp);
+    return resolvePagePad(this.feedWinWidthVp);
   }
 
   private bangumiItemWidthPercent(): string {
-    const cols: number = resolveBangumiColumns(this.winWidthVp);
+    const cols: number = resolveBangumiColumns(this.feedWinWidthVp);
     return (100 / cols).toFixed(4) + '%';
   }
 
@@ -850,7 +849,7 @@ struct HomeFeedCanvas {
   }
 
   private effectiveCols(): number {
-    return HomeLayoutCalc.colsFor(this.layoutMode, this.winWidthVp);
+    return HomeLayoutCalc.colsFor(this.layoutMode, this.feedWinWidthVp);
   }
 
   private recommendPageSize(): number {
@@ -1338,7 +1337,7 @@ struct HomeFeedCanvas {
     const holdOnCellular: boolean = NetUtil.isCellular() && (openCfg.dataSaverReadMode || openCfg.cellularWarn);
     if (openCfg.storyAutoVertical &&
       !holdOnCellular &&
-      this.winWidthVp < BREAKPOINT_SM_END &&
+      this.feedWinWidthVp < BREAKPOINT_SM_END &&
       isPortraitVideoCard(item)) {
       HeroTransition.clearPendingPlayerSource();
       HeroTransition.clearPendingStorySource();
@@ -1667,8 +1666,8 @@ struct HomeFeedCanvas {
                 }
                 .width('100%')
                 .height(210)
-                .displayCount(this.winWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 2 : 1)
-                .itemSpace(this.winWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 10 : 0)
+                .displayCount(this.feedWinWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 2 : 1)
+                .itemSpace(this.feedWinWidthVp >= BREAKPOINT_SM_END && this.heroItems().length >= 2 ? 10 : 0)
                 .borderRadius(Tokens.rLg)
                 .clip(true)
                 .autoPlay(this.immersiveCoverAutoPlay && this.isActive)
@@ -2154,6 +2153,7 @@ struct HomeChannelPane {
 export struct HomeTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('homeColumns') homeColumns: number = 2;
   @StorageLink('homeLayout') @Watch('onExternalLayoutChange') homeLayout: string = 'grid2';
   @StorageLink('homeSwipeMode') homeSwipeMode: string = 'anti';
@@ -2197,6 +2197,7 @@ export struct HomeTabPage {
   private layoutArmTimer: number = -1;
   private enterPreviewTimer: number = -1;
   private pendingEnterPreview: boolean = false;
+  private pendingWinWidthSync: boolean = false;
 
   aboutToAppear(): void {
     this.layoutMode = this.homeLayout;
@@ -2375,7 +2376,22 @@ export struct HomeTabPage {
     }
   }
 
+  private onPlayerRouteActiveChange(): void {
+    if (!this.playerRouteActive && this.pendingWinWidthSync) {
+      this.pendingWinWidthSync = false;
+      if (Math.abs(this.winWidthVp - this.feedWinWidthVp) > 1) {
+        this.onWinWidthChange();
+      }
+    }
+  }
+
   private onWinWidthChange(): void {
+    // 播放页在栈顶覆盖首页时（含全屏横竖屏旋转），暂缓后台 5 个频道与百张 MorphVideoCard 重排，彻底消除旋转掉帧
+    if (this.playerRouteActive) {
+      this.pendingWinWidthSync = true;
+      return;
+    }
+    this.pendingWinWidthSync = false;
     const prevWinW: number = this.feedWinWidthVp;
     const prevFeedW: number = this.feedWidthVp;
     const nextWinW: number = this.winWidthVp;
@@ -2582,6 +2598,10 @@ export struct HomeTabPage {
               this.lastHeroTouchAt = at;
             },
             onFeedWidthMeasure: (w: number) => {
+              if (this.playerRouteActive) {
+                this.pendingWinWidthSync = true;
+                return;
+              }
               if (Number.isFinite(w) && w > 180 && Math.abs(w - this.feedWidthVp) > 1) {
                 this.feedWidthVp = w;
               }
