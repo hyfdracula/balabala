@@ -688,3 +688,41 @@ export interface UploadedDynPic {
   imgSize: number;
   localUri: string;
 }
+
+/** 独立「听」模块单曲 / 音频条目模型（兼容普通 B 站稿件纯音频、分 P、合集、电台直播与本地离线缓存） */
+export interface AudioTrackItem {
+  key: string;
+  bvid: string;
+  aid: number;
+  cid: number;
+  title: string;
+  artist: string;
+  artistMid: number;
+  artistFace: string;
+  cover: string;
+  durationSec: number;
+  partLabel?: string;
+  isLive?: boolean;
+  roomId?: number;
+  localFilePath?: string;
+  sourceTag?: string;
+}
+
+/** 「听」模块本地自建歌单模型 */
+export interface LocalAudioPlaylist {
+  id: string;
+  name: string;
+  cover: string;
+  createdAt: number;
+  updatedAt: number;
+  tracks: AudioTrackItem[];
+}
+
+/** 音频队列持久化快照（冷启动恢复上次听单上下文） */
+export interface AudioQueueSnapshot {
+  queue: AudioTrackItem[];
+  index: number;
+  positionMs: number;
+  loopMode: string;
+  speed: number;
+}

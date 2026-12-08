@@ -132,6 +132,7 @@ const DOCK_LAYOUT_OPTIONS: PickOption[] = [
 const START_TAB_OPTIONS: PickOption[] = [
   { id: '0', label: '首页（默认）', desc: '启动应用直接进入首页推荐流' },
   { id: '1', label: '动态', desc: '启动应用直接进入关注动态流' },
+  { id: '3', label: '听', desc: '启动应用直接进入独立音频与歌单空间' },
   { id: '2', label: '我的', desc: '启动应用直接进入个人中心与稍后再看' }
 ];
 

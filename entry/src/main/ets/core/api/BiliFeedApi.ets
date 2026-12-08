@@ -2083,4 +2083,50 @@ export class BiliFeedApi {
       error: !vRes.ok && videos.length === 0 ? (vRes.message !== '' ? vRes.message : '搜索失败') : ''
     };
   }
+
+  /** 专供「听」音频空间的站内搜索（支持限定音乐区 tids=3 或全站播客/音频检索） */
+  static async searchMusicVideos(
+    keyword: string,
+    page: number = 1,
+    order: string = 'totalrank',
+    tids: number = 3
+  ): Promise<FeedResult> {
+    const kw: string = keyword.trim();
+    if (kw === '') {
+      return { items: [], error: '' };
+    }
+    const params: Record<string, string> = {
+      'search_type': 'video',
+      'keyword': kw,
+      'page': String(Math.max(1, page)),
+      'page_size': '20',
+      'order': order
+    };
+    if (tids > 0) {
+      params['tids'] = String(tids);
+    }
+    const res: HttpJsonResult = await BiliHttp.getWbiJson(
+      BILI_API_BASE + '/x/web-interface/wbi/search/type',
+      params
+    );
+    if (!res.ok || res.raw === null) {
+      return { items: [], error: res.message !== '' ? res.message : '搜索音频失败' };
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const list = data !== null ? data['result'] : undefined;
+    const out: VideoCardItem[] = [];
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const obj: Record<string, Object> | null = asObj(list[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const item: VideoCardItem | null = parseStandardVideo(obj, 'msv_' + tids + '_' + page, i);
+        if (item !== null) {
+          out.push(item);
+        }
+      }
+    }
+    return { items: HomeFilterEngine.filterVideosForScope(out, 'search'), error: '' };
+  }
 }

@@ -71,6 +71,8 @@ import {
 import { SettingsDanmakuPage } from '../feature/settings/SettingsDanmakuPage';
 import { ShellPage } from '../feature/shell/ShellPage';
 import { ShellTopBar } from '../feature/shell/ShellTopBar';
+import { AudioMiniBar } from '../feature/listen/AudioMiniBar';
+import { AudioPlayerPage } from '../feature/listen/AudioPlayerPage';
 import { StoryPage } from '../feature/story/StoryPage';
 import { UpSpacePage } from '../feature/up/UpSpacePage';
 
@@ -110,6 +112,8 @@ struct Index {
   @StorageLink('sysConfigTick') @Watch('onSysConfigTick') sysConfigTick: number = 0;
   @StorageLink('themeReq') @Watch('onThemeReq') themeReq: string = '';
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+  @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
 
   @State private themeMode: string = THEME_AUTO;
   @State private themeVeilOn: boolean = false;
@@ -176,10 +180,30 @@ struct Index {
   private exitConfirmOpen: boolean = false;
   private readonly bigImgDarkToken: string = SafeArea.newDarkToken('big_img');
 
+  private syncNavRouteState(): void {
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      AppStorage.setOrCreate('navStackDepth', names.length);
+      AppStorage.setOrCreate('navTopRoute', names.length > 0 ? names[names.length - 1] : '');
+    } catch (_e) {
+      AppStorage.setOrCreate('navStackDepth', 0);
+      AppStorage.setOrCreate('navTopRoute', '');
+    }
+  }
+
   aboutToAppear(): void {
     const cfg = PrefsStore.settings();
     this.themeMode = cfg.themeMode;
     SmartGrip.init(cfg.smartGripOn);
+    this.syncNavRouteState();
+    try {
+      this.stack.setInterception({
+        didShow: () => {
+          this.syncNavRouteState();
+        }
+      });
+    } catch (_ie) {
+    }
   }
 
   aboutToDisappear(): void {
@@ -265,6 +289,10 @@ struct Index {
       this.closeBigImg();
       return true;
     }
+    if (this.audioPlayerSheetOpen) {
+      this.audioPlayerSheetOpen = false;
+      return true;
+    }
     if (this.stack.size() > 0) {
       return false;
     }
@@ -285,6 +313,10 @@ struct Index {
   private handleShortcutBack(fromAltLeft: boolean): void {
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
+      return;
+    }
+    if (this.audioPlayerSheetOpen) {
+      this.audioPlayerSheetOpen = false;
       return;
     }
     if (KeyboardShortcuts.dispatchBack()) {
@@ -1914,6 +1946,25 @@ struct Index {
   }
 
   @Builder
+  audioPlayerCover() {
+    AudioPlayerPage({
+      onClose: () => {
+        this.audioPlayerSheetOpen = false;
+      },
+      onOpenVideo: (p: PlayerRouteParam) => {
+        HeroTransition.clearPendingPlayerSource();
+        if (p.isLive !== true && p.bvid !== '') {
+          PlayPreloadCache.warmVideo(p.bvid, p.cid);
+        }
+        this.stack.pushPathByName('player', p);
+      },
+      onOpenUpSpace: (up: UpSpaceRouteParam) => {
+        this.stack.pushPathByName('up_space', up);
+      }
+    })
+  }
+
+  @Builder
   shellTitleBar() {
     ShellTopBar()
   }
@@ -1924,7 +1975,7 @@ struct Index {
   }
 
   private isShellTopBarCollapsed(): boolean {
-    return (this.shellTab === 0 || this.shellTab === 1) && this.topBarAutoHide && this.topBarHidden;
+    return (this.shellTab === 0 || this.shellTab === 1 || this.shellTab === 3) && this.topBarAutoHide && this.topBarHidden;
   }
 
   build() {
@@ -2109,6 +2160,9 @@ struct Index {
         }
       })
 
+      // 全局悬浮迷你音频播放条（独立「听」模式跨页常驻）
+      AudioMiniBar()
+
       // 顶层液态玻璃弹簧 Toast 宿主
       Row() {
         GlassToastHost()
@@ -2116,6 +2170,18 @@ struct Index {
       .width('100%')
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
+
+      // 独立 0x0 锚点挂载全屏沉浸式音频播放器（BiliMusic 全功能音乐台）
+      Row()
+        .width(0)
+        .height(0)
+        .bindContentCover($$this.audioPlayerSheetOpen, this.audioPlayerCover(), {
+          modalTransition: ModalTransition.DEFAULT,
+          backgroundColor: Color.Transparent,
+          onDisappear: () => {
+            this.audioPlayerSheetOpen = false;
+          }
+        })
 
       // 独立 0x0 锚点挂载全屏模态大图查看器（覆盖半模态评论抽屉，支持一镜到底与默认平滑淡入双态 + SaveButton 保存原图）
       Row()
@@ -2196,6 +2262,11 @@ struct Index {
     })
     .keyboardShortcut('3', [ModifierKey.CTRL], () => {
       this.handleShortcutTab(2);
+    })
+    .keyboardShortcut('4', [ModifierKey.CTRL], () => {
+      if (this.listenEntryOn) {
+        this.handleShortcutTab(3);
+      }
     })
     .keyboardShortcut(FunctionKey.F11, [], () => {
       KeyboardShortcuts.dispatchPlayerAction('fullscreen');

@@ -830,6 +830,52 @@ export class BiliVideoApi {
           }
         }
       }
+      // 解析 Hi-Res 无损 (30251) 与杜比全景声 (30250) 音频轨（供「听」模式与高品质音频播放使用）
+      const flacObj: Record<string, Object> | null = asObj(dash['flac']);
+      if (flacObj !== null) {
+        const flacAudio: Record<string, Object> | null = asObj(flacObj['audio']);
+        if (flacAudio !== null) {
+          const ft: VideoStreamTrack | null = parseDashTrack(flacAudio);
+          if (ft !== null) {
+            if (ft.id <= 0) {
+              ft.id = 30251;
+              ft.label = qualityLabelOf(30251);
+            }
+            dashAudios.push(ft);
+          }
+        }
+      }
+      const dolbyObj: Record<string, Object> | null = asObj(dash['dolby']);
+      if (dolbyObj !== null) {
+        const rawDolby = dolbyObj['audio'];
+        if (Array.isArray(rawDolby)) {
+          for (let di = 0; di < rawDolby.length; di++) {
+            const da: Record<string, Object> | null = asObj(rawDolby[di] as Object);
+            if (da !== null) {
+              const dt: VideoStreamTrack | null = parseDashTrack(da);
+              if (dt !== null) {
+                if (dt.id <= 0) {
+                  dt.id = 30250;
+                  dt.label = qualityLabelOf(30250);
+                }
+                dashAudios.push(dt);
+              }
+            }
+          }
+        } else {
+          const daSingle: Record<string, Object> | null = asObj(rawDolby as Object);
+          if (daSingle !== null) {
+            const dt: VideoStreamTrack | null = parseDashTrack(daSingle);
+            if (dt !== null) {
+              if (dt.id <= 0) {
+                dt.id = 30250;
+                dt.label = qualityLabelOf(30250);
+              }
+              dashAudios.push(dt);
+            }
+          }
+        }
+      }
     }
 
     let durlUrl: string = '';
@@ -3183,6 +3229,52 @@ export class BiliVideoApi {
             const t: VideoStreamTrack | null = parseDashTrack(ao);
             if (t !== null) {
               dashAudios.push(t);
+            }
+          }
+        }
+      }
+      // 解析 Hi-Res 无损 (30251) 与杜比全景声 (30250) 音频轨（供「听」模式与高品质音频播放使用）
+      const flacObj: Record<string, Object> | null = asObj(dash['flac']);
+      if (flacObj !== null) {
+        const flacAudio: Record<string, Object> | null = asObj(flacObj['audio']);
+        if (flacAudio !== null) {
+          const ft: VideoStreamTrack | null = parseDashTrack(flacAudio);
+          if (ft !== null) {
+            if (ft.id <= 0) {
+              ft.id = 30251;
+              ft.label = qualityLabelOf(30251);
+            }
+            dashAudios.push(ft);
+          }
+        }
+      }
+      const dolbyObj: Record<string, Object> | null = asObj(dash['dolby']);
+      if (dolbyObj !== null) {
+        const rawDolby = dolbyObj['audio'];
+        if (Array.isArray(rawDolby)) {
+          for (let di = 0; di < rawDolby.length; di++) {
+            const da: Record<string, Object> | null = asObj(rawDolby[di] as Object);
+            if (da !== null) {
+              const dt: VideoStreamTrack | null = parseDashTrack(da);
+              if (dt !== null) {
+                if (dt.id <= 0) {
+                  dt.id = 30250;
+                  dt.label = qualityLabelOf(30250);
+                }
+                dashAudios.push(dt);
+              }
+            }
+          }
+        } else {
+          const daSingle: Record<string, Object> | null = asObj(rawDolby as Object);
+          if (daSingle !== null) {
+            const dt: VideoStreamTrack | null = parseDashTrack(daSingle);
+            if (dt !== null) {
+              if (dt.id <= 0) {
+                dt.id = 30250;
+                dt.label = qualityLabelOf(30250);
+              }
+              dashAudios.push(dt);
             }
           }
         }

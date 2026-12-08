@@ -58,6 +58,13 @@ const DYN_FILTER_TABS: SegmentOption[] = [
   { id: 'article', label: '专栏' }
 ];
 
+const LISTEN_SUB_TABS: SegmentOption[] = [
+  { id: 'music', label: '发现' },
+  { id: 'playlist', label: '歌单' },
+  { id: 'queue', label: '听单' },
+  { id: 'radio', label: '电台' }
+];
+
 export function setTopBarHidden(hidden: boolean): void {
   const cur: boolean | undefined = AppStorage.get<boolean>('topBarHidden');
   if (cur !== hidden) {
@@ -195,6 +202,11 @@ export struct ShellTopBar {
   @StorageLink('hideMessageEntry') hideMessageEntry: boolean = false;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
   @StorageLink('simpleMineShowMessage') simpleMineShowMessage: boolean = true;
+
+  // 独立「听」状态同步
+  @StorageLink('listenActiveSub') listenActiveSub: string = 'music';
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlaying') audioPlaying: boolean = false;
 
   @State private hdrEntered: boolean = true;
   @State private layoutSpinAngle: number = 0;
@@ -665,12 +677,60 @@ export struct ShellTopBar {
     .alignItems(VerticalAlign.Center)
   }
 
+  @Builder
+  listenTopBar() {
+    Row({ space: 10 }) {
+      SlidingSegment({
+        options: LISTEN_SUB_TABS,
+        selected: this.listenActiveSub,
+        compact: true,
+        floatingGlass: true,
+        capsuleWidth: this.homeTopCapsuleWidth(),
+        equalWidth: true,
+        sizePreset: this.normalizedTopBarWidth(),
+        onSelect: (id: string) => {
+          this.listenActiveSub = id;
+        }
+      })
+
+      Blank(0)
+        .hitTestBehavior(HitTestMode.None)
+
+      Row({ space: 8 }) {
+        if (this.audioActive) {
+          GlassSymbolButton({
+            symbol: this.audioPlaying ? $r('sys.symbol.music_fill') : $r('sys.symbol.headphones'),
+            label: '打开全屏音乐台',
+            btnSize: this.homeTopBtnSize(),
+            iconSize: this.homeTopIconSize(),
+            onTap: () => {
+              AppStorage.setOrCreate('audioPlayerSheetOpen', true);
+            }
+          })
+        }
+        GlassSymbolButton({
+          symbol: $r('sys.symbol.magnifyingglass'),
+          label: '搜歌与播客',
+          btnSize: this.homeTopBtnSize(),
+          iconSize: this.homeTopIconSize(),
+          onTap: () => {
+            AppStorage.setOrCreate('listenSearchFocusTick', Date.now());
+          }
+        })
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+    .alignItems(VerticalAlign.Center)
+  }
+
   private hasActiveSubRow(): boolean {
     return this.shellTab === 0 && this.homeActiveTab !== 'rcmd';
   }
 
   private isTopBarCollapsed(): boolean {
-    return (this.shellTab === 0 || this.shellTab === 1) && this.topBarAutoHide && this.topBarHidden;
+    return (this.shellTab === 0 || this.shellTab === 1 || this.shellTab === 3) && this.topBarAutoHide && this.topBarHidden;
   }
 
   private topBarHideAnim(): AnimateParam {
@@ -703,6 +763,8 @@ export struct ShellTopBar {
           this.homeTopBar()
         } else if (this.shellTab === 1) {
           this.dynamicTopBar()
+        } else if (this.shellTab === 3) {
+          this.listenTopBar()
         } else {
           this.mineTopBar()
         }

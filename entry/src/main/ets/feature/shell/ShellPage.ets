@@ -7,8 +7,10 @@ import { SmartGrip } from '../../common/SmartGrip';
 import { Tokens } from '../../common/Tokens';
 import { StoryRouteParam } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { DynamicTabPage } from '../dynamic/DynamicTabPage';
 import { HomeTabPage } from '../home/HomeTabPage';
+import { ListenTabPage } from '../listen/ListenTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
 import { setTopBarHidden } from './ShellTopBar';
 
@@ -37,6 +39,8 @@ export struct ShellPage {
   @StorageLink('dockHidden') dockHidden: boolean = false;
   @StorageLink('storyEntryOn') storyEntryOn: boolean = false;
   @StorageLink('swapSearchStoryBtn') swapSearchStoryBtn: boolean = false;
+  @StorageLink('listenEntryOn') @Watch('onListenEntryChanged') listenEntryOn: boolean = true;
+  @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
 
@@ -56,18 +60,30 @@ export struct ShellPage {
   }
 
   aboutToAppear(): void {
+    AudioPlayerManager.shared().initFromStorage();
     const saved: number | undefined = AppStorage.get<number>('shellTab');
-    if (saved !== undefined && saved >= 0 && saved <= 2) {
+    const maxTab: number = this.listenEntryOn ? 3 : 2;
+    if (saved !== undefined && saved >= 0 && saved <= maxTab) {
       this.tabIdx = saved;
     } else {
-      const defTab: number = Math.max(0, Math.min(2, PrefsStore.settings().defaultStartTab));
+      const defTabRaw: number = Math.max(0, Math.min(maxTab, PrefsStore.settings().defaultStartTab));
+      const defTab: number = (defTabRaw === 3 && !this.listenEntryOn) ? 0 : defTabRaw;
       this.tabIdx = defTab;
       AppStorage.setOrCreate('shellTab', defTab);
     }
   }
 
+  private onListenEntryChanged(): void {
+    if (!this.listenEntryOn && this.tabIdx === 3) {
+      this.tabIdx = 0;
+      AppStorage.setOrCreate('shellTab', 0);
+      setTopBarHidden(false);
+    }
+  }
+
   private onExternalShellTab(): void {
-    if (this.externalShellTab >= 0 && this.externalShellTab <= 2 && this.externalShellTab !== this.tabIdx) {
+    const maxTab: number = this.listenEntryOn ? 3 : 2;
+    if (this.externalShellTab >= 0 && this.externalShellTab <= maxTab && this.externalShellTab !== this.tabIdx) {
       this.tabIdx = this.externalShellTab;
       setTopBarHidden(false);
     }
@@ -100,17 +116,22 @@ export struct ShellPage {
   }
 
   private resolvedCapsuleWidth(): number {
+    const fourTabs: boolean = this.listenEntryOn;
     let desired: number;
     if (this.dockWidth === 'standard') {
-      desired = 248;
+      desired = fourTabs ? 276 : 248;
     } else if (this.dockWidth === 'compact') {
-      desired = 212;
+      desired = fourTabs ? 240 : 212;
     } else if (this.dockWidth === 'mini') {
-      desired = 182;
+      desired = fourTabs ? 212 : 182;
     } else {
-      const base: number = this.storyEntryOn ? 204 : 236;
+      const base: number = fourTabs
+        ? (this.storyEntryOn ? 236 : 268)
+        : (this.storyEntryOn ? 204 : 236);
       if (this.winWidthVp >= BREAKPOINT_SM_END) {
-        desired = this.storyEntryOn ? 220 : 256;
+        desired = fourTabs
+          ? (this.storyEntryOn ? 260 : 292)
+          : (this.storyEntryOn ? 220 : 256);
       } else {
         desired = this.winWidthVp < 370 ? base - 16 : base;
       }
@@ -136,6 +157,9 @@ export struct ShellPage {
     }
     if (i === 1) {
       return active ? $r('sys.symbol.bolt_fill') : $r('sys.symbol.bolt');
+    }
+    if (i === 3) {
+      return active ? $r('sys.symbol.headphones_fill') : $r('sys.symbol.headphones');
     }
     return active ? $r('sys.symbol.person_fill') : $r('sys.symbol.person');
   }
@@ -235,6 +259,9 @@ export struct ShellPage {
     Row() {
       this.dockTabButton(0, '首页')
       this.dockTabButton(1, '动态')
+      if (this.listenEntryOn) {
+        this.dockTabButton(3, '听')
+      }
       this.dockTabButton(2, '我的')
     }
     .width(this.resolvedCapsuleWidth())
@@ -394,6 +421,15 @@ export struct ShellPage {
           .width('100%')
           .height('100%')
           .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
+
+          if (this.listenEntryOn) {
+            Column() {
+              ListenTabPage()
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.tabIdx === 3 ? Visibility.Visible : Visibility.None)
+          }
         }
         .width('100%')
         .height('100%')

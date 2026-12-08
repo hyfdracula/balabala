@@ -251,7 +251,7 @@ export struct SettingsPage {
   private hasVisibleHomeRows(): boolean {
     return this.anyRowVis([
       'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
-      'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry'
+      'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry', 'listen_entry'
     ]) || (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn)
       || (this.isRowVis('swap_search_story') && this.cfg.storyEntryOn);
   }
@@ -1138,6 +1138,25 @@ export struct SettingsPage {
                       cardDelay: this.cardDelayOf('sc_home', 600),
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.swapSearchStoryBtn = v; });
+                      }
+                    })
+                  }
+                  if (this.isRowVis('listen_entry')) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry']) ||
+                      (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn) ||
+                      (this.isRowVis('swap_search_story') && this.cfg.storyEntryOn)) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.headphones'),
+                      title: '底部独立「听」音频入口',
+                      subtitle: '在底部导航栏显示独立「听」页签，融合 BiliMusic 歌单、纯音频连播与后台锁屏切歌',
+                      isOn: this.cfg.listenEntryOn,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.listenEntryOn = v; });
+                        Toast.ok(v ? '已开启独立「听」音频入口' : '已隐藏底部「听」入口');
                       }
                     })
                   }

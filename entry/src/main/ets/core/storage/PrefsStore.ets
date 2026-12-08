@@ -5,6 +5,9 @@ import {
   AccountProfile,
   AiChatMessage,
   AiSummaryItem,
+  AudioQueueSnapshot,
+  AudioTrackItem,
+  LocalAudioPlaylist,
   OfflineCacheFolder,
   OfflineCacheItem,
   SavedAccountEntry,
@@ -56,7 +59,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'play_settings', 'danmaku', 'gesture', 'sponsor',
   'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
   'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
-  'story_entry', 'swap_search_story',
+  'story_entry', 'swap_search_story', 'listen_entry',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
   'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive',
   'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
@@ -326,6 +329,8 @@ export interface AppSettings {
   immersiveCoverAutoPlay: boolean;
   storyEntryOn: boolean;
   swapSearchStoryBtn: boolean;
+  listenEntryOn: boolean; // 底栏独立「听」音频入口（融合 BiliMusic 纯音频体验）
+  audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
@@ -598,6 +603,8 @@ export function defaultAppSettings(): AppSettings {
     immersiveCoverAutoPlay: false,
     storyEntryOn: false,
     swapSearchStoryBtn: false,
+    listenEntryOn: true,
+    audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
     storyCommentExpandMode: 'auto',
@@ -1401,7 +1408,7 @@ export class PrefsStore {
         out.dockWidth = mergeStr('dockWidth', def.dockWidth);
         out.dockLayout = mergeStr('dockLayout', def.dockLayout);
         out.dockAutoHide = mergeBool('dockAutoHide', def.dockAutoHide);
-        out.defaultStartTab = Math.max(0, Math.min(2, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
+        out.defaultStartTab = Math.max(0, Math.min(3, Math.floor(mergeNum('defaultStartTab', def.defaultStartTab))));
         out.defaultHomeTab = mergeStr('defaultHomeTab', def.defaultHomeTab);
         out.upSpaceDefaultTab = mergeStr('upSpaceDefaultTab', def.upSpaceDefaultTab);
         out.backExitDirect = mergeBool('backExitDirect', def.backExitDirect);
@@ -1564,6 +1571,8 @@ export class PrefsStore {
         out.immersiveCoverAutoPlay = mergeBool('immersiveCoverAutoPlay', def.immersiveCoverAutoPlay);
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
+        out.listenEntryOn = mergeBool('listenEntryOn', def.listenEntryOn);
+        out.audioQualityPref = Math.max(0, Math.floor(mergeNum('audioQualityPref', def.audioQualityPref)));
         // 统一「竖屏视频直进 Story 沉浸刷」与「Story 视频自动竖屏连刷」为单一配置源 storyAutoVertical，
         // 兼容旧版两处独立配置：若旧版仅存 autoStoryForPortraitVideo 或曾单独开启过该项，则平滑继承并双向同步。
         const hasStoryAutoKey: boolean = typeof parsed['storyAutoVertical'] === 'boolean';
@@ -1991,6 +2000,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
     AppStorage.setOrCreate('storyEntryOn', cfg.storyEntryOn);
     AppStorage.setOrCreate('swapSearchStoryBtn', cfg.swapSearchStoryBtn);
+    AppStorage.setOrCreate('listenEntryOn', cfg.listenEntryOn);
+    AppStorage.setOrCreate('audioQualityPref', cfg.audioQualityPref);
     AppStorage.setOrCreate('immersiveCoverOn', cfg.immersiveCoverOn);
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
@@ -3301,5 +3312,180 @@ export class PrefsStore {
   static saveBigImgQuality(quality: string): void {
     const safe: string = (quality === 'orig' || quality === 'hd' || quality === 'std') ? quality : 'orig';
     PrefsStore.putStr('big_img_quality_v1', safe);
+  }
+
+  // ===================== 独立「听」模块：本地自建歌单、最近收听与播放队列快照 =====================
+
+  static loadLocalAudioPlaylists(): LocalAudioPlaylist[] {
+    const raw: string = PrefsStore.getStr('listen_local_playlists_v1', '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as LocalAudioPlaylist[];
+      if (!Array.isArray(arr)) {
+        return [];
+      }
+      const out: LocalAudioPlaylist[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        const pl: LocalAudioPlaylist = arr[i];
+        if (pl !== null && typeof pl === 'object' && typeof pl.id === 'string' && pl.id !== '') {
+          out.push({
+            id: pl.id,
+            name: typeof pl.name === 'string' && pl.name.trim() !== '' ? pl.name.trim() : '我的歌单',
+            cover: typeof pl.cover === 'string' ? pl.cover : '',
+            createdAt: typeof pl.createdAt === 'number' ? pl.createdAt : 0,
+            updatedAt: typeof pl.updatedAt === 'number' ? pl.updatedAt : 0,
+            tracks: Array.isArray(pl.tracks) ? pl.tracks : []
+          });
+        }
+      }
+      return out;
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static saveLocalAudioPlaylists(list: LocalAudioPlaylist[]): void {
+    const trimmed: LocalAudioPlaylist[] = list.length > 40 ? list.slice(0, 40) : list;
+    PrefsStore.putStr('listen_local_playlists_v1', JSON.stringify(trimmed));
+  }
+
+  static createLocalAudioPlaylist(name: string): LocalAudioPlaylist[] {
+    const clean: string = name.trim();
+    const list: LocalAudioPlaylist[] = PrefsStore.loadLocalAudioPlaylists();
+    if (clean === '') {
+      return list;
+    }
+    const now: number = Date.now();
+    list.unshift({
+      id: 'apl_' + String(now),
+      name: clean.slice(0, 32),
+      cover: '',
+      createdAt: now,
+      updatedAt: now,
+      tracks: []
+    });
+    PrefsStore.saveLocalAudioPlaylists(list);
+    return list;
+  }
+
+  static deleteLocalAudioPlaylist(playlistId: string): LocalAudioPlaylist[] {
+    const list: LocalAudioPlaylist[] = PrefsStore.loadLocalAudioPlaylists()
+      .filter((p: LocalAudioPlaylist) => p.id !== playlistId);
+    PrefsStore.saveLocalAudioPlaylists(list);
+    return list;
+  }
+
+  static addTrackToLocalAudioPlaylist(playlistId: string, track: AudioTrackItem): LocalAudioPlaylist[] {
+    const list: LocalAudioPlaylist[] = PrefsStore.loadLocalAudioPlaylists();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === playlistId) {
+        const tracks: AudioTrackItem[] = list[i].tracks;
+        let exists: boolean = false;
+        for (let j = 0; j < tracks.length; j++) {
+          if (tracks[j].key === track.key) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          tracks.unshift(track);
+          if (tracks.length > 300) {
+            tracks.splice(300);
+          }
+          if (list[i].cover === '' && track.cover !== '') {
+            list[i].cover = track.cover;
+          }
+          list[i].updatedAt = Date.now();
+        }
+        break;
+      }
+    }
+    PrefsStore.saveLocalAudioPlaylists(list);
+    return list;
+  }
+
+  static removeTrackFromLocalAudioPlaylist(playlistId: string, trackKey: string): LocalAudioPlaylist[] {
+    const list: LocalAudioPlaylist[] = PrefsStore.loadLocalAudioPlaylists();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === playlistId) {
+        list[i].tracks = list[i].tracks.filter((t: AudioTrackItem) => t.key !== trackKey);
+        list[i].cover = list[i].tracks.length > 0 ? list[i].tracks[0].cover : '';
+        list[i].updatedAt = Date.now();
+        break;
+      }
+    }
+    PrefsStore.saveLocalAudioPlaylists(list);
+    return list;
+  }
+
+  static loadRecentAudioTracks(): AudioTrackItem[] {
+    const raw: string = PrefsStore.getStr('listen_recent_tracks_v1', '');
+    if (raw === '') {
+      return [];
+    }
+    try {
+      const arr = JSON.parse(raw) as AudioTrackItem[];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  static recordRecentAudioTrack(track: AudioTrackItem): void {
+    if (PrefsStore.settings().incognitoMode || track.key === '') {
+      return;
+    }
+    const list: AudioTrackItem[] = PrefsStore.loadRecentAudioTracks()
+      .filter((t: AudioTrackItem) => t.key !== track.key);
+    list.unshift(track);
+    if (list.length > 60) {
+      list.splice(60);
+    }
+    PrefsStore.putStr('listen_recent_tracks_v1', JSON.stringify(list));
+  }
+
+  static clearRecentAudioTracks(): void {
+    PrefsStore.putStr('listen_recent_tracks_v1', '[]');
+  }
+
+  static loadAudioQueueSnapshot(): AudioQueueSnapshot | null {
+    const raw: string = PrefsStore.getStr('listen_queue_snap_v1', '');
+    if (raw === '') {
+      return null;
+    }
+    try {
+      const snap = JSON.parse(raw) as AudioQueueSnapshot;
+      if (snap === null || typeof snap !== 'object' || !Array.isArray(snap.queue) || snap.queue.length === 0) {
+        return null;
+      }
+      return {
+        queue: snap.queue,
+        index: typeof snap.index === 'number' ? Math.max(0, Math.min(snap.queue.length - 1, Math.floor(snap.index))) : 0,
+        positionMs: typeof snap.positionMs === 'number' && snap.positionMs > 0 ? Math.floor(snap.positionMs) : 0,
+        loopMode: (snap.loopMode === 'single' || snap.loopMode === 'random' || snap.loopMode === 'list') ? snap.loopMode : 'list',
+        speed: typeof snap.speed === 'number' && snap.speed >= 0.5 && snap.speed <= 2.0 ? snap.speed : 1.0
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  static saveAudioQueueSnapshot(snap: AudioQueueSnapshot | null): void {
+    if (snap === null || snap.queue.length === 0) {
+      PrefsStore.putStr('listen_queue_snap_v1', '');
+      return;
+    }
+    const cappedQueue: AudioTrackItem[] = snap.queue.length > 100 ? snap.queue.slice(0, 100) : snap.queue;
+    const clampedIdx: number = Math.max(0, Math.min(cappedQueue.length - 1, snap.index));
+    const cleanSnap: AudioQueueSnapshot = {
+      queue: cappedQueue,
+      index: clampedIdx,
+      positionMs: Math.max(0, Math.floor(snap.positionMs)),
+      loopMode: snap.loopMode,
+      speed: snap.speed
+    };
+    PrefsStore.putStr('listen_queue_snap_v1', JSON.stringify(cleanSnap));
   }
 }

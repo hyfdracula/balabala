@@ -97,6 +97,7 @@ import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
+import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
@@ -3940,6 +3941,44 @@ export struct PlayerPage {
     } else {
       Toast.ok(next ? '已切换「听视频」模式' : '已恢复视频画面');
     }
+  }
+
+  /** 将当前视频无缝移交至全局独立「听」引擎并退出视频页，实现跨页收听与歌单连播 */
+  private handoffToBackgroundListen(): void {
+    Haptics.tap();
+    const pos: number = this.avCtrl !== null ? this.avCtrl.getCurrentPosMs() : this.currentMs;
+    const card: VideoCardItem = {
+      id: 'pl_' + this.currentBvid + '_' + String(this.currentCid),
+      bvid: this.currentBvid,
+      aid: this.currentAid,
+      cid: this.currentCid,
+      title: this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title,
+      cover: this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover,
+      ownerName: this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName,
+      ownerMid: this.detail !== null && this.detail.ownerMid > 0 ? this.detail.ownerMid : this.param.ownerMid,
+      ownerFace: this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace,
+      viewCount: this.detail !== null ? this.detail.viewCount : 0,
+      danmakuCount: 0,
+      likeCount: 0,
+      duration: this.detail !== null && this.detail.duration > 0 ? this.detail.duration : this.param.duration,
+      pubdate: 0,
+      tname: this.detail !== null ? this.detail.tname : '',
+      badgeText: '',
+      isLive: this.param.isLive === true,
+      roomId: this.param.roomId ?? 0,
+      progressSec: 0
+    };
+    if (this.avCtrl !== null) {
+      this.avCtrl.silenceAndPauseNow(true);
+    }
+    void AudioPlayerManager.shared().handoffFromVideoPlayer(
+      card,
+      pos,
+      this.playlistItems.length > 0 ? this.playlistItems : undefined,
+      this.playlistIdx >= 0 ? this.playlistIdx : 0
+    );
+    Toast.ok('已转入全局「听」后台收听');
+    this.stack.pop();
   }
 
   private shouldKeepScreenOn(): boolean {
@@ -12982,19 +13021,35 @@ export struct PlayerPage {
               }
               .hitTestBehavior(HitTestMode.None)
               if (!this.screenLocked) {
-                Text('切换回视频画面')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#66FFFFFF')
-                  .border({ width: 0.5, color: '#40FFFFFF' })
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .hitTestBehavior(HitTestMode.Block)
-                  .onClick(() => {
-                    void this.toggleAudioOnlyMode();
-                  })
+                Row({ space: 10 }) {
+                  Text('切换回视频画面')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#FFFFFF')
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#66FFFFFF')
+                    .border({ width: 0.5, color: '#40FFFFFF' })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .hitTestBehavior(HitTestMode.Block)
+                    .onClick(() => {
+                      void this.toggleAudioOnlyMode();
+                    })
+                  Text('后台独立听')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accent)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .hitTestBehavior(HitTestMode.Block)
+                    .onClick(() => {
+                      this.handoffToBackgroundListen();
+                    })
+                }
+                .alignItems(VerticalAlign.Center)
+                .hitTestBehavior(HitTestMode.Transparent)
               }
             }
             .width('100%')

@@ -116,6 +116,8 @@ export class AvPlayerController {
   private static bgTaskListenersBound: boolean = false;
   private static bgTaskOpChain: Promise<void> = Promise.resolve();
   private static bgTaskStopTimer: number = -1;
+  // 后台跨曲自动切歌保活宽限截止时间戳：防止上一首 completed 到下一首异步拉流起播的 200~800ms 间隙误杀 AUDIO_PLAYBACK 长时任务
+  private static trackSwitchKeepAliveUntil: number = 0;
   private static cachedWantAgent: WantAgent | null = null;
   private static onBgTaskCancelCb: ((info: backgroundTaskManager.ContinuousTaskCancelInfo) => void) | null = null;
   private static onBgTaskSuspendCb: ((info: backgroundTaskManager.ContinuousTaskSuspendInfo) => void) | null = null;
@@ -223,6 +225,16 @@ export class AvPlayerController {
     }
   }
 
+  /** 为独立音频模式切歌续播延长后台长时任务保活窗口，避免后台异步拉流间隙被系统冻结 */
+  static extendBackgroundSwitchGrace(graceMs: number = 6500): void {
+    const safeMs: number = Math.max(1500, Math.min(15000, Math.floor(graceMs)));
+    AvPlayerController.trackSwitchKeepAliveUntil = Math.max(
+      AvPlayerController.trackSwitchKeepAliveUntil,
+      Date.now() + safeMs
+    );
+    AvPlayerController.clearBgTaskStopTimer();
+  }
+
   private static hasLiveBackgroundOwner(): boolean {
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
     if (owner === null || owner.disposed || !owner.avSessionEnabled) {
@@ -233,6 +245,9 @@ export class AvPlayerController {
     }
     if (!owner.canPlayInBackground()) {
       return false;
+    }
+    if (owner.audioOnlyActive && Date.now() < AvPlayerController.trackSwitchKeepAliveUntil) {
+      return true;
     }
     const st: string = owner.getState();
     return st === 'playing' || (owner.autoPlayNextPrepare && (st === 'initialized' || st === 'prepared'));
@@ -3832,7 +3847,8 @@ export class AvPlayerController {
     allowFastStart: boolean = true,
     directFallbackResolver?: () => Promise<string>,
     forceRebuild: boolean = false,
-    exactQuality: boolean = false
+    exactQuality: boolean = false,
+    preferredAudioQn: number = 0
   ): Promise<VideoStreamTrack | null> {
     if (this.disposed) {
       return null;
@@ -3918,11 +3934,13 @@ export class AvPlayerController {
     this.fallbackAltAudio = null;
     this.pendingSeekMs = startMs;
 
-    // 仅音频模式（听视频）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
+    // 仅音频模式（听视频 / 独立听）：只拉取 DASH 音频轨，大幅省流并支持后台持续播放
     if (audioOnly && bundle.dashAudios.length > 0) {
       this.pureAudioStream = true;
       this.notifyHdrState(false);
-      const targetAudioQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
+      const targetAudioQn: number = preferredAudioQn > 0
+        ? preferredAudioQn
+        : (NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality);
       const pickedAudioOnly: VideoStreamTrack = this.pickBestAudioTrack(bundle.dashAudios, targetAudioQn);
       const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
       const orderedAudioUrls: string[] = (cfg.audioIgnoreCdn && !enforceDirectCell)
@@ -4104,20 +4122,49 @@ export class AvPlayerController {
     return low.startsWith('avc');
   }
 
+  private audioQualityRank(id: number): number {
+    if (id === 30251) {
+      return 5; // Hi-Res 无损
+    }
+    if (id === 30250) {
+      return 4; // 杜比全景声
+    }
+    if (id === 30280) {
+      return 3; // 192K 高品质
+    }
+    if (id === 30232) {
+      return 2; // 132K 均衡
+    }
+    if (id === 30216) {
+      return 1; // 64K 省流
+    }
+    return 0;
+  }
+
   private pickBestAudioTrack(tracks: VideoStreamTrack[], targetAudioQn: number): VideoStreamTrack {
     for (let i = 0; i < tracks.length; i++) {
       if (tracks[i].id === targetAudioQn) {
         return tracks[i];
       }
     }
-    let best: VideoStreamTrack = tracks[0];
+    const targetRank: number = this.audioQualityRank(targetAudioQn);
+    let bestBelow: VideoStreamTrack | null = null;
+    let bestBelowRank: number = -1;
+    let lowestTrack: VideoStreamTrack = tracks[0];
+    let lowestRank: number = this.audioQualityRank(tracks[0].id);
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      if (t.id <= targetAudioQn && t.id > best.id) {
-        best = t;
+      const rk: number = this.audioQualityRank(t.id);
+      if (rk <= targetRank && (bestBelow === null || rk > bestBelowRank || (rk === bestBelowRank && t.bandwidth > bestBelow.bandwidth))) {
+        bestBelow = t;
+        bestBelowRank = rk;
+      }
+      if (rk < lowestRank) {
+        lowestRank = rk;
+        lowestTrack = t;
       }
     }
-    return best;
+    return bestBelow !== null ? bestBelow : lowestTrack;
   }
 
   private codecPriorityScore(codecs: string, prefer: string, hdrCandidate: boolean): number {
@@ -4481,7 +4528,12 @@ export class AvPlayerController {
    * - 启用起播准备/首帧看门狗，单节点超时或解封装报错自动重建 AVPlayer 切换下一候选；
    * - 严格屏蔽 seek / setSpeed / loop，杜绝鸿蒙 AVPlayer 直播态 5400102/5400106 异常。
    */
-  async loadLiveStream(candidates: string[], autoPlay: boolean = true, forceRebuild: boolean = true): Promise<void> {
+  async loadLiveStream(
+    candidates: string[],
+    autoPlay: boolean = true,
+    forceRebuild: boolean = true,
+    audioOnly: boolean = false
+  ): Promise<void> {
     if (this.disposed) {
       return;
     }
@@ -4525,7 +4577,8 @@ export class AvPlayerController {
       this.midRecoveryCount = 0;
     }
     this.firstFrameEmitted = false;
-    this.pureAudioStream = false;
+    this.audioOnlyActive = audioOnly;
+    this.pureAudioStream = audioOnly;
     this.pausedByAudioInterrupt = false;
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
@@ -4569,7 +4622,13 @@ export class AvPlayerController {
     await this.loadDirectUrlInternal(gen, attempt, primaryUrl, 0, forceRebuild, true);
   }
 
-  async loadDirectUrl(url: string, startMs: number = 0, autoPlay: boolean = true, forceRebuild: boolean = false): Promise<void> {
+  async loadDirectUrl(
+    url: string,
+    startMs: number = 0,
+    autoPlay: boolean = true,
+    forceRebuild: boolean = false,
+    audioOnly: boolean = false
+  ): Promise<void> {
     if (this.disposed || url === '') {
       return;
     }
@@ -4600,7 +4659,8 @@ export class AvPlayerController {
       this.midRecoveryCount = 0;
     }
     this.firstFrameEmitted = false;
-    this.pureAudioStream = false;
+    this.audioOnlyActive = audioOnly;
+    this.pureAudioStream = audioOnly;
     this.pausedByAudioInterrupt = false;
     this.bgInterruptedByAudioFocus = false;
     this.needsForegroundRecover = false;
@@ -5466,12 +5526,14 @@ export class AvPlayerController {
   }
 
   /** 若 video 类型会话不支持或设置 ENABLE_BACKGROUND_PLAY 失败，自动降级重建默认支持后台播放的 audio 会话 */
-  private async fallbackSessionToAudioMode(): Promise<void> {
+  private async fallbackSessionToAudioMode(markUnsupported: boolean = true): Promise<void> {
     const ctx = AppCtx.abilityOrNull();
     if (ctx === null || this.disposed || !this.avSessionEnabled || this.remoteCastActive) {
       return;
     }
-    AvPlayerController.bgPlayModeUnsupported = true;
+    if (markUnsupported) {
+      AvPlayerController.bgPlayModeUnsupported = true;
+    }
     this.sessionRebuildingUntil = Date.now() + 1800;
     DiagLog.record('AVS', 'fallback video -> audio session for background play');
     const oldSess: avSession.AVSession | null = AvPlayerController.sharedSession;
@@ -5671,9 +5733,14 @@ export class AvPlayerController {
           });
         }
         if (AvPlayerController.sharedSession === null) {
-          const wantAudioInit: boolean = !requireVideoForCast && AvPlayerController.bgPlayModeUnsupported &&
-            (this.canPlayInBackground() || this.remoteCastActive);
+          const wantAudioInit: boolean = !requireVideoForCast && (
+            this.pureAudioStream ||
+            (AvPlayerController.bgPlayModeUnsupported && (this.canPlayInBackground() || this.remoteCastActive))
+          );
           await AvPlayerController.createOrAdoptSharedSession(ctx, wantAudioInit ? 'audio' : 'video');
+        } else if (!requireVideoForCast && !this.remoteCastActive && this.pureAudioStream &&
+          AvPlayerController.sharedSessionType === 'video') {
+          await this.fallbackSessionToAudioMode(false);
         }
         if (this.disposed || !this.avSessionEnabled || AvPlayerController.sharedSession === null) {
           return;
