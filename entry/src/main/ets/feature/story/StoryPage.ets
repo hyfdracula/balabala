@@ -1,6 +1,7 @@
 import { image } from '@kit.ImageKit';
 import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
@@ -13,10 +14,12 @@ import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
+import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   CommentItem,
+  CommentJumpLink,
   DanmakuItem,
   FavFolderItem,
   PlayStreamBundle,
@@ -3445,7 +3448,7 @@ export struct StoryPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -3578,7 +3581,7 @@ export struct StoryPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -4123,7 +4126,7 @@ export struct StoryPage {
           .layoutWeight(1)
           .width('100%')
           .justifyContent(FlexAlign.Center)
-        } else if (this.subReplies.length === 0) {
+        } else if (this.subReplies.length === 0 && !(PrefsStore.settings().subReplyShowRoot && this.subRoot !== null)) {
           Column() {
             Text('暂无回复，来抢个沙发吧').fontSize(Tokens.fsFoot).fontColor(this.storyCommentDim2Color())
           }
@@ -4134,51 +4137,47 @@ export struct StoryPage {
           List({ space: 12 }) {
             if (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) {
               ListItem() {
-                Row({ space: 10 }) {
-                  Image(this.subRoot.avatar)
-                    .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
-                  Column({ space: 4 }) {
-                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                      Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .flexShrink(1)
-                      if (this.isStoryUpComment(this.subRoot)) {
-                        Text('UP')
-                          .fontSize(9.5)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                          .borderRadius(4)
-                          .backgroundColor(Tokens.accent)
-                          .margin({ left: 5 })
-                          .flexShrink(0)
+                SubReplyRootBlock({
+                  root: this.subRoot,
+                  replyCount: Math.max(this.subRoot.replyCount, this.subReplies.length),
+                  isUpOwner: this.isStoryUpComment(this.subRoot),
+                  isHighlighted: false,
+                  horizontalPad: 16,
+                  thumbSize: 70,
+                  keyPrefix: 'ssubr_',
+                  forceGlass: this.hdsOn,
+                  onOpenUpSpace: (rc: CommentItem) => {
+                    if (rc.mid > 0) {
+                      Haptics.tap();
+                      this.commentSheetOpen = false;
+                      const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
+                      this.stack.pushPathByName('up_space', up);
+                    }
+                  },
+                  onOpenLink: (link: CommentJumpLink) => {
+                    void BiliLinkNavigator.open({
+                      stack: this.stack,
+                      rawUrl: link.url !== '' ? link.url : link.key,
+                      titleHint: link.title,
+                      isPlayerOrStoryTop: true,
+                      onBeforeNavigate: () => {
+                        this.commentSheetOpen = false;
                       }
-                    }
-                    .width('100%')
-                    RichEmoteText({
-                      content: this.subRoot.content,
-                      fontSizeVal: Tokens.fsBody,
-                      fontColorVal: Tokens.fg,
-                      lineHeightVal: 20
-                    })
-                    if (this.subRoot.images !== undefined && this.subRoot.images.length > 0) {
-                      CommentImageStrip({
-                        images: this.subRoot.images,
-                        thumbSize: 70,
-                        keyPrefix: 'ssubr_' + this.subRoot.rpid
-                      })
-                    }
+                    });
                   }
-                  .layoutWeight(1).alignItems(HorizontalAlign.Start)
+                })
+              }
+            }
+            if (this.subReplies.length === 0 && !this.subLoading) {
+              ListItem() {
+                Column() {
+                  Text('暂无其他回复，在下方直接回复该评论')
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(this.storyCommentDim2Color())
                 }
                 .width('100%')
-                .padding({ left: 16, right: 16, top: 8, bottom: 10 })
-                .backgroundColor(this.storyCommentCardBg())
-                .alignItems(VerticalAlign.Top)
+                .padding({ top: 28, bottom: 20 })
+                .alignItems(HorizontalAlign.Center)
               }
             }
 
@@ -4272,7 +4271,20 @@ export struct StoryPage {
                       fontColorVal: Tokens.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content) && !this.isCommentExpanded('ssub_' + sc.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0
+                        ? PrefsStore.settings().commentFoldLines : 0,
+                      enableLinks: true,
+                      jumpLinks: sc.jumpLinks ?? [],
+                      onLinkClick: (link: CommentJumpLink) => {
+                        void BiliLinkNavigator.open({
+                          stack: this.stack,
+                          rawUrl: link.url !== '' ? link.url : link.key,
+                          titleHint: link.title,
+                          isPlayerOrStoryTop: true,
+                          onBeforeNavigate: () => {
+                            this.commentSheetOpen = false;
+                          }
+                        });
+                      }
                     })
 
                     if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(sc.content)) {
@@ -4349,7 +4361,7 @@ export struct StoryPage {
           .layoutWeight(1)
           .width('100%')
           .padding({
-            top: this.isCompactStoryCommentSheet() ? 6 : 10,
+            top: (PrefsStore.settings().subReplyShowRoot && this.subRoot !== null) ? 0 : (this.isCompactStoryCommentSheet() ? 6 : 10),
             bottom: this.isCompactStoryCommentSheet() ? 4 : 6
           })
           .scrollBar(BarState.Off)
@@ -4747,7 +4759,20 @@ export struct StoryPage {
                       fontColorVal: Tokens.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content) && !this.isCommentExpanded('sm_' + c.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0
+                        ? PrefsStore.settings().commentFoldLines : 0,
+                      enableLinks: true,
+                      jumpLinks: c.jumpLinks ?? [],
+                      onLinkClick: (link: CommentJumpLink) => {
+                        void BiliLinkNavigator.open({
+                          stack: this.stack,
+                          rawUrl: link.url !== '' ? link.url : link.key,
+                          titleHint: link.title,
+                          isPlayerOrStoryTop: true,
+                          onBeforeNavigate: () => {
+                            this.commentSheetOpen = false;
+                          }
+                        });
+                      }
                     })
 
                     if (PrefsStore.settings().commentFoldLines > 0 && this.isLongCommentText(c.content)) {
@@ -4830,7 +4855,10 @@ export struct StoryPage {
                                 fontSizeVal: 12,
                                 fontColorVal: this.storyCommentDimColor(),
                                 lineHeightVal: 17,
-                                maxLinesVal: 2
+                                maxLinesVal: 2,
+                                enableLinks: true,
+                                clickableLinks: false,
+                                jumpLinks: sr.jumpLinks ?? []
                               })
                             }
                             .layoutWeight(1)

@@ -3,9 +3,10 @@ import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelpe
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { CommentItem, UploadedDynPic } from '../../common/Types';
+import { CommentItem, CommentJumpLink, UploadedDynPic } from '../../common/Types';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { EMPTY_COMMENT_ITEM, isLongCommentText } from './PlayerModels';
 
@@ -163,6 +164,7 @@ export struct PlayerSubReplySheetView {
   onUnfoldAi: (key: string) => void = () => {};
   onBlockAiUser: (c: CommentItem) => void = () => {};
   onOpenUpSpace: (c: CommentItem) => void = () => {};
+  onOpenLink: (link: CommentJumpLink) => void = () => {};
   onToggleExpanded: (key: string) => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
   onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
@@ -241,62 +243,21 @@ export struct PlayerSubReplySheetView {
         List({ space: 12, scroller: this.scroller }) {
           if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) {
             ListItem() {
-              Row({ space: 10 }) {
-                Image(this.subRoot.avatar)
-                  .width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
-                Column({ space: 4 }) {
-                  Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                    Text(PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname) + '（楼主）')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1)
-                    if (this.isUpCommentFn(this.subRoot)) {
-                      Text('UP')
-                        .fontSize(9.5)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accent)
-                        .margin({ left: 5 })
-                        .flexShrink(0)
-                    }
-                    if (this.highlightSubRpid !== '' && this.highlightSubRpid === this.subRoot.rpid) {
-                      Text('定位评论')
-                        .fontSize(9.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accentSoft)
-                        .margin({ left: 5 })
-                        .flexShrink(0)
-                    }
-                  }
-                  .width('100%')
-                  RichEmoteText({
-                    content: this.subRoot.content,
-                    fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
-                  })
-                  if (this.subRoot.images !== undefined && this.subRoot.images.length > 0) {
-                    CommentImageStrip({
-                      images: this.subRoot.images,
-                      thumbSize: 72,
-                      keyPrefix: 'psubr_' + this.subRoot.rpid
-                    })
-                  }
+              SubReplyRootBlock({
+                root: this.subRoot,
+                replyCount: Math.max(this.subRoot.replyCount, this.subReplies.length),
+                isUpOwner: this.isUpCommentFn(this.subRoot),
+                isHighlighted: this.highlightSubRpid !== '' && this.highlightSubRpid === this.subRoot.rpid,
+                horizontalPad: 18,
+                thumbSize: 72,
+                keyPrefix: 'psubr_',
+                onOpenUpSpace: (c: CommentItem) => {
+                  this.onOpenUpSpace(c);
+                },
+                onOpenLink: (link: CommentJumpLink) => {
+                  this.onOpenLink(link);
                 }
-                .layoutWeight(1).alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .padding({ left: 18, right: 18, top: 10, bottom: 12 })
-              .backgroundColor(this.highlightSubRpid !== '' && this.highlightSubRpid === this.subRoot.rpid ? Tokens.accentSoft : Tokens.surface2)
-              .alignItems(VerticalAlign.Top)
+              })
             }
           }
           if (this.subReplies.length === 0 && !this.subLoading) {
@@ -407,7 +368,12 @@ export struct PlayerSubReplySheetView {
                       fontColorVal: Tokens.fg,
                       lineHeightVal: 20,
                       maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isExpanded('sub_' + c.rpid)
-                        ? PrefsStore.settings().commentFoldLines : 0
+                        ? PrefsStore.settings().commentFoldLines : 0,
+                      enableLinks: true,
+                      jumpLinks: c.jumpLinks ?? [],
+                      onLinkClick: (link: CommentJumpLink) => {
+                        this.onOpenLink(link);
+                      }
                     })
 
                     if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
@@ -520,7 +486,7 @@ export struct PlayerSubReplySheetView {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: 10, bottom: 8 })
+        .padding({ top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) ? 0 : 10, bottom: 8 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
         .nestedScroll({

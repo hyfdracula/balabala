@@ -1,3 +1,4 @@
+import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
@@ -422,34 +423,9 @@ function parseCommentObj(
   const replyCtrl: Record<string, Object> | null = asObj(raw['reply_control']);
   const upAction: Record<string, Object> | null = asObj(raw['up_action']);
 
-  let isGoods: boolean = false;
-  if (contentObj !== null) {
-    const jumpUrl: Record<string, Object> | null = asObj(contentObj['jump_url']);
-    if (jumpUrl !== null) {
-      const jKeys: string[] = Object.keys(jumpUrl);
-      for (let i = 0; i < jKeys.length; i++) {
-        const entry: Record<string, Object> | null = asObj(jumpUrl[jKeys[i]]);
-        const keyLow: string = jKeys[i].toLowerCase();
-        if (keyLow.indexOf('taobao') >= 0 || keyLow.indexOf('jd.com') >= 0 ||
-          keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0) {
-          isGoods = true;
-          break;
-        }
-        if (entry !== null) {
-          const extra: Record<string, Object> | null = asObj(entry['extra']);
-          if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
-            extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0)) {
-            isGoods = true;
-            break;
-          }
-          if (asStr(entry['icon_position']) !== '' && asStr(entry['prefix_icon']).indexOf('shop') >= 0) {
-            isGoods = true;
-            break;
-          }
-        }
-      }
-    }
-  }
+  const jumpMeta: CommentJumpExtractResult = extractCommentJumpMeta(contentObj);
+  const isGoods: boolean = jumpMeta.isGoods;
+  const jumpLinks = jumpMeta.jumpLinks;
 
   const blockGoods: boolean = PrefsStore.settings().blockGoodsComment;
   const subs: CommentItem[] = [];
@@ -530,6 +506,7 @@ function parseCommentObj(
     subReplies: subs,
     isGoods: isGoods,
     images: imgs,
+    jumpLinks: jumpLinks.length > 0 ? jumpLinks : undefined,
     upLiked: upLiked,
     upReplied: upReplied,
     sign: sign,

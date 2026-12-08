@@ -6,6 +6,7 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
@@ -14,12 +15,14 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   AiSummaryItem,
   ArticleDetailRouteParam,
   CommentItem,
+  CommentJumpLink,
   CommentJumpTarget,
   DynamicDetailRouteParam,
   DynamicFeedItem,
@@ -3003,7 +3006,7 @@ export struct MessagesPage {
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -3146,59 +3149,33 @@ export struct MessagesPage {
       } else {
         List({ space: 12, scroller: this.threadScroller }) {
           ListItem() {
-            Row({ space: 10 }) {
-              if (this.threadRoot.avatar !== '') {
-                Image(this.threadRoot.avatar)
-                  .width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
-              } else {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.person_fill')).fontSize(16).fontColor([Tokens.dim2])
+            SubReplyRootBlock({
+              root: this.threadRoot,
+              replyCount: Math.max(this.threadRoot.replyCount, this.threadReplies.length),
+              isUpOwner: this.threadRoot.isUpOwner,
+              isHighlighted: this.threadHighlightRpid === this.threadRoot.rpid,
+              horizontalPad: 16,
+              thumbSize: 72,
+              keyPrefix: 'msg_root_',
+              onOpenUpSpace: (rc: CommentItem) => {
+                if (rc.mid > 0) {
+                  Haptics.tap();
+                  this.threadSheetOpen = false;
+                  const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
+                  this.stack.pushPathByName('up_space', up);
                 }
-                .width(34).height(34).borderRadius(17).backgroundColor(Tokens.surface2)
-              }
-              Column({ space: 4 }) {
-                Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                  Text(PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '（楼主）')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .flexShrink(1)
-                  if (this.threadHighlightRpid === this.threadRoot.rpid) {
-                    Text('定位评论')
-                      .fontSize(9.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
-                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                      .borderRadius(4)
-                      .backgroundColor(Tokens.accentSoft)
-                      .margin({ left: 5 })
-                      .flexShrink(0)
+              },
+              onOpenLink: (link: CommentJumpLink) => {
+                void BiliLinkNavigator.open({
+                  stack: this.stack,
+                  rawUrl: link.url !== '' ? link.url : link.key,
+                  titleHint: link.title,
+                  onBeforeNavigate: () => {
+                    this.threadSheetOpen = false;
                   }
-                }
-                .width('100%')
-                RichEmoteText({
-                  content: this.threadRoot.content,
-                  fontSizeVal: Tokens.fsBody,
-                  fontColorVal: Tokens.fg,
-                  lineHeightVal: 20
-                })
-                if (this.threadRoot.images !== undefined && this.threadRoot.images.length > 0) {
-                  CommentImageStrip({
-                    images: this.threadRoot.images,
-                    thumbSize: 72,
-                    keyPrefix: 'msg_root_' + this.threadRoot.rpid
-                  })
-                }
+                });
               }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-            }
-            .width('100%')
-            .padding({ left: 16, right: 16, top: 10, bottom: 12 })
-            .backgroundColor(this.threadHighlightRpid === this.threadRoot.rpid ? Tokens.accentSoft : Tokens.surface2)
-            .alignItems(VerticalAlign.Top)
+            })
           }
 
           if (this.threadReplies.length === 0) {
@@ -3261,7 +3238,19 @@ export struct MessagesPage {
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
+                    lineHeightVal: 20,
+                    enableLinks: true,
+                    jumpLinks: c.jumpLinks ?? [],
+                    onLinkClick: (link: CommentJumpLink) => {
+                      void BiliLinkNavigator.open({
+                        stack: this.stack,
+                        rawUrl: link.url !== '' ? link.url : link.key,
+                        titleHint: link.title,
+                        onBeforeNavigate: () => {
+                          this.threadSheetOpen = false;
+                        }
+                      });
+                    }
                   })
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
@@ -3321,7 +3310,7 @@ export struct MessagesPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: 10, bottom: 8 })
+        .padding({ top: 0, bottom: 8 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({

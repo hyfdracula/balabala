@@ -7,6 +7,7 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -21,6 +22,7 @@ import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
+  CommentJumpLink,
   DynamicDetailRouteParam,
   DynamicFeedItem,
   DynamicLiveUpItem,
@@ -1751,7 +1753,19 @@ export struct DynamicTabPage {
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
+                    lineHeightVal: 20,
+                    enableLinks: true,
+                    jumpLinks: c.jumpLinks ?? [],
+                    onLinkClick: (link: CommentJumpLink) => {
+                      void BiliLinkNavigator.open({
+                        stack: this.stack,
+                        rawUrl: link.url !== '' ? link.url : link.key,
+                        titleHint: link.title,
+                        onBeforeNavigate: () => {
+                          this.commentSheetOpen = false;
+                        }
+                      });
+                    }
                   })
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({

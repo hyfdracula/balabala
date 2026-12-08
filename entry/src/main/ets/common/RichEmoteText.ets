@@ -1,11 +1,12 @@
+import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
 import { Haptics } from './Haptics';
 import { Tokens } from './Tokens';
-import { EmoteItem, EmotePackage } from './Types';
-import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
+import { CommentJumpLink, EmoteItem, EmotePackage } from './Types';
+import { BiliEmoteApi } from '../core/api/BiliEmoteApi';
 
 /**
- * B 站表情富文本组件（支持全量官方、装扮、UP 专属与动态内联表情）：
- * 使用 ArkUI 原生 Text + ImageSpan / Span 实现零重排混排。
+ * B 站表情与站内链接富文本组件（支持全量官方、装扮、UP 专属内联表情及 B 站站内链接高亮直达）：
+ * 使用 ArkUI 原生 Text + ImageSpan / SymbolSpan / Span 实现零重排混排。
  */
 @Component
 export struct RichEmoteText {
@@ -16,36 +17,97 @@ export struct RichEmoteText {
   @Prop maxLinesVal: number = 0;
   @Prop fillWidth: boolean = true;
   @Prop maxWidthVal: number = 0;
+  @Prop enableLinks: boolean = false;
+  @Prop clickableLinks: boolean = true;
+  @Prop jumpLinks: CommentJumpLink[] = [];
+  onLinkClick?: (link: CommentJumpLink) => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
 
   aboutToAppear(): void {
     void BiliEmoteApi.ensureRemoteLoaded();
   }
 
-  private segments(): EmoteSegment[] {
+  private segments(): RichTextSegment[] {
     const _rev: number = this.emoteMapRev;
     if (_rev < 0) {
       return [];
     }
-    return BiliEmoteApi.tokenize(this.content);
+    return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks);
+  }
+
+  private linkAccentColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accent;
+    }
+    return Tokens.accent;
+  }
+
+  private linkSymbolOf(kind: string): Resource {
+    if (kind === 'video' || kind === 'bangumi') {
+      return $r('sys.symbol.play_circle');
+    }
+    if (kind === 'live') {
+      return $r('sys.symbol.play_video');
+    }
+    if (kind === 'space') {
+      return $r('sys.symbol.person');
+    }
+    if (kind === 'article' || kind === 'opus' || kind === 'dynamic') {
+      return $r('sys.symbol.doc_plaintext');
+    }
+    return $r('sys.symbol.link');
+  }
+
+  private triggerLinkClick(seg: RichTextSegment): void {
+    if (this.onLinkClick === undefined || seg.url === '') {
+      return;
+    }
+    const item: CommentJumpLink = {
+      key: seg.linkKey,
+      title: seg.linkTitle,
+      url: seg.url,
+      kind: seg.linkKind
+    };
+    this.onLinkClick(item);
   }
 
   build() {
     Text() {
-      ForEach(this.segments(), (seg: EmoteSegment) => {
-        if (seg.isEmote && seg.url !== '') {
+      ForEach(this.segments(), (seg: RichTextSegment) => {
+        if (seg.segKind === 'emote' && seg.url !== '') {
           ImageSpan(seg.url)
             .width(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
             .height(seg.large ? (this.fontSizeVal + 14) : (this.fontSizeVal + 6))
             .objectFit(ImageFit.Contain)
             .verticalAlign(ImageSpanAlignment.CENTER)
             .margin({ left: 1.5, right: 1.5 })
+        } else if (seg.segKind === 'link_icon') {
+          SymbolSpan(this.linkSymbolOf(seg.linkKind))
+            .fontSize(Math.max(12, this.fontSizeVal - 0.5))
+            .fontColor([this.linkAccentColor()])
+        } else if (seg.segKind === 'link_text' && this.clickableLinks && this.onLinkClick !== undefined) {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.linkAccentColor())
+            .onClick(() => {
+              this.triggerLinkClick(seg);
+            })
+        } else if (seg.segKind === 'link_text') {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.linkAccentColor())
         } else {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
             .fontColor(this.fontColorVal)
         }
-      }, (seg: EmoteSegment, idx: number) => idx + '_' + (seg.isEmote ? ('e_' + seg.text + '_' + seg.url.length) : ('t_' + seg.text.length)))
+      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
     }
     .lineHeight(this.lineHeightVal)
     .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)

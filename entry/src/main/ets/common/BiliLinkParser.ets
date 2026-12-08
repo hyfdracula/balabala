@@ -2,7 +2,7 @@ import { Want } from '@kit.AbilityKit';
 import { avToBv, bvToAv } from '../core/net/Md5';
 
 export interface ParsedBiliLink {
-  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'shortlink'
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'shortlink'
   bvid: string;
   aid: number;
   cid: number;
@@ -13,6 +13,7 @@ export interface ParsedBiliLink {
   roomId: number;
   mid: number;
   articleId: string;
+  dynamicId?: string;
   shortUrl: string;
   sourceUri: string;
 }
@@ -157,6 +158,7 @@ function makeEmptyLink(kind: string, sourceUri: string): ParsedBiliLink {
     roomId: 0,
     mid: 0,
     articleId: '',
+    dynamicId: '',
     shortUrl: '',
     sourceUri: sourceUri
   };
@@ -346,14 +348,23 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
     }
   }
 
-  // 6. 专栏 / 图文动态（cv / opus）
+  // 6. 专栏 / 图文 / 动态（cv / opus / t.bilibili.com / dynamic）
   const cvMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/article\/(\d+)(?:\/|$)/i) ??
-    basePath.match(/(?:^|\/read\/|\/)cv(\d+)(?:\/|$)/i);
+    basePath.match(/(?:^|\/read\/|\/)cv(\d+)(?:\/|$)/i) ??
+    basePath.match(/bilibili\.com\/read\/mobile\/(\d+)(?:\/|$)/i);
   if (cvMatch !== null && cvMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('article', clean);
     out.articleId = cvMatch[1];
     return out;
+  }
+  if (lowerBase.indexOf('bilibili.com/read/mobile') >= 0) {
+    const mobileCvId: number = parsePositiveInt(params['id'] !== undefined ? safeDecode(params['id']) : undefined);
+    if (mobileCvId > 0) {
+      const out: ParsedBiliLink = makeEmptyLink('article', clean);
+      out.articleId = String(mobileCvId);
+      return out;
+    }
   }
   const opusMatch: RegExpMatchArray | null =
     basePath.match(/^bilibili:\/\/opus\/detail\/(\d+)(?:\/|$)/i) ??
@@ -361,6 +372,14 @@ export function parseBiliLink(rawInput: string, depth: number = 0): ParsedBiliLi
   if (opusMatch !== null && opusMatch.length > 1) {
     const out: ParsedBiliLink = makeEmptyLink('opus', clean);
     out.articleId = opusMatch[1];
+    return out;
+  }
+  const dynMatch: RegExpMatchArray | null =
+    basePath.match(/^bilibili:\/\/(?:following\/detail|dynamic)\/(\d+)(?:\/|$)/i) ??
+    basePath.match(/(?:t\.bilibili\.com|(?:m|www)\.bilibili\.com\/dynamic)\/(\d+)(?:\/|$)/i);
+  if (dynMatch !== null && dynMatch.length > 1) {
+    const out: ParsedBiliLink = makeEmptyLink('dynamic', clean);
+    out.dynamicId = dynMatch[1];
     return out;
   }
 

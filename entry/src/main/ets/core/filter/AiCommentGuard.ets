@@ -1159,6 +1159,7 @@ export class AiCommentGuard {
       subReplies: subReplies !== undefined ? subReplies : c.subReplies,
       isGoods: c.isGoods,
       images: c.images,
+      jumpLinks: c.jumpLinks,
       upLiked: c.upLiked,
       upReplied: c.upReplied,
       sign: c.sign,

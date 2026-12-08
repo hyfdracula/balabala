@@ -4,6 +4,8 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, resolveListColumns, resolvePagePad } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { DiagLog } from '../../common/DiagLog';
@@ -27,6 +29,7 @@ import {
   AiOutlinePart,
   AiSummaryItem,
   CommentItem,
+  CommentJumpLink,
   CommentJumpTarget,
   DanmakuItem,
   FansMedalItem,
@@ -2079,7 +2082,8 @@ export struct PlayerPage {
 
     const bvid: string = this.currentBvid;
     const cid: number = this.currentCid;
-    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true);
     const epId: number = this.currentEpId > 0 ? this.currentEpId : (this.param.epId ?? 0);
     if (!isBangumi && (bvid === '' || cid <= 0)) {
       return false;
@@ -4246,7 +4250,7 @@ export struct PlayerPage {
       likeCount: c.likeCount, replyCount: c.replyCount,
       isLiked: c.isLiked, isDisliked: c.isDisliked, ctime: c.ctime,
       location: c.location, isTop: c.isTop, isUpOwner: nextIsUp,
-      subReplies: nextSubs, isGoods: c.isGoods, images: c.images,
+      subReplies: nextSubs, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
       upLiked: c.upLiked, upReplied: c.upReplied,
       sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
       aiBotScore: nextIsUp ? undefined : c.aiBotScore,
@@ -5213,7 +5217,8 @@ export struct PlayerPage {
     seasonId: number,
     epId: number,
     preferredAid: number = 0,
-    forceAutoPlay: boolean = false
+    forceAutoPlay: boolean = false,
+    overrideStartMs: number = -1
   ): Promise<void> {
     const sessionSeq: number = ++this.videoSessionSeq;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
@@ -5321,9 +5326,14 @@ export struct PlayerPage {
           const allowAutoPlay: boolean = (forceAutoPlay || (bCfg.autoPlayOnEnter && (!bCfg.autoPlayWifiOnly || !NetUtil.isCellular()))) && this.isPlaybackPermitted();
           const bgmSavedSec: number = detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid, detail.cid) : 0;
           const bgmDurSec: number = detail.duration > 0 ? detail.duration : this.param.duration;
-          const startPosMs: number = (this.param.startMs !== undefined && this.param.startMs > 0)
+          const paramStartPos: number = (!this.switchedInPlace && this.param.startMs !== undefined && this.param.startMs > 0)
             ? this.param.startMs
-            : (bgmSavedSec >= 3 && (bgmDurSec <= 0 || bgmSavedSec < (bgmDurSec - 5)) ? bgmSavedSec * 1000 : 0);
+            : 0;
+          const startPosMs: number = overrideStartMs > 0
+            ? overrideStartMs
+            : (paramStartPos > 0
+              ? paramStartPos
+              : (bgmSavedSec >= 3 && (bgmDurSec <= 0 || bgmSavedSec < (bgmDurSec - 5)) ? bgmSavedSec * 1000 : 0));
           this.sessionAppliedResumeMs = startPosMs;
           const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
@@ -5934,7 +5944,8 @@ export struct PlayerPage {
     if (this.param.isLive === true) {
       return rid > 0;
     }
-    if ((this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true) {
+    if ((this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true)) {
       return epId > 0 || (this.currentBvid !== '' && this.currentCid > 0);
     }
     return this.currentBvid !== '' && this.currentCid > 0;
@@ -6053,7 +6064,8 @@ export struct PlayerPage {
     preferredAid: number = 0,
     forceStartZero: boolean = false,
     forceAutoPlay: boolean = false,
-    overrideResumeMs: number = -1
+    overrideResumeMs: number = -1,
+    overridePageIndex: number = 0
   ): Promise<void> {
     const prevBvid: string = this.currentBvid;
     const isVideoChanged: boolean = prevBvid !== '' && bvid !== prevBvid;
@@ -6201,8 +6213,13 @@ export struct PlayerPage {
 
     if (detail !== null) {
       let targetCid: number = preferredCid > 0 ? preferredCid : detail.cid;
-      if (preferredCid <= 0 && !isVideoChanged && this.param.pageIndex !== undefined && this.param.pageIndex > 1 && detail.pages.length > 0) {
-        const wantPage: number = Math.floor(this.param.pageIndex);
+      const desiredPage: number = overridePageIndex > 1
+        ? Math.floor(overridePageIndex)
+        : (!isVideoChanged && this.param.pageIndex !== undefined && this.param.pageIndex > 1
+          ? Math.floor(this.param.pageIndex)
+          : 0);
+      if (preferredCid <= 0 && desiredPage > 1 && detail.pages.length > 0) {
+        const wantPage: number = desiredPage;
         let matchedCid: number = 0;
         for (let pi = 0; pi < detail.pages.length; pi++) {
           if (detail.pages[pi].page === wantPage && detail.pages[pi].cid > 0) {
@@ -6920,8 +6937,151 @@ export struct PlayerPage {
     } else {
       void this.loadVideoSession(entry.bvid, entry.cid, entry.aid, false, false, entry.resumeMs);
     }
+    this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), entry.isBangumi);
     this.selectPanelTab(entry.activeTab, false);
     return true;
+  }
+
+  private switchToBangumiInPlace(link: ParsedBiliLink, titleHint: string): boolean {
+    if (this.param.isLive === true || (link.epId <= 0 && link.seasonId <= 0)) {
+      return false;
+    }
+    const safeSid: number = link.seasonId > 0 ? Math.floor(link.seasonId) : 0;
+    const safeEp: number = link.epId > 0 ? Math.floor(link.epId) : 0;
+    const safeStart: number = Number.isFinite(link.startMs) && link.startMs > 0 ? Math.floor(link.startMs) : 0;
+    const isSameEp: boolean = this.detail !== null && this.detail.isBangumi === true &&
+      safeEp > 0 && safeEp === this.currentEpId;
+    if (isSameEp && safeStart > 0) {
+      this.seekAndSync(safeStart);
+      Toast.info('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
+      return true;
+    }
+    this.pushVideoHistoryEntry(this.captureCurrentVideoHistoryEntry());
+    this.persistCurrentProgressNow();
+    this.switchingVideoSession = true;
+    this.isPlaying = false;
+    this.isBuffering = true;
+    this.firstFrameReady = false;
+    if (this.avCtrl !== null) {
+      this.avCtrl.pause();
+    }
+    this.switchedInPlace = true;
+    this.suppressStoryAutoRedirect = true;
+    this.pendingCommentJump = null;
+    this.highlightMainRpid = '';
+    this.highlightSubRpid = '';
+    this.subForceShowRoot = false;
+    HeroTransition.clearPendingPlayerSource();
+    this.updateVideoDimensions(16, 9);
+    this.liked = false;
+    this.coined = false;
+    this.faved = false;
+    this.bangumiFollowed = false;
+    this.descExpanded = PrefsStore.settings().defaultExpandDesc;
+    this.currentBvid = '';
+    this.currentAid = 0;
+    this.currentCid = 0;
+    this.currentEpId = safeEp;
+    const displayTitle: string = titleHint !== ''
+      ? titleHint
+      : (safeEp > 0 ? ('番剧 ep' + safeEp) : ('番剧 ss' + safeSid));
+    this.detail = {
+      bvid: '',
+      aid: 0,
+      cid: 0,
+      title: displayTitle,
+      desc: '',
+      cover: '',
+      duration: 0,
+      pubdate: 0,
+      tname: '',
+      ownerMid: 0,
+      ownerName: '',
+      ownerFace: '',
+      viewCount: 0,
+      danmakuCount: 0,
+      replyCount: 0,
+      favoriteCount: 0,
+      coinCount: 0,
+      shareCount: 0,
+      likeCount: 0,
+      pages: [],
+      isBangumi: true,
+      seasonId: safeSid > 0 ? safeSid : undefined
+    };
+    this.likeCount = 0;
+    this.related = [];
+    this.restoredRelatedBvid = '';
+    this.clearOwnerCardStats();
+    this.currentQuality = this.resolvePreferredSessionQuality();
+    this.hasPlayerDuration = false;
+    this.durationMs = 0;
+    this.currentMs = safeStart;
+    this.lastHeartbeatSec = Math.floor(safeStart / 1000);
+    this.danmakuSeekRev += 1;
+    this.controlsVisible = true;
+    this.scheduleAutoHideControls();
+    this.scrollIntroToTop();
+    this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), true);
+    this.selectPanelTab('intro', false);
+    PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+    void this.loadBangumiSession(safeSid, safeEp, 0, true, safeStart > 0 ? safeStart : -1);
+    return true;
+  }
+
+  private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: link.url !== '' ? link.url : link.key,
+      titleHint: link.title,
+      isPlayerOrStoryTop: true,
+      onBeforeNavigate: () => {
+        if (closeSubSheet) {
+          this.subSheetOpen = false;
+        }
+      },
+      onInPlaceVideo: (parsed: ParsedBiliLink, titleHint: string): boolean => {
+        if (this.param.isLive === true || parsed.bvid === '') {
+          return false;
+        }
+        const safeCid: number = Number.isFinite(parsed.cid) && parsed.cid > 0 ? Math.floor(parsed.cid) : 0;
+        const safePage: number = Number.isFinite(parsed.pageIndex) && parsed.pageIndex > 1 ? Math.floor(parsed.pageIndex) : 0;
+        const safeStart: number = Number.isFinite(parsed.startMs) && parsed.startMs > 0 ? Math.floor(parsed.startMs) : 0;
+        const isSame: boolean = parsed.bvid === this.currentBvid && (safeCid <= 0 || safeCid === this.currentCid) && safePage <= 1;
+        if (isSame && safeStart > 0) {
+          this.seekAndSync(safeStart);
+          Toast.info('已跳转至 ' + Format.duration(Math.floor(safeStart / 1000)));
+          return true;
+        }
+        const card: VideoCardItem = {
+          id: parsed.bvid,
+          bvid: parsed.bvid,
+          aid: parsed.aid > 0 ? parsed.aid : 0,
+          cid: safeCid,
+          title: titleHint !== '' ? titleHint : parsed.bvid,
+          cover: '',
+          ownerName: '',
+          ownerMid: 0,
+          ownerFace: '',
+          viewCount: 0,
+          danmakuCount: 0,
+          likeCount: 0,
+          duration: 0,
+          pubdate: 0,
+          tname: '',
+          badgeText: '',
+          isLive: false,
+          roomId: 0,
+          progressSec: 0
+        };
+        this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), false);
+        this.switchToVideo(card, false, true, true, undefined, safeStart > 0 ? safeStart : -1, safePage);
+        return true;
+      },
+      onInPlaceBangumi: (parsed: ParsedBiliLink, titleHint: string): boolean => {
+        return this.switchToBangumiInPlace(parsed, titleHint);
+      }
+    });
   }
 
   private switchToVideo(
@@ -6929,7 +7089,9 @@ export struct PlayerPage {
     keepTab: boolean = false,
     pushHistory: boolean = true,
     forceAutoPlay: boolean = false,
-    prevPlaylistIdx?: number
+    prevPlaylistIdx?: number,
+    overrideResumeMs: number = -1,
+    overridePageIndex: number = 0
   ): void {
     const targetBvid: string = item.bvid !== '' ? item.bvid : (item.aid > 0 ? avToBv(item.aid) : '');
     if (targetBvid === '') {
@@ -6997,7 +7159,7 @@ export struct PlayerPage {
     if (!keepTab) {
       this.selectPanelTab('intro', false);
     }
-    void this.loadVideoSession(targetBvid, item.cid, item.aid, false, forceAutoPlay);
+    void this.loadVideoSession(targetBvid, item.cid, item.aid, false, forceAutoPlay, overrideResumeMs, overridePageIndex);
   }
 
   private switchPart(part: VideoPagePart, forceAutoPlay: boolean = false): void {
@@ -7029,7 +7191,8 @@ export struct PlayerPage {
     this.playError = '';
     this.isBuffering = true;
 
-    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true);
     if (forceResync) {
       LocalMpdServer.shared().recycleMediaSession();
     }
@@ -8440,7 +8603,7 @@ export struct PlayerPage {
             likeCount: Math.max(0, cur.likeCount + (nextLike ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLike, isDisliked: false, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -8472,7 +8635,7 @@ export struct PlayerPage {
             replyCount: cur.replyCount, isLiked: nextDis ? false : cur.isLiked,
             isDisliked: nextDis, ctime: cur.ctime,
             location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -8825,6 +8988,9 @@ export struct PlayerPage {
           const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
           this.stack.pushPathByName('up_space', up);
         }
+      },
+      onOpenLink: (link: CommentJumpLink) => {
+        this.openCommentLink(link, true);
       },
       onToggleExpanded: (key: string) => {
         this.toggleCommentExpanded(key);
@@ -11342,7 +11508,12 @@ export struct PlayerPage {
                               fontColorVal: Tokens.fg,
                               lineHeightVal: 20,
                               maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content) && !this.isCommentExpanded(c.rpid)
-                                ? PrefsStore.settings().commentFoldLines : 0
+                                ? PrefsStore.settings().commentFoldLines : 0,
+                              enableLinks: true,
+                              jumpLinks: c.jumpLinks ?? [],
+                              onLinkClick: (link: CommentJumpLink) => {
+                                this.openCommentLink(link, false);
+                              }
                             })
 
                             if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
@@ -11410,7 +11581,7 @@ export struct PlayerPage {
                                           replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
                                           isDisliked: nextDis, ctime: c.ctime,
                                           location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
                                           upLiked: c.upLiked, upReplied: c.upReplied,
                                           sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
                                           aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
@@ -11451,7 +11622,7 @@ export struct PlayerPage {
                                         likeCount: Math.max(0, c.likeCount + (nextLike ? 1 : -1)),
                                         replyCount: c.replyCount, isLiked: nextLike, isDisliked: false, ctime: c.ctime,
                                         location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                        subReplies: c.subReplies, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
                                         upLiked: c.upLiked, upReplied: c.upReplied,
                                         sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
                                         aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit
@@ -11489,7 +11660,7 @@ export struct PlayerPage {
                                           replyCount: c.replyCount, isLiked: nextDis ? false : c.isLiked,
                                           isDisliked: nextDis, ctime: c.ctime,
                                           location: c.location, isTop: c.isTop, isUpOwner: c.isUpOwner,
-                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images,
+                                          subReplies: c.subReplies, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
                                           upLiked: c.upLiked, upReplied: c.upReplied,
                                           sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
                                           aiBotScore: c.aiBotScore, aiBotReason: c.aiBotReason, aiBotRuleHit: c.aiBotRuleHit

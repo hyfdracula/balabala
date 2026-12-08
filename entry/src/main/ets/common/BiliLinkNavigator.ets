@@ -1,0 +1,233 @@
+import { BiliHttp } from '../core/net/BiliHttp';
+import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
+import { IncomingLinkPayload, ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import { Haptics } from './Haptics';
+import { HeroTransition } from './HeroTransition';
+import { Toast } from './Toast';
+import {
+  ArticleDetailRouteParam,
+  DynamicDetailRouteParam,
+  DynamicFeedItem,
+  PlayerRouteParam,
+  UpSpaceRouteParam
+} from './Types';
+
+export interface InAppLinkOpenOptions {
+  stack: NavPathStack;
+  rawUrl: string;
+  titleHint?: string;
+  isPlayerOrStoryTop?: boolean;
+  onBeforeNavigate?: () => void;
+  onInPlaceVideo?: (link: ParsedBiliLink, titleHint: string) => boolean;
+  onInPlaceBangumi?: (link: ParsedBiliLink, titleHint: string) => boolean;
+}
+
+/**
+ * 评论区 / 站内链接统一跳转调度器：
+ * - 支持视频（BV/av + 分P/空降时间）、番剧（ep/ss）、直播间、UP 空间、专栏（cv）、图文（opus）、动态（t.bilibili.com/dynamic）；
+ * - 支持 b23.tv / b22.top / acg.tv 短链自动追踪重定向后再路由；
+ * - 在播放页/短视频页内跨模式跳转播放器时自动经由 Index 根路由接管，避免双播放器冲突。
+ */
+export class BiliLinkNavigator {
+  private static navSeq: number = 0;
+
+  private static dispatchViaRootIncoming(link: ParsedBiliLink): void {
+    const payload: IncomingLinkPayload = {
+      seq: ++BiliLinkNavigator.navSeq,
+      ts: Date.now(),
+      link: link
+    };
+    AppStorage.setOrCreate('incomingLinkReq', JSON.stringify(payload));
+  }
+
+  static buildSeedDynamic(dynId: string, titleHint: string): DynamicFeedItem {
+    return {
+      id: dynId,
+      type: '',
+      authorMid: 0,
+      authorName: '',
+      authorFace: '',
+      pubTime: '',
+      pubAction: '',
+      text: titleHint,
+      images: [],
+      videoBvid: '',
+      videoAid: 0,
+      videoTitle: '',
+      videoCover: '',
+      videoDurationText: '',
+      videoPlayText: '',
+      likeCount: 0,
+      commentCount: 0,
+      forwardCount: 0,
+      isLiked: false,
+      commentOid: '',
+      commentType: 17,
+      origAuthorName: '',
+      origText: '',
+      origVideoBvid: '',
+      origVideoTitle: '',
+      origVideoCover: ''
+    };
+  }
+
+  static async open(opts: InAppLinkOpenOptions): Promise<void> {
+    const cleanUrl: string = opts.rawUrl.trim();
+    if (cleanUrl === '') {
+      return;
+    }
+    const seq: number = ++BiliLinkNavigator.navSeq;
+    const titleHint: string = (opts.titleHint ?? '').trim();
+
+    let parsed: ParsedBiliLink | null = parseBiliLink(cleanUrl);
+    if (parsed === null) {
+      Toast.info('暂不支持跳转该链接');
+      return;
+    }
+
+    if (parsed.kind === 'shortlink' && parsed.shortUrl !== '') {
+      Haptics.tap();
+      Toast.info('正在解析链接...');
+      const resolved: string = await BiliHttp.resolveRedirectUrl(parsed.shortUrl);
+      if (seq !== BiliLinkNavigator.navSeq) {
+        return;
+      }
+      if (resolved === '') {
+        Toast.err('短链解析失败，请稍后重试');
+        return;
+      }
+      parsed = parseBiliLink(resolved);
+      if (parsed === null || parsed.kind === 'shortlink') {
+        Toast.info('暂不支持跳转该外部链接');
+        return;
+      }
+    } else {
+      Haptics.tap();
+    }
+
+    if (opts.onBeforeNavigate !== undefined) {
+      opts.onBeforeNavigate();
+    }
+
+    const fromPlayer: boolean = opts.isPlayerOrStoryTop === true;
+
+    if (parsed.kind === 'video' && parsed.bvid !== '') {
+      if (opts.onInPlaceVideo !== undefined && opts.onInPlaceVideo(parsed, titleHint)) {
+        return;
+      }
+      if (fromPlayer) {
+        BiliLinkNavigator.dispatchViaRootIncoming(parsed);
+        return;
+      }
+      HeroTransition.clearPendingPlayerSource();
+      const safeCid: number = Number.isFinite(parsed.cid) && parsed.cid > 0 ? Math.floor(parsed.cid) : 0;
+      const safePage: number = Number.isFinite(parsed.pageIndex) && parsed.pageIndex > 1 ? Math.floor(parsed.pageIndex) : 0;
+      const safeStart: number = Number.isFinite(parsed.startMs) && parsed.startMs > 0 ? Math.floor(parsed.startMs) : 0;
+      if (safeCid > 0 || safePage <= 1) {
+        PlayPreloadCache.warmVideo(parsed.bvid, safeCid);
+      }
+      const p: PlayerRouteParam = {
+        bvid: parsed.bvid,
+        aid: parsed.aid > 0 ? parsed.aid : 0,
+        cid: safeCid,
+        title: titleHint !== '' ? titleHint : parsed.bvid,
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        startMs: safeStart > 0 ? safeStart : undefined,
+        pageIndex: safePage > 1 ? safePage : undefined
+      };
+      opts.stack.pushPathByName('player', p);
+      return;
+    }
+
+    if (parsed.kind === 'bangumi' && (parsed.epId > 0 || parsed.seasonId > 0)) {
+      if (opts.onInPlaceBangumi !== undefined && opts.onInPlaceBangumi(parsed, titleHint)) {
+        return;
+      }
+      if (fromPlayer) {
+        BiliLinkNavigator.dispatchViaRootIncoming(parsed);
+        return;
+      }
+      HeroTransition.clearPendingPlayerSource();
+      const safeSid: number = parsed.seasonId > 0 ? Math.floor(parsed.seasonId) : 0;
+      const safeEp: number = parsed.epId > 0 ? Math.floor(parsed.epId) : 0;
+      const safeStart: number = Number.isFinite(parsed.startMs) && parsed.startMs > 0 ? Math.floor(parsed.startMs) : 0;
+      PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
+      const p: PlayerRouteParam = {
+        bvid: '',
+        aid: 0,
+        cid: 0,
+        title: titleHint !== '' ? titleHint : (safeEp > 0 ? ('番剧 ep' + safeEp) : ('番剧 ss' + safeSid)),
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        startMs: safeStart > 0 ? safeStart : undefined,
+        isBangumi: true,
+        seasonId: safeSid > 0 ? safeSid : undefined,
+        epId: safeEp > 0 ? safeEp : undefined
+      };
+      opts.stack.pushPathByName('player', p);
+      return;
+    }
+
+    if (parsed.kind === 'live' && parsed.roomId > 0) {
+      if (fromPlayer) {
+        BiliLinkNavigator.dispatchViaRootIncoming(parsed);
+        return;
+      }
+      HeroTransition.clearPendingPlayerSource();
+      const rid: number = Math.floor(parsed.roomId);
+      const p: PlayerRouteParam = {
+        bvid: '',
+        aid: rid,
+        cid: rid,
+        title: titleHint !== '' ? titleHint : ('直播间 ' + rid),
+        cover: '',
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        isLive: true,
+        roomId: rid
+      };
+      opts.stack.pushPathByName('player', p);
+      return;
+    }
+
+    if (parsed.kind === 'space' && parsed.mid > 0) {
+      const upParam: UpSpaceRouteParam = {
+        mid: Math.floor(parsed.mid),
+        name: titleHint !== '' ? titleHint : ('UID ' + Math.floor(parsed.mid)),
+        face: ''
+      };
+      opts.stack.pushPathByName('up_space', upParam);
+      return;
+    }
+
+    if ((parsed.kind === 'article' || parsed.kind === 'opus') && parsed.articleId !== '') {
+      const artParam: ArticleDetailRouteParam = {
+        id: parsed.articleId,
+        isOpus: parsed.kind === 'opus',
+        title: titleHint !== '' ? titleHint : undefined
+      };
+      opts.stack.pushPathByName('article_detail', artParam);
+      return;
+    }
+
+    const dynId: string = (parsed.dynamicId ?? '').trim();
+    if (parsed.kind === 'dynamic' && dynId !== '') {
+      const dp: DynamicDetailRouteParam = {
+        item: BiliLinkNavigator.buildSeedDynamic(dynId, titleHint)
+      };
+      opts.stack.pushPathByName('dynamic_detail', dp);
+      return;
+    }
+
+    Toast.info('暂不支持跳转该链接');
+  }
+}

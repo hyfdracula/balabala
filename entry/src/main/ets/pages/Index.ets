@@ -5,6 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { AppCtx } from '../common/AppCtx';
 import { BigImageZoomPane } from '../common/BigImageZoomPane';
+import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { FloatingBarSpec } from '../common/Chrome';
 import { DiagLog } from '../common/DiagLog';
@@ -1016,6 +1017,11 @@ struct Index {
         isOpus: link.kind === 'opus'
       };
       this.stack.pushPathByName('article_detail', artParam);
+    } else if (link.kind === 'dynamic' && (link.dynamicId ?? '') !== '') {
+      const dynParam: DynamicDetailRouteParam = {
+        item: BiliLinkNavigator.buildSeedDynamic(link.dynamicId ?? '', '')
+      };
+      this.stack.pushPathByName('dynamic_detail', dynParam);
     }
   }
 

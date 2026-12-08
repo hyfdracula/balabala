@@ -1,5 +1,6 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -9,11 +10,13 @@ import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
   ArticleDetailRouteParam,
   CommentItem,
+  CommentJumpLink,
   CommentJumpTarget,
   UpSpaceRouteParam,
   UploadedDynPic
@@ -634,7 +637,7 @@ export struct ArticleDetailPage {
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -663,7 +666,7 @@ export struct ArticleDetailPage {
             likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
             replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
             ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
             upLiked: cur.upLiked, upReplied: cur.upReplied,
             sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
             aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
@@ -793,6 +796,19 @@ export struct ArticleDetailPage {
     });
   }
 
+  private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
+    void BiliLinkNavigator.open({
+      stack: this.stack,
+      rawUrl: link.url !== '' ? link.url : link.key,
+      titleHint: link.title,
+      onBeforeNavigate: () => {
+        if (closeSubSheet) {
+          this.subSheetOpen = false;
+        }
+      }
+    });
+  }
+
   @Builder
   subReplyDrawer() {
     Column({ space: 0 }) {
@@ -841,52 +857,26 @@ export struct ArticleDetailPage {
         List({ space: 12, scroller: this.subListScroller }) {
           if (this.subTarget !== null) {
             ListItem() {
-              Row({ space: 10 }) {
-                Image(this.subTarget.avatar)
-                  .width(32).height(32).borderRadius(16).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
-                Column({ space: 4 }) {
-                  Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
-                    Text(PrefsStore.formatUpName(this.subTarget.mid, this.subTarget.uname) + '（楼主）')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .flexShrink(1)
-                    if (this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid) {
-                      Text('定位评论')
-                        .fontSize(9.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accentSoft)
-                        .margin({ left: 5 })
-                        .flexShrink(0)
-                    }
+              SubReplyRootBlock({
+                root: this.subTarget,
+                replyCount: Math.max(this.subTarget.replyCount, this.subReplies.length),
+                isUpOwner: this.subTarget.isUpOwner || (this.authorMid > 0 && this.subTarget.mid > 0 && this.subTarget.mid === this.authorMid),
+                isHighlighted: this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid,
+                horizontalPad: 16,
+                thumbSize: 72,
+                keyPrefix: 'asubr_',
+                onOpenUpSpace: (rc: CommentItem) => {
+                  if (rc.mid > 0) {
+                    Haptics.tap();
+                    this.subSheetOpen = false;
+                    const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
+                    this.stack.pushPathByName('up_space', up);
                   }
-                  .width('100%')
-                  RichEmoteText({
-                    content: this.subTarget.content,
-                    fontSizeVal: Tokens.fsBody,
-                    fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
-                  })
-                  if (this.subTarget.images !== undefined && this.subTarget.images.length > 0) {
-                    CommentImageStrip({
-                      images: this.subTarget.images,
-                      thumbSize: 72,
-                      keyPrefix: 'asubr_' + this.subTarget.rpid
-                    })
-                  }
+                },
+                onOpenLink: (link: CommentJumpLink) => {
+                  this.openCommentLink(link, true);
                 }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .padding({ left: 16, right: 16, top: 10, bottom: 12 })
-              .backgroundColor(this.highlightSubRpid !== '' && this.highlightSubRpid === this.subTarget.rpid ? Tokens.accentSoft : Tokens.surface2)
-              .alignItems(VerticalAlign.Top)
+              })
             }
           }
           if (this.subReplies.length === 0 && !this.subLoading) {
@@ -952,7 +942,12 @@ export struct ArticleDetailPage {
                     content: c.content,
                     fontSizeVal: Tokens.fsBody,
                     fontColorVal: Tokens.fg,
-                    lineHeightVal: 20
+                    lineHeightVal: 20,
+                    enableLinks: true,
+                    jumpLinks: c.jumpLinks ?? [],
+                    onLinkClick: (link: CommentJumpLink) => {
+                      this.openCommentLink(link, true);
+                    }
                   })
                   if (c.images !== undefined && c.images.length > 0) {
                     CommentImageStrip({
@@ -1012,7 +1007,7 @@ export struct ArticleDetailPage {
         }
         .layoutWeight(1)
         .width('100%')
-        .padding({ top: 10, bottom: 8 })
+        .padding({ top: this.subTarget !== null ? 0 : 10, bottom: 8 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .nestedScroll({
@@ -1439,7 +1434,12 @@ export struct ArticleDetailPage {
                           content: c.content,
                           fontSizeVal: Tokens.fsBody,
                           fontColorVal: Tokens.fg,
-                          lineHeightVal: 20
+                          lineHeightVal: 20,
+                          enableLinks: true,
+                          jumpLinks: c.jumpLinks ?? [],
+                          onLinkClick: (link: CommentJumpLink) => {
+                            this.openCommentLink(link, false);
+                          }
                         })
                         if (c.images !== undefined && c.images.length > 0) {
                           CommentImageStrip({

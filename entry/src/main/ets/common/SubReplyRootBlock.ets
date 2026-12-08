@@ -1,0 +1,287 @@
+import { PrefsStore } from '../core/storage/PrefsStore';
+import { CommentImageStrip } from './CommentPicHelper';
+import { Format } from './Format';
+import { Haptics } from './Haptics';
+import { RichEmoteText } from './RichEmoteText';
+import { Toast } from './Toast';
+import { Tokens } from './Tokens';
+import { CommentItem, CommentJumpLink } from './Types';
+
+const DEFAULT_EMPTY_ROOT: CommentItem = {
+  rpid: '',
+  oid: '',
+  type: 1,
+  mid: 0,
+  uname: '',
+  avatar: '',
+  level: 0,
+  content: '',
+  likeCount: 0,
+  replyCount: 0,
+  isLiked: false,
+  ctime: 0,
+  location: '',
+  isTop: false,
+  isUpOwner: false,
+  subReplies: []
+};
+
+/**
+ * 评论楼中楼「楼主原评论 + 视觉隔断槽 + 相关回复区标题」统一组件：
+ * 清晰区分楼主原评论与下方楼中楼回复列表，适配浅色、深色、纯黑与 HDS 玻璃态半模态。
+ */
+@Component
+export struct SubReplyRootBlock {
+  @Prop root: CommentItem = DEFAULT_EMPTY_ROOT;
+  @Prop replyCount: number = 0;
+  @Prop isUpOwner: boolean = false;
+  @Prop isHighlighted: boolean = false;
+  @Prop horizontalPad: number = 16;
+  @Prop thumbSize: number = 72;
+  @Prop keyPrefix: string = 'subr_';
+  @Prop forceGlass: boolean = false;
+
+  onOpenUpSpace?: (c: CommentItem) => void;
+  onOpenLink?: (link: CommentJumpLink) => void;
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('hdsGlass') hdsOn: boolean = true;
+
+  private accentColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accent;
+    }
+    return Tokens.accent;
+  }
+
+  private accentSoftColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accentSoft;
+    }
+    return Tokens.accentSoft;
+  }
+
+  private isGlassSurface(): boolean {
+    return this.forceGlass || this.hdsOn;
+  }
+
+  private dividerBandColor(): string {
+    if (this.isGlassSurface()) {
+      return this.themeDark ? '#42000000' : '#140F172A';
+    }
+    return this.themeDark ? Tokens.bg : Tokens.bgEl;
+  }
+
+  private dividerHairlineColor(): string {
+    if (this.isGlassSurface()) {
+      return this.themeDark ? '#24FFFFFF' : '#1A0F172A';
+    }
+    return Tokens.line;
+  }
+
+  private sectionSoftLineColor(): string {
+    if (this.isGlassSurface()) {
+      return this.themeDark ? '#1FFFFFFF' : '#140F172A';
+    }
+    return Tokens.lineSoft;
+  }
+
+  build() {
+    Column({ space: 0 }) {
+      // 1. 楼主原评论区
+      Row({ space: 10 }) {
+        if (this.root.avatar !== '') {
+          Image(this.root.avatar)
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
+                this.onOpenUpSpace(this.root);
+              }
+            })
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.person_fill'))
+              .fontSize(16)
+              .fontColor([Tokens.dim2])
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(Tokens.surface2)
+        }
+
+        Column({ space: 5 }) {
+          Row({ space: 6 }) {
+            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+              Text(PrefsStore.formatUpName(this.root.mid, this.root.uname))
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              Text('楼主')
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.accentColor())
+                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                .borderRadius(4)
+                .backgroundColor(this.accentSoftColor())
+                .margin({ left: 5 })
+                .flexShrink(0)
+              if (this.isUpOwner) {
+                Text('UP')
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                  .borderRadius(4)
+                  .backgroundColor(this.accentColor())
+                  .margin({ left: 5 })
+                  .flexShrink(0)
+              }
+              if (this.root.level > 0) {
+                Text('LV' + this.root.level)
+                  .fontSize(9)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .backgroundColor(Tokens.levelBg)
+                  .margin({ left: 5 })
+                  .flexShrink(0)
+              }
+              if (this.isHighlighted) {
+                Text('定位评论')
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.accentColor())
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                  .borderRadius(4)
+                  .backgroundColor(this.accentSoftColor())
+                  .margin({ left: 5 })
+                  .flexShrink(0)
+              }
+            }
+            .layoutWeight(1)
+
+            if (this.root.ctime > 0) {
+              Text(Format.relativeTime(this.root.ctime))
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+                .flexShrink(0)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          RichEmoteText({
+            content: this.root.content,
+            fontSizeVal: Tokens.fsBody,
+            fontColorVal: Tokens.fg,
+            lineHeightVal: 20,
+            enableLinks: true,
+            jumpLinks: this.root.jumpLinks ?? [],
+            onLinkClick: this.onOpenLink
+          })
+
+          if (this.root.images !== undefined && this.root.images.length > 0) {
+            CommentImageStrip({
+              images: this.root.images,
+              thumbSize: this.thumbSize,
+              keyPrefix: this.keyPrefix + this.root.rpid
+            })
+          }
+
+          if (this.root.likeCount > 0 || this.root.upLiked === true || this.root.location !== '') {
+            Row({ space: 10 }) {
+              if (this.root.likeCount > 0) {
+                Row({ space: 3 }) {
+                  SymbolGlyph(this.root.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                    .fontSize(12)
+                    .fontColor([this.root.isLiked ? this.accentColor() : Tokens.dim2])
+                  Text(Format.count(this.root.likeCount))
+                    .fontSize(11)
+                    .fontColor(this.root.isLiked ? this.accentColor() : Tokens.dim2)
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              if (this.root.upLiked === true) {
+                Text('UP主觉得很赞')
+                  .fontSize(10)
+                  .fontColor(this.accentColor())
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .backgroundColor(this.accentSoftColor())
+              }
+              if (this.root.location !== '') {
+                Text(this.root.location.replace('IP属地：', ''))
+                  .fontSize(10.5)
+                  .fontColor(Tokens.dim2)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .padding({ top: 2 })
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 12, bottom: 14 })
+      .backgroundColor(this.isHighlighted ? this.accentSoftColor() : Color.Transparent)
+      .alignItems(VerticalAlign.Top)
+      .parallelGesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            if (Format.copyText(this.root.content)) {
+              Haptics.success();
+              Toast.ok('已复制楼主评论');
+            }
+          })
+      )
+
+      // 2. 楼主与楼中楼回复之间的明显隔断槽
+      Row()
+        .width('100%')
+        .height(8)
+        .backgroundColor(this.dividerBandColor())
+        .border({
+          width: { top: 0.5, bottom: 0.5 },
+          color: this.dividerHairlineColor()
+        })
+
+      // 3. 楼中楼回复列表分组标题栏
+      Row({ space: 6 }) {
+        Row()
+          .width(3)
+          .height(12)
+          .borderRadius(1.5)
+          .backgroundColor(this.accentColor())
+        Text(this.replyCount > 0 ? ('相关回复共 ' + this.replyCount + ' 条') : '相关回复')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+      }
+      .width('100%')
+      .padding({ left: this.horizontalPad, right: this.horizontalPad, top: 11, bottom: 9 })
+      .alignItems(VerticalAlign.Center)
+      .border({
+        width: { bottom: 0.5 },
+        color: this.sectionSoftLineColor()
+      })
+    }
+    .width('100%')
+  }
+}

@@ -230,6 +230,13 @@ export interface DynamicFeedItem {
   origItem?: DynamicFeedItem;
 }
 
+export interface CommentJumpLink {
+  key: string;
+  title: string;
+  url: string;
+  kind: string; // 'video' | 'bangumi' | 'live' | 'space' | 'article' | 'opus' | 'dynamic' | 'shortlink'
+}
+
 export interface CommentItem {
   rpid: string;
   oid: string;
@@ -249,6 +256,7 @@ export interface CommentItem {
   subReplies: CommentItem[];
   isGoods?: boolean;
   images?: string[];
+  jumpLinks?: CommentJumpLink[];
   isDisliked?: boolean;
   upLiked?: boolean;
   upReplied?: boolean;

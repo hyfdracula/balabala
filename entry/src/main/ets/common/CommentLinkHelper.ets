@@ -1,0 +1,528 @@
+import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
+import { ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import { CommentJumpLink } from './Types';
+
+export interface CommentJumpExtractResult {
+  isGoods: boolean;
+  jumpLinks: CommentJumpLink[];
+}
+
+export interface RichTextSegment {
+  segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text'
+  text: string;
+  url: string;
+  large: boolean;
+  linkKind: string;
+  linkKey: string;
+  linkTitle: string;
+}
+
+interface RawLinkMatch {
+  start: number;
+  end: number;
+  rawText: string;
+  link: CommentJumpLink;
+}
+
+const REGISTRY_MAX: number = 600;
+const GLOBAL_LINK_REGISTRY: Map<string, CommentJumpLink> = new Map<string, CommentJumpLink>();
+
+function asObj(v: Object | undefined | null): Record<string, Object> | null {
+  if (v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
+    return v as Record<string, Object>;
+  }
+  return null;
+}
+
+function asStr(v: Object | undefined | null): string {
+  if (v === null || v === undefined) {
+    return '';
+  }
+  return String(v);
+}
+
+function asNum(v: Object | undefined | null, fallback: number = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return v;
+  }
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n: number = Number(v);
+    if (Number.isFinite(n)) {
+      return n;
+    }
+  }
+  return fallback;
+}
+
+/** 归一化链接索引键：保留路径大小写（BV 号与 b23 短码区分大小写），仅去掉协议头、末尾斜杠并小写域名 */
+export function normalizeLinkLookupKey(raw: string): string {
+  let s: string = raw.trim();
+  if (s === '') {
+    return '';
+  }
+  if (/^https?:\/\//i.test(s)) {
+    s = s.replace(/^https?:\/\//i, '');
+  } else if (s.startsWith('//')) {
+    s = s.substring(2);
+  }
+  while (s.length > 1 && s.endsWith('/')) {
+    s = s.substring(0, s.length - 1);
+  }
+  const slashIdx: number = s.indexOf('/');
+  if (slashIdx > 0 && s.indexOf('://') < 0) {
+    return s.substring(0, slashIdx).toLowerCase() + s.substring(slashIdx);
+  }
+  return s;
+}
+
+function isCommercialShortPath(pathPart: string): boolean {
+  const low: string = pathPart.trim().toLowerCase();
+  return low.startsWith('/mall-') || low.startsWith('/cm-') ||
+    low.startsWith('/goods-') || low.startsWith('/shop-') ||
+    low.startsWith('mall-') || low.startsWith('cm-') ||
+    low.startsWith('goods-') || low.startsWith('shop-');
+}
+
+/** 判定字符串是否为 B 站站内链接或标准站内资源编号（排除非 B 站外链、商品带货短链与站内搜索/商城页） */
+export function isBiliSiteUrlOrId(raw: string): boolean {
+  const s: string = raw.trim();
+  if (s === '') {
+    return false;
+  }
+  const low: string = s.toLowerCase();
+  if (low.startsWith('bilibili://')) {
+    return low.indexOf('bilibili://search') !== 0 && low.indexOf('bilibili://mall') !== 0;
+  }
+  if (/^(?:https?:)?\/\//i.test(s)) {
+    const noProto: string = s.replace(/^(?:https?:)?\/\//i, '');
+    const hostEnd: number = noProto.search(/[/?#]/);
+    const host: string = (hostEnd >= 0 ? noProto.substring(0, hostEnd) : noProto).toLowerCase();
+    const pathPart: string = hostEnd >= 0 ? noProto.substring(hostEnd) : '';
+    if (host === 'b23.tv' || host === 'b22.top' || host === 'acg.tv') {
+      return pathPart.length > 1 && !isCommercialShortPath(pathPart);
+    }
+    if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
+      if (host === 'search.bilibili.com' || host === 'mall.bilibili.com' ||
+        host === 'show.bilibili.com' || host === 'member.bilibili.com' ||
+        host === 'account.bilibili.com') {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+  if (/^(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~-]+/i.test(s)) {
+    const slashIdx: number = s.indexOf('/');
+    const pathPart: string = slashIdx >= 0 ? s.substring(slashIdx) : '';
+    return pathPart.length > 1 && !isCommercialShortPath(pathPart);
+  }
+  if (/^(?:(?:www|m|space|live|t|bangumi)\.)?bilibili\.com\/\S+/i.test(s)) {
+    return true;
+  }
+  if (/^BV1[0-9A-Za-z]{9}$/.test(s)) {
+    return true;
+  }
+  if (/^(?:av\d{4,12}|ep\d{3,10}|ss\d{3,10}|cv\d{3,10})$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function registerGlobalLink(link: CommentJumpLink): void {
+  if (!isBiliSiteUrlOrId(link.key)) {
+    return;
+  }
+  const normKey: string = normalizeLinkLookupKey(link.key);
+  if (normKey === '') {
+    return;
+  }
+  if (GLOBAL_LINK_REGISTRY.size >= REGISTRY_MAX && !GLOBAL_LINK_REGISTRY.has(normKey)) {
+    const first = GLOBAL_LINK_REGISTRY.keys().next();
+    if (!first.done && first.value !== undefined) {
+      GLOBAL_LINK_REGISTRY.delete(first.value);
+    }
+  }
+  GLOBAL_LINK_REGISTRY.set(normKey, link);
+}
+
+function lookupGlobalLink(raw: string): CommentJumpLink | null {
+  const normKey: string = normalizeLinkLookupKey(raw);
+  if (normKey === '') {
+    return null;
+  }
+  const hit: CommentJumpLink | undefined = GLOBAL_LINK_REGISTRY.get(normKey);
+  return hit !== undefined ? hit : null;
+}
+
+/**
+ * 从评论 API 的 `content.jump_url` 中同时完成：
+ * 1. 商品/带货评论识别（保留原有过滤能力）；
+ * 2. 站内链接提取（过滤掉蓝字搜索词 is_word_search 与商品外链，保留视频/番剧/直播/空间/动态/专栏/短链及官方标题）。
+ */
+export function extractCommentJumpMeta(contentObj: Record<string, Object> | null): CommentJumpExtractResult {
+  const links: CommentJumpLink[] = [];
+  let isGoods: boolean = false;
+  if (contentObj === null) {
+    return { isGoods: false, jumpLinks: links };
+  }
+  const jumpUrl: Record<string, Object> | null = asObj(contentObj['jump_url']);
+  if (jumpUrl === null) {
+    return { isGoods: false, jumpLinks: links };
+  }
+  const jKeys: string[] = Object.keys(jumpUrl);
+  for (let i = 0; i < jKeys.length; i++) {
+    const rawKey: string = jKeys[i];
+    const cleanKey: string = rawKey.trim();
+    if (cleanKey === '') {
+      continue;
+    }
+    const entry: Record<string, Object> | null = asObj(jumpUrl[rawKey]);
+    const keyLow: string = cleanKey.toLowerCase();
+    let entryGoods: boolean = false;
+    if (keyLow.indexOf('taobao') >= 0 || keyLow.indexOf('jd.com') >= 0 ||
+      keyLow.indexOf('mall.bilibili') >= 0 || keyLow.indexOf('pinduoduo') >= 0) {
+      entryGoods = true;
+    }
+    const extra: Record<string, Object> | null = entry !== null ? asObj(entry['extra']) : null;
+    if (!entryGoods && entry !== null) {
+      if (extra !== null && (asNum(extra['goods_item_id']) > 0 || asNum(extra['goods_cmpt_id']) > 0 ||
+        (extra['is_word_search'] === false && asStr(entry['prefix_icon']).indexOf('goods') >= 0))) {
+        entryGoods = true;
+      } else if (asStr(entry['icon_position']) !== '' && asStr(entry['prefix_icon']).indexOf('shop') >= 0) {
+        entryGoods = true;
+      }
+    }
+    if (entryGoods) {
+      isGoods = true;
+      continue;
+    }
+
+    // 跳过评论蓝字搜索词（非站内链接）
+    if (extra !== null && (extra['is_word_search'] === true || asNum(extra['is_word_search']) === 1)) {
+      continue;
+    }
+    const pcUrl: string = entry !== null ? asStr(entry['pc_url']).trim() : '';
+    const appSchema: string = entry !== null ? asStr(entry['app_url_schema']).trim() : '';
+    const entryUrl: string = entry !== null ? asStr(entry['url']).trim() : '';
+    if (pcUrl.toLowerCase().indexOf('search.bilibili.com') >= 0 ||
+      appSchema.toLowerCase().indexOf('bilibili://search') === 0) {
+      continue;
+    }
+
+    // 从候选地址中选取最直接的可解析 B 站目标（优先直达非短链，其次保留原短链）
+    const candidates: string[] = [];
+    if (pcUrl !== '') {
+      candidates.push(pcUrl);
+    }
+    if (appSchema !== '') {
+      candidates.push(appSchema);
+    }
+    if (entryUrl !== '') {
+      candidates.push(entryUrl);
+    }
+    candidates.push(cleanKey);
+
+    let chosenUrl: string = '';
+    let chosenParsed: ParsedBiliLink | null = null;
+    for (let j = 0; j < candidates.length; j++) {
+      const cand: string = candidates[j];
+      if (!isBiliSiteUrlOrId(cand)) {
+        continue;
+      }
+      const parsed: ParsedBiliLink | null = parseBiliLink(cand);
+      if (parsed === null) {
+        continue;
+      }
+      if (parsed.kind !== 'shortlink') {
+        chosenUrl = cand;
+        chosenParsed = parsed;
+        break;
+      }
+      if (chosenParsed === null) {
+        chosenUrl = cand;
+        chosenParsed = parsed;
+      }
+    }
+    if (chosenParsed === null || chosenUrl === '') {
+      continue;
+    }
+
+    const apiTitle: string = entry !== null ? asStr(entry['title']).trim() : '';
+    const title: string = apiTitle !== '' ? apiTitle : cleanKey;
+    const item: CommentJumpLink = {
+      key: cleanKey,
+      title: title,
+      url: chosenUrl,
+      kind: chosenParsed.kind
+    };
+    links.push(item);
+    registerGlobalLink(item);
+  }
+  return { isGoods: isGoods, jumpLinks: links };
+}
+
+function stripTrailingPunctuation(raw: string): string {
+  let end: number = raw.length;
+  while (end > 0) {
+    const ch: string = raw.charAt(end - 1);
+    if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';' ||
+      ch === ':' || ch === ')' || ch === ']' || ch === '}' || ch === '\'' || ch === '"') {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return raw.substring(0, end);
+}
+
+function isWordBoundaryBefore(text: string, idx: number): boolean {
+  if (idx <= 0) {
+    return true;
+  }
+  const prev: string = text.charAt(idx - 1);
+  return !/[A-Za-z0-9_./:-]/.test(prev);
+}
+
+function isWordBoundaryAfter(text: string, endIdx: number): boolean {
+  if (endIdx >= text.length) {
+    return true;
+  }
+  const next: string = text.charAt(endIdx);
+  return !/[A-Za-z0-9_]/.test(next);
+}
+
+function buildLocalLinkLookup(jumpLinks: CommentJumpLink[]): Map<string, CommentJumpLink> {
+  const map: Map<string, CommentJumpLink> = new Map<string, CommentJumpLink>();
+  for (let i = 0; i < jumpLinks.length; i++) {
+    const item: CommentJumpLink = jumpLinks[i];
+    if (item.key !== '') {
+      map.set(item.key, item);
+      const norm: string = normalizeLinkLookupKey(item.key);
+      if (norm !== '') {
+        map.set(norm, item);
+      }
+    }
+  }
+  return map;
+}
+
+function resolveLinkMeta(rawMatch: string, localMap: Map<string, CommentJumpLink>): CommentJumpLink | null {
+  const exact: CommentJumpLink | undefined = localMap.get(rawMatch);
+  if (exact !== undefined) {
+    return exact;
+  }
+  const norm: string = normalizeLinkLookupKey(rawMatch);
+  if (norm !== '') {
+    const normLocal: CommentJumpLink | undefined = localMap.get(norm);
+    if (normLocal !== undefined) {
+      return normLocal;
+    }
+  }
+  const globalHit: CommentJumpLink | null = lookupGlobalLink(rawMatch);
+  if (globalHit !== null) {
+    return globalHit;
+  }
+  if (!isBiliSiteUrlOrId(rawMatch)) {
+    return null;
+  }
+  const parsed: ParsedBiliLink | null = parseBiliLink(rawMatch);
+  if (parsed === null) {
+    return null;
+  }
+  return {
+    key: rawMatch,
+    title: rawMatch,
+    url: rawMatch,
+    kind: parsed.kind
+  };
+}
+
+function scanPlainTextLinks(
+  plainText: string,
+  jumpLinks: CommentJumpLink[],
+  localMap: Map<string, CommentJumpLink>,
+  out: RichTextSegment[]
+): void {
+  if (plainText === '') {
+    return;
+  }
+  const matches: RawLinkMatch[] = [];
+
+  // 1. 显式 jump_url 键值子串匹配（覆盖非 URL 锚文本或 API 提供的完整链接）
+  for (let i = 0; i < jumpLinks.length; i++) {
+    const jl: CommentJumpLink = jumpLinks[i];
+    if (jl.key === '') {
+      continue;
+    }
+    let searchFrom: number = 0;
+    while (searchFrom < plainText.length) {
+      const pos: number = plainText.indexOf(jl.key, searchFrom);
+      if (pos < 0) {
+        break;
+      }
+      matches.push({
+        start: pos,
+        end: pos + jl.key.length,
+        rawText: jl.key,
+        link: jl
+      });
+      searchFrom = pos + jl.key.length;
+    }
+  }
+
+  // 2. B 站显式 URL / 协议 / 裸域名链接扫描
+  const urlRe: RegExp = /(?:https?:\/\/(?:(?:[0-9A-Za-z-]+\.)*bilibili\.com|b23\.tv|b22\.top|acg\.tv)\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|bilibili:\/\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:(?:www|m|space|live|t|bangumi)\.)?bilibili\.com\/[^\s\u4e00-\u9fff<>'"`()[\]{}，。！？；：、（）【】《》]+|(?:b23\.tv|b22\.top|acg\.tv)\/[0-9A-Za-z._~/?#&=%+-]+)/gi;
+  let m: RegExpExecArray | null = urlRe.exec(plainText);
+  while (m !== null) {
+    const cleaned: string = stripTrailingPunctuation(m[0]);
+    if (cleaned.length > 0 && isWordBoundaryBefore(plainText, m.index)) {
+      const meta: CommentJumpLink | null = resolveLinkMeta(cleaned, localMap);
+      if (meta !== null) {
+        matches.push({
+          start: m.index,
+          end: m.index + cleaned.length,
+          rawText: cleaned,
+          link: meta
+        });
+      }
+    }
+    m = urlRe.exec(plainText);
+  }
+
+  // 3. 评论文本内裸 B 站编号扫描（BV1... / av... / ep... / ss... / cv...）
+  const idRe: RegExp = /(?:BV1[0-9A-Za-z]{9}|av\d{4,12}|ep\d{3,10}|ss\d{3,10}|cv\d{3,10})/gi;
+  let idm: RegExpExecArray | null = idRe.exec(plainText);
+  while (idm !== null) {
+    const rawId: string = idm[0];
+    const startIdx: number = idm.index;
+    const endIdx: number = startIdx + rawId.length;
+    if (isWordBoundaryBefore(plainText, startIdx) && isWordBoundaryAfter(plainText, endIdx)) {
+      const meta: CommentJumpLink | null = resolveLinkMeta(rawId, localMap);
+      if (meta !== null) {
+        matches.push({
+          start: startIdx,
+          end: endIdx,
+          rawText: rawId,
+          link: meta
+        });
+      }
+    }
+    idm = idRe.exec(plainText);
+  }
+
+  if (matches.length === 0) {
+    out.push({
+      segKind: 'text',
+      text: plainText,
+      url: '',
+      large: false,
+      linkKind: '',
+      linkKey: '',
+      linkTitle: ''
+    });
+    return;
+  }
+
+  // 按起始位置升序、长度降序排序（完整带协议 URL 优先于裸域名与局部 ID，杜绝残留 https://）
+  matches.sort((a: RawLinkMatch, b: RawLinkMatch) => {
+    if (a.start !== b.start) {
+      return a.start - b.start;
+    }
+    return (b.end - b.start) - (a.end - a.start);
+  });
+
+  let cursor: number = 0;
+  for (let i = 0; i < matches.length; i++) {
+    const cur: RawLinkMatch = matches[i];
+    if (cur.start < cursor) {
+      continue;
+    }
+    if (cur.start > cursor) {
+      out.push({
+        segKind: 'text',
+        text: plainText.substring(cursor, cur.start),
+        url: '',
+        large: false,
+        linkKind: '',
+        linkKey: '',
+        linkTitle: ''
+      });
+    }
+    const displayTitle: string = cur.link.title !== '' ? cur.link.title : cur.rawText;
+    out.push({
+      segKind: 'link_icon',
+      text: '',
+      url: cur.link.url,
+      large: false,
+      linkKind: cur.link.kind,
+      linkKey: cur.rawText,
+      linkTitle: displayTitle
+    });
+    out.push({
+      segKind: 'link_text',
+      text: '\u2009' + displayTitle + '\u2009',
+      url: cur.link.url,
+      large: false,
+      linkKind: cur.link.kind,
+      linkKey: cur.rawText,
+      linkTitle: displayTitle
+    });
+    cursor = cur.end;
+  }
+
+  if (cursor < plainText.length) {
+    out.push({
+      segKind: 'text',
+      text: plainText.substring(cursor),
+      url: '',
+      large: false,
+      linkKind: '',
+      linkKey: '',
+      linkTitle: ''
+    });
+  }
+}
+
+/** 将评论/动态文本拆分为表情、纯文本与可点击站内链接段（每段严格对应单个 ArkUI Text 子节点） */
+export function tokenizeRichText(
+  raw: string,
+  jumpLinks: CommentJumpLink[],
+  enableLinks: boolean
+): RichTextSegment[] {
+  const emoteSegs: EmoteSegment[] = BiliEmoteApi.tokenize(raw);
+  const out: RichTextSegment[] = [];
+  if (!enableLinks) {
+    for (let i = 0; i < emoteSegs.length; i++) {
+      const es: EmoteSegment = emoteSegs[i];
+      out.push({
+        segKind: es.isEmote && es.url !== '' ? 'emote' : 'text',
+        text: es.text,
+        url: es.url,
+        large: es.large,
+        linkKind: '',
+        linkKey: '',
+        linkTitle: ''
+      });
+    }
+    return out;
+  }
+
+  const localMap: Map<string, CommentJumpLink> = buildLocalLinkLookup(jumpLinks);
+  for (let i = 0; i < emoteSegs.length; i++) {
+    const es: EmoteSegment = emoteSegs[i];
+    if (es.isEmote && es.url !== '') {
+      out.push({
+        segKind: 'emote',
+        text: es.text,
+        url: es.url,
+        large: es.large,
+        linkKind: '',
+        linkKey: '',
+        linkTitle: ''
+      });
+    } else {
+      scanPlainTextLinks(es.text, jumpLinks, localMap, out);
+    }
+  }
+  return out;
+}
