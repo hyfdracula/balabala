@@ -205,7 +205,7 @@ export struct PlayerPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') @Watch('onPlayerItemEnterAnimChange') itemEnterAnim: string = PrefsStore.settings().itemEnterAnim;
-  @StorageLink('smartGripOn') smartGripOn: boolean = false;
+  @StorageLink('smartGripOn') @Watch('onPlayerBottomFabDepsChange') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
@@ -233,7 +233,7 @@ export struct PlayerPage {
   @State private dragPreviewMs: number = 0;
   @State private playbackSpeed: number = 1.0;
   @State private longPressBoosting: boolean = false;
-  @State @Watch('onKeepScreenOnDepChange') private isFullscreen: boolean = false;
+  @State @Watch('onFullscreenStateChange') private isFullscreen: boolean = false;
   @State private infoPanelMounted: boolean = true;
   @State private panelWinW: number = Adaptive.currentWidthVp();
   @State private panelWinH: number = Adaptive.currentHeightVp();
@@ -478,7 +478,12 @@ export struct PlayerPage {
   private playedVideoHistory: VideoCardItem[] = [];
 
   // 互动、评论、AI 总结与面板状态
-  @State private activeTab: string = 'intro';
+  @State @Watch('onPlayerBottomFabDepsChange') private activeTab: string = 'intro';
+  @State private fabHostMounted: boolean = false;
+  @State private fabVisualVisible: boolean = false;
+  @State private fabOrbKind: string = 'compose'; // 'compose' | 'quick'
+  private fabShowTimer: number = -1;
+  private fabUnmountTimer: number = -1;
   @State private descExpanded: boolean = false;
   @State private liked: boolean = false;
   @State private coined: boolean = false;
@@ -559,7 +564,7 @@ export struct PlayerPage {
   @State private downloadQn: number = 80;
   @State private cacheFolders: OfflineCacheFolder[] = [];
   @State private newCacheFolderDraft: string = '';
-  @State private introScrolled: boolean = false;
+  @State @Watch('onPlayerBottomFabDepsChange') private introScrolled: boolean = false;
   @State private isVrVideo: boolean = false;
   @State private vrModeActive: boolean = false;
   @State private vrProjectionMode: number = VR_PROJ_SPHERE;
@@ -1166,6 +1171,7 @@ export struct PlayerPage {
     this.stageH = this.effectiveStageH();
     this.panelWinW = this.winWidthVp > 100 ? this.winWidthVp : 390;
     this.panelWinH = this.winHeightVp > 100 ? this.winHeightVp : 844;
+    this.syncPlayerBottomFabState(true);
     this.syncGravitySensorWatch();
 
     // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
@@ -1512,6 +1518,7 @@ export struct PlayerPage {
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
     this.clearPendingFullscreenTimers();
+    this.clearPlayerBottomFabTimers();
     this.clearOrientationTransitionTimer();
     this.releaseHeroPopSnap();
     if (this.heroPopTargetPip) {
@@ -3699,6 +3706,11 @@ export struct PlayerPage {
     this.syncKeepScreenOnState(false);
   }
 
+  private onFullscreenStateChange(): void {
+    this.syncKeepScreenOnState(false);
+    this.syncPlayerBottomFabState(false);
+  }
+
   private syncPanelViewportIfVisible(): void {
     if (this.isFullscreen || this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait) {
       return;
@@ -3728,6 +3740,7 @@ export struct PlayerPage {
     if (cfg.autoRotatePlayer) {
       this.syncAutoFullscreenFromWindow(true);
     }
+    this.syncPlayerBottomFabState(false);
   }
 
   private onAppForegroundResume(): void {
@@ -8110,6 +8123,7 @@ export struct PlayerPage {
       return;
     }
     this.reconcileFoldOrientation(false);
+    this.syncPlayerBottomFabState(false);
   }
 
   private reconcileFoldOrientation(fromLifecycle: boolean): void {
@@ -8316,6 +8330,7 @@ export struct PlayerPage {
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
     this.syncKeepScreenOnState(true);
+    this.syncPlayerBottomFabState(false);
     this.resetVideoZoom(false);
     if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
       this.flushPendingSecondaryLoads();
@@ -8389,6 +8404,7 @@ export struct PlayerPage {
     // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），优先对齐折叠态旋转策略
     this.reconcileFoldOrientation(false);
     this.syncAutoFullscreenFromWindow(false);
+    this.syncPlayerBottomFabState(false);
   }
 
   private syncAutoFullscreenFromWindow(isInitial: boolean): void {
@@ -10786,8 +10802,103 @@ export struct PlayerPage {
     return this.isCommentComposeFabVisible() || this.isQuickCommentsFabVisible();
   }
 
+  private clearPlayerBottomFabTimers(): void {
+    if (this.fabShowTimer >= 0) {
+      clearTimeout(this.fabShowTimer);
+      this.fabShowTimer = -1;
+    }
+    if (this.fabUnmountTimer >= 0) {
+      clearTimeout(this.fabUnmountTimer);
+      this.fabUnmountTimer = -1;
+    }
+  }
+
+  private onPlayerBottomFabDepsChange(_propName: string): void {
+    this.syncPlayerBottomFabState(false);
+  }
+
+  /**
+   * 同步右下/左下悬浮圆钮的保活挂载与原位淡入淡出状态：
+   * - 严禁直接通过 if + TransitionEffect.move(END) 在 Stack(BottomEnd) 中销毁节点（切页重排时易脱离对齐漂移至评论模块左上角）；
+   * - 离场期间保持节点尺寸与图标不变、立即关闭热区并在固定角标锚点原位淡出，待透明度归零后再静默卸载以释放材质开销。
+   */
+  private syncPlayerBottomFabState(immediate: boolean = false): void {
+    if (this.pageDisposed) {
+      return;
+    }
+    const composeVis: boolean = this.isCommentComposeFabVisible();
+    const quickVis: boolean = !composeVis && this.isQuickCommentsFabVisible();
+    const shouldShow: boolean = composeVis || quickVis;
+
+    if (shouldShow) {
+      const nextKind: string = composeVis ? 'compose' : 'quick';
+      if (this.fabOrbKind !== nextKind) {
+        this.fabOrbKind = nextKind;
+      }
+      if (this.fabUnmountTimer >= 0) {
+        clearTimeout(this.fabUnmountTimer);
+        this.fabUnmountTimer = -1;
+      }
+      if (immediate) {
+        if (this.fabShowTimer >= 0) {
+          clearTimeout(this.fabShowTimer);
+          this.fabShowTimer = -1;
+        }
+        this.fabHostMounted = true;
+        this.fabVisualVisible = true;
+        return;
+      }
+      if (!this.fabHostMounted) {
+        this.fabVisualVisible = false;
+        this.fabHostMounted = true;
+        if (this.fabShowTimer >= 0) {
+          clearTimeout(this.fabShowTimer);
+        }
+        this.fabShowTimer = setTimeout(() => {
+          this.fabShowTimer = -1;
+          if (!this.pageDisposed && this.hasPlayerBottomFab()) {
+            this.fabVisualVisible = true;
+          }
+        }, 16);
+      } else {
+        if (this.fabShowTimer >= 0) {
+          clearTimeout(this.fabShowTimer);
+          this.fabShowTimer = -1;
+        }
+        if (!this.fabVisualVisible) {
+          this.fabVisualVisible = true;
+        }
+      }
+    } else {
+      if (this.fabShowTimer >= 0) {
+        clearTimeout(this.fabShowTimer);
+        this.fabShowTimer = -1;
+      }
+      if (immediate || !this.fabHostMounted) {
+        if (this.fabUnmountTimer >= 0) {
+          clearTimeout(this.fabUnmountTimer);
+          this.fabUnmountTimer = -1;
+        }
+        this.fabVisualVisible = false;
+        this.fabHostMounted = false;
+        return;
+      }
+      if (this.fabVisualVisible) {
+        this.fabVisualVisible = false;
+      }
+      if (this.fabUnmountTimer < 0) {
+        this.fabUnmountTimer = setTimeout(() => {
+          this.fabUnmountTimer = -1;
+          if (!this.pageDisposed && !this.hasPlayerBottomFab()) {
+            this.fabHostMounted = false;
+          }
+        }, 180);
+      }
+    }
+  }
+
   private playerBottomFabOrbSize(): number {
-    return this.isCommentComposeFabVisible() ? 56 : 52;
+    return this.fabOrbKind === 'compose' ? 56 : 52;
   }
 
   /** 角标沉浸光感 Tabs 容器边长：为原生 ImmersiveMaterial 环形阴影预留四周余量，同时将热区严格限定在右下/左下角 */
@@ -11078,86 +11189,65 @@ export struct PlayerPage {
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
-  /** 播放页右下/左下悬浮圆钮局部滑入淡出转场（避免依赖窗口级 TransitionEffect.move 导致切页退场偏移至顶栏） */
-  private playerFabTransition(): TransitionEffect {
-    const dx: number = this.isGripLeft() ? -76 : 76;
-    const enterAnim: AnimateParam = Motion.flagshipSnappy();
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std })
-        .combine(TransitionEffect.translate({ x: dx }).animation(enterAnim))
-        .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(enterAnim)),
-      TransitionEffect.OPACITY.animation({ duration: 130, curve: Motion.std })
-        .combine(TransitionEffect.translate({ x: dx }).animation({ duration: 140, curve: Motion.std }))
-        .combine(TransitionEffect.scale({ x: 0.90, y: 0.90 }).animation({ duration: 130, curve: Motion.std }))
-    );
-  }
-
-  /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮 */
+  /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮（单节点保活 + 原位淡入缩放，杜绝切页退场时漂移至左上角） */
   @Builder
   playerBottomFabOrb(immersive: boolean) {
-    if (this.isCommentComposeFabVisible()) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-          .fontSize(21)
-          .fontColor([immersive
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph(this.fabOrbKind === 'compose'
+        ? $r('sys.symbol.square_and_pencil_fill')
+        : $r('sys.symbol.message_fill'))
+        .fontSize(21)
+        .fontColor([this.fabOrbKind === 'compose'
+          ? (immersive
             ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)
-            : Tokens.fg])
-      }
-      .width(56)
-      .height(56)
-      .borderRadius(28)
-      .backgroundColor(immersive
-        ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : (this.hdsOn ? Color.Transparent : Tokens.surface))
-      .backgroundEffect(immersive
-        ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
-        : Mat.glassEffect(this.hdsOn, true))
-      .border(immersive
-        ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.glassRimBorder(this.hdsOn))
-      .shadow(immersive
-        ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.glassFloatShadow(this.hdsOn))
-      .systemMaterial(immersive
-        ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.empty())
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-      .accessibilityText('发表评论')
-      .onClick(() => {
-        Haptics.tap();
-        this.commentComposeOpen = true;
-      })
-    } else if (this.isQuickCommentsFabVisible()) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.message_fill'))
-          .fontSize(21)
-          .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-      }
-      .width(52)
-      .height(52)
-      .borderRadius(26)
-      .backgroundColor(immersive
-        ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : (this.hdsOn ? Color.Transparent : Tokens.surface))
-      .backgroundEffect(immersive
-        ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
-        : Mat.glassEffect(this.hdsOn, true))
-      .border(immersive
-        ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.glassRimBorder(this.hdsOn))
-      .shadow(immersive
-        ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.glassFloatShadow(this.hdsOn))
-      .systemMaterial(immersive
-        ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
-        : Mat.empty())
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-      .accessibilityText('直达评论区')
-      .onClick(() => {
-        Haptics.tap();
-        this.selectPanelTab('comments', true);
-      })
+            : Tokens.fg)
+          : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
     }
+    .width(this.playerBottomFabOrbSize())
+    .height(this.playerBottomFabOrbSize())
+    .borderRadius(this.playerBottomFabOrbSize() / 2)
+    .backgroundColor(immersive
+      ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+      : (this.hdsOn ? Color.Transparent : Tokens.surface))
+    .backgroundEffect(immersive
+      ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
+      : Mat.glassEffect(this.hdsOn, true))
+    .border(immersive
+      ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
+      : Mat.glassRimBorder(this.hdsOn))
+    .shadow(immersive
+      ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
+      : Mat.glassFloatShadow(this.hdsOn))
+    .systemMaterial(immersive
+      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+      : Mat.empty())
+    .animation(null)
+    .opacity(this.fabVisualVisible ? 1 : 0)
+    .scale({
+      x: this.fabVisualVisible ? 1 : 0.86,
+      y: this.fabVisualVisible ? 1 : 0.86,
+      centerX: '50%',
+      centerY: '50%'
+    })
+    .animation({
+      duration: this.fabVisualVisible ? 180 : 140,
+      curve: Motion.std
+    })
+    .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Default : HitTestMode.None)
+    .enabled(this.fabVisualVisible)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText(this.fabOrbKind === 'compose' ? '发表评论' : '直达评论区')
+    .onClick(() => {
+      if (!this.fabVisualVisible) {
+        return;
+      }
+      Haptics.tap();
+      if (this.fabOrbKind === 'compose') {
+        this.commentComposeOpen = true;
+      } else {
+        this.selectPanelTab('comments', true);
+      }
+    })
   }
 
   /** 角标尺寸横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮发布圆钮（激活 API 26 原生 ImmersiveMaterial 且热区严格收束在角标区域） */
@@ -11173,6 +11263,7 @@ export struct PlayerPage {
       : { left: 14, right: 16, top: 14, bottom: 16 })
     .clip(false)
     .backgroundColor(Color.Transparent)
+    .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
   }
 
   @Builder
@@ -15810,8 +15901,9 @@ export struct PlayerPage {
               .height('100%')
               .backgroundColor(Tokens.bg)
 
-              // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，同时彻底杜绝整行横向拦截评论交互键
-              if (this.hasPlayerBottomFab()) {
+              // 独立角标尺寸 Tabs 承载沉浸光感发评论圆钮：保留 API 26 原生 TabBar 材质作用域，
+              // 离场时原地淡出后静默卸载（禁用 Stack 离场 transition），杜绝切页重排导致按钮漂移至评论模块左上角
+              if (this.fabHostMounted) {
                 Tabs({ barPosition: BarPosition.End }) {
                   TabContent() {
                     Column()
@@ -15835,7 +15927,9 @@ export struct PlayerPage {
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .margin({ bottom: this.bottomInset })
-                .transition(this.playerFabTransition())
+                .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
+                .enabled(this.fabVisualVisible)
+                .transition(TransitionEffect.IDENTITY)
               }
             }
             .layoutWeight(1)
@@ -15936,15 +16030,16 @@ export struct PlayerPage {
               .height('100%')
               .backgroundColor(Tokens.bg)
 
-              // 评论页：悬浮液态玻璃圆形发评论键（固定 56x56 锚点容器 + 局部平移动效，杜绝切页退场塌缩或窗口边移引发按钮飞移至顶栏）
-              if (this.hasPlayerBottomFab()) {
+              // 评论页：悬浮液态玻璃圆形发评论键（固定 56x56 锚点容器 + 原位淡入缩放，彻底杜绝切页退场塌缩或漂移至左上角）
+              if (this.fabHostMounted) {
                 Stack({ alignContent: Alignment.Center }) {
                   this.playerBottomFabOrb(false)
                 }
                 .width(56)
                 .height(56)
-                .hitTestBehavior(HitTestMode.Transparent)
-                .transition(this.playerFabTransition())
+                .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
+                .enabled(this.fabVisualVisible)
+                .transition(TransitionEffect.IDENTITY)
                 .margin(this.isGripLeft()
                   ? { left: 16, bottom: this.bottomInset + 16 }
                   : { right: 16, bottom: this.bottomInset + 16 })
