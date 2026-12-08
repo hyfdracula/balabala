@@ -58,6 +58,55 @@ export interface CommentThreadResult {
   errorMsg: string;
 }
 
+export interface CommentDialogPage {
+  items: CommentItem[];
+  nextMinFloor: number;
+  nextOffset: string;
+  hasMore: boolean;
+  totalMaxFloor: number;
+}
+
+export function resolveCommentDialogId(c: CommentItem, rootRpid: string): string {
+  const dlg: string = (c.dialogRpid ?? '').trim();
+  if (dlg !== '' && dlg !== '0') {
+    return dlg;
+  }
+  const par: string = (c.parentRpid ?? '').trim();
+  const cleanRoot: string = rootRpid.trim();
+  if (par !== '' && par !== '0' && par !== cleanRoot) {
+    return par;
+  }
+  return '';
+}
+
+export function canViewSubDialog(c: CommentItem, rootRpid: string, allSubs: CommentItem[]): boolean {
+  const cleanRoot: string = rootRpid.trim();
+  const dlg: string = resolveCommentDialogId(c, cleanRoot);
+  if (dlg === '') {
+    return false;
+  }
+  if (dlg !== c.rpid) {
+    return true;
+  }
+  const par: string = (c.parentRpid ?? '').trim();
+  if (par !== '' && par !== '0' && par !== cleanRoot) {
+    return true;
+  }
+  if (c.replyCount > 0) {
+    return true;
+  }
+  for (let i = 0; i < allSubs.length; i++) {
+    const other: CommentItem = allSubs[i];
+    if (other.rpid === c.rpid) {
+      continue;
+    }
+    if ((other.dialogRpid ?? '') === c.rpid || (other.parentRpid ?? '') === c.rpid) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface CommentCursorState {
   source: string; // 'wbi_main' | 'main' | 'legacy'
   nextOffset: string;
@@ -505,6 +554,13 @@ function parseCommentObj(
     officialVerify = asNum(officialObj['type'], -1);
   }
 
+  const rawRootRpid: string = asStr(raw['root_str'] ?? raw['root']).trim();
+  const rawParentRpid: string = asStr(raw['parent_str'] ?? raw['parent']).trim();
+  const rawDialogRpid: string = asStr(raw['dialog_str'] ?? raw['dialog']).trim();
+  const rootRpid: string = (rawRootRpid !== '' && rawRootRpid !== '0') ? rawRootRpid : '';
+  const parentRpid: string = (rawParentRpid !== '' && rawParentRpid !== '0') ? rawParentRpid : '';
+  const dialogRpid: string = (rawDialogRpid !== '' && rawDialogRpid !== '0') ? rawDialogRpid : '';
+
   return {
     rpid: rpid,
     oid: oid,
@@ -530,7 +586,10 @@ function parseCommentObj(
     upReplied: upReplied,
     sign: sign,
     vipStatus: vipStatus,
-    officialVerify: officialVerify
+    officialVerify: officialVerify,
+    rootRpid: rootRpid !== '' ? rootRpid : undefined,
+    parentRpid: parentRpid !== '' ? parentRpid : undefined,
+    dialogRpid: dialogRpid !== '' ? dialogRpid : undefined
   };
 }
 
@@ -2367,6 +2426,115 @@ export class BiliVideoApi {
     const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
     AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
     return outcome.items;
+  }
+
+  /** 拉取楼中楼完整对话链（/x/v2/reply/dialog/cursor，按时间正序分页） */
+  static async fetchSubCommentDialog(
+    oid: string,
+    type: number,
+    rootRpid: string,
+    dialogRpid: string,
+    minFloor: number = 0,
+    size: number = 20,
+    fallbackUpMid: number = 0,
+    extraUpMids?: number[],
+    paginationOffset: string = ''
+  ): Promise<CommentDialogPage> {
+    const emptyPage: CommentDialogPage = {
+      items: [],
+      nextMinFloor: 0,
+      nextOffset: '',
+      hasMore: false,
+      totalMaxFloor: 0
+    };
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRoot: string = rootRpid.trim();
+    const cleanDialog: string = dialogRpid.trim();
+    if (effectiveOid === '' || effectiveOid === '0' || cleanRoot === '' || cleanDialog === '') {
+      return emptyPage;
+    }
+    await BiliHttp.ensureBuvid();
+    const safeSize: number = Math.max(5, Math.min(20, Math.floor(size)));
+    const reqParams: Record<string, string> = {
+      'type': String(type),
+      'oid': effectiveOid,
+      'root': cleanRoot,
+      'dialog': cleanDialog,
+      'size': String(safeSize)
+    };
+    if (minFloor > 0) {
+      reqParams['min_floor'] = String(Math.floor(minFloor));
+    }
+    let res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/v2/reply/dialog/cursor',
+      reqParams
+    );
+    let data: Record<string, Object> | null = (res.ok && res.raw !== null) ? asObj(res.raw['data']) : null;
+    let rawReplies = data !== null ? data['replies'] : undefined;
+    // 部分版本翻页需使用 pagination_str 兜底
+    if (minFloor > 0 && paginationOffset.trim() !== '' && (!Array.isArray(rawReplies) || rawReplies.length === 0)) {
+      const pagPayload: ReplyPaginationPayload = { offset: paginationOffset.trim() };
+      const fallbackParams: Record<string, string> = {
+        'type': String(type),
+        'oid': effectiveOid,
+        'root': cleanRoot,
+        'dialog': cleanDialog,
+        'size': String(safeSize),
+        'pagination_str': JSON.stringify(pagPayload)
+      };
+      const res2: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v2/reply/dialog/cursor',
+        fallbackParams
+      );
+      if (res2.ok && res2.raw !== null) {
+        const d2: Record<string, Object> | null = asObj(res2.raw['data']);
+        if (d2 !== null && Array.isArray(d2['replies']) && (d2['replies'] as Object[]).length > 0) {
+          res = res2;
+          data = d2;
+          rawReplies = d2['replies'];
+        }
+      }
+    }
+    if (!res.ok || data === null || !Array.isArray(rawReplies)) {
+      return emptyPage;
+    }
+    const upperObj: Record<string, Object> | null = asObj(data['upper']);
+    const apiUpMid: number = upperObj !== null ? asNum(upperObj['mid_str'] ?? upperObj['mid']) : 0;
+    const detectedUpMid: number = apiUpMid > 0 ? apiUpMid : (fallbackUpMid > 0 ? fallbackUpMid : 0);
+    const upMidSet: Set<string> = buildUpMidSet(upperObj, fallbackUpMid, extraUpMids);
+    const out: CommentItem[] = [];
+    for (let i = 0; i < rawReplies.length; i++) {
+      const obj: Record<string, Object> | null = asObj(rawReplies[i] as Object);
+      if (obj !== null) {
+        const parsed: CommentItem | null = parseCommentObj(obj, effectiveOid, type, false, upMidSet);
+        if (parsed !== null) {
+          out.push(parsed);
+        }
+      }
+    }
+    const cursorObj: Record<string, Object> | null = asObj(data['cursor']);
+    const dialogMeta: Record<string, Object> | null = asObj(data['dialog']);
+    const isEnd: boolean = cursorObj !== null && cursorObj['is_end'] === true;
+    const curMaxFloor: number = cursorObj !== null ? asNum(cursorObj['max_floor'], 0) : 0;
+    const curNext: number = cursorObj !== null ? asNum(cursorObj['next'], 0) : 0;
+    const nextMinFloor: number = curNext > 0 ? curNext : (curMaxFloor > 0 ? curMaxFloor + 1 : 0);
+    const pagReply: Record<string, Object> | null = cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null;
+    const nextOffset: string = pagReply !== null ? asStr(pagReply['next_offset']) : '';
+    const totalMaxFloor: number = dialogMeta !== null ? asNum(dialogMeta['max_floor'], 0) : 0;
+    const reachedDialogMax: boolean = totalMaxFloor > 0 && curMaxFloor >= totalMaxFloor;
+    const hasMore: boolean = !isEnd &&
+      !reachedDialogMax &&
+      out.length >= safeSize &&
+      (nextMinFloor > minFloor || nextOffset !== '');
+    const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(out, detectedUpMid, true);
+    AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, false);
+    return {
+      items: outcome.items,
+      nextMinFloor: nextMinFloor,
+      nextOffset: nextOffset,
+      hasMore: hasMore,
+      totalMaxFloor: totalMaxFloor
+    };
   }
 
   static async likeComment(oid: string, type: number, rpid: string, like: boolean): Promise<boolean> {

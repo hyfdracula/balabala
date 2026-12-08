@@ -1167,7 +1167,10 @@ export class AiCommentGuard {
       officialVerify: c.officialVerify,
       aiBotScore: aiBotScore,
       aiBotReason: aiBotReason,
-      aiBotRuleHit: aiBotRuleHit
+      aiBotRuleHit: aiBotRuleHit,
+      rootRpid: c.rootRpid,
+      parentRpid: c.parentRpid,
+      dialogRpid: c.dialogRpid
     };
   }
 

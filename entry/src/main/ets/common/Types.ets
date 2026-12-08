@@ -266,6 +266,9 @@ export interface CommentItem {
   aiBotScore?: number;
   aiBotReason?: string;
   aiBotRuleHit?: boolean;
+  rootRpid?: string;
+  parentRpid?: string;
+  dialogRpid?: string;
 }
 
 export interface VideoPagePart {

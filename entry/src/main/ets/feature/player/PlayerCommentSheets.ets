@@ -7,6 +7,8 @@ import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink, UploadedDynPic } from '../../common/Types';
+import { canViewSubDialog } from '../../core/api/BiliVideoApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { EMPTY_COMMENT_ITEM, isLongCommentText } from './PlayerModels';
 
@@ -155,8 +157,15 @@ export struct PlayerSubReplySheetView {
   @Prop subEmoteOpen: boolean = false;
   @Prop expandedCommentIds: string[] = [];
   @Prop unfoldedAiCommentIds: string[] = [];
+  @Prop subDialogOpen: boolean = false;
+  @Prop subDialogAnchorRpid: string = '';
+  @Prop subDialogReplies: CommentItem[] = [];
+  @Prop subDialogLoading: boolean = false;
+  @Prop subDialogLoadingMore: boolean = false;
+  @Prop subDialogHasMore: boolean = false;
 
   scroller: Scroller = new Scroller();
+  dialogScroller: Scroller = new Scroller();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
   isAiFoldedFn: (c: CommentItem, key: string) => boolean = () => false;
 
@@ -171,6 +180,11 @@ export struct PlayerSubReplySheetView {
   onSelectReplyTarget: (c: CommentItem) => void = () => {};
   onClearReplyTarget: () => void = () => {};
   onLoadMore: () => void = () => {};
+  onOpenDialog: (c: CommentItem) => void = () => {};
+  onCloseDialog: () => void = () => {};
+  onLoadMoreDialog: () => void = () => {};
+  onToggleDialogLike: (c: CommentItem, idx: number) => void = () => {};
+  onToggleDialogDislike: (c: CommentItem, idx: number) => void = () => {};
   onRemovePic: (idx: number) => void = () => {};
   onPickPics: () => void = () => {};
   onToggleEmote: () => void = () => {};
@@ -188,17 +202,49 @@ export struct PlayerSubReplySheetView {
   build() {
     Column({ space: 0 }) {
       Row({ space: 8 }) {
+        if (this.subDialogOpen) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(17)
+              .fontColor([Tokens.fg])
+          }
+          .id('sub_dialog_back_btn')
+          .accessibilityText('返回楼中楼')
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onCloseDialog();
+          })
+        }
+
         Column({ space: 2 }) {
-          Text(this.hasSubRoot ? ('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname)) : '全部回复')
-            .fontSize(Tokens.fsSection)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Tokens.fg)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.hasSubRoot) {
-            Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
+          if (this.subDialogOpen) {
+            Text('查看对话')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+            Text(this.subDialogReplies.length > 0
+              ? ('共 ' + this.subDialogReplies.length + (this.subDialogHasMore ? '+' : '') + ' 条对话 · 按时间正序')
+              : '楼中楼完整对话')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
+          } else {
+            Text(this.hasSubRoot ? ('回复 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname)) : '全部回复')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.hasSubRoot) {
+              Text('共 ' + Math.max(this.subRoot.replyCount, this.subReplies.length) + ' 条回复')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+            }
           }
         }
         .layoutWeight(1)
@@ -219,10 +265,12 @@ export struct PlayerSubReplySheetView {
         })
       }
       .width('100%')
-      .padding({ left: 18, right: 16, top: 20, bottom: 12 })
+      .padding({ left: this.subDialogOpen ? 14 : 18, right: 16, top: 20, bottom: 12 })
       .alignItems(VerticalAlign.Center)
       .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
 
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
       if (this.subLoading && this.subReplies.length === 0 && !this.subForceShowRoot) {
         Column() {
           LoadingProgress().width(28).height(28).color(Tokens.accent)
@@ -309,6 +357,11 @@ export struct PlayerSubReplySheetView {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .flexShrink(1)
+                          .onClick(() => {
+                            if (c.mid > 0) {
+                              this.onOpenUpSpace(c);
+                            }
+                          })
                         if (this.isUpCommentFn(c)) {
                           Text('UP')
                             .fontSize(9.5)
@@ -442,10 +495,35 @@ export struct PlayerSubReplySheetView {
                           this.onSelectReplyTarget(c);
                         })
 
+                      if (this.hasSubRoot && canViewSubDialog(c, this.subRoot.rpid, this.subReplies)) {
+                        Row({ space: 3 }) {
+                          SymbolGlyph($r('sys.symbol.message'))
+                            .fontSize(11.5)
+                            .fontColor([Tokens.accent])
+                          Text('查看对话')
+                            .fontSize(11)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Tokens.accent)
+                        }
+                        .id('sub_view_dialog_btn_' + c.rpid)
+                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.onOpenDialog(c);
+                        })
+                      }
+
                       if (c.location !== '') {
                         Text(c.location.replace('IP属地：', ''))
                           .fontSize(10.5)
                           .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
                       }
                     }
                     .width('100%')
@@ -497,6 +575,320 @@ export struct PlayerSubReplySheetView {
           this.onLoadMore();
         })
       }
+        }
+        .width('100%')
+        .height('100%')
+        .visibility(this.subDialogOpen ? Visibility.None : Visibility.Visible)
+
+        if (this.subDialogOpen) {
+          Column() {
+            if (this.subDialogLoading && this.subDialogReplies.length === 0) {
+              Column() {
+                LoadingProgress().width(28).height(28).color(Tokens.accent)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+            } else if (this.subDialogReplies.length === 0) {
+              Column({ space: 8 }) {
+                Text('暂未找到相关对话')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+            } else {
+              List({ space: 10, scroller: this.dialogScroller }) {
+                if (this.hasSubRoot) {
+                  ListItem() {
+                    Row() {
+                      Row({ space: 6 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(12)
+                          .fontColor([Tokens.accent])
+                        Text('所属楼层：@' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname))
+                          .fontSize(11.5)
+                          .fontColor(Tokens.dim)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                        if (this.subDialogLoading) {
+                          LoadingProgress().width(14).height(14).color(Tokens.accent)
+                        }
+                      }
+                      .width('100%')
+                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rMd)
+                      .backgroundColor(Tokens.surface2)
+                      .alignItems(VerticalAlign.Center)
+                    }
+                    .width('100%')
+                    .padding({ left: 16, right: 16, top: 8, bottom: 2 })
+                  }
+                }
+
+                ForEach(this.subDialogReplies, (dc: CommentItem, dIdx: number) => {
+                  ListItem() {
+                    if (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) && dc.rpid !== this.subDialogAnchorRpid) {
+                      Row() {
+                        AiCommentFoldBar({
+                          reason: dc.aiBotReason ?? '',
+                          score: dc.aiBotScore ?? 0,
+                          isRuleHit: dc.aiBotRuleHit === true,
+                          canBlock: dc.mid > 0,
+                          compact: true,
+                          onExpand: () => { this.onUnfoldAi('dlg_' + dc.rpid); },
+                          onBlock: () => { this.onBlockAiUser(dc); }
+                        })
+                      }
+                      .width('100%')
+                      .padding({ left: 18, right: 18, top: 2, bottom: 2 })
+                    } else {
+                      Row({ space: 10 }) {
+                        Column({ space: 4 }) {
+                          Image(dc.avatar)
+                            .width(32)
+                            .height(32)
+                            .borderRadius(16)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                            .onClick(() => {
+                              this.onOpenUpSpace(dc);
+                            })
+                          if (dIdx < this.subDialogReplies.length - 1) {
+                            Row()
+                              .width(2)
+                              .height(22)
+                              .borderRadius(1)
+                              .backgroundColor(Tokens.lineSoft)
+                          }
+                        }
+                        .alignItems(HorizontalAlign.Center)
+
+                        Column({ space: 4 }) {
+                          Row({ space: 6 }) {
+                            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                              Text(PrefsStore.formatUpName(dc.mid, dc.uname))
+                                .fontSize(Tokens.fsCaption)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.dim)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .flexShrink(1)
+                                .onClick(() => {
+                                  if (dc.mid > 0) {
+                                    this.onOpenUpSpace(dc);
+                                  }
+                                })
+                              if (this.hasSubRoot && dc.mid > 0 && dc.mid === this.subRoot.mid) {
+                                Text('楼主')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (this.isUpCommentFn(dc)) {
+                                Text('UP')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accent)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (dc.level > 0) {
+                                Text('LV' + dc.level)
+                                  .fontSize(9.5)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.levelBg)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (dc.upLiked === true) {
+                                Text('UP赞过')
+                                  .fontSize(9.5)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                              if (this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid) {
+                                Text('当前')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor(Tokens.accent)
+                                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                                  .borderRadius(4)
+                                  .backgroundColor(Tokens.accentSoft)
+                                  .margin({ left: 5 })
+                                  .flexShrink(0)
+                              }
+                            }
+                            .layoutWeight(1)
+                            Text(Format.relativeTime(dc.ctime))
+                              .fontSize(10.5)
+                              .fontColor(Tokens.dim2)
+                              .maxLines(1)
+                              .flexShrink(0)
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Center)
+
+                          RichEmoteText({
+                            content: dc.content,
+                            fontSizeVal: Tokens.fsBody,
+                            fontColorVal: Tokens.fg,
+                            lineHeightVal: 20,
+                            maxLinesVal: PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content) && !this.isExpanded('dlg_' + dc.rpid)
+                              ? PrefsStore.settings().commentFoldLines : 0,
+                            enableLinks: true,
+                            jumpLinks: dc.jumpLinks ?? [],
+                            onLinkClick: (link: CommentJumpLink) => {
+                              this.onOpenLink(link);
+                            }
+                          })
+
+                          if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content)) {
+                            Text(this.isExpanded('dlg_' + dc.rpid) ? '收起' : '展开全文')
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                              .padding({ top: 2, bottom: 2 })
+                              .onClick(() => {
+                                this.onToggleExpanded('dlg_' + dc.rpid);
+                              })
+                          }
+
+                          if (dc.images !== undefined && dc.images.length > 0) {
+                            CommentImageStrip({
+                              images: dc.images,
+                              thumbSize: 72,
+                              keyPrefix: 'pdlg_' + dc.rpid
+                            })
+                          }
+
+                          Row({ space: 14 }) {
+                            if (PrefsStore.settings().swapCommentLikeDislike) {
+                              Row() {
+                                SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                  .fontSize(13.5)
+                                  .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                              }
+                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                              .onClick(() => {
+                                this.onToggleDialogDislike(dc, dIdx);
+                              })
+                            }
+
+                            Row({ space: 4 }) {
+                              SymbolGlyph(dc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                                .fontSize(13.5)
+                                .fontColor([dc.isLiked ? Tokens.accent : Tokens.dim2])
+                              Text(dc.likeCount > 0 ? Format.count(dc.likeCount) : '赞')
+                                .fontSize(11)
+                                .fontColor(dc.isLiked ? Tokens.accent : Tokens.dim2)
+                            }
+                            .padding({ top: 4, bottom: 4, right: 6 })
+                            .onClick(() => {
+                              this.onToggleDialogLike(dc, dIdx);
+                            })
+
+                            if (!PrefsStore.settings().swapCommentLikeDislike) {
+                              Row() {
+                                SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                                  .fontSize(13.5)
+                                  .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
+                              }
+                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                              .onClick(() => {
+                                this.onToggleDialogDislike(dc, dIdx);
+                              })
+                            }
+
+                            Text('回复')
+                              .fontSize(11)
+                              .fontColor(Tokens.dim2)
+                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                              .onClick(() => {
+                                Haptics.tap();
+                                this.onSelectReplyTarget(dc);
+                              })
+
+                            if (dc.location !== '') {
+                              Text(dc.location.replace('IP属地：', ''))
+                                .fontSize(10.5)
+                                .fontColor(Tokens.dim2)
+                            }
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Center)
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+                      }
+                      .width('100%')
+                      .padding({ left: 18, right: 18, top: 7, bottom: 7 })
+                      .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? Tokens.accentSoft : Color.Transparent)
+                      .alignItems(VerticalAlign.Top)
+                      .parallelGesture(
+                        LongPressGesture({ repeat: false, duration: 420 })
+                          .onAction(() => {
+                            if (Format.copyText(dc.content)) {
+                              Haptics.success();
+                              Toast.ok('已复制对话内容');
+                            }
+                          })
+                      )
+                    }
+                  }
+                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : 'an'))
+
+                ListItem() {
+                  Row() {
+                    if (this.subDialogLoadingMore) {
+                      LoadingProgress().width(18).height(18).color(Tokens.accent)
+                    } else if (!this.subDialogHasMore) {
+                      Text(!BiliHttp.hasLoginCookie() && this.subDialogReplies.length >= 20 ? '登录后可加载更多历史对话' : '已显示全部对话')
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .width('100%')
+                  .height(36)
+                  .justifyContent(FlexAlign.Center)
+                }
+              }
+              .layoutWeight(1)
+              .width('100%')
+              .padding({ bottom: 8 })
+              .scrollBar(BarState.Off)
+              .edgeEffect(EdgeEffect.None)
+              .nestedScroll({
+                scrollForward: NestedScrollMode.SELF_FIRST,
+                scrollBackward: NestedScrollMode.SELF_FIRST
+              })
+              .onReachEnd(() => {
+                this.onLoadMoreDialog();
+              })
+            }
+          }
+          .width('100%')
+          .height('100%')
+        }
+      }
+      .layoutWeight(1)
+      .width('100%')
 
       Column({ space: 6 }) {
         if (this.hasReplyTarget) {

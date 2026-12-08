@@ -1,4 +1,4 @@
-import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -86,6 +86,7 @@ export struct ArticleDetailPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1326,7 +1327,8 @@ export struct ArticleDetailPage {
                       oid: this.commentOid,
                       commentType: this.commentType,
                       inSheet: false,
-                      padTop: 10,
+                      compact: isCompactWidth(this.winWidthVp) || isCompactHeight(this.winHeightVp) || isSquareOrWideScreen(this.winWidthVp, this.winHeightVp),
+                      padTop: isCompactHeight(this.winHeightVp) || isSquareOrWideScreen(this.winWidthVp, this.winHeightVp) ? 6 : 10,
                       onBatchBlock: (mids: number[]) => { this.batchBlockArticleAiMids(mids); },
                       onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
                     })

@@ -4639,6 +4639,15 @@ export class AvPlayerController {
     return this.currentState;
   }
 
+  /** 是否处于非用户主动暂停的在播或起播衔接态（供站内路由覆盖后返回自动续播判定） */
+  isActivelyPlayingOrResuming(): boolean {
+    if (this.disposed || this.userPausedIntent) {
+      return false;
+    }
+    const st: string = this.getState();
+    return st === 'playing' || (this.autoPlayNextPrepare && (st === 'initialized' || st === 'prepared'));
+  }
+
   togglePlayPause(): boolean {
     if (this.disposed || this.player === null) {
       return false;

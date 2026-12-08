@@ -17,12 +17,16 @@ export struct PlayerCommentSortBarView {
   @Prop insideList: boolean = false;
   @Prop isCompactSplit: boolean = false;
   @Prop isCompactHeight: boolean = false;
+  @Prop isShortPanel: boolean = false;
   @Prop isLive: boolean = false;
   @Prop commentSortMode: number = 3;
+  @Prop videoCollapsed: boolean = false;
+  @Prop canToggleVideoCollapse: boolean = false;
 
   onSelectSort: (mode: number) => void = () => {};
   onOpenNoteSheet: () => void = () => {};
   onOpenCommentCompose: () => void = () => {};
+  onToggleVideoCollapse: () => void = () => {};
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -66,6 +70,38 @@ export struct PlayerCommentSortBarView {
 
       if (!this.isLive || this.isCompactHeight) {
         Row({ space: this.isCompactSplit ? 4 : 6 }) {
+          if (!this.isLive && this.canToggleVideoCollapse) {
+            Row({ space: 3 }) {
+              SymbolGlyph(this.videoCollapsed ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+                .fontSize(this.isCompactSplit ? 11.5 : 12)
+                .fontColor([(this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim])
+              if (!this.isCompactSplit) {
+                Text(this.videoCollapsed ? '展开视频' : '收起视频')
+                  .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor((this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim)
+                  .maxLines(1)
+              }
+            }
+            .id('player_comment_toggle_video_btn')
+            .width(this.isCompactSplit ? 24 : undefined)
+            .height(this.isCompactSplit ? 24 : undefined)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .padding(this.isCompactSplit
+              ? 0
+              : { left: 8, right: 9, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor((this.videoCollapsed || this.isShortPanel) ? Tokens.accentSoft : Tokens.surface2)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .accessibilityText(this.videoCollapsed ? '展开视频窗口' : '收起视频增大评论区')
+            .onClick(() => {
+              Haptics.tap();
+              this.onToggleVideoCollapse();
+            })
+          }
+
           if (!this.isLive) {
             Row({ space: 3 }) {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
@@ -73,7 +109,7 @@ export struct PlayerCommentSortBarView {
                 .fontColor([Tokens.accent])
               if (!this.isCompactSplit) {
                 Text('记笔记')
-                  .fontSize(this.isCompactHeight ? 11 : 11.5)
+                  .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
                   .maxLines(1)
@@ -143,7 +179,10 @@ export struct PlayerCommentTabView {
   @Prop isLive: boolean = false;
   @Prop isCompactSplit: boolean = false;
   @Prop isCompactHeight: boolean = false;
+  @Prop isShortPanel: boolean = false;
   @Prop isPanelImmersive: boolean = false;
+  @Prop videoCollapsed: boolean = false;
+  @Prop canToggleVideoCollapse: boolean = false;
   @Prop contentTopPad: number = 0;
   @Prop bottomInset: number = 0;
 
@@ -169,6 +208,7 @@ export struct PlayerCommentTabView {
   onSelectSort: (mode: number) => void = () => {};
   onOpenNoteSheet: () => void = () => {};
   onOpenCommentCompose: () => void = () => {};
+  onToggleVideoCollapse: () => void = () => {};
   onReloadComments: () => void = () => {};
   onLoadMoreComments: () => void = () => {};
   onOpenFilterSettings: () => void = () => {};
@@ -205,16 +245,23 @@ export struct PlayerCommentTabView {
     );
   }
 
+  private usesScrollableSortBar(): boolean {
+    return this.isCompactHeight || this.isShortPanel;
+  }
+
   build() {
     Column() {
-      // 常规屏固定排序栏；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
-      if (!this.isPanelImmersive && (!this.isCompactHeight || this.commentsLoading || this.comments.length === 0)) {
+      // 常规屏固定排序栏；小折叠外屏/PXM 外屏/矮屏有评论时纳入列表首项随正文滚动；常规沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
+      if (!this.isPanelImmersive && (!this.usesScrollableSortBar() || this.commentsLoading || this.comments.length === 0)) {
         PlayerCommentSortBarView({
           insideList: false,
           isCompactSplit: this.isCompactSplit,
           isCompactHeight: this.isCompactHeight,
+          isShortPanel: this.isShortPanel,
           isLive: this.isLive,
           commentSortMode: this.commentSortMode,
+          videoCollapsed: this.videoCollapsed,
+          canToggleVideoCollapse: this.canToggleVideoCollapse,
           onSelectSort: (mode: number) => {
             this.onSelectSort(mode);
           },
@@ -223,6 +270,9 @@ export struct PlayerCommentTabView {
           },
           onOpenCommentCompose: () => {
             this.onOpenCommentCompose();
+          },
+          onToggleVideoCollapse: () => {
+            this.onToggleVideoCollapse();
           }
         })
       }
@@ -319,16 +369,19 @@ export struct PlayerCommentTabView {
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else {
-        List({ space: this.isCompactHeight ? 8 : 10, scroller: this.scroller }) {
-          if (this.isCompactHeight && !this.isPanelImmersive) {
+        List({ space: (this.isCompactHeight || this.isShortPanel) ? 7 : 10, scroller: this.scroller }) {
+          if (this.usesScrollableSortBar()) {
             ListItem() {
               Column({ space: 4 }) {
                 PlayerCommentSortBarView({
                   insideList: true,
                   isCompactSplit: this.isCompactSplit,
                   isCompactHeight: this.isCompactHeight,
+                  isShortPanel: this.isShortPanel,
                   isLive: this.isLive,
                   commentSortMode: this.commentSortMode,
+                  videoCollapsed: this.videoCollapsed,
+                  canToggleVideoCollapse: this.canToggleVideoCollapse,
                   onSelectSort: (mode: number) => {
                     this.onSelectSort(mode);
                   },
@@ -337,6 +390,9 @@ export struct PlayerCommentTabView {
                   },
                   onOpenCommentCompose: () => {
                     this.onOpenCommentCompose();
+                  },
+                  onToggleVideoCollapse: () => {
+                    this.onToggleVideoCollapse();
                   }
                 })
               }
@@ -359,11 +415,11 @@ export struct PlayerCommentTabView {
                   }
                 })
               } else {
-                Row({ space: 10 }) {
+                Row({ space: (this.isCompactHeight || this.isShortPanel) ? 8 : 10 }) {
                   Image(c.avatar)
-                    .width(34)
-                    .height(34)
-                    .borderRadius(17)
+                    .width((this.isCompactHeight || this.isShortPanel) ? 30 : 34)
+                    .height((this.isCompactHeight || this.isShortPanel) ? 30 : 34)
+                    .borderRadius((this.isCompactHeight || this.isShortPanel) ? 15 : 17)
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
                     .onClick(() => {
@@ -372,7 +428,7 @@ export struct PlayerCommentTabView {
                         this.onOpenUpSpace(c);
                       }
                     })
-                  Column({ space: 5 }) {
+                  Column({ space: (this.isCompactHeight || this.isShortPanel) ? 4 : 5 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
                         Text(PrefsStore.formatUpName(c.mid, c.uname))
@@ -562,7 +618,9 @@ export struct PlayerCommentTabView {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
-                .padding(12)
+                .padding((this.isCompactHeight || this.isShortPanel)
+                  ? { left: 10, right: 10, top: 9, bottom: 8 }
+                  : 12)
                 .borderRadius(Tokens.rCard)
                 .backgroundColor(Mat.cardBg(this.hdsOn))
                 .border(this.highlightMainRpid !== '' && c.rpid === this.highlightMainRpid
@@ -590,7 +648,9 @@ export struct PlayerCommentTabView {
               }
             }
             .width('100%')
-            .height(this.isCompactHeight ? Math.max(16, this.bottomInset + 12) : (this.bottomInset + 86))
+            .height(this.isCompactHeight
+              ? Math.max(16, this.bottomInset + 12)
+              : (this.isShortPanel ? (this.bottomInset + 64) : (this.bottomInset + 86)))
             .padding({ top: 10 })
             .alignItems(HorizontalAlign.Center)
           }
@@ -601,7 +661,7 @@ export struct PlayerCommentTabView {
         .padding({
           left: this.isCompactSplit ? 10 : Tokens.pagePad,
           right: this.isCompactSplit ? 10 : Tokens.pagePad,
-          top: this.isPanelImmersive ? 0 : (this.isCompactHeight ? 4 : 8),
+          top: this.isPanelImmersive ? 0 : ((this.isCompactHeight || this.isShortPanel) ? 4 : 8),
           bottom: 0
         })
         .scrollBar(BarState.Off)

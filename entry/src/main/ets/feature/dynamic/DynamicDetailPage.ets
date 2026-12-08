@@ -1,4 +1,4 @@
-import { isCompactWidth, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -2057,7 +2057,7 @@ export struct DynamicDetailPage {
                   oid: this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id,
                   commentType: this.dyn.commentType > 0 ? this.dyn.commentType : 17,
                   inSheet: false,
-                  compact: isCompactWidth(this.winWidthVp),
+                  compact: isCompactWidth(this.winWidthVp) || isCompactHeight(this.winHeightVp) || isSquareOrWideScreen(this.winWidthVp, this.winHeightVp),
                   padTop: 12,
                   onBatchBlock: (mids: number[]) => { this.batchBlockDynAiMids(mids); },
                   onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }

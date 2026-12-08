@@ -129,6 +129,11 @@ export struct SubReplyRootBlock {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
+                .onClick(() => {
+                  if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
+                    this.onOpenUpSpace(this.root);
+                  }
+                })
               Text('楼主')
                 .fontSize(9.5)
                 .fontWeight(FontWeight.Bold)
