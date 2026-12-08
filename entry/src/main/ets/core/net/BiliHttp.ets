@@ -185,10 +185,9 @@ export class BiliHttp {
     }
     BiliHttp.cookies = PrefsStore.loadCookiesMap();
     BiliHttp.wbiMixin = PrefsStore.loadWbiKey();
-    if (BiliHttp.wbiMixin !== '') {
-      BiliHttp.wbiMixinDay = new Date().toDateString();
-      BiliHttp.wbiFetchedAt = Date.now();
-    }
+    // 磁盘持久化 WBI 密钥仅作为弱网兜底，冷启动时不伪造当日时间戳，确保首次 WBI 请求自动经 /nav 刷新当日密钥并同步 DedeUserID
+    BiliHttp.wbiMixinDay = '';
+    BiliHttp.wbiFetchedAt = 0;
     BiliHttp.cookiesLoaded = true;
   }
 

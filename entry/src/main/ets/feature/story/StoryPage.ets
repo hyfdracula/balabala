@@ -1703,10 +1703,10 @@ export struct StoryPage {
 
   /**
    * 竖屏互动栏（点赞、评论、收藏、详情）整体距底视觉抬升高度：
-   * - 默认整体上移至拇指热区并脱离底部文案/进度条遮挡；
-   * - 若当前视频存在底部黑边且画面高度足以完整容纳互动栏（如 9:16 / 3:4 / 1:1 竖屏与方屏视频），
-   *   自动将详情键底边抬升至视频画面底边之上至少 14vp，彻底消除「一半有视频一半是黑」的割裂感；
-   * - 横屏 16:9 矮画面自动保持在画面下方舒适区，且严格约束顶部不侵入顶部控制栏。
+   * - 默认稳定锚定在底部拇指舒适区（与左下角作者/标题信息区齐平，脱离底排发弹幕与进度条遮挡）；
+   * - 仅当竖屏高画面（9:16 等，高度占舞台 ≥68% 且高宽比 ≥1.15）底边恰好切过最下方详情键时，
+   *   才在有限范围（≤44vp）内微幅上移以避开「一半视频一半黑边」割裂；
+   * - 4:3 / 1:1 / 3:4 / 16:9 等非满屏画面严禁跟随视频底边大幅上移至屏幕中上部，避免按钮漂移错位与遮挡字幕。
    */
   private storyActionRailBottomOffset(item: VideoCardItem, rev: number): number {
     const padBottom: number = this.isCompactStoryViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 8);
@@ -1725,20 +1725,20 @@ export struct StoryPage {
     if (videoBottomGap <= 2) {
       return Math.min(maxBottom, minBottom);
     }
-    // 画面本身高度可完整容纳四枚按钮时（含 9:16 / 3:4 / 1:1 / 4:3），整体上移确保详情按钮及其文字完整落在视频画面内
-    if (box.h >= railH + 8) {
-      const seamClearBottom: number = Math.ceil(videoBottomGap + 16);
+    // 仅针对近满屏竖屏视频（如 20:9 屏播放 9:16）在底边刚好切过详情键的小区间内微幅避缝，严禁将横屏/方屏/4:3/3:4 抬至画面中上部
+    const isTallPortraitFrame: boolean = box.h >= railH + 8 &&
+      box.h >= this.stageH * 0.68 &&
+      box.w > 0 &&
+      box.h >= box.w * 1.15;
+    const maxSeamLiftBand: number = this.isCompactStoryViewport() ? 28 : 44;
+    if (isTallPortraitFrame && videoBottomGap > (minBottom - 6) && videoBottomGap <= (minBottom + maxSeamLiftBand)) {
+      const seamClearBottom: number = Math.ceil(videoBottomGap + 12);
       return Math.min(maxBottom, Math.max(minBottom, seamClearBottom));
     }
-    // 16:9 等矮横屏画面底部黑区足以完整容纳互动栏时，自然落在画面下方避免点赞按钮切到画面底边
+    // 16:9 / 4:3 等横屏画面底部黑区足以完整容纳互动栏时，自然落在画面下方避免点赞按钮切到画面底边
     if (videoBottomGap >= (baseBottom + railH + 6)) {
       const belowVideoBottom: number = Math.max(baseBottom + 4, Math.min(minBottom, Math.floor(videoBottomGap - railH - 10)));
       return Math.min(maxBottom, belowVideoBottom);
-    }
-    // 其他矮画面若视频底边恰好切过详情按钮，则微幅抬升避开半截切割
-    if (videoBottomGap > (minBottom - 6) && videoBottomGap < (minBottom + 72)) {
-      const seamClearBottom: number = Math.ceil(videoBottomGap + 12);
-      return Math.min(maxBottom, Math.max(minBottom, seamClearBottom));
     }
     return Math.min(maxBottom, minBottom);
   }

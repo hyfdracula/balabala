@@ -108,15 +108,43 @@ export class BiliAuthApi {
     BiliAuthApi.verifiedAppKeyMid = 0;
     BiliAuthApi.verifiedAppKeyVal = '';
     BiliAuthApi.verifiedAppKeyAt = 0;
+    BiliAuthApi.appAccessKeyFailMid = 0;
+    BiliAuthApi.appAccessKeyFailUntil = 0;
   }
 
-  /** 当 App 端推荐/Story 响应检测到静默降级或鉴权失效时，立即撤销本地 App 凭据并进入冷却 */
+  /** 解析并同步当前已登录账号的 mid（依次从 Cookie、本地缓存档案、/nav 恢复并回写 DedeUserID） */
+  static async resolveLoggedInMid(): Promise<number> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return 0;
+    }
+    let mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      return mid;
+    }
+    const cachedProf: AccountProfile | null = PrefsStore.loadCachedProfile();
+    if (cachedProf !== null && cachedProf.isLogin && cachedProf.mid > 0) {
+      mid = Math.floor(cachedProf.mid);
+      BiliHttp.setCookiePair('DedeUserID', String(mid));
+      return mid;
+    }
+    await BiliHttp.getWbiMixinKey(true);
+    mid = BiliHttp.cookieMid();
+    return mid > 0 ? mid : 0;
+  }
+
+  /** 当 App 端推荐/Story 响应检测到静默降级或鉴权失效时，立即撤销本地 App 凭据并进入短暂冷却 */
   static invalidateAppAccessKey(reason: string): void {
-    const mid: number = BiliHttp.cookieMid();
+    let mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      const cachedProf: AccountProfile | null = PrefsStore.loadCachedProfile();
+      if (cachedProf !== null && cachedProf.isLogin && cachedProf.mid > 0) {
+        mid = Math.floor(cachedProf.mid);
+      }
+    }
     BiliAuthApi.clearSessionAppKeyCache();
     PrefsStore.clearAppAccessKey();
     BiliAuthApi.appAccessKeyFailMid = mid;
-    BiliAuthApi.appAccessKeyFailUntil = Date.now() + 10 * 60 * 1000;
+    BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
     DiagLog.record('AUTH', 'app_ak_invalidated ' + reason);
   }
 
@@ -188,21 +216,11 @@ export class BiliAuthApi {
       BiliAuthApi.clearSessionAppKeyCache();
       return '';
     }
-    let mid: number = BiliHttp.cookieMid();
+    const mid: number = await BiliAuthApi.resolveLoggedInMid();
     if (mid <= 0) {
-      const cachedProf: AccountProfile | null = PrefsStore.loadCachedProfile();
-      if (cachedProf !== null && cachedProf.isLogin && cachedProf.mid > 0) {
-        mid = Math.floor(cachedProf.mid);
-      }
+      return '';
     }
     const csrf: string = BiliHttp.csrfToken();
-    if (mid <= 0) {
-      await BiliHttp.getWbiMixinKey(true);
-      mid = BiliHttp.cookieMid();
-      if (mid <= 0) {
-        return '';
-      }
-    }
     if (!forceRefresh) {
       const cached: string = PrefsStore.loadAppAccessKey(mid);
       if (cached !== '') {
@@ -235,12 +253,18 @@ export class BiliAuthApi {
               BiliAuthApi.clearSessionAppKeyCache();
               DiagLog.record('AUTH', 'app_ak purge_legacy issuer=' + (issuer !== '' ? issuer : 'legacy'));
             } else {
-              const st: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(cached, mid);
+              let st: AppKeyVerifyStatus = await BiliAuthApi.verifyAppAccessKeyStatus(cached, mid);
+              if (st === 'network_err') {
+                await BiliAuthApi.delayMs(250);
+                st = await BiliAuthApi.verifyAppAccessKeyStatus(cached, mid);
+              }
               if (st === 'valid') {
                 return cached;
               }
               if (st === 'network_err') {
-                return '';
+                // oauth2/info 偶发弱网抖动时不丢弃已通过 Android 登录签发的本地凭据，由后续业务响应自带的 mid 退化检测实时把关
+                DiagLog.record('AUTH', 'app_ak verify_net_err use_cached mid=' + String(mid));
+                return cached;
               }
               PrefsStore.clearAppAccessKey();
               BiliAuthApi.clearSessionAppKeyCache();
@@ -290,7 +314,7 @@ export class BiliAuthApi {
         );
         if (!confirmRes.ok) {
           BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 10 * 60 * 1000;
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
           DiagLog.record('AUTH', 'app_ak confirm fail code=' + String(confirmRes.code));
           return '';
         }
@@ -307,7 +331,7 @@ export class BiliAuthApi {
         );
         if (!pollRes.ok || pollRes.raw === null) {
           BiliAuthApi.appAccessKeyFailMid = mid;
-          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 10 * 60 * 1000;
+          BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
           DiagLog.record('AUTH', 'app_ak poll fail code=' + String(pollRes.code));
           return '';
         }
@@ -324,7 +348,7 @@ export class BiliAuthApi {
           }
         }
         BiliAuthApi.appAccessKeyFailMid = mid;
-        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 10 * 60 * 1000;
+        BiliAuthApi.appAccessKeyFailUntil = Date.now() + 90 * 1000;
         return '';
       } catch (_e) {
         BiliAuthApi.appAccessKeyFailMid = mid;
@@ -474,6 +498,7 @@ export class BiliAuthApi {
       if (refreshTok !== '') {
         PrefsStore.saveRefreshToken(refreshTok);
       }
+      BiliAuthApi.clearSessionAppKeyCache();
       return { status: 'success', message: '登录成功' };
     }
     if (code === 86101) {
@@ -586,6 +611,7 @@ export class BiliAuthApi {
           PrefsStore.saveRefreshToken(refreshTok);
         }
         if (statusNum === 0 && BiliHttp.hasLoginCookie()) {
+          BiliAuthApi.clearSessionAppKeyCache();
           return { ok: true, message: '登录成功' };
         }
         const subMsg: string = String(data['message'] ?? '');
@@ -594,6 +620,7 @@ export class BiliAuthApi {
         }
       }
       if (BiliHttp.hasLoginCookie()) {
+        BiliAuthApi.clearSessionAppKeyCache();
         return { ok: true, message: '登录成功' };
       }
     }

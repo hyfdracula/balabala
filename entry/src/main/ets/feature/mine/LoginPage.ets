@@ -227,6 +227,7 @@ export struct LoginPage {
       Toast.err('凭据已失效，请重新登录');
       return;
     }
+    BiliAuthApi.clearSessionAppKeyCache();
     BiliHttp.clearAuthCookies(false);
     const ok: boolean = BiliHttp.importRawCookieString(acc.cookieStr);
     if (ok) {

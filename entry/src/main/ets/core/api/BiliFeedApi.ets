@@ -246,6 +246,8 @@ export class BiliFeedApi {
     BiliFeedApi.recentShownAids = [];
     BiliFeedApi.lastAppFeedIdx = 0;
     BiliFeedApi.appFeedStarted = false;
+    BiliFeedApi.storyFreshIdx = 0;
+    BiliFeedApi.storyWebFreshIdx = 0;
   }
 
   private static rememberShownItems(items: VideoCardItem[]): void {
@@ -317,11 +319,24 @@ export class BiliFeedApi {
     };
 
     let res: HttpJsonResult = await executeAppRequest(accessKey);
-    if ((!res.ok || res.raw === null) && (res.code === -101 || res.code === -663) && wantsAuth && accessKey !== '') {
+    const reqMidCheck: number = wantsAuth ? BiliHttp.cookieMid() : 0;
+    const authErr1: boolean = (!res.ok || res.raw === null) && (res.code === -101 || res.code === -663) && wantsAuth && accessKey !== '';
+    const guestDeg1: boolean = res.ok && wantsAuth && accessKey !== '' && reqMidCheck > 0 &&
+      BiliFeedApi.isNativeStoryGuestDegraded(res.raw, reqMidCheck);
+    if (authErr1 || guestDeg1) {
       const refreshedKey: string = await BiliAuthApi.ensureAppAccessKey(true);
       if (refreshedKey !== '') {
         accessKey = refreshedKey;
         res = await executeAppRequest(accessKey);
+        const stillDeg: boolean = !res.ok || res.raw === null ||
+          (reqMidCheck > 0 && BiliFeedApi.isNativeStoryGuestDegraded(res.raw, reqMidCheck));
+        if (stillDeg) {
+          BiliAuthApi.invalidateAppAccessKey(guestDeg1 ? 'app_rcmd_mid0_retry' : ('app_rcmd code=' + String(res.code)));
+          return [];
+        }
+      } else {
+        BiliAuthApi.invalidateAppAccessKey(guestDeg1 ? 'app_rcmd_mid0' : ('app_rcmd code=' + String(res.code)));
+        return [];
       }
     }
     if (!res.ok || res.raw === null) {
@@ -469,21 +484,22 @@ export class BiliFeedApi {
     const fetchRowNow: number = isRefresh ? 1 : BiliFeedApi.webFetchRow;
     BiliFeedApi.webFetchRow = fetchRowNow >= 31 ? 1 : (fetchRowNow + 3);
 
-    const buildReqParams = (): Record<string, string> => {
+    const buildReqParams = (cleanBaseline: boolean = false): Record<string, string> => {
+      const useFreshRefresh: boolean = cleanBaseline || isRefresh;
       const p: Record<string, string> = {
         'web_location': '1430650',
         'y_num': '5',
-        'fresh_type': isRefresh ? '3' : '4',
+        'fresh_type': useFreshRefresh ? '3' : '4',
         'feed_version': 'V8',
-        'fresh_idx_1h': String(BiliFeedApi.webFreshIdx1h),
-        'fetch_row': String(fetchRowNow),
-        'fresh_idx': String(BiliFeedApi.webSessionBrush),
-        'brush': String(BiliFeedApi.webSessionBrush),
+        'fresh_idx_1h': String(cleanBaseline ? 1 : BiliFeedApi.webFreshIdx1h),
+        'fetch_row': String(cleanBaseline ? 1 : fetchRowNow),
+        'fresh_idx': String(cleanBaseline ? 1 : BiliFeedApi.webSessionBrush),
+        'brush': String(cleanBaseline ? 1 : BiliFeedApi.webSessionBrush),
         'homepage_ver': '1',
         'version': '1',
         'ps': String(safePs)
       };
-      if (BiliFeedApi.recentShownAids.length > 0) {
+      if (!cleanBaseline && BiliFeedApi.recentShownAids.length > 0) {
         p['last_showlist'] = BiliFeedApi.recentShownAids.join(',');
       }
       return p;
@@ -492,7 +508,7 @@ export class BiliFeedApi {
     const wantsAuth: boolean = !guestOnly && BiliHttp.hasLoginCookie();
     let res: HttpJsonResult = await BiliHttp.getWbiJson(
       BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
-      buildReqParams(),
+      buildReqParams(false),
       extra
     );
     if (!res.ok || res.raw === null) {
@@ -502,14 +518,14 @@ export class BiliFeedApi {
     let respMid: number = data !== null ? asNum(data['mid']) : 0;
 
     // 关键自愈：登录态下若 Web 推荐接口返回 code=0 但 data.mid=0（常见于跨日 WBI 签名过期或风控静默退化游客热门），
-    // 强制刷新 WBI 密钥与 buvid 后重试一次，避免账号长期停留在无个性化热门流
+    // 强制刷新 WBI 密钥与 buvid 后以干净基线参数重试一次，避免账号长期停留在无个性化热门流
     if (wantsAuth && respMid <= 0) {
       DiagLog.record('RCMD', 'web_mid0_retry cookieMid=' + String(BiliHttp.cookieMid()));
       await BiliHttp.ensureBuvid();
       await BiliHttp.getWbiMixinKey(true);
       const retryRes: HttpJsonResult = await BiliHttp.getWbiJson(
         BILI_API_BASE + '/x/web-interface/wbi/index/top/feed/rcmd',
-        buildReqParams(),
+        buildReqParams(true),
         extra
       );
       if (retryRes.ok && retryRes.raw !== null) {
@@ -883,14 +899,25 @@ export class BiliFeedApi {
       }
       const uriStr: string = asStr(obj['uri']);
       if (uriStr !== '') {
-        const m: RegExpMatchArray | null = uriStr.match(/mid(?:%3D|=)(\d+)/i);
-        if (m !== null) {
+        // 严格按参数边界扫描全部 mid 出现位置（兼容 URL 编码后的 %5Cu0026mid%3D0 / &mid=0，避免误匹配 up_mid/vmid 等非用户字段）
+        const midRe: RegExp = /(?:^|[?&;]|%26|%3F|u0026)mid(?:%3D|=)(\d+)/gi;
+        let itemMatchedExpected: boolean = false;
+        let itemSawZero: boolean = false;
+        let m: RegExpExecArray | null = midRe.exec(uriStr);
+        while (m !== null) {
           const uMid: number = Number(m[1]);
           if (uMid === expectedMid) {
-            matchedMidCount += 1;
+            itemMatchedExpected = true;
+            break;
           } else if (uMid === 0) {
-            zeroMidCount += 1;
+            itemSawZero = true;
           }
+          m = midRe.exec(uriStr);
+        }
+        if (itemMatchedExpected) {
+          matchedMidCount += 1;
+        } else if (itemSawZero) {
+          zeroMidCount += 1;
         }
       }
       const tr: string = asStr(obj['track_id']);
@@ -1036,36 +1063,49 @@ export class BiliFeedApi {
     BiliFeedApi.storyFreshIdx = (BiliFeedApi.storyFreshIdx % 99) + 1;
     const displayId: number = sessionPage > 0 ? sessionPage : BiliFeedApi.storyFreshIdx;
     const loggedIn: boolean = BiliHttp.hasLoginCookie() && !cfg.guestRcmdMode;
-    const mid: number = loggedIn ? BiliHttp.cookieMid() : 0;
 
     // 1. 登录态优先走经真实验证的 Android App access_key 原生竖屏 Story 个性化流
+    //    先通过 ensureAppAccessKey 自动解析并回写缺失的 DedeUserID，避免仅持有 SESSDATA 时跳过原生个性化流
     if (loggedIn) {
-      if (mid > 0) {
-        const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
-        if (accessKey !== '') {
-          const nativeAuthItems: VideoCardItem[] = await BiliFeedApi.fetchNativeStoryBatch(
-            displayId,
-            anchorAid,
-            anchorBvid,
-            accessKey,
-            mid,
-            cfg
-          );
-          if (nativeAuthItems.length > 0) {
-            DiagLog.record('STORY', 'source=app_story_auth items=' + String(nativeAuthItems.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
-            return { items: nativeAuthItems, error: '', sourceLabel: '个性化原生竖屏流' };
-          }
+      const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+      const mid: number = BiliHttp.cookieMid();
+      if (accessKey !== '' && mid > 0) {
+        const nativeAuthItems: VideoCardItem[] = await BiliFeedApi.fetchNativeStoryBatch(
+          displayId,
+          anchorAid,
+          anchorBvid,
+          accessKey,
+          mid,
+          cfg
+        );
+        if (nativeAuthItems.length > 0) {
+          DiagLog.record('STORY', 'source=app_story_auth items=' + String(nativeAuthItems.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
+          return { items: nativeAuthItems, error: '', sourceLabel: '个性化原生竖屏流', degradedToGuest: false };
         }
       }
 
-      // 2. 无有效 App 凭据或原生流被服务端降级：走完整 WBI+Cookie 个性化 Web 推荐流（最多两轮补齐防过滤变空）
+      // 2. 无有效 App 凭据或原生流被服务端降级：走完整 WBI+Cookie 个性化 Web 推荐流（严格校验未退化为 mid=0 访客流）
       const webCollected: VideoCardItem[] = [];
       const webSeen: Set<string> = new Set<string>();
+      let webDegradedFallback: VideoCardItem[] = [];
+      let webSawDegraded: boolean = false;
       for (let round = 0; round < 2 && webCollected.length < 12; round++) {
         BiliFeedApi.storyWebFreshIdx = (BiliFeedApi.storyWebFreshIdx % 99) + 1;
         const webIdx: number = BiliFeedApi.storyWebFreshIdx;
-        const webRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(webIdx, 20, false);
+        const webRes: FeedResult = await BiliFeedApi.fetchWebRecommendRaw(
+          webIdx,
+          20,
+          false,
+          displayId <= 1 && round === 0
+        );
         if (webRes.items.length === 0) {
+          break;
+        }
+        if (webRes.degradedToGuest === true) {
+          webSawDegraded = true;
+          if (webDegradedFallback.length === 0) {
+            webDegradedFallback = BiliFeedApi.applyRecommendPostFilters(webRes.items, cfg);
+          }
           break;
         }
         const filteredRound: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(webRes.items, cfg);
@@ -1083,55 +1123,76 @@ export class BiliFeedApi {
           break;
         }
       }
-      let combined: VideoCardItem[] = webCollected;
-      if (blendRelated && (anchorBvid !== '' || anchorAid > 0)) {
-        const relParams: Record<string, string> = anchorBvid !== ''
-          ? { 'bvid': anchorBvid }
-          : { 'aid': String(anchorAid) };
-        const relRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/archive/related', relParams);
-        if (relRes.ok && relRes.raw !== null) {
-          const rawRel = relRes.raw['data'];
-          const relItems: VideoCardItem[] = [];
-          if (Array.isArray(rawRel)) {
-            for (let i = 0; i < rawRel.length && relItems.length < 5; i++) {
-              const obj: Record<string, Object> | null = asObj(rawRel[i] as Object);
-              if (obj === null) {
-                continue;
-              }
-              const parsed: VideoCardItem | null = parseStandardVideo(obj, 'story_rel_' + displayId, i);
-              if (parsed !== null) {
-                relItems.push(parsed);
-              }
-            }
-          }
-          const filteredRel: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(relItems, cfg);
-          if (filteredRel.length > 0) {
-            const merged: VideoCardItem[] = [];
-            const seen: Set<string> = new Set<string>();
-            const maxLen: number = Math.max(combined.length, filteredRel.length);
-            for (let i = 0; i < maxLen; i++) {
-              if (i < combined.length) {
-                const wk: string = combined[i].bvid !== '' ? combined[i].bvid : String(combined[i].aid);
-                if (!seen.has(wk)) {
-                  seen.add(wk);
-                  merged.push(combined[i]);
-                }
-              }
-              if (i < filteredRel.length) {
-                const rk: string = filteredRel[i].bvid !== '' ? filteredRel[i].bvid : String(filteredRel[i].aid);
-                if (!seen.has(rk)) {
-                  seen.add(rk);
-                  merged.push(filteredRel[i]);
-                }
-              }
-            }
-            combined = merged;
+
+      // 2b. 若 Web 推荐流也退化为 mid=0 或返回为空，尝试用已鉴权 App 主推荐流（/x/v2/feed/index）兜底恢复真实个性化
+      let personalizedBase: VideoCardItem[] = webCollected;
+      let personalizedSourceLabel: string = '个性化 Web 推荐流';
+      let personalizedLogTag: string = 'web_rcmd_auth';
+      if (personalizedBase.length === 0) {
+        const appFeedRaw: VideoCardItem[] = await BiliFeedApi.fetchAppRecommendRaw(displayId, false, displayId <= 1);
+        if (appFeedRaw.length > 0) {
+          const appFiltered: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(appFeedRaw, cfg);
+          if (appFiltered.length > 0) {
+            personalizedBase = appFiltered;
+            personalizedSourceLabel = '个性化 App 推荐流';
+            personalizedLogTag = 'app_rcmd_auth';
           }
         }
       }
-      if (combined.length > 0) {
-        DiagLog.record('STORY', 'source=web_rcmd_auth items=' + String(combined.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
-        return { items: combined, error: '', sourceLabel: '个性化 Web 推荐流' };
+
+      if (personalizedBase.length > 0) {
+        let combined: VideoCardItem[] = personalizedBase;
+        if (blendRelated && (anchorBvid !== '' || anchorAid > 0)) {
+          const relParams: Record<string, string> = anchorBvid !== ''
+            ? { 'bvid': anchorBvid }
+            : { 'aid': String(anchorAid) };
+          const relRes: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/web-interface/archive/related', relParams);
+          if (relRes.ok && relRes.raw !== null) {
+            const rawRel = relRes.raw['data'];
+            const relItems: VideoCardItem[] = [];
+            if (Array.isArray(rawRel)) {
+              for (let i = 0; i < rawRel.length && relItems.length < 5; i++) {
+                const obj: Record<string, Object> | null = asObj(rawRel[i] as Object);
+                if (obj === null) {
+                  continue;
+                }
+                const parsed: VideoCardItem | null = parseStandardVideo(obj, 'story_rel_' + displayId, i);
+                if (parsed !== null) {
+                  relItems.push(parsed);
+                }
+              }
+            }
+            const filteredRel: VideoCardItem[] = BiliFeedApi.applyRecommendPostFilters(relItems, cfg);
+            if (filteredRel.length > 0) {
+              const merged: VideoCardItem[] = [];
+              const seen: Set<string> = new Set<string>();
+              const maxLen: number = Math.max(combined.length, filteredRel.length);
+              for (let i = 0; i < maxLen; i++) {
+                if (i < combined.length) {
+                  const wk: string = combined[i].bvid !== '' ? combined[i].bvid : String(combined[i].aid);
+                  if (!seen.has(wk)) {
+                    seen.add(wk);
+                    merged.push(combined[i]);
+                  }
+                }
+                if (i < filteredRel.length) {
+                  const rk: string = filteredRel[i].bvid !== '' ? filteredRel[i].bvid : String(filteredRel[i].aid);
+                  if (!seen.has(rk)) {
+                    seen.add(rk);
+                    merged.push(filteredRel[i]);
+                  }
+                }
+              }
+              combined = merged;
+            }
+          }
+        }
+        DiagLog.record('STORY', 'source=' + personalizedLogTag + ' items=' + String(combined.length) + ' page=' + String(displayId) + ' aid=' + String(anchorAid));
+        return { items: combined, error: '', sourceLabel: personalizedSourceLabel, degradedToGuest: false };
+      }
+
+      if (webSawDegraded) {
+        DiagLog.record('STORY', 'auth_all_degraded page=' + String(displayId) + ' webFallback=' + String(webDegradedFallback.length));
       }
     }
 
@@ -1142,16 +1203,18 @@ export class BiliFeedApi {
       return {
         items: filteredStory,
         error: '',
-        sourceLabel: loggedIn ? '访客兜底竖屏流' : '访客原生竖屏流'
+        sourceLabel: loggedIn ? '访客兜底竖屏流' : '访客原生竖屏流',
+        degradedToGuest: loggedIn
       };
     }
     // 兜底：若 Story 接口暂时限流或空列表，自动平滑降级到首页推荐流确保永不白屏
     const fallback: FeedResult = await BiliFeedApi.fetchRecommend(displayId, 20);
-    DiagLog.record('STORY', 'source=rcmd_fallback items=' + String(fallback.items.length));
+    DiagLog.record('STORY', 'source=rcmd_fallback items=' + String(fallback.items.length) + ' degraded=' + String(fallback.degradedToGuest === true));
     return {
       items: fallback.items,
       error: fallback.error,
-      sourceLabel: loggedIn ? '个性化推荐兜底流' : '访客推荐兜底流'
+      sourceLabel: (loggedIn && fallback.degradedToGuest !== true) ? '个性化推荐兜底流' : '访客推荐兜底流',
+      degradedToGuest: fallback.degradedToGuest === true
     };
   }
 
