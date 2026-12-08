@@ -3946,11 +3946,13 @@ export struct StoryPage {
         .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#59000000')
+        .backgroundColor('#6E000000')
+        .border({ width: 0.5, color: '#26FFFFFF' })
         if (!this.isUltraShortStoryViewport() || item.likeCount > 0) {
           Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
             .fontColor('#FFFFFF')
+            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
         }
       }
       .onClick(() => { this.toggleLikeCurrent(false); })
@@ -3964,9 +3966,13 @@ export struct StoryPage {
         .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#59000000')
+        .backgroundColor('#6E000000')
+        .border({ width: 0.5, color: '#26FFFFFF' })
         if (!this.isUltraShortStoryViewport()) {
-          Text('评论').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+          Text('评论')
+            .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontColor('#FFFFFF')
+            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
         }
       }
       .onClick(() => { this.openCommentsCurrent(); })
@@ -3980,9 +3986,13 @@ export struct StoryPage {
         .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#59000000')
+        .backgroundColor('#6E000000')
+        .border({ width: 0.5, color: '#26FFFFFF' })
         if (!this.isUltraShortStoryViewport()) {
-          Text('收藏').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+          Text('收藏')
+            .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontColor('#FFFFFF')
+            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
         }
       }
       .onClick(() => { void this.openFavCurrent(); })
@@ -3996,9 +4006,13 @@ export struct StoryPage {
         .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
         .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#59000000')
+        .backgroundColor('#6E000000')
+        .border({ width: 0.5, color: '#26FFFFFF' })
         if (!this.isUltraShortStoryViewport()) {
-          Text('详情').fontSize(this.isCompactStoryViewport() ? 9.5 : 11).fontColor('#FFFFFF')
+          Text('详情')
+            .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontColor('#FFFFFF')
+            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
         }
       }
       .onClick(() => { this.openDetailCurrent(); })
@@ -5142,6 +5156,46 @@ export struct StoryPage {
                 .padding({ bottom: this.slideShiftUp(item, this.slotVisualRev) * 2 })
                 .backgroundColor('#000000')
 
+                // 竖屏 60/120Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡）
+                if (idx === this.currentIndex && this.storyDanmakuOn && !this.pureImmersiveMode && !this.heroPopFrozen && this.danmakus.length > 0) {
+                  DanmakuOverlay({
+                    items: this.danmakus,
+                    isPlaying: this.isPlaying,
+                    dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
+                    seekRevision: this.danmakuSeekRev,
+                    currentMs: this.currentMs,
+                    playbackSpeed: this.playbackSpeed,
+                    opacityLevel: this.dmOpacity,
+                    fontScale: this.dmFontScale,
+                    displayArea: this.dmArea,
+                    speedScale: this.dmSpeed,
+                    lineHeightScale: this.dmLineHeight,
+                    strokeStyle: this.dmStrokeStyle,
+                    strokeWidth: this.dmStrokeWidth,
+                    fontWeightMode: this.dmFontWeight,
+                    topMargin: this.dmTopMargin,
+                    densityMode: this.dmDensity,
+                    minWeight: this.dmMinWeight,
+                    adaptiveSize: this.dmAdaptiveSize,
+                    uniformWhite: this.dmUniformWhite,
+                    blockScroll: this.dmBlockScroll,
+                    blockTop: this.dmBlockTop,
+                    blockBottom: true,
+                    blockColor: this.dmBlockColor,
+                    mergeDup: this.dmMergeDup,
+                    mergeScaleOn: this.dmMergeScaleOn,
+                    mergeThreshold: this.dmMergeThreshold,
+                    mergeRate: this.dmMergeRate,
+                    blockedWords: this.dmBlockedWords,
+                    blockedHashes: this.dmBlockedHashes,
+                    hitBridge: this.dmHitBridge
+                  })
+                    .width('100%')
+                    .height('100%')
+                    .padding({ top: this.topInset + 38 })
+                    .hitTestBehavior(HitTestMode.None)
+                }
+
                 // 全屏竖屏交互热区：单击暂停、双击飘心点赞、长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)，丝滑兼容 Swiper 上下切视频
                 Row()
                   .width('100%')
@@ -5721,46 +5775,6 @@ export struct StoryPage {
           })
         } else {
           LoadingProgress().width(36).height(36).color('#FFFFFF')
-        }
-
-        // 竖屏 60/120Hz 原生弹幕叠加层（纯净沉浸模式下隐藏，确保零元素遮挡画面）
-        if (this.storyDanmakuOn && !this.pureImmersiveMode && this.danmakus.length > 0) {
-          DanmakuOverlay({
-            items: this.danmakus,
-            isPlaying: this.isPlaying,
-            dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
-            seekRevision: this.danmakuSeekRev,
-            currentMs: this.currentMs,
-            playbackSpeed: this.playbackSpeed,
-            opacityLevel: this.dmOpacity,
-            fontScale: this.dmFontScale,
-            displayArea: this.dmArea,
-            speedScale: this.dmSpeed,
-            lineHeightScale: this.dmLineHeight,
-            strokeStyle: this.dmStrokeStyle,
-            strokeWidth: this.dmStrokeWidth,
-            fontWeightMode: this.dmFontWeight,
-            topMargin: this.dmTopMargin,
-            densityMode: this.dmDensity,
-            minWeight: this.dmMinWeight,
-            adaptiveSize: this.dmAdaptiveSize,
-            uniformWhite: this.dmUniformWhite,
-            blockScroll: this.dmBlockScroll,
-            blockTop: this.dmBlockTop,
-            blockBottom: true,
-            blockColor: this.dmBlockColor,
-            mergeDup: this.dmMergeDup,
-            mergeScaleOn: this.dmMergeScaleOn,
-            mergeThreshold: this.dmMergeThreshold,
-            mergeRate: this.dmMergeRate,
-            blockedWords: this.dmBlockedWords,
-            blockedHashes: this.dmBlockedHashes,
-            hitBridge: this.dmHitBridge
-          })
-            .width('100%')
-            .height('100%')
-            .padding({ top: this.topInset + 38 })
-            .hitTestBehavior(HitTestMode.None)
         }
 
         // 双击点赞飘心特效层

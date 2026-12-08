@@ -11979,6 +11979,7 @@ export struct PlayerPage {
             .padding({ top: this.topOverlaySafePad() })
             .opacity(this.heroPopFrozen ? 0 : (this.controlsVisible ? 0.55 : 1.0) * this.heroOverlayOpacity)
             .animation(this.heroActive || this.heroPopFrozen ? null : { duration: 160, curve: Curve.EaseOut })
+            .hitTestBehavior(HitTestMode.None)
 
           // CC / AI 外挂双语字幕实时叠加层（支持主/副双轨独立字号与透明度）
           if (this.subtitleOn && (this.activeSubtitleText !== '' || this.activeSecondarySubText !== '') && !this.audioOnlyMode) {

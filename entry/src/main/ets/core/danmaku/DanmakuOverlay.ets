@@ -246,13 +246,19 @@ export struct DanmakuOverlay {
   private pendingLive: DanmakuItem[] = [];
   private canvasDirty: boolean = false;
   private mounted: boolean = false;
+  private boundHitTest: ((x: number, y: number) => DanmakuItem | null) | null = null;
 
   aboutToAppear(): void {
     this.mounted = true;
+    if (!this.isLive && this.items.length > 0) {
+      this.cursorIdx = this.findStartIndex(Math.max(0, this.currentMs - 150));
+      this.lastVideoMs = this.currentMs;
+    }
     if (this.hitBridge !== null) {
-      this.hitBridge.hitTest = (tapX: number, tapY: number): DanmakuItem | null => {
+      this.boundHitTest = (tapX: number, tapY: number): DanmakuItem | null => {
         return this.findDanmakuAt(tapX, tapY);
       };
+      this.hitBridge.hitTest = this.boundHitTest;
       this.hitBridge.pushLive = (item: DanmakuItem): void => {
         if (!this.mounted || !this.dmEnabled) {
           return;
@@ -307,12 +313,13 @@ export struct DanmakuOverlay {
 
   aboutToDisappear(): void {
     this.mounted = false;
-    if (this.hitBridge !== null) {
+    if (this.hitBridge !== null && this.boundHitTest !== null && this.hitBridge.hitTest === this.boundHitTest) {
       this.hitBridge.hitTest = () => null;
       this.hitBridge.pushLive = () => {};
       this.hitBridge.pushLocal = () => {};
       this.hitBridge.clearLive = () => {};
     }
+    this.boundHitTest = null;
     if (this.sync !== null) {
       try {
         this.sync.stop();
