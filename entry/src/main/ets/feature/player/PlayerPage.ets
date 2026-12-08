@@ -77,7 +77,7 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi, LiveRoomBrief, OwnerCardStats } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CastStreamMeta, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CastStreamMeta, CommentFetchMeta, CommentThreadResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
   SponsorSubmitResult,
@@ -408,6 +408,7 @@ export struct PlayerPage {
   @State private dblSeekSide: string = ''; // 'left' | 'right' | ''
   @State private dblSeekAccumSec: number = 0;
   @State private fsSwipeHudText: string = '';
+  @State private fsSwipeHudIsDown: boolean = false;
   @State private fsSwipeArmed: boolean = false;
   @State private sponsorSegments: SponsorSegment[] = [];
   @State private activeSponsorSeg: SponsorSegment | null = null;
@@ -2261,7 +2262,10 @@ export struct PlayerPage {
   }
 
   private syncHdrDisplayState(active: boolean): void {
-    const allowBoost: boolean = active && (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
+    const curIsUnsupportedDv: boolean = isDolbyVisionQuality(this.currentQuality) &&
+      !SafeArea.isDisplayDolbyVisionSupported();
+    const allowBoost: boolean = active && !curIsUnsupportedDv &&
+      (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
     this.isHdrActive = allowBoost;
     if (allowBoost && this.pageActive && !this.appBackgrounded) {
       if (this.heroPushRunning) {
@@ -2290,7 +2294,9 @@ export struct PlayerPage {
   }
 
   private tryDowngradeQualityOnStutter(): void {
-    const ladder: number[] = [127, 126, 125, 120, 116, 112, 80, 64, 32, 16];
+    const ladder: number[] = SafeArea.isDisplayDolbyVisionSupported()
+      ? [127, 126, 125, 120, 116, 112, 80, 64, 32, 16]
+      : [127, 125, 120, 116, 112, 80, 64, 32, 16];
     let nextQn: number = 0;
     for (let i = 0; i < ladder.length; i++) {
       if (ladder[i] < this.currentQuality) {
@@ -6150,12 +6156,17 @@ export struct PlayerPage {
               ? paramStartPos
               : (bgmSavedSec >= 3 && (bgmDurSec <= 0 || bgmSavedSec < (bgmDurSec - 5)) ? bgmSavedSec * 1000 : 0));
           this.sessionAppliedResumeMs = startPosMs;
-          const picked = await this.avCtrl.playBundle(stream, this.currentQuality, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
+          const bgmReqQn: number = this.currentQuality;
+          const picked = await this.avCtrl.playBundle(stream, bgmReqQn, stream.durlFallbackUrl, startPosMs, allowAutoPlay, this.audioOnlyMode);
           if (this.pageDisposed || sessionSeq !== this.videoSessionSeq) {
             return;
           }
           if (picked !== null && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
             this.currentQuality = picked.id;
+            if (isDolbyVisionQuality(bgmReqQn) && !isDolbyVisionQuality(picked.id) &&
+              !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
+              Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id));
+            }
           }
         } else {
           this.isBuffering = false;
@@ -7306,11 +7317,12 @@ export struct PlayerPage {
         }
         await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
       } else if (stream !== null) {
-        const fallbackQn: number = Math.min(this.currentQuality, 64);
+        const reqQn: number = this.currentQuality;
+        const fallbackQn: number = Math.min(reqQn, 64);
         const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(bvid, resolvedCidNow, fallbackQn);
         const picked = await this.avCtrl.playBundle(
           stream,
-          this.currentQuality,
+          reqQn,
           directMp4,
           resumeMs,
           allowAutoPlay,
@@ -7321,6 +7333,10 @@ export struct PlayerPage {
         );
         if (picked !== null && sessionSeq === this.videoSessionSeq && !this.audioOnlyMode && picked.id > 0 && picked.id < 30000) {
           this.currentQuality = picked.id;
+          if (isDolbyVisionQuality(reqQn) && !isDolbyVisionQuality(picked.id) &&
+            !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
+            Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id));
+          }
         }
       } else if (directMp4 !== '') {
         await this.avCtrl.loadDirectUrl(directMp4, resumeMs, allowAutoPlay);
@@ -8292,9 +8308,15 @@ export struct PlayerPage {
         } else {
           Toast.ok('已切换至 ' + qualityLabelOf(qn));
         }
+      } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+        Toast.info(this.hasTrackForQuality(126)
+          ? ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id))
+          : ('当前设备暂不支持杜比视界，已自动播放 ' + qualityLabelOf(picked.id)));
       } else {
         Toast.info('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
       }
+    } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+      Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级播放');
     } else {
       Toast.ok('已切换至 ' + qualityLabelOf(qn));
     }
@@ -8648,6 +8670,20 @@ export struct PlayerPage {
     }
   }
 
+  private resolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
+    if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+      return (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported()) ? 125 : 120;
+    }
+    return rawQn;
+  }
+
+  private isCenterSwipeDownForCurrentMode(mode: string): boolean {
+    if (this.isFullscreen) {
+      return mode !== 'down_enter_up_exit';
+    }
+    return mode === 'down_enter' || mode === 'down_enter_up_exit';
+  }
+
   private commitEnterFullscreenUi(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.resetTransientGestureState();
@@ -8655,9 +8691,10 @@ export struct PlayerPage {
     this.isFullscreen = true;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
-    if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+    const fsTargetQn: number = this.resolveFullscreenTargetQuality(cfg.fullscreenQuality, cfg);
+    if (fsTargetQn > 0 && fsTargetQn !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
       this.portraitQualityBeforeFs = this.currentQuality;
-      this.scheduleDeferredFullscreenQualitySwitch(cfg.fullscreenQuality, true);
+      this.scheduleDeferredFullscreenQualitySwitch(fsTargetQn, true);
     }
     this.clearHideTimer();
     this.controlsVisible = false;
@@ -8923,9 +8960,10 @@ export struct PlayerPage {
       commitLayout();
     }
     if (this.isFullscreen) {
-      if (cfg.fullscreenQuality > 0 && cfg.fullscreenQuality !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
+      const fsTargetQn: number = this.resolveFullscreenTargetQuality(cfg.fullscreenQuality, cfg);
+      if (fsTargetQn > 0 && fsTargetQn !== this.currentQuality && this.param.isLive !== true && this.currentBvid !== '') {
         this.portraitQualityBeforeFs = this.currentQuality;
-        this.scheduleDeferredFullscreenQualitySwitch(cfg.fullscreenQuality, true);
+        this.scheduleDeferredFullscreenQualitySwitch(fsTargetQn, true);
       }
     } else {
       this.screenLocked = false;
@@ -13856,9 +13894,9 @@ export struct PlayerPage {
                         this.videoPanY = Math.max(-maxY, Math.min(maxY, this.panBaseY + (e.offsetY - this.panStartOffsetY)));
                       } else if (this.dragMode === 'fullscreen') {
                         const cfg: AppSettings = PrefsStore.settings();
-                        const dist: number = this.isFullscreen
-                          ? e.offsetY
-                          : (cfg.centerSwipeFullscreen === 'down_enter' ? e.offsetY : -e.offsetY);
+                        const expectDown: boolean = this.isCenterSwipeDownForCurrentMode(cfg.centerSwipeFullscreen);
+                        const dist: number = expectDown ? e.offsetY : -e.offsetY;
+                        this.fsSwipeHudIsDown = expectDown;
                         if (cfg.swipeFullscreenOnRelease) {
                           const armed: boolean = dist >= 48;
                           if (armed !== this.fsSwipeArmed) {
@@ -13868,12 +13906,14 @@ export struct PlayerPage {
                           if (this.isFullscreen) {
                             this.fsSwipeHudText = armed
                               ? '松手退出全屏（拉回取消）'
-                              : (dist > 8 ? '继续下滑退出全屏' : '已取消退出全屏');
+                              : (dist > 8
+                                ? (expectDown ? '继续下滑退出全屏' : '继续上滑退出全屏')
+                                : '已取消退出全屏');
                           } else {
                             this.fsSwipeHudText = armed
                               ? '松手进入全屏（拉回取消）'
                               : (dist > 8
-                                ? (cfg.centerSwipeFullscreen === 'down_enter' ? '继续下滑进入全屏' : '继续上滑进入全屏')
+                                ? (expectDown ? '继续下滑进入全屏' : '继续上滑进入全屏')
                                 : '已取消进入全屏');
                           }
                         } else if (dist >= 48 && !this.fsSwipeAlreadyTriggered) {
@@ -14605,7 +14645,7 @@ export struct PlayerPage {
           // 中区竖滑进退全屏松手确认 HUD（PiliNara 防误触）
           if (this.fsSwipeHudText !== '') {
             Row({ space: 7 }) {
-              SymbolGlyph(this.isFullscreen ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+              SymbolGlyph(this.fsSwipeHudIsDown ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
                 .fontSize(14)
                 .fontColor([this.fsSwipeArmed ? Tokens.accent : '#FFFFFF'])
               Text(this.fsSwipeHudText)

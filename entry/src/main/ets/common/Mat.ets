@@ -69,6 +69,7 @@ export class Mat {
   private static capsuleCache: uiMaterial.Material | undefined = undefined;
   private static titlePillCache: uiMaterial.Material | undefined = undefined;
   private static dockCapsuleCache: uiMaterial.Material | undefined = undefined;
+  private static storyOrbCache: uiMaterial.Material | undefined = undefined;
   private static overlayCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
@@ -84,6 +85,7 @@ export class Mat {
     Mat.capsuleCache = undefined;
     Mat.titlePillCache = undefined;
     Mat.dockCapsuleCache = undefined;
+    Mat.storyOrbCache = undefined;
     Mat.overlayCache = undefined;
     Mat.thickCache = undefined;
     Mat.cachedQuality = '';
@@ -115,6 +117,7 @@ export class Mat {
       Mat.capsuleCache = undefined;
       Mat.titlePillCache = undefined;
       Mat.dockCapsuleCache = undefined;
+      Mat.storyOrbCache = undefined;
       Mat.overlayCache = undefined;
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
@@ -356,6 +359,109 @@ export class Mat {
       );
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
+  }
+
+  /**
+   * 竖屏 Story 视频浮层互动圆钮原生沉浸光感材质（需置于横向 Tabs BarPosition.End 作用域内生效）：
+   * - 精美档（高/中算力）：零赋色 ULTRA_THIN 液态玻璃折射 + 实时视频底色映射与自动反色 + 触控形变与光感反馈；
+   * - 轻柔档：THIN 轻暗玻璃底衬，降低高对比画面折射干扰；
+   * - 低算力设备：深半透赋色并关闭反色，确保视频画面上图标始终清晰可读。
+   */
+  static storyOrb(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
+      return uiMaterial.Material.empty;
+    }
+    const q: string = Mat.syncCache(dark, quality);
+    if (Mat.storyOrbCache === undefined) {
+      const isSoft: boolean = q === 'soft';
+      const lowCompute: boolean = Mat.isLowComputeLevel();
+      const tint: string | undefined = lowCompute
+        ? '#99141A26'
+        : (isSoft ? '#2E101622' : undefined);
+      Mat.storyOrbCache = Mat.make(
+        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        tint,
+        true,
+        true,
+        '#CCFFFFFF',
+        !lowCompute
+      );
+    }
+    return Mat.storyOrbCache as uiMaterial.Material;
+  }
+
+  /** Story 浮层互动圆钮默认图标色：原生高/中算力启用系统可反色资源实现随画面明暗实时反色，回退时固定纯白 */
+  static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+      return $r('sys.color.icon_primary');
+    }
+    return '#FFFFFF';
+  }
+
+  /** Story 浮层互动圆钮底色：原生沉浸光感或 GPU 实时模糊时保持全透明防遮挡，经典实色/流畅档回退半透暗底 */
+  static storyOrbBg(on: boolean, inScope: boolean = true, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return Color.Transparent;
+    }
+    if (!on || Mat.resolveQuality(quality) === 'smooth') {
+      return '#6E000000';
+    }
+    return Color.Transparent;
+  }
+
+  /** Story 浮层互动圆钮 Rosen GPU 实时背景映射模糊回退（非原生设备开启沉浸光感时实时采样映射视频画面，原生时返回 undefined 严防双重模糊） */
+  static storyOrbEffect(on: boolean, inScope: boolean = true, quality: string = ''): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return undefined;
+    }
+    if (!on) {
+      return undefined;
+    }
+    const q: string = Mat.resolveQuality(quality);
+    if (q === 'smooth') {
+      return undefined;
+    }
+    const isSoft: boolean = q === 'soft';
+    const opts: BackgroundEffectOptions = {
+      radius: isSoft ? 14 : 22,
+      saturation: isSoft ? 1.25 : 1.5,
+      brightness: 1.0,
+      color: isSoft ? '#52101622' : '#36101622',
+      adaptiveColor: AdaptiveColor.AVERAGE,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+    return opts;
+  }
+
+  /** Story 浮层互动圆钮描边：原生材质自带光学折射高光环不再叠加硬边框，GPU 回退态提供轻盈透亮光边 */
+  static storyOrbBorder(on: boolean, inScope: boolean = true, quality: string = ''): BorderOptions {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    if (!on || Mat.resolveQuality(quality) === 'smooth') {
+      const flat: BorderOptions = { width: 0.5, color: '#26FFFFFF' };
+      return flat;
+    }
+    const rim: BorderOptions = { width: 0.85, color: '#59FFFFFF' };
+    return rim;
+  }
+
+  /** Story 浮层互动圆钮阴影：原生材质由 applyShadow 统一接管防双重阴影 */
+  static storyOrbShadow(on: boolean, inScope: boolean = true, quality: string = ''): ShadowOptions | undefined {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return undefined;
+    }
+    if (!on || Mat.resolveQuality(quality) === 'smooth') {
+      return undefined;
+    }
+    const s: ShadowOptions = {
+      radius: 16,
+      color: '#4D000000',
+      offsetX: 0,
+      offsetY: 5
+    };
+    return s;
   }
 
   static overlay(glass: boolean, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {

@@ -793,7 +793,11 @@ export struct StoryPage {
     cfg.storyQuality = qn;
     cfg.storyQualityMigratedV2 = true;
     PrefsStore.saveSettings(cfg);
-    Toast.info(qn > 0 ? ('竖屏画质已切换为 ' + storyQualityLabel(qn)) : '竖屏画质已设为跟随默认');
+    if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
+      Toast.info('当前设备暂不支持杜比视界色彩映射，将自动降级播放');
+    } else {
+      Toast.info(qn > 0 ? ('竖屏画质已切换为 ' + storyQualityLabel(qn)) : '竖屏画质已设为跟随默认');
+    }
     const active: StoryPlayerSlot | null = this.activeSlot();
     if (active !== null && this.pageActive) {
       const resumePos: number = this.currentMs > 800 ? this.currentMs : 0;
@@ -1651,6 +1655,92 @@ export struct StoryPage {
       return 0;
     }
     return this.slideShiftUp(cur, this.slotVisualRev);
+  }
+
+  /** 计算单条视频画面底边距离舞台底部的黑边高度（用于确保竖屏互动组件完全落在视频画面内，杜绝详情键一半视频一半黑边） */
+  private slideVideoBottomGap(item: VideoCardItem, rev: number): number {
+    if (this.storyFillMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+      return 0;
+    }
+    const box: VideoRenderBox = this.slideRenderBox(item, rev);
+    const slack: number = Math.max(0, this.stageH - box.h);
+    if (slack <= 2) {
+      return 0;
+    }
+    const shiftUp: number = this.slideShiftUp(item, rev);
+    return Math.max(0, slack * 0.5 + shiftUp);
+  }
+
+  private storyOrbSize(): number {
+    return this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40);
+  }
+
+  private storyRailItemSpace(): number {
+    return this.isUltraShortStoryViewport() ? 5 : (this.isCompactStoryViewport() ? 7 : 10);
+  }
+
+  private storyRailEstimatedHeight(): number {
+    if (this.isUltraShortStoryViewport()) {
+      return 162;
+    }
+    if (this.isCompactStoryViewport()) {
+      return 232;
+    }
+    return 264;
+  }
+
+  private storyRailHostWidth(): number {
+    return this.storyOrbSize() + 24;
+  }
+
+  private storyRailHostHeight(): number {
+    return this.storyRailEstimatedHeight() + 24;
+  }
+
+  private useNativeStoryRailGlass(idx: number): boolean {
+    return Mat.useNativeGlass(this.hdsOn, true, this.materialQuality) && Math.abs(idx - this.currentIndex) <= 1;
+  }
+
+  /**
+   * 竖屏互动栏（点赞、评论、收藏、详情）整体距底视觉抬升高度：
+   * - 默认整体上移至拇指热区并脱离底部文案/进度条遮挡；
+   * - 若当前视频存在底部黑边且画面高度足以完整容纳互动栏（如 9:16 / 3:4 / 1:1 竖屏与方屏视频），
+   *   自动将详情键底边抬升至视频画面底边之上至少 14vp，彻底消除「一半有视频一半是黑」的割裂感；
+   * - 横屏 16:9 矮画面自动保持在画面下方舒适区，且严格约束顶部不侵入顶部控制栏。
+   */
+  private storyActionRailBottomOffset(item: VideoCardItem, rev: number): number {
+    const padBottom: number = this.isCompactStoryViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 8);
+    const colSpace: number = this.isUltraShortStoryViewport() ? 4 : 6;
+    const baseBottom: number = padBottom + 32 + colSpace;
+    const baseLift: number = this.isUltraShortStoryViewport() ? 14 : (this.isCompactStoryViewport() ? 24 : 36);
+    const minBottom: number = baseBottom + baseLift;
+    if (!Number.isFinite(this.stageH) || this.stageH <= 100) {
+      return minBottom;
+    }
+    const topSafeEnd: number = Math.max(0, Number.isFinite(this.topInset) ? this.topInset : 0) + 56;
+    const railH: number = this.storyRailEstimatedHeight();
+    const maxBottom: number = Math.max(minBottom, Math.floor(this.stageH - topSafeEnd - railH));
+    const box: VideoRenderBox = this.slideRenderBox(item, rev);
+    const videoBottomGap: number = this.slideVideoBottomGap(item, rev);
+    if (videoBottomGap <= 2) {
+      return Math.min(maxBottom, minBottom);
+    }
+    // 画面本身高度可完整容纳四枚按钮时（含 9:16 / 3:4 / 1:1 / 4:3），整体上移确保详情按钮及其文字完整落在视频画面内
+    if (box.h >= railH + 8) {
+      const seamClearBottom: number = Math.ceil(videoBottomGap + 16);
+      return Math.min(maxBottom, Math.max(minBottom, seamClearBottom));
+    }
+    // 16:9 等矮横屏画面底部黑区足以完整容纳互动栏时，自然落在画面下方避免点赞按钮切到画面底边
+    if (videoBottomGap >= (baseBottom + railH + 6)) {
+      const belowVideoBottom: number = Math.max(baseBottom + 4, Math.min(minBottom, Math.floor(videoBottomGap - railH - 10)));
+      return Math.min(maxBottom, belowVideoBottom);
+    }
+    // 其他矮画面若视频底边恰好切过详情按钮，则微幅抬升避开半截切割
+    if (videoBottomGap > (minBottom - 6) && videoBottomGap < (minBottom + 72)) {
+      const seamClearBottom: number = Math.ceil(videoBottomGap + 12);
+      return Math.min(maxBottom, Math.max(minBottom, seamClearBottom));
+    }
+    return Math.min(maxBottom, minBottom);
   }
 
   private isSlideFrameVisible(itemId: string, idx: number, _rev: number): boolean {
@@ -4076,90 +4166,172 @@ export struct StoryPage {
   }
 
   @Builder
-  storyActionRail(item: VideoCardItem) {
-    Column({ space: this.isUltraShortStoryViewport() ? 5 : (this.isCompactStoryViewport() ? 7 : 10) }) {
+  storyActionRail(item: VideoCardItem, inMaterialScope: boolean) {
+    Column({ space: this.storyRailItemSpace() }) {
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.hand_thumbsup_fill'))
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-            .fontColor([this.isLiked(item) ? Tokens.accent : '#FFFFFF'])
+            .fontColor([this.isLiked(item)
+              ? Tokens.accent
+              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
         }
-        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#6E000000')
-        .border({ width: 0.5, color: '#26FFFFFF' })
+        .width(this.storyOrbSize())
+        .height(this.storyOrbSize())
+        .borderRadius(this.storyOrbSize() / 2)
+        .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport() || item.likeCount > 0) {
           Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
+            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .accessibilityText('点赞')
       .onClick(() => { this.toggleLikeCurrent(false); })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.message_fill'))
             .fontSize(this.isUltraShortStoryViewport() ? 15.5 : (this.isCompactStoryViewport() ? 17 : 18.5))
-            .fontColor(['#FFFFFF'])
+            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
         }
-        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#6E000000')
-        .border({ width: 0.5, color: '#26FFFFFF' })
+        .width(this.storyOrbSize())
+        .height(this.storyOrbSize())
+        .borderRadius(this.storyOrbSize() / 2)
+        .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('评论')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
+            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .accessibilityText('评论')
       .onClick(() => { this.openCommentsCurrent(); })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.star_fill'))
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-            .fontColor([this.isFaved(item) ? Tokens.accent : '#FFFFFF'])
+            .fontColor([this.isFaved(item)
+              ? Tokens.accent
+              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
         }
-        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#6E000000')
-        .border({ width: 0.5, color: '#26FFFFFF' })
+        .width(this.storyOrbSize())
+        .height(this.storyOrbSize())
+        .borderRadius(this.storyOrbSize() / 2)
+        .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('收藏')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
+            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .accessibilityText('收藏')
       .onClick(() => { void this.openFavCurrent(); })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 17.5 : 19.5))
-            .fontColor(['#FFFFFF'])
+            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
         }
-        .width(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .height(this.isUltraShortStoryViewport() ? 32 : (this.isCompactStoryViewport() ? 36 : 40))
-        .borderRadius(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
-        .backgroundColor('#6E000000')
-        .border({ width: 0.5, color: '#26FFFFFF' })
+        .width(this.storyOrbSize())
+        .height(this.storyOrbSize())
+        .borderRadius(this.storyOrbSize() / 2)
+        .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('详情')
             .fontSize(this.isCompactStoryViewport() ? 9.5 : 11)
+            .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .textShadow({ radius: 4, color: '#99000000', offsetY: 1 })
+            .textShadow({ radius: 6, color: '#B8000000', offsetY: 1 })
         }
       }
+      .accessibilityText('详情')
       .onClick(() => { this.openDetailCurrent(); })
     }
     .alignItems(HorizontalAlign.Center)
-    .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
+    .clip(false)
+  }
+
+  /** 竖屏互动栏原生沉浸光感 TabBar 容器（置于暗色主题作用域内激活 API 26 硬件 ImmersiveMaterial 实时折射映射，确保浅色系统模式下在暗画面上图标依然明亮清晰，亮画面下自动反色） */
+  @Builder
+  storyActionRailTabBar(item: VideoCardItem) {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.storyActionRail(item, true)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(12)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+    }
+  }
+
+  @Builder
+  storyActionRailHost(item: VideoCardItem, idx: number) {
+    if (this.useNativeStoryRailGlass(idx)) {
+      Tabs({ barPosition: BarPosition.End }) {
+        TabContent() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .tabBar(this.storyActionRailTabBar(item))
+      }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barWidth('100%')
+      .barHeight('100%')
+      .divider(null)
+      .width(this.storyRailHostWidth())
+      .height(this.storyRailHostHeight())
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        this.storyActionRail(item, false)
+      }
+      .width(this.storyRailHostWidth())
+      .height(this.storyRailHostHeight())
+      .padding(12)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
+    }
   }
 
   @Builder
@@ -5227,6 +5399,10 @@ export struct StoryPage {
               Text('当前 ' + storyQualityLabel(this.activeQuality))
                 .fontSize(Tokens.fsCaption)
                 .fontColor(Tokens.dim2)
+            } else if (opt.qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
+              Text('自动降级')
+                .fontSize(Tokens.fsCaption)
+                .fontColor(Tokens.dim2)
             }
             if (PrefsStore.settings().storyQuality === opt.qn) {
               SymbolGlyph($r('sys.symbol.checkmark'))
@@ -5788,78 +5964,68 @@ export struct StoryPage {
                   .hitTestBehavior(HitTestMode.Transparent)
                 }
 
-                // 底部渐变信息 + 可拖动进度条 + 精简底栏（发弹幕 / 弹幕开关 / 样式设置 / 纯净沉浸切换）
+                // 底部渐变信息 + 可拖动进度条 + 精简底栏（发弹幕 / 进度条），与右侧沉浸光感互动栏分层叠放，避免底栏暗渐变遮挡互动按钮实时映射
                 if (!this.pureImmersiveMode) {
                 Column({ space: this.isUltraShortStoryViewport() ? 4 : 6 }) {
-                  Row({ space: 12 }) {
-                    if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
-                      this.storyActionRail(item)
-                    }
-
-                    Column({ space: 5 }) {
-                      Row({ space: 8 }) {
-                        if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
-                          Image(this.slideOwnerFace(item, this.itemMetaRev))
-                            .width(32)
-                            .height(32)
-                            .borderRadius(16)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor('#33FFFFFF')
-                            .border({ width: 1.5, color: '#CCFFFFFF' })
-                            .onError(() => {
-                              this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
-                            })
-                        } else if (item.ownerName !== '') {
-                          Stack({ alignContent: Alignment.Center }) {
-                            SymbolGlyph($r('sys.symbol.person_fill'))
-                              .fontSize(16)
-                              .fontColor(['#CCFFFFFF'])
-                          }
+                  Column({ space: 5 }) {
+                    Row({ space: 8 }) {
+                      if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
+                        Image(this.slideOwnerFace(item, this.itemMetaRev))
                           .width(32)
                           .height(32)
                           .borderRadius(16)
+                          .objectFit(ImageFit.Cover)
                           .backgroundColor('#33FFFFFF')
                           .border({ width: 1.5, color: '#CCFFFFFF' })
+                          .onError(() => {
+                            this.handleAvatarLoadError(item.id, this.slideOwnerFace(item, this.itemMetaRev));
+                          })
+                      } else if (item.ownerName !== '') {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.person_fill'))
+                            .fontSize(16)
+                            .fontColor(['#CCFFFFFF'])
                         }
-                        Text('@' + item.ownerName)
-                          .fontSize(Tokens.fsBody)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
+                        .width(32)
+                        .height(32)
+                        .borderRadius(16)
+                        .backgroundColor('#33FFFFFF')
+                        .border({ width: 1.5, color: '#CCFFFFFF' })
                       }
-                      .alignItems(VerticalAlign.Center)
-                      .onClick(() => {
-                        if (item.ownerMid > 0) {
-                          Haptics.tap();
-                          const up: UpSpaceRouteParam = {
-                            mid: item.ownerMid,
-                            name: item.ownerName,
-                            face: this.slideOwnerFace(item, this.itemMetaRev)
-                          };
-                          this.stack.pushPathByName('up_space', up);
-                        }
-                      })
-
-                      Text(item.title)
-                        .fontSize(this.isUltraShortStoryViewport() ? Tokens.fsFoot : Tokens.fsSub)
-                        .fontColor('#F2FFFFFF')
-                        .maxLines(this.isUltraShortStoryViewport() ? 1 : 2)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .lineHeight(this.isUltraShortStoryViewport() ? 18 : 20)
-
-                      Text((this.slideViewCount(item, this.itemMetaRev) > 0 ? (Format.count(this.slideViewCount(item, this.itemMetaRev)) + '播放 · ') : '') + Format.duration(item.duration))
-                        .fontSize(11.5)
-                        .fontColor('#B3FFFFFF')
+                      Text('@' + item.ownerName)
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
                     }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-                    .hitTestBehavior(HitTestMode.Transparent)
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      if (item.ownerMid > 0) {
+                        Haptics.tap();
+                        const up: UpSpaceRouteParam = {
+                          mid: item.ownerMid,
+                          name: item.ownerName,
+                          face: this.slideOwnerFace(item, this.itemMetaRev)
+                        };
+                        this.stack.pushPathByName('up_space', up);
+                      }
+                    })
 
-                    if (!SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
-                      this.storyActionRail(item)
-                    }
+                    Text(item.title)
+                      .fontSize(this.isUltraShortStoryViewport() ? Tokens.fsFoot : Tokens.fsSub)
+                      .fontColor('#F2FFFFFF')
+                      .maxLines(this.isUltraShortStoryViewport() ? 1 : 2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .lineHeight(this.isUltraShortStoryViewport() ? 18 : 20)
+
+                    Text((this.slideViewCount(item, this.itemMetaRev) > 0 ? (Format.count(this.slideViewCount(item, this.itemMetaRev)) + '播放 · ') : '') + Format.duration(item.duration))
+                      .fontSize(11.5)
+                      .fontColor('#B3FFFFFF')
                   }
                   .width('100%')
-                  .alignItems(VerticalAlign.Bottom)
+                  .padding(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)
+                    ? { left: this.storyOrbSize() + 18 }
+                    : { right: this.storyOrbSize() + 18 })
+                  .alignItems(HorizontalAlign.Start)
                   .hitTestBehavior(HitTestMode.Transparent)
 
                   // 底部单排控条（参考横屏全屏布局：发弹幕胶囊与进度条同一排，减少底部画面遮挡）
@@ -5945,6 +6111,16 @@ export struct StoryPage {
                   angle: 180,
                   colors: [['#00000000', 0.0], ['#CC000000', 1.0]]
                 })
+                .hitTestBehavior(HitTestMode.Transparent)
+
+                // 独立悬浮的竖屏沉浸光感互动栏（点赞 / 评论 / 收藏 / 详情）：
+                // 整体上移避开底部黑边接缝，并直面实时视频画面启用 API 26 原生 ImmersiveMaterial 实时折射映射
+                Row() {
+                  this.storyActionRailHost(item, idx)
+                }
+                .width('100%')
+                .justifyContent(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide) ? FlexAlign.Start : FlexAlign.End)
+                .margin({ bottom: Math.max(0, this.storyActionRailBottomOffset(item, this.slotVisualRev) - 12) })
                 .hitTestBehavior(HitTestMode.Transparent)
                 }
               }

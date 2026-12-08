@@ -10,7 +10,7 @@ import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { SafeArea } from '../../common/SafeArea';
 import { PlayStreamBundle, VideoStreamTrack } from '../../common/Types';
-import { isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
+import { isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { BILI_REFERER, BILI_WEB_UA } from '../net/BiliHttp';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
@@ -3955,6 +3955,7 @@ export class AvPlayerController {
     let audioTrack: VideoStreamTrack | null = null;
 
     if (bundle.dashVideos.length > 0) {
+      const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
       const rawBest: VideoStreamTrack = this.pickBestVideoTrack(
         bundle.dashVideos,
         effectiveTarget,
@@ -3962,12 +3963,44 @@ export class AvPlayerController {
         allowAutoHdr,
         cfg.hdrPlayEnabled
       );
+      if (!dvSupported && isDolbyVisionTrack(rawBest)) {
+        // 极端兜底：若片源所有 DASH 轨均为杜比视界且本机不支持其色彩映射，优先回退至标准 SDR MP4 避免偏紫偏绿
+        let sdrMp4Url: string = this.fallbackDirectUrl;
+        if (sdrMp4Url === '' && this.fallbackDirectResolver !== null) {
+          try {
+            sdrMp4Url = await this.fallbackDirectResolver();
+          } catch (_dvMp4Err) {
+            sdrMp4Url = '';
+          }
+          if (this.disposed || gen !== this.loadGen || attempt !== this.attemptGen) {
+            return null;
+          }
+        }
+        if (sdrMp4Url !== '') {
+          DiagLog.record('PLAYER', 'dv-downgrade dash-only-dv -> direct-mp4 qn=' + String(rawBest.id));
+          this.fallbackStage = 3;
+          this.activeSourceDirectUrl = sdrMp4Url;
+          this.fallbackDirectUrl = '';
+          this.fallbackDirectResolver = null;
+          this.activeVideoLadder = [];
+          this.activeQualityId = Math.min(effectiveTarget, 64);
+          this.notifyHdrState(false);
+          if (this.callbacks.onQualityChanged !== undefined) {
+            this.callbacks.onQualityChanged(this.activeQualityId, String(this.activeQualityId) + 'P');
+          }
+          await this.loadDirectUrlInternal(gen, attempt, sdrMp4Url, startMs, effectiveRebuild);
+          return null;
+        }
+      }
+      if (!dvSupported && isDolbyVisionQuality(effectiveTarget) && !isDolbyVisionTrack(rawBest)) {
+        DiagLog.record('PLAYER', 'dv-downgrade qn=126 -> qn=' + String(rawBest.id) + ' codecs=' + rawBest.codecs);
+      }
       const targetCloned: VideoStreamTrack = this.cloneTrackWithCdn(rawBest, cfg, false);
       // B 站 DASH 为各清晰度独立 .m4s (SegmentBase)，直出目标单轨 MPD + RAM 首片预热可保证首帧即为清晰目标分辨率，
       // 彻底消除 480P->1080P SwitchMode.SMOOTH 缓冲滞留导致“显示 1080P 却一直模糊”及跨档切轨解码卡顿
       videoLadder = [targetCloned];
       targetTrack = targetCloned;
-      const targetIsHdr: boolean = isHdrTrack(targetTrack);
+      const targetIsHdr: boolean = isHdrTrack(targetTrack) && (!isDolbyVisionTrack(targetTrack) || dvSupported);
       this.activeVideoLadder = videoLadder;
       this.activeQualityId = targetTrack.id;
       this.activeTargetTrackWidth = targetTrack.width;
@@ -4026,7 +4059,9 @@ export class AvPlayerController {
     }
 
     if (videoLadder.length > 0 && targetTrack !== null) {
-      this.notifyHdrState(isHdrTrack(targetTrack));
+      const allowTargetHdr: boolean = isHdrTrack(targetTrack) &&
+        (!isDolbyVisionTrack(targetTrack) || SafeArea.isDisplayDolbyVisionSupported());
+      this.notifyHdrState(allowTargetHdr);
       // 单轨目标 MPD 直出目标清晰度，配合流式 RAM 预热 + 多 CDN 故障转移加速代理，保证首帧清晰无切轨滞留
       const compactLadder: VideoStreamTrack[] = [targetTrack];
       this.activeVideoLadder = compactLadder;
@@ -4116,13 +4151,14 @@ export class AvPlayerController {
     preferCodec: string,
     cfg: AppSettings
   ): VideoStreamTrack | null {
-    // 1. 若杜比视界 (126) 失败，优先降级到原生支持度更高的 HDR 真彩 (125) HEVC
-    if (failedTrack.id === 126) {
+    const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+    // 1. 若杜比视界 (126) 失败且屏幕支持 HDR，优先降级到原生支持度更高的 HDR 真彩 (125) HEVC
+    if (failedTrack.id === 126 && hdrSupported && cfg.hdrPlayEnabled) {
       let best125: VideoStreamTrack | null = null;
       let best125Score: number = -1;
       for (let i = 0; i < tracks.length; i++) {
         const t: VideoStreamTrack = tracks[i];
-        if (t.id === 125) {
+        if (t.id === 125 && !isDolbyVisionTrack(t)) {
           const sc: number = this.codecPriorityScore(t.codecs, 'hevc', true);
           if (sc > best125Score) {
             best125Score = sc;
@@ -4140,7 +4176,7 @@ export class AvPlayerController {
       for (let i = 0; i < tracks.length; i++) {
         const t: VideoStreamTrack = tracks[i];
         const fam: string = this.codecFamilyOf(t.codecs);
-        if (t.id === 125 && (fam === 'hevc10' || fam === 'hevc')) {
+        if (t.id === 125 && !isDolbyVisionTrack(t) && (fam === 'hevc10' || fam === 'hevc')) {
           return this.cloneTrackWithCdn(t, cfg, false);
         }
       }
@@ -4150,7 +4186,7 @@ export class AvPlayerController {
     let bestSdrScore: number = -1;
     for (let i = 0; i < tracks.length; i++) {
       const t: VideoStreamTrack = tracks[i];
-      if (isHdrTrack(t)) {
+      if (isHdrTrack(t) || isDolbyVisionTrack(t)) {
         continue;
       }
       const sc: number = this.codecPriorityScore(t.codecs, preferCodec, false);
@@ -4169,22 +4205,50 @@ export class AvPlayerController {
     allowAutoHdr: boolean = false,
     hdrEnabled: boolean = true
   ): VideoStreamTrack {
-    let effectiveQn: number = targetQn;
-    // Wi-Fi 4K 默认画质在 HDR 屏幕 + 开启 HDR 播放时自动优先选用 HDR 真彩 (125)
-    if (allowAutoHdr && hdrEnabled && effectiveQn >= 120 && effectiveQn < 125) {
+    const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+    const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+    let pool: VideoStreamTrack[] = tracks;
+    let dvDowngraded: boolean = false;
+    // 设备不支持杜比视界色彩映射时，自动过滤杜比视界轨（qn=126 或 dvh1/dvhe/dav1），彻底杜绝偏紫偏绿花屏
+    if (!dvSupported) {
+      const nonDv: VideoStreamTrack[] = [];
       for (let i = 0; i < tracks.length; i++) {
-        if (tracks[i].id === 125) {
+        if (!isDolbyVisionTrack(tracks[i])) {
+          nonDv.push(tracks[i]);
+        }
+      }
+      if (nonDv.length > 0) {
+        pool = nonDv;
+        if (isDolbyVisionQuality(targetQn)) {
+          dvDowngraded = true;
+        }
+      }
+    }
+
+    let effectiveQn: number = targetQn;
+    if (dvDowngraded) {
+      // 杜比视界自动降级策略：支持 HDR 且开启 HDR 开关时优先 HDR 真彩 (125)，否则直接降级至 4K/最高可用 SDR 轨
+      effectiveQn = (hdrEnabled && hdrSupported) ? 125 : 120;
+    } else if (allowAutoHdr && hdrEnabled && effectiveQn >= 120 && effectiveQn < 125) {
+      // Wi-Fi 4K 默认画质在 HDR 屏幕 + 开启 HDR 播放时自动优先选用 HDR 真彩 (125)
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].id === 125) {
           effectiveQn = 125;
           break;
         }
       }
     }
+
+    // 关闭 HDR 开关或由杜比视界降级到非 HDR 屏幕时，优先避开 10-bit HDR 轨直取清晰 SDR 轨
+    const avoidHdr: boolean = (dvDowngraded && (!hdrEnabled || !hdrSupported)) ||
+      (!hdrEnabled && !isHdrQuality(effectiveQn));
+
     // 1. 优先寻找匹配目标清晰度且编码兼容度最高的轨道
     let exactBest: VideoStreamTrack | null = null;
     let exactScore: number = -1;
-    for (let i = 0; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
-      if (t.id === effectiveQn) {
+    for (let i = 0; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      if (t.id === effectiveQn && !(avoidHdr && isHdrTrack(t))) {
         const sc: number = this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t));
         if (sc > exactScore) {
           exactScore = sc;
@@ -4195,12 +4259,11 @@ export class AvPlayerController {
     if (exactBest !== null) {
       return exactBest;
     }
-    // 2. 否则找不超过 effectiveQn 的最高清轨道（关闭 HDR 开关且非手动点选 HDR 时避开 HDR 轨）
-    const avoidHdr: boolean = !hdrEnabled && !isHdrQuality(effectiveQn);
+    // 2. 否则找不超过 effectiveQn 的最高清轨道
     let best: VideoStreamTrack | null = null;
     let bestScore: number = -1;
-    for (let i = 0; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
+    for (let i = 0; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
       if (t.id > effectiveQn) {
         continue;
       }
@@ -4216,13 +4279,21 @@ export class AvPlayerController {
     if (best !== null) {
       return best;
     }
-    // 3. 若全部轨道高于 effectiveQn，回退选取最低可用档位（优先 SDR）
-    let fallback: VideoStreamTrack = tracks[0];
-    for (let i = 1; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
+    // 3. 若全部轨道高于 effectiveQn（或仅剩 HDR 轨），回退选取最低可用档位（优先 SDR）
+    let fallback: VideoStreamTrack = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      const tHdr: boolean = isHdrTrack(t);
+      const fbHdr: boolean = isHdrTrack(fallback);
+      if (avoidHdr && tHdr !== fbHdr) {
+        if (!tHdr) {
+          fallback = t;
+        }
+        continue;
+      }
       if (t.id < fallback.id || (t.id === fallback.id &&
-        this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t)) >
-        this.codecPriorityScore(fallback.codecs, preferCodec, isHdrTrack(fallback)))) {
+        this.codecPriorityScore(t.codecs, preferCodec, tHdr) >
+        this.codecPriorityScore(fallback.codecs, preferCodec, fbHdr))) {
         fallback = t;
       }
     }

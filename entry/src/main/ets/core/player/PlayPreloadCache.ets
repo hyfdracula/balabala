@@ -1,6 +1,6 @@
 import { SafeArea } from '../../common/SafeArea';
 import { PlayStreamBundle, VideoDetailModel, VideoStreamTrack } from '../../common/Types';
-import { BiliVideoApi, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
+import { BiliVideoApi, isDolbyVisionQuality, isDolbyVisionTrack, isHdrQuality, isHdrTrack } from '../api/BiliVideoApi';
 import { NetUtil } from '../net/NetUtil';
 import { AppSettings, PrefsStore } from '../storage/PrefsStore';
 import { AvPlayerController } from './AvPlayerController';
@@ -95,23 +95,46 @@ function pickInitialAndTargetTracksForWarm(
     return { initial: null, upgradeTarget: null };
   }
   const isCell: boolean = NetUtil.isCellular();
-  let effectiveQn: number = targetQn;
-  const allowAutoHdr: boolean = cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() &&
-    !isCell && cfg.smoothPriority !== 'on';
-  if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125) {
+  const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
+  const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
+  let pool: VideoStreamTrack[] = tracks;
+  let dvDowngraded: boolean = false;
+  if (!dvSupported) {
+    const nonDv: VideoStreamTrack[] = [];
     for (let i = 0; i < tracks.length; i++) {
-      if (tracks[i].id === 125) {
+      if (!isDolbyVisionTrack(tracks[i])) {
+        nonDv.push(tracks[i]);
+      }
+    }
+    if (nonDv.length > 0) {
+      pool = nonDv;
+      if (isDolbyVisionQuality(targetQn)) {
+        dvDowngraded = true;
+      }
+    }
+  }
+  let effectiveQn: number = targetQn;
+  const allowAutoHdr: boolean = cfg.hdrPlayEnabled && hdrSupported &&
+    !isCell && cfg.smoothPriority !== 'on';
+  if (dvDowngraded) {
+    effectiveQn = (cfg.hdrPlayEnabled && hdrSupported) ? 125 : 120;
+  } else if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125) {
+    for (let i = 0; i < pool.length; i++) {
+      if (pool[i].id === 125) {
         effectiveQn = 125;
         break;
       }
     }
   }
 
+  const avoidHdr: boolean = (dvDowngraded && (!cfg.hdrPlayEnabled || !hdrSupported)) ||
+    (!cfg.hdrPlayEnabled && !isHdrQuality(effectiveQn));
+
   let target: VideoStreamTrack | null = null;
   let exactScore: number = -1;
-  for (let i = 0; i < tracks.length; i++) {
-    const t: VideoStreamTrack = tracks[i];
-    if (t.id === effectiveQn) {
+  for (let i = 0; i < pool.length; i++) {
+    const t: VideoStreamTrack = pool[i];
+    if (t.id === effectiveQn && !(avoidHdr && isHdrTrack(t))) {
       const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t));
       if (sc > exactScore) {
         exactScore = sc;
@@ -120,10 +143,9 @@ function pickInitialAndTargetTracksForWarm(
     }
   }
   if (target === null) {
-    const avoidHdr: boolean = !cfg.hdrPlayEnabled && !isHdrQuality(effectiveQn);
     let bestScore: number = -1;
-    for (let i = 0; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
+    for (let i = 0; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
       if (t.id > effectiveQn || (avoidHdr && isHdrTrack(t))) {
         continue;
       }
@@ -135,12 +157,20 @@ function pickInitialAndTargetTracksForWarm(
     }
   }
   if (target === null) {
-    target = tracks[0];
-    for (let i = 1; i < tracks.length; i++) {
-      const t: VideoStreamTrack = tracks[i];
+    target = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      const t: VideoStreamTrack = pool[i];
+      const tHdr: boolean = isHdrTrack(t);
+      const fbHdr: boolean = isHdrTrack(target);
+      if (avoidHdr && tHdr !== fbHdr) {
+        if (!tHdr) {
+          target = t;
+        }
+        continue;
+      }
       if (t.id < target.id || (t.id === target.id &&
-        codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t)) >
-        codecScoreForWarm(target.codecs, cfg.preferVideoCodec, isHdrTrack(target)))) {
+        codecScoreForWarm(t.codecs, cfg.preferVideoCodec, tHdr) >
+        codecScoreForWarm(target.codecs, cfg.preferVideoCodec, fbHdr))) {
         target = t;
       }
     }

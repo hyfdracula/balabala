@@ -87,7 +87,7 @@ const ASPECT_MODE_OPTS: PickOption[] = [
 const FULLSCREEN_QN_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
   { id: '127', label: '8K 超高清', desc: '进入全屏自动切至 8K 超高清' },
-  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界' },
+  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时自动降级 HDR/4K）' },
   { id: '125', label: 'HDR 真彩', desc: '进入全屏自动切至 HDR 真彩' },
   { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
   { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },
@@ -141,6 +141,7 @@ const GESTURE_PRESET_OPTS: PickOption[] = [
 
 const CENTER_SWIPE_FS_OPTS: PickOption[] = [
   { id: 'up_enter', label: '上滑进入全屏 / 下滑退出全屏', desc: '主流直觉风格（PiliNara / BiliPai / YouTube）' },
+  { id: 'down_enter_up_exit', label: '下滑进入全屏 / 上滑退出全屏', desc: '反向单手顺手风格（下滑展开全屏，上滑收回退出）' },
   { id: 'down_enter', label: '下滑进入全屏 / 下滑退出全屏', desc: 'PiliPlus 经典单向顺手风格' },
   { id: 'off', label: '关闭中区竖滑全屏', desc: '整屏保持左/右二分，避免误触全屏（BiliYou 风格）' }
 ];
@@ -1025,8 +1026,8 @@ export struct SettingsPlayerPage {
                 SettingsToggleRow({
                   title: 'HDR 高动态范围播放',
                   subtitle: SafeArea.isDisplayHdrSupported()
-                    ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮'
-                    : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 片源并由系统映射为 SDR',
+                    ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮（设备不支持杜比视界时自动降级）'
+                    : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界自动降级）',
                   isOn: this.cfg.hdrPlayEnabled,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
                 })

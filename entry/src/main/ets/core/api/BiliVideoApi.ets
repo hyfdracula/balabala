@@ -255,6 +255,10 @@ export function isHdrQuality(qn: number): boolean {
   return qn === 125 || qn === 126;
 }
 
+export function isDolbyVisionQuality(qn: number): boolean {
+  return qn === 126;
+}
+
 export function liveQualityLabelOf(qn: number): string {
   if (qn === 30000) {
     return '杜比';
@@ -346,9 +350,19 @@ function sortLiveBucket(list: LiveStreamCandidate[]): LiveStreamCandidate[] {
   return clean.concat(slow).concat(pcdn).concat(bad);
 }
 
+export function isDolbyVisionCodec(codecs: string): boolean {
+  const low: string = codecs.toLowerCase().trim();
+  return low.startsWith('dvh1') || low.startsWith('dvhe') ||
+    low.startsWith('dav1') || low.startsWith('dvav') || low.startsWith('dva1');
+}
+
+export function isDolbyVisionTrack(track: VideoStreamTrack): boolean {
+  return isDolbyVisionQuality(track.id) || isDolbyVisionCodec(track.codecs);
+}
+
 export function isHdrCodec(codecs: string): boolean {
   const low: string = codecs.toLowerCase().trim();
-  if (low.startsWith('dvh1') || low.startsWith('dvhe') || low.startsWith('dav1')) {
+  if (isDolbyVisionCodec(low)) {
     return true;
   }
   if (low.startsWith('hev1.2.') || low.startsWith('hvc1.2.')) {

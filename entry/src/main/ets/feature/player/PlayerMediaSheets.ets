@@ -252,7 +252,14 @@ export struct PlayerQualitySheetView {
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.currentQuality === qn ? Tokens.surface : '#24F59E0B')
               }
-              if (isHdrQuality(qn) && !SafeArea.isDisplayHdrSupported()) {
+              if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
+                Text('自动降级')
+                  .fontSize(10)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface)
+              } else if (qn === 125 && !SafeArea.isDisplayHdrSupported()) {
                 Text('SDR映射')
                   .fontSize(10)
                   .fontColor(Tokens.dim2)

@@ -316,6 +316,16 @@ export class SafeArea {
     return false;
   }
 
+  /**
+   * 检测当前设备与系统播放管线是否支持杜比视界（Dolby Vision）原生色彩映射：
+   * 鸿蒙 hdrCapability.HDRFormat 与 AVPlayer 仅支持 HLG / HDR10 / HDR Vivid / AIHDR，
+   * 不含杜比视界 Profile 5 (IPTPQc2) 动态重塑管线；强行用 HEVC 硬解会无报错但画面偏紫偏绿，
+   * 因此返回 false 以触发前置自动降级（优先 HDR 真彩 125，其次 4K/高画质 SDR）。
+   */
+  static isDisplayDolbyVisionSupported(): boolean {
+    return false;
+  }
+
   static enterWideGamut(token: string): void {
     if (token !== '') {
       SafeArea.wideGamutTokens.add(token);

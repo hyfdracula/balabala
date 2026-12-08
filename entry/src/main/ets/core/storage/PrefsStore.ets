@@ -296,7 +296,7 @@ export interface AppSettings {
   verticalGestureMode: string; // 'left_bright_right_vol' | 'left_vol_right_bright' | 'off'
   leftSlideBrightness: boolean;
   rightSlideVolume: boolean;
-  centerSwipeFullscreen: string; // 'up_enter' | 'down_enter' | 'off'
+  centerSwipeFullscreen: string; // 'up_enter' | 'down_enter_up_exit' | 'down_enter' | 'off'
   swipeFullscreenOnRelease: boolean; // PiliNara 松手触发全屏切换（拉回取消）
   centerPlayBtn: boolean;
   hiddenBottomProgress: boolean;
