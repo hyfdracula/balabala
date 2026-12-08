@@ -371,7 +371,9 @@ struct HomeFeedCanvas {
         return;
       }
 
-      const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet();
+      const pooled: VideoCardItem[] | null = HomeRcmdCache.consumeNextSet(
+        snap.length > 0 ? this.buildDedupKeySet(snap) : undefined
+      );
       if (pooled !== null && pooled.length > 0) {
         const keepOld: boolean = PrefsStore.settings().keepOldRcmdOnRefresh;
         const prevSnap: VideoCardItem[] = keepOld ? snap : [];
@@ -2163,7 +2165,6 @@ export struct HomeTabPage {
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('shellTab') @Watch('onShellTabChange') shellTab: number = 0;
   @StorageLink('homeEnterAnimPreviewTick') @Watch('onEnterAnimPreviewTick') homeEnterAnimPreviewTick: number = 0;
-  @StorageLink('appForegroundTick') @Watch('onAppForeground') appForegroundTick: number = 0;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
   @StorageLink('homeActiveTab') @Watch('onExternalHomeTab') syncedHomeTab: string = 'rcmd';
@@ -2418,15 +2419,6 @@ export struct HomeTabPage {
   private onExternalLayoutChange(): void {
     if (this.layoutMode !== this.homeLayout) {
       this.applyLayoutTransition(this.homeLayout, false);
-    }
-  }
-
-  private onAppForeground(): void {
-    if (this.activeTab === 'rcmd' && PrefsStore.settings().enterAutoRefresh) {
-      const rcmdBridge: HomePaneBridge | undefined = this.paneBridges.get('rcmd');
-      if (rcmdBridge !== undefined) {
-        rcmdBridge.refresh(true);
-      }
     }
   }
 

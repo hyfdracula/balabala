@@ -30,7 +30,6 @@ const TAG: string = 'BalaBala';
 export default class EntryAbility extends UIAbility {
   private windowStageRef: window.WindowStage | null = null;
   private windowStageEventCb: ((ev: window.WindowStageEventType) => void) | null = null;
-  private hasBeenBackground: boolean = false;
   private incomingLinkSeq: number = 0;
 
   private detachWindowStageEvents(): void {
@@ -87,8 +86,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    const resumedFromBackground: boolean = this.hasBeenBackground;
-    this.hasBeenBackground = false;
     DiagLog.record('APP', 'onForeground');
     DisplayScale.onForeground();
     LocalMpdServer.shared().markNeedsHealthCheck();
@@ -100,11 +97,8 @@ export default class EntryAbility extends UIAbility {
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     void SafeArea.syncKeepScreenOnAsync(true);
-    if (resumedFromBackground && PrefsStore.settings().enterAutoRefresh) {
-      AppStorage.setOrCreate('appForegroundTick', Date.now());
-    } else {
-      HomeRcmdCache.scheduleRefillIfLow();
-    }
+    // 切后台返回前台仅静默补齐预缓存池，不触发当前页刷新，保持原浏览状态（重启冷启动自动刷新由首页 ensureLoaded 按 enterAutoRefresh 控制）
+    HomeRcmdCache.scheduleRefillIfLow();
   }
 
   onWillBackground(): void {
@@ -113,7 +107,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
-    this.hasBeenBackground = true;
     DiagLog.record('APP', 'onBackground');
     AvPlayerController.notifyAppBackground(true);
   }

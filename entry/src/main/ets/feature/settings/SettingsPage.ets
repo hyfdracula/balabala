@@ -1024,7 +1024,9 @@ export struct SettingsPage {
                     SettingsToggleRow({
                       icon: $r('sys.symbol.arrow_clockwise'),
                       title: '进入App自动刷新推荐',
-                      subtitle: '关闭后冷启动与切回前台均保留上次推荐，仅手动下拉刷新',
+                      subtitle: this.cfg.enterAutoRefresh
+                        ? '仅在关闭应用重新打开时刷新推荐，切后台返回保留原浏览位置'
+                        : '关闭后重启与切后台返回均保留上次推荐，仅手动下拉刷新',
                       isOn: this.cfg.enterAutoRefresh,
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_home', 600),
