@@ -1685,6 +1685,9 @@ struct HomeFeedCanvas {
                 .onAnimationStart(() => {
                   this.lastHeroSwipeAt = Date.now();
                 })
+                .onAnimationEnd(() => {
+                  this.onHeroTouchChange(false, Date.now());
+                })
               }
               .width('100%')
               .height(210)
@@ -2614,7 +2617,11 @@ export struct HomeTabPage {
           if (this.homeSwipeMode === 'off') {
             return GestureJudgeResult.REJECT;
           }
-          if (this.heroTouchActive || (Date.now() - this.lastHeroTouchAt) < 350) {
+          const nowTs: number = Date.now();
+          if (this.heroTouchActive && (nowTs - this.lastHeroTouchAt) > 900) {
+            this.heroTouchActive = false;
+          }
+          if (this.heroTouchActive || (nowTs - this.lastHeroTouchAt) < 350) {
             return GestureJudgeResult.REJECT;
           }
           if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
@@ -2699,6 +2706,7 @@ export struct HomeTabPage {
       })
       .onTouch((ev: TouchEvent) => {
         if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+          this.heroTouchActive = false;
           this.scheduleDragResetGuard();
         }
       })

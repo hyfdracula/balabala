@@ -83,6 +83,47 @@ export interface SponsorCategoryMeta {
   defaultAction: string; // 'auto' | 'manual' | 'bar' | 'off'
 }
 
+export interface SponsorSubmitResult {
+  ok: boolean;
+  statusCode: number;
+  message: string;
+  segments: SponsorSegment[];
+}
+
+export interface SponsorVoteResult {
+  ok: boolean;
+  statusCode: number;
+  message: string;
+}
+
+export const SPONSOR_SUBMIT_CATEGORIES: SponsorCategoryMeta[] = [
+  { id: 'sponsor', label: '赞助/恰饭', color: '#10B981', defaultAction: 'auto' },
+  { id: 'selfpromo', label: '无偿/自我推广', color: '#F59E0B', defaultAction: 'manual' },
+  { id: 'interaction', label: '三连/互动提醒', color: '#EC4899', defaultAction: 'manual' },
+  { id: 'intro', label: '过场/开场动画', color: '#06B6D4', defaultAction: 'manual' },
+  { id: 'outro', label: '鸣谢/结束画面', color: '#3B82F6', defaultAction: 'manual' },
+  { id: 'preview', label: '回顾/概要', color: '#0EA5E9', defaultAction: 'bar' },
+  { id: 'music_offtopic', label: '音乐:非音乐部分', color: '#F97316', defaultAction: 'auto' },
+  { id: 'filler', label: '填充内容/离题', color: '#8B5CF6', defaultAction: 'auto' }
+];
+
+/** 生成符合 BilibiliSponsorBlock 协议要求（≥30字符）的随机私人用户 ID */
+export function generateSponsorUserId(): string {
+  const chars: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let out: string = '';
+  const tsPart: string = Date.now().toString(36);
+  for (let i = 0; i < 36; i++) {
+    const idx: number = Math.floor(Math.random() * chars.length);
+    out += chars.charAt(idx);
+  }
+  return (out.slice(0, 28) + tsPart).slice(0, 36).padEnd(36, 'a');
+}
+
+export function isValidSponsorUserId(raw: string): boolean {
+  const clean: string = raw.trim();
+  return clean.length >= 30 && clean.length <= 128 && !/\s/.test(clean);
+}
+
 export const SPONSOR_CATEGORIES: SponsorCategoryMeta[] = [
   { id: 'sponsor', label: '赞助/恰饭', color: '#10B981', defaultAction: 'auto' },
   { id: 'selfpromo', label: '无偿/自我推广', color: '#F59E0B', defaultAction: 'manual' },
@@ -219,12 +260,16 @@ export class SponsorBlockApi {
   private static customServerUrl: string = DEFAULT_SPONSOR_SERVER;
   private static activeBuiltinUrl: string = DEFAULT_SPONSOR_SERVER;
 
-  private static requestHeaders(): Record<string, string> {
-    return {
+  private static requestHeaders(skipCache: boolean = false): Record<string, string> {
+    const headers: Record<string, string> = {
       '__no_cookie__': '1',
       'origin': 'BalaBala',
       'x-ext-version': '1.0.0'
     };
+    if (skipCache) {
+      headers['x-skip-cache'] = '1';
+    }
+    return headers;
   }
 
   static setServerUrl(raw: string): void {
@@ -345,13 +390,14 @@ export class SponsorBlockApi {
     cid: number,
     catsJson: string,
     actions: Record<string, string> | undefined,
-    filterCid: number
+    filterCid: number,
+    skipCache: boolean = false
   ): Promise<SegmentQueryOutcome> {
     const url: string = base + '/api/skipSegments?videoID=' + encodeURIComponent(bvid) +
       (cid > 0 ? '&cid=' + encodeURIComponent(String(cid)) : '') +
       '&categories=' + encodeURIComponent(catsJson);
-    const res: HttpBytesResult = await BiliHttp.getBytes(url, SponsorBlockApi.requestHeaders());
-    if (!res.ok) {
+    const res: HttpBytesResult = await BiliHttp.getBytes(url, SponsorBlockApi.requestHeaders(skipCache));
+    if (res.statusCode <= 0) {
       return { reachable: false, segments: [] };
     }
     const text: string = decodeUtf8Bytes(res.data);
@@ -377,7 +423,8 @@ export class SponsorBlockApi {
     cid: number,
     actions?: Record<string, string>,
     serverOverride?: string,
-    allowNoCidFallback: boolean = true
+    allowNoCidFallback: boolean = true,
+    skipCache: boolean = false
   ): Promise<SponsorSegment[]> {
     if (bvid === '') {
       return [];
@@ -411,7 +458,8 @@ export class SponsorBlockApi {
         cid,
         catsJson,
         actions,
-        cid
+        cid,
+        skipCache
       );
       if (!primary.reachable) {
         continue;
@@ -429,11 +477,209 @@ export class SponsorBlockApi {
         0,
         catsJson,
         actions,
-        cid
+        cid,
+        skipCache
       );
       return fallback.reachable ? fallback.segments : [];
     }
     return [];
+  }
+
+  /** 向小电视空降助手服务器自主提交片段（POST /api/skipSegments），内置多节点容灾与清晰状态码映射 */
+  static async submitSegment(
+    bvid: string,
+    cid: number,
+    startSec: number,
+    endSec: number,
+    category: string,
+    actionType: string,
+    videoDurationSec: number,
+    userId: string,
+    serverOverride?: string
+  ): Promise<SponsorSubmitResult> {
+    const cleanBvid: string = bvid.trim();
+    const cleanUid: string = userId.trim();
+    if (cleanBvid === '') {
+      return { ok: false, statusCode: 0, message: '当前视频缺少有效 BVID，暂不支持提交', segments: [] };
+    }
+    if (!isValidSponsorUserId(cleanUid)) {
+      return { ok: false, statusCode: 0, message: '空降助手私人用户 ID 无效（需至少 30 位字符）', segments: [] };
+    }
+    const safeStart: number = Math.round(Math.max(0, startSec) * 1000) / 1000;
+    const safeEnd: number = Math.round(Math.max(0, endSec) * 1000) / 1000;
+    if (!Number.isFinite(safeStart) || !Number.isFinite(safeEnd) || safeEnd <= safeStart + 0.5) {
+      return { ok: false, statusCode: 0, message: '片段终点需晚于起点至少 0.5 秒', segments: [] };
+    }
+    const safeDur: number = Number.isFinite(videoDurationSec) && videoDurationSec > 0
+      ? Math.round(videoDurationSec * 1000) / 1000
+      : 0;
+    if (safeDur > 0 && safeEnd > safeDur + 2) {
+      return { ok: false, statusCode: 0, message: '片段终点超出视频总时长', segments: [] };
+    }
+
+    const apiCat: string = category === 'tangents' ? 'filler' : (category.trim() !== '' ? category.trim() : 'sponsor');
+    const apiAction: string = actionType === 'mute' ? 'mute' : 'skip';
+    const segItem: Record<string, Object> = {
+      'segment': [safeStart, safeEnd],
+      'category': apiCat,
+      'actionType': apiAction
+    };
+    const payload: Record<string, Object> = {
+      'videoID': cleanBvid,
+      'userID': cleanUid,
+      'userAgent': 'BalaBala/1.6.2',
+      'videoDuration': safeDur,
+      'segments': [segItem]
+    };
+    if (cid > 0) {
+      payload['cid'] = String(cid);
+    }
+
+    const candidates: string[] = SponsorBlockApi.buildServerCandidates(serverOverride);
+    let lastCode: number = 0;
+    let lastMsg: string = '无法连接到空降助手服务器，请检查网络或切换节点';
+
+    for (let i = 0; i < candidates.length; i++) {
+      const base: string = candidates[i];
+      const res: HttpBytesResult = await BiliHttp.postRawJson(
+        base + '/api/skipSegments',
+        payload,
+        SponsorBlockApi.requestHeaders(false)
+      );
+      const text: string = decodeUtf8Bytes(res.data).trim();
+      const isHtml: boolean = looksLikeHtml(text);
+      if (res.statusCode <= 0 || res.statusCode >= 500 || isHtml) {
+        lastCode = res.statusCode;
+        lastMsg = res.statusCode > 0 ? ('空降服务器响应异常 (HTTP ' + res.statusCode + ')') : '无法连接到空降助手服务器';
+        continue;
+      }
+      if (isBuiltinSponsorServer(base)) {
+        SponsorBlockApi.activeBuiltinUrl = base;
+      }
+      if (res.statusCode === 200) {
+        const created: SponsorSegment[] = [];
+        try {
+          const parsed = JSON.parse(text) as Object;
+          if (Array.isArray(parsed)) {
+            const arr: Object[] = parsed as Object[];
+            for (let k = 0; k < arr.length; k++) {
+              const obj: Record<string, Object> | null = asObj(arr[k]);
+              if (obj === null) {
+                continue;
+              }
+              const sArr = obj['segment'] as number[] | undefined;
+              const s0: number = Array.isArray(sArr) && sArr.length >= 2 ? Number(sArr[0]) : safeStart;
+              const s1: number = Array.isArray(sArr) && sArr.length >= 2 ? Number(sArr[1]) : safeEnd;
+              const catStr: string = String(obj['category'] ?? apiCat);
+              const uuidStr: string = String(obj['UUID'] ?? ('local_' + Date.now() + '_' + k));
+              created.push({
+                uuid: uuidStr,
+                startSec: Number.isFinite(s0) ? s0 : safeStart,
+                endSec: Number.isFinite(s1) ? s1 : safeEnd,
+                category: catStr,
+                label: categoryLabel(catStr),
+                color: categoryColor(catStr),
+                skipped: false
+              });
+            }
+          }
+        } catch (_pe) {
+        }
+        if (created.length === 0) {
+          created.push({
+            uuid: 'local_' + String(Date.now()),
+            startSec: safeStart,
+            endSec: safeEnd,
+            category: apiCat,
+            label: categoryLabel(apiCat),
+            color: categoryColor(apiCat),
+            skipped: false
+          });
+        }
+        return {
+          ok: true,
+          statusCode: 200,
+          message: '空降片段已提交至社区服务器',
+          segments: created
+        };
+      }
+      const detail: string = text.length > 0 && text.length <= 160 ? text : '';
+      if (res.statusCode === 409) {
+        return { ok: false, statusCode: 409, message: '该时间段已有重复提交，无需重复上报', segments: [] };
+      }
+      if (res.statusCode === 429) {
+        return { ok: false, statusCode: 429, message: '提交过于频繁，请稍后再试', segments: [] };
+      }
+      if (res.statusCode === 403) {
+        return { ok: false, statusCode: 403, message: detail !== '' ? ('审核拒绝：' + detail) : '被服务器自动审核规则拦截', segments: [] };
+      }
+      if (res.statusCode === 400) {
+        return { ok: false, statusCode: 400, message: detail !== '' ? ('参数校验未通过：' + detail) : '提交参数有误，请核对片段起止时间', segments: [] };
+      }
+      return {
+        ok: false,
+        statusCode: res.statusCode,
+        message: '提交失败 (HTTP ' + res.statusCode + ')' + (detail !== '' ? ('：' + detail) : ''),
+        segments: []
+      };
+    }
+
+    return { ok: false, statusCode: lastCode, message: lastMsg, segments: [] };
+  }
+
+  /** 对社区空降片段投票（type: 1=赞同有效, 0=点踩无效, 20=撤销投票） */
+  static async voteSegment(
+    uuid: string,
+    userId: string,
+    voteType: number,
+    serverOverride?: string
+  ): Promise<SponsorVoteResult> {
+    const cleanUuid: string = uuid.trim();
+    const cleanUid: string = userId.trim();
+    if (cleanUuid === '' || cleanUuid.startsWith('local_')) {
+      return { ok: false, statusCode: 0, message: '该片段暂无服务端 UUID' };
+    }
+    if (!isValidSponsorUserId(cleanUid)) {
+      return { ok: false, statusCode: 0, message: '空降助手私人用户 ID 无效' };
+    }
+    const payload: Record<string, Object> = {
+      'UUID': cleanUuid,
+      'userID': cleanUid,
+      'type': voteType
+    };
+    const candidates: string[] = SponsorBlockApi.buildServerCandidates(serverOverride);
+    let lastCode: number = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const base: string = candidates[i];
+      const res: HttpBytesResult = await BiliHttp.postRawJson(
+        base + '/api/voteOnSponsorTime',
+        payload,
+        SponsorBlockApi.requestHeaders(false)
+      );
+      const text: string = decodeUtf8Bytes(res.data).trim();
+      if (res.statusCode <= 0 || res.statusCode >= 500 || looksLikeHtml(text)) {
+        lastCode = res.statusCode;
+        continue;
+      }
+      if (res.statusCode === 200) {
+        return {
+          ok: true,
+          statusCode: 200,
+          message: voteType === 1 ? '已赞同该片段' : (voteType === 0 ? '已反馈该片段无效' : '已撤销投票')
+        };
+      }
+      const detail: string = text.length > 0 && text.length <= 140 ? text : '';
+      return {
+        ok: false,
+        statusCode: res.statusCode,
+        message: detail !== '' ? detail : ('投票失败 (HTTP ' + res.statusCode + ')')
+      };
+    }
+    return {
+      ok: false,
+      statusCode: lastCode,
+      message: lastCode > 0 ? ('服务器响应异常 (HTTP ' + lastCode + ')') : '无法连接空降助手服务器'
+    };
   }
 
   /** 实时检测当前空降助手服务器延迟与服务健康指标（兼容自定义镜像站，拒绝失效 HTML 404 误报在线） */

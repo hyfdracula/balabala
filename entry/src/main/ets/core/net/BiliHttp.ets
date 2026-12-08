@@ -1,8 +1,10 @@
 import { util } from '@kit.ArkTS';
+import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { DiagLog } from '../../common/DiagLog';
 import { PrefsStore } from '../storage/PrefsStore';
 import { md5Hex } from './Md5';
+import { NetUtil } from './NetUtil';
 
 export const BILI_API_BASE: string = 'https://api.bilibili.com';
 export const BILI_PASS_BASE: string = 'https://passport.bilibili.com';
@@ -32,6 +34,36 @@ export interface HttpBytesResult {
   headers: Record<string, string>;
 }
 
+export interface StreamDownloadResult {
+  ok: boolean;
+  bytesWritten: number;
+  totalBytes: number;
+  statusCode: number;
+  errorMsg: string;
+  usedUrl: string;
+}
+
+class FdSyncWriteStream implements rcp.SyncWriteStream {
+  private readonly fd: number;
+  private readonly onChunk: (written: number) => void;
+  public written: number = 0;
+
+  constructor(fd: number, onChunk: (written: number) => void) {
+    this.fd = fd;
+    this.onChunk = onChunk;
+  }
+
+  writeSync(buffer: ArrayBuffer): number {
+    if (buffer.byteLength <= 0) {
+      return 0;
+    }
+    const n: number = fileIo.writeSync(this.fd, buffer, { offset: this.written });
+    this.written += n > 0 ? n : buffer.byteLength;
+    this.onChunk(this.written);
+    return n > 0 ? n : buffer.byteLength;
+  }
+}
+
 /**
  * 鸿蒙原生 RemoteCommunicationKit (rcp) B 站网络引擎：
  * - 内置持久化 CookieJar（自动注入 Cookie 并捕获服务端 Set-Cookie）
@@ -42,6 +74,8 @@ export interface HttpBytesResult {
 export class BiliHttp {
   private static session: rcp.Session | null = null;
   private static shortSession: rcp.Session | null = null;
+  private static downloadSession: rcp.Session | null = null;
+  private static streamDownloadSession: rcp.Session | null = null;
   private static cookies: Map<string, string> = new Map<string, string>();
   private static cookiesLoaded: boolean = false;
   private static wbiMixin: string = '';
@@ -70,6 +104,52 @@ export class BiliHttp {
       });
     }
     return BiliHttp.session;
+  }
+
+  private static ensureDownloadSession(): rcp.Session {
+    if (BiliHttp.downloadSession === null) {
+      BiliHttp.downloadSession = rcp.createSession({
+        connectionConfiguration: {
+          maxConnectionsPerHost: 4,
+          maxTotalConnections: 8
+        },
+        requestConfiguration: {
+          transfer: {
+            timeout: {
+              connectMs: 15000,
+              transferMs: 45000,
+              inactivityMs: 15000
+            },
+            autoRedirect: true,
+            maxAutoRedirects: 6
+          }
+        }
+      });
+    }
+    return BiliHttp.downloadSession;
+  }
+
+  private static ensureStreamDownloadSession(): rcp.Session {
+    if (BiliHttp.streamDownloadSession === null) {
+      BiliHttp.streamDownloadSession = rcp.createSession({
+        connectionConfiguration: {
+          maxConnectionsPerHost: 2,
+          maxTotalConnections: 4
+        },
+        requestConfiguration: {
+          transfer: {
+            timeout: {
+              connectMs: 15000,
+              transferMs: 600000,
+              inactivityMs: 25000
+            },
+            autoRedirect: true,
+            maxAutoRedirects: 6
+          }
+        }
+      });
+    }
+    return BiliHttp.streamDownloadSession;
   }
 
   private static ensureShortSession(): rcp.Session | null {
@@ -911,6 +991,303 @@ export class BiliHttp {
       DiagLog.record('NET', 'POST(json) ' + DiagLog.cleanUrl(url) + ' err=' + String(e));
       return { ok: false, statusCode: 0, code: -1, message: String(e), raw: null };
     }
+  }
+
+  /** 发送原始 JSON POST 并返回 HTTP 状态码与原始响应体（供 SponsorBlock 等非 B 站标准协议复用） */
+  static async postRawJson(
+    urlOrPath: string,
+    jsonBody: Object,
+    extraHeaders?: Record<string, string>
+  ): Promise<HttpBytesResult> {
+    BiliHttp.initCookies();
+    const noCookie: boolean = extraHeaders !== undefined && extraHeaders['__no_cookie__'] === '1';
+    const guestMode: boolean = extraHeaders !== undefined && extraHeaders['__guest__'] === '1';
+    const url: string = BiliHttp.fullUrl(urlOrPath);
+    const body: string = typeof jsonBody === 'string' ? (jsonBody as string) : JSON.stringify(jsonBody);
+    const merged: Record<string, string> = {
+      'content-type': 'application/json; charset=utf-8',
+      'accept': 'application/json, text/plain, */*'
+    };
+    if (extraHeaders !== undefined) {
+      const ks: string[] = Object.keys(extraHeaders);
+      for (let i = 0; i < ks.length; i++) {
+        merged[ks[i]] = extraHeaders[ks[i]];
+      }
+    }
+    try {
+      const req: rcp.Request = new rcp.Request(url, 'POST', BiliHttp.buildHeaders(merged, guestMode, noCookie), body);
+      const res: rcp.Response = await BiliHttp.ensureSession().fetch(req);
+      const outHeaders: Record<string, string> = {};
+      if (res.headers !== undefined) {
+        const keys: string[] = Object.keys(res.headers);
+        for (let i = 0; i < keys.length; i++) {
+          const k: string = keys[i];
+          const val: Object | undefined = res.headers[k];
+          if (typeof val === 'string') {
+            outHeaders[k.toLowerCase()] = val;
+          } else if (Array.isArray(val) && val.length > 0) {
+            outHeaders[k.toLowerCase()] = String(val[0]);
+          }
+        }
+      }
+      const isOk: boolean = res.statusCode >= 200 && res.statusCode < 300;
+      return {
+        ok: isOk,
+        statusCode: res.statusCode,
+        data: res.body !== undefined ? res.body : null,
+        headers: outHeaders
+      };
+    } catch (_e) {
+      return { ok: false, statusCode: 0, data: null, headers: {} };
+    }
+  }
+
+  private static extractHeaderString(headers: rcp.ResponseHeaders | undefined, lowerKey: string): string {
+    if (headers === undefined) {
+      return '';
+    }
+    const keys: string[] = Object.keys(headers);
+    for (let i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === lowerKey) {
+        const v: Object | undefined = headers[keys[i]];
+        if (typeof v === 'string') {
+          return v;
+        }
+        if (Array.isArray(v) && v.length > 0) {
+          return String(v[0]);
+        }
+      }
+    }
+    return '';
+  }
+
+  private static parseContentRangeTotalBytes(contentRange: string): number {
+    const slash: number = contentRange.indexOf('/');
+    if (slash < 0) {
+      return 0;
+    }
+    const tail: string = contentRange.substring(slash + 1).trim();
+    if (tail === '' || tail === '*') {
+      return 0;
+    }
+    const n: number = Number(tail);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  private static buildMediaDownloadHeaders(rangeHeader?: string): rcp.RequestHeaders {
+    const headers: rcp.RequestHeaders = {
+      'user-agent': BILI_WEB_UA,
+      'referer': BILI_REFERER,
+      'accept': '*/*',
+      'accept-encoding': 'identity'
+    };
+    if (rangeHeader !== undefined && rangeHeader !== '') {
+      headers['range'] = rangeHeader;
+    }
+    if (PrefsStore.isInitialized() && PrefsStore.settings().biliDirectTraffic) {
+      headers['x-bili-traffic-mode'] = 'direct';
+    }
+    return headers;
+  }
+
+  /**
+   * 离线缓存/另存专用大文件流式分片下载引擎：
+   * - 彻底剥离 B 站 Cookie，仅携带合规 Referer / User-Agent / identity 头访问 CDN；
+   * - 默认采用 2MB 有界 HTTP Range 分片逐块直写 fd，规避 rcp 单次 20s 超时与大文件内存峰值 OOM；
+   * - 支持多 CDN 候选链路断点无缝切换（任一节点 403/5xx/超时立即切换下一节点续传），并对不支持 Range 的镜像自动回退流式直写。
+   */
+  static async downloadMediaToFd(
+    urls: string[],
+    fd: number,
+    expectedSizeBytes: number = 0,
+    onProgress?: (written: number, total: number) => void
+  ): Promise<StreamDownloadResult> {
+    const cleanUrls: string[] = [];
+    for (let i = 0; i < urls.length; i++) {
+      const u: string = urls[i].trim();
+      if (u !== '' && cleanUrls.indexOf(u) < 0) {
+        cleanUrls.push(u);
+      }
+    }
+    if (cleanUrls.length === 0) {
+      return { ok: false, bytesWritten: 0, totalBytes: 0, statusCode: 0, errorMsg: '无可用视频流地址', usedUrl: '' };
+    }
+
+    const CHUNK_BYTES: number = 2 * 1024 * 1024;
+    const sess: rcp.Session = BiliHttp.ensureDownloadSession();
+    let candIdx: number = 0;
+    let written: number = 0;
+    let totalBytes: number = expectedSizeBytes > 0 ? Math.floor(expectedSizeBytes) : 0;
+    let consecutiveFailAtOffset: number = 0;
+    const maxFailAtSameOffset: number = Math.max(cleanUrls.length * 2, 4);
+    let lastStatus: number = 0;
+    let lastErr: string = '';
+    let lastUsedUrl: string = cleanUrls[0];
+    let rangeUnsupportedUrl: string = '';
+
+    DiagLog.record('CACHE', 'dl_start cands=' + cleanUrls.length + ' expect=' + totalBytes + ' host0=' + NetUtil.extractHost(cleanUrls[0]));
+
+    while (true) {
+      if (totalBytes > 0 && written >= totalBytes) {
+        DiagLog.record('CACHE', 'dl_done bytes=' + written + ' host=' + NetUtil.extractHost(lastUsedUrl));
+        return {
+          ok: true,
+          bytesWritten: written,
+          totalBytes: totalBytes,
+          statusCode: 206,
+          errorMsg: '',
+          usedUrl: lastUsedUrl
+        };
+      }
+      const curUrl: string = cleanUrls[candIdx];
+      lastUsedUrl = curUrl;
+      const reqEnd: number = totalBytes > 0
+        ? Math.min(totalBytes - 1, written + CHUNK_BYTES - 1)
+        : (written + CHUNK_BYTES - 1);
+      const rangeVal: string = 'bytes=' + String(written) + '-' + String(reqEnd);
+      try {
+        const req: rcp.Request = new rcp.Request(curUrl, 'GET', BiliHttp.buildMediaDownloadHeaders(rangeVal));
+        const res: rcp.Response = await sess.fetch(req);
+        lastStatus = res.statusCode;
+
+        if (res.statusCode === 206 && res.body !== undefined && res.body.byteLength > 0) {
+          const cr: string = BiliHttp.extractHeaderString(res.headers, 'content-range');
+          const parsedTotal: number = BiliHttp.parseContentRangeTotalBytes(cr);
+          if (parsedTotal > 0) {
+            totalBytes = parsedTotal;
+          }
+          const buf: ArrayBuffer = res.body;
+          fileIo.writeSync(fd, buf, { offset: written });
+          written += buf.byteLength;
+          consecutiveFailAtOffset = 0;
+          NetUtil.reportHostSuccess(curUrl, false);
+          if (onProgress !== undefined) {
+            onProgress(written, totalBytes);
+          }
+          if (totalBytes <= 0 && buf.byteLength < CHUNK_BYTES) {
+            totalBytes = written;
+            DiagLog.record('CACHE', 'dl_done_eof bytes=' + written + ' host=' + NetUtil.extractHost(curUrl));
+            return {
+              ok: true,
+              bytesWritten: written,
+              totalBytes: written,
+              statusCode: 206,
+              errorMsg: '',
+              usedUrl: curUrl
+            };
+          }
+          continue;
+        }
+
+        if (res.statusCode === 200 && written === 0 && res.body !== undefined && res.body.byteLength > 0) {
+          const clStr: string = BiliHttp.extractHeaderString(res.headers, 'content-length');
+          const clNum: number = Number(clStr);
+          const expectedLen: number = Number.isFinite(clNum) && clNum > 0 ? Math.floor(clNum) : 0;
+          if (expectedLen <= 0 || res.body.byteLength >= expectedLen) {
+            fileIo.writeSync(fd, res.body, { offset: 0 });
+            written = res.body.byteLength;
+            NetUtil.reportHostSuccess(curUrl, false);
+            if (onProgress !== undefined) {
+              onProgress(written, written);
+            }
+            DiagLog.record('CACHE', 'dl_done_200 bytes=' + written + ' host=' + NetUtil.extractHost(curUrl));
+            return {
+              ok: true,
+              bytesWritten: written,
+              totalBytes: written,
+              statusCode: 200,
+              errorMsg: '',
+              usedUrl: curUrl
+            };
+          }
+          lastErr = '响应体不完整';
+        } else if (res.statusCode === 416) {
+          if (written > 0 && totalBytes <= 0) {
+            DiagLog.record('CACHE', 'dl_done_416 bytes=' + written + ' host=' + NetUtil.extractHost(curUrl));
+            return {
+              ok: true,
+              bytesWritten: written,
+              totalBytes: written,
+              statusCode: 206,
+              errorMsg: '',
+              usedUrl: curUrl
+            };
+          }
+          if (written === 0 && rangeUnsupportedUrl === '') {
+            rangeUnsupportedUrl = curUrl;
+          }
+          lastErr = 'HTTP 416';
+        } else {
+          lastErr = 'HTTP ' + String(res.statusCode);
+        }
+      } catch (e) {
+        lastStatus = 0;
+        lastErr = String(e);
+      }
+
+      NetUtil.reportHostFailure(curUrl);
+      DiagLog.record('CACHE', 'dl_chunk_fail off=' + written + ' http=' + lastStatus + ' host=' + NetUtil.extractHost(curUrl) + ' err=' + lastErr.slice(0, 80));
+      consecutiveFailAtOffset += 1;
+      if (consecutiveFailAtOffset >= maxFailAtSameOffset) {
+        break;
+      }
+      candIdx = (candIdx + 1) % cleanUrls.length;
+    }
+
+    // 兜底：若尚无数据写入且节点不接受 Range，尝试 rcp 原生流式直写（零内存整包缓冲）
+    if (written === 0) {
+      const streamTargets: string[] = rangeUnsupportedUrl !== ''
+        ? [rangeUnsupportedUrl]
+        : cleanUrls.slice(0, Math.min(2, cleanUrls.length));
+      const streamSess: rcp.Session = BiliHttp.ensureStreamDownloadSession();
+      for (let i = 0; i < streamTargets.length; i++) {
+        const sUrl: string = streamTargets[i];
+        try {
+          try {
+            fileIo.truncateSync(fd, 0);
+          } catch (_te) {
+          }
+          const sink: FdSyncWriteStream = new FdSyncWriteStream(fd, (w: number) => {
+            if (onProgress !== undefined) {
+              onProgress(w, totalBytes);
+            }
+          });
+          const req: rcp.Request = new rcp.Request(
+            sUrl,
+            'GET',
+            BiliHttp.buildMediaDownloadHeaders()
+          );
+          req.destination = { kind: 'stream', stream: sink };
+          const res: rcp.Response = await streamSess.fetch(req);
+          lastStatus = res.statusCode;
+          if (res.statusCode >= 200 && res.statusCode < 300 && sink.written > 0) {
+            NetUtil.reportHostSuccess(sUrl, false);
+            DiagLog.record('CACHE', 'dl_stream_ok bytes=' + sink.written + ' host=' + NetUtil.extractHost(sUrl));
+            return {
+              ok: true,
+              bytesWritten: sink.written,
+              totalBytes: sink.written,
+              statusCode: res.statusCode,
+              errorMsg: '',
+              usedUrl: sUrl
+            };
+          }
+          lastErr = 'HTTP ' + String(res.statusCode);
+        } catch (se) {
+          lastErr = String(se);
+        }
+        DiagLog.record('CACHE', 'dl_stream_fail host=' + NetUtil.extractHost(sUrl) + ' err=' + lastErr.slice(0, 80));
+      }
+    }
+
+    return {
+      ok: false,
+      bytesWritten: written,
+      totalBytes: totalBytes,
+      statusCode: lastStatus,
+      errorMsg: lastStatus > 0 ? ('HTTP ' + String(lastStatus)) : (lastErr !== '' ? lastErr : '网络异常'),
+      usedUrl: lastUsedUrl
+    };
   }
 
   /** 拉取二进制数据（弹幕 seg.so / DASH .m4s 分片） */

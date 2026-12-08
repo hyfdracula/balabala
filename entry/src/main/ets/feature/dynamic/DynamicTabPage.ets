@@ -605,7 +605,11 @@ export struct DynamicTabPage {
       if (!this.loggedIn || this.upList.length === 0 || this.commentSheetOpen || this.composeSheetOpen || this.refreshing) {
         return GestureJudgeResult.REJECT;
       }
-      if (this.horizBarTouchActive || (Date.now() - this.lastHorizBarTouchAt) < 60) {
+      const nowTs: number = Date.now();
+      if (this.horizBarTouchActive && (nowTs - this.lastHorizBarTouchAt) > 900) {
+        this.horizBarTouchActive = false;
+      }
+      if (this.horizBarTouchActive || (nowTs - this.lastHorizBarTouchAt) < 60) {
         return GestureJudgeResult.REJECT;
       }
       if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {

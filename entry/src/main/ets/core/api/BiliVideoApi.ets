@@ -927,10 +927,28 @@ export class BiliVideoApi {
     }
 
     // 3. 兜底：部分稿件在 platform=html5 下无 durl，回退标准 Web fnval=1 单流
+    const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(cappedQn, 64));
+    if (stdMeta.urls.length > 0) {
+      return stdMeta;
+    }
+    return { urls: [], sizeBytes: 0 };
+  }
+
+  /** 拉取标准 Web fnval=1 单流 MP4（不带 platform=html5，用于离线缓存 html5 链路 403/不可用时的二次兜底） */
+  static async fetchStandardDurlStream(
+    bvid: string,
+    cid: number,
+    qn: number = 64
+  ): Promise<CastStreamMeta> {
+    if (bvid === '' || cid <= 0) {
+      return { urls: [], sizeBytes: 0 };
+    }
+    const cfgCdn = PrefsStore.settings();
+    const cappedQn: number = Math.min(Math.max(16, qn), 80);
     const stdParams: Record<string, string> = {
       'bvid': bvid,
       'cid': String(cid),
-      'qn': String(Math.min(cappedQn, 64)),
+      'qn': String(cappedQn),
       'fnval': '1',
       'fnver': '0'
     };
@@ -941,10 +959,61 @@ export class BiliVideoApi {
       BILI_API_BASE + '/x/player/wbi/playurl',
       stdParams
     );
-    if (stdRes.ok && stdRes.raw !== null) {
-      return parseDurlMeta(asObj(stdRes.raw['data']));
+    if (!stdRes.ok || stdRes.raw === null) {
+      return { urls: [], sizeBytes: 0 };
     }
-    return { urls: [], sizeBytes: 0 };
+    const d: Record<string, Object> | null = asObj(stdRes.raw['data']);
+    if (d === null) {
+      return { urls: [], sizeBytes: 0 };
+    }
+    const durl = d['durl'];
+    if (!Array.isArray(durl) || durl.length === 0) {
+      return { urls: [], sizeBytes: 0 };
+    }
+    const first: Record<string, Object> | null = asObj(durl[0] as Object);
+    if (first === null) {
+      return { urls: [], sizeBytes: 0 };
+    }
+    const primary: string = asStr(first['url']);
+    if (primary === '') {
+      return { urls: [], sizeBytes: 0 };
+    }
+    const sizeBytes: number = Math.max(0, Math.floor(asNum(first['size'], 0)));
+    const backups: string[] = [];
+    const rawBu = first['backup_url'];
+    if (Array.isArray(rawBu)) {
+      for (let bi = 0; bi < rawBu.length; bi++) {
+        const s: string = asStr(rawBu[bi] as Object);
+        if (s !== '') {
+          backups.push(s);
+        }
+      }
+    }
+    const ordered: string[] = NetUtil.buildOrderedCdnUrls(
+      primary,
+      backups,
+      cfgCdn.cdnNode,
+      cfgCdn.biliDirectTraffic,
+      cfgCdn.customCdnHost
+    );
+    const out: string[] = [];
+    if (ordered.length > 0) {
+      out.push(ordered[0]);
+    }
+    if (out.indexOf(primary) < 0) {
+      out.push(primary);
+    }
+    for (let i = 0; i < backups.length && out.length < 4; i++) {
+      if (out.indexOf(backups[i]) < 0) {
+        out.push(backups[i]);
+      }
+    }
+    for (let i = 0; i < ordered.length && out.length < 6; i++) {
+      if (out.indexOf(ordered[i]) < 0) {
+        out.push(ordered[i]);
+      }
+    }
+    return { urls: out, sizeBytes: sizeBytes };
   }
 
   /**

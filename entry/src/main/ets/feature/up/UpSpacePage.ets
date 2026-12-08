@@ -17,7 +17,7 @@ import {
   UpSpaceRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliUserApi, DynamicFeedPage, UpSpaceInfo } from '../../core/api/BiliUserApi';
+import { BiliUserApi, DynamicFeedPage, UpSpaceInfo, UpVideosPage } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -53,6 +53,9 @@ export struct UpSpacePage {
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
   @State private videos: VideoCardItem[] = [];
+  @State private videosHasMore: boolean = false;
+  @State private videosLoadingMore: boolean = false;
+  @State private videosTotalCount: number = 0;
   @State private dynamics: DynamicFeedItem[] = [];
   @State private dynLoading: boolean = false;
   @State private dynHasMore: boolean = false;
@@ -67,6 +70,8 @@ export struct UpSpacePage {
   @State private remarkDraft: string = '';
   @State private replaceNameOn: boolean = false;
   private pageNum: number = 1;
+  private lastRawVideoAid: number = 0;
+  private videoReqSeq: number = 0;
   private dynOffset: string = '';
 
   aboutToAppear(): void {
@@ -84,15 +89,24 @@ export struct UpSpacePage {
 
   private async loadAll(): Promise<void> {
     this.loading = true;
+    const reqSeq: number = ++this.videoReqSeq;
     const res = await Promise.all([
       BiliUserApi.fetchUpSpaceInfo(this.param.mid),
-      BiliUserApi.fetchUpVideos(this.param.mid, 1, this.sortBy, this.searchKeyword)
+      BiliUserApi.fetchUpVideosPage(this.param.mid, 1, this.sortBy, this.searchKeyword, 0)
     ]);
     this.info = res[0];
     if (res[0] !== null) {
       this.followed = res[0].isFollowed;
     }
-    this.videos = res[1];
+    if (reqSeq !== this.videoReqSeq) {
+      return;
+    }
+    const vPage: UpVideosPage = res[1];
+    this.videos = vPage.items;
+    this.videosTotalCount = vPage.totalCount;
+    this.lastRawVideoAid = vPage.lastAid;
+    this.videosHasMore = vPage.ok && vPage.hasMore && (vPage.totalCount <= 0 || vPage.items.length < vPage.totalCount);
+    this.videosLoadingMore = false;
     this.pageNum = 2;
     this.loading = false;
   }
@@ -221,31 +235,79 @@ export struct UpSpacePage {
   }
 
   private async loadVideos(reset: boolean): Promise<void> {
+    if (!reset && (this.videosLoadingMore || !this.videosHasMore)) {
+      return;
+    }
+    const reqSeq: number = ++this.videoReqSeq;
     if (reset) {
       this.pageNum = 1;
+      this.lastRawVideoAid = 0;
+      this.videosHasMore = false;
+      this.videosLoadingMore = false;
       this.loading = true;
+    } else {
+      this.videosLoadingMore = true;
     }
-    const lastAid: number = (!reset && this.videos.length > 0) ? this.videos[this.videos.length - 1].aid : 0;
-    const list: VideoCardItem[] = await BiliUserApi.fetchUpVideos(
+    const prevLastAid: number = reset ? 0 : (this.lastRawVideoAid > 0
+      ? this.lastRawVideoAid
+      : (this.videos.length > 0 ? this.videos[this.videos.length - 1].aid : 0));
+    const vPage: UpVideosPage = await BiliUserApi.fetchUpVideosPage(
       this.param.mid,
       this.pageNum,
       this.sortBy,
       this.searchKeyword,
-      lastAid
+      prevLastAid
     );
+    if (reqSeq !== this.videoReqSeq) {
+      return;
+    }
+    if (!vPage.ok) {
+      if (reset) {
+        this.videos = [];
+        this.videosHasMore = false;
+      } else {
+        Toast.err('加载更多投稿失败，请重试');
+      }
+      this.loading = false;
+      this.videosLoadingMore = false;
+      return;
+    }
+    if (vPage.totalCount > 0) {
+      this.videosTotalCount = vPage.totalCount;
+    }
+    this.lastRawVideoAid = vPage.lastAid;
     if (reset) {
-      this.videos = list;
+      this.videos = vPage.items;
+      this.videosHasMore = vPage.hasMore && (this.videosTotalCount <= 0 || this.videos.length < this.videosTotalCount);
+      if (vPage.items.length > 0 || vPage.hasMore) {
+        this.pageNum = 2;
+      }
     } else {
-      const merged: VideoCardItem[] = this.videos.slice();
-      for (let i = 0; i < list.length; i++) {
-        merged.push(list[i]);
+      const seen: Set<string> = new Set<string>();
+      const merged: VideoCardItem[] = [];
+      for (let i = 0; i < this.videos.length; i++) {
+        seen.add(this.videos[i].bvid);
+        merged.push(this.videos[i]);
+      }
+      let addedCount: number = 0;
+      for (let i = 0; i < vPage.items.length; i++) {
+        const it: VideoCardItem = vPage.items[i];
+        if (!seen.has(it.bvid)) {
+          seen.add(it.bvid);
+          merged.push(it);
+          addedCount += 1;
+        }
       }
       this.videos = merged;
-    }
-    if (list.length > 0) {
-      this.pageNum += 1;
+      if (addedCount > 0 || (this.searchKeyword.trim() !== '' && vPage.lastAid !== prevLastAid)) {
+        this.pageNum += 1;
+      }
+      const reachedTotal: boolean = this.videosTotalCount > 0 && this.searchKeyword.trim() === '' && merged.length >= this.videosTotalCount;
+      const stalled: boolean = addedCount === 0 && (this.searchKeyword.trim() === '' || vPage.lastAid === prevLastAid);
+      this.videosHasMore = vPage.hasMore && !reachedTotal && !stalled;
     }
     this.loading = false;
+    this.videosLoadingMore = false;
   }
 
   private toggleFollow(): void {
@@ -488,6 +550,7 @@ export struct UpSpacePage {
                   }
                   .width(56)
                   .height(60)
+                  .flexShrink(0)
                   .onClick(() => {
                     if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
                       this.openUpLiveRoom();
@@ -502,6 +565,8 @@ export struct UpSpacePage {
                         .fontColor(Tokens.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ minWidth: 0 })
+                        .flexShrink(1)
                       if (this.info !== null && this.info.level > 0) {
                         Text('LV' + this.info.level)
                           .fontSize(10)
@@ -510,8 +575,11 @@ export struct UpSpacePage {
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                           .borderRadius(Tokens.rPill)
                           .backgroundColor(Tokens.levelBg)
+                          .flexShrink(0)
                       }
                     }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
 
                     if (this.info !== null) {
                       Row({ space: 10 }) {
@@ -527,6 +595,7 @@ export struct UpSpacePage {
                     }
                   }
                   .layoutWeight(1)
+                  .constraintSize({ minWidth: 0 })
                   .alignItems(HorizontalAlign.Start)
 
                   Text(this.followed ? '已关注' : '+ 关注')
@@ -536,12 +605,14 @@ export struct UpSpacePage {
                     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(this.followed ? Tokens.surface2 : Tokens.accent)
+                    .flexShrink(0)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .onClick(() => {
                       this.toggleFollow();
                     })
                 }
                 .width('100%')
+                .alignItems(VerticalAlign.Center)
 
                 // PiliNara 快捷管理行：本地备注 / 共享白名单 / 本地无限屏蔽
                 Row({ space: 8 }) {
@@ -549,12 +620,16 @@ export struct UpSpacePage {
                     SymbolGlyph($r('sys.symbol.square_and_pencil'))
                       .fontSize(12)
                       .fontColor([this.localRemark !== '' ? Tokens.accent : Tokens.dim])
+                      .flexShrink(0)
                     Text(this.localRemark !== '' ? ('备注：' + this.localRemark) : '设备注')
                       .fontSize(11.5)
                       .fontColor(this.localRemark !== '' ? Tokens.accent : Tokens.dim)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ minWidth: 0 })
+                      .flexShrink(1)
                   }
+                  .constraintSize({ maxWidth: '52%' })
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.localRemark !== '' ? Tokens.accentSoft : Tokens.surface2)
@@ -1018,20 +1093,43 @@ export struct UpSpacePage {
                   }, (rowItems: VideoCardItem[], rIdx: number) => 'uvr_' + rIdx + '_' + rowItems.length + '_' + this.videoCols())
                 }
 
-                Row() {
-                  Text('加载更多投稿')
-                    .fontSize(Tokens.fsCaption)
-                    .fontColor(Tokens.dim2)
-                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
-                      void this.loadVideos(false);
-                    })
+                if (this.videosLoadingMore) {
+                  Row({ space: 6 }) {
+                    LoadingProgress().width(16).height(16).color(Tokens.accent)
+                    Text('正在加载更多...')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .padding({ top: 8, bottom: 4 })
+                } else if (this.videosHasMore) {
+                  Row() {
+                    Text('加载更多投稿')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                      .onClick(() => {
+                        void this.loadVideos(false);
+                      })
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .padding({ top: 6 })
+                } else if (this.videos.length > 0) {
+                  Row() {
+                    Text('已加载全部投稿')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                  }
+                  .width('100%')
+                  .justifyContent(FlexAlign.Center)
+                  .padding({ top: 10, bottom: 4 })
                 }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
-                .padding({ top: 6 })
               }
               .width('100%')
             }

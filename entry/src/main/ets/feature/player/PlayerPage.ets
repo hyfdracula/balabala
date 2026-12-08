@@ -77,8 +77,14 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi, LiveRoomBrief, OwnerCardStats } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
-import { SponsorBlockApi, isSponsorSegmentHit, resolveSponsorAction } from '../../core/api/SponsorBlockApi';
+import { BiliVideoApi, CastStreamMeta, CommentFetchMeta, CommentThreadResult, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import {
+  SponsorBlockApi,
+  SponsorSubmitResult,
+  SponsorVoteResult,
+  isSponsorSegmentHit,
+  resolveSponsorAction
+} from '../../core/api/SponsorBlockApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import {
   BiliDanmakuApi,
@@ -95,7 +101,7 @@ import {
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine, matchAnyPattern } from '../../core/filter/HomeFilterEngine';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
-import { BiliHttp } from '../../core/net/BiliHttp';
+import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
@@ -171,6 +177,7 @@ import {
   PlayerQualitySheetView,
   PlayerSpeedSheetView
 } from './PlayerMediaSheets';
+import { PlayerSponsorSheetView } from './PlayerSponsorSheet';
 
 const IDLE_SHEET_OPTS: SheetOptions = {
   preferType: SheetType.BOTTOM,
@@ -562,6 +569,13 @@ export struct PlayerPage {
   @State private favFolders: FavFolderItem[] = [];
   @State private downloadSheetOpen: boolean = false;
   @State private downloadQn: number = 80;
+  @State private sponsorSheetOpen: boolean = false;
+  @State private sponsorDraftStartSec: number = -1;
+  @State private sponsorDraftEndSec: number = -1;
+  @State private sponsorDraftCategory: string = 'sponsor';
+  @State private sponsorDraftActionType: string = 'skip';
+  @State private sponsorSubmitting: boolean = false;
+  @State private sponsorVotingUuid: string = '';
   @State private cacheFolders: OfflineCacheFolder[] = [];
   @State private newCacheFolderDraft: string = '';
   @State @Watch('onPlayerBottomFabDepsChange') private introScrolled: boolean = false;
@@ -662,6 +676,11 @@ export struct PlayerPage {
   private pickedDmHideTimer: number = -1;
   private lastTouchX: number = 0;
   private lastTouchY: number = 0;
+  private panDownX: number = 0;
+  private panDownY: number = 0;
+  private panDownValid: boolean = false;
+  private panPendingStartX: number = 0;
+  private panPendingStartY: number = 0;
   private longPressStartX: number = 0;
   private longPressStartY: number = 0;
   private longPressBaseSpeedIdx: number = 4;
@@ -2586,6 +2605,129 @@ export struct PlayerPage {
     }
   }
 
+  /** 统一清理中断/切后台/旋转/切视频残留的瞬态手势锁标志，杜绝偶发拖屏失效 */
+  private resetTransientGestureState(): void {
+    this.cancelDragForPinch();
+    if (this.isPinching) {
+      this.isPinching = false;
+      this.isZoomInteracting = false;
+      this.clampVideoPan();
+      this.scheduleHideZoomHud();
+    } else if (this.isZoomInteracting) {
+      this.isZoomInteracting = false;
+    }
+    this.panDownValid = false;
+  }
+
+  private resolvePanStartPoint(e: GestureEvent, curStageW: number, curStageH: number): number[] {
+    if (this.panDownValid && Number.isFinite(this.panDownX) && Number.isFinite(this.panDownY)) {
+      return [this.panDownX, this.panDownY];
+    }
+    if (e.fingerList !== undefined) {
+      for (let i = 0; i < e.fingerList.length; i++) {
+        const f: FingerInfo | undefined = e.fingerList[i];
+        if (f !== undefined && Number.isFinite(f.localX) && Number.isFinite(f.localY)) {
+          return [f.localX, f.localY];
+        }
+      }
+    }
+    return [curStageW * 0.5, curStageH * 0.5];
+  }
+
+  private beginDirectionalPanMode(
+    startX: number,
+    startY: number,
+    offsetX: number,
+    offsetY: number,
+    curStageW: number,
+    curStageH: number,
+    allowPending: boolean
+  ): void {
+    const cfg: AppSettings = PrefsStore.settings();
+    const absX: number = Math.abs(offsetX);
+    const absY: number = Math.abs(offsetY);
+    // 拇指自然横滑略带弧度：给水平进度拖动适度宽容度，避免轻微斜滑误判锁死
+    if (absX >= absY * 0.85) {
+      if (cfg.slideSeekOn && this.param.isLive !== true && this.durationMs > 0) {
+        this.dragMode = 'seek';
+        this.seekPanStartOffsetX = offsetX;
+        this.isDraggingSlider = true;
+        this.dragPreviewMs = this.currentMs;
+        this.syncDragPreviewFrame(this.dragPreviewMs);
+        return;
+      }
+      this.dragMode = allowPending ? 'pending' : '';
+      return;
+    }
+
+    // 中区 1/3 竖滑进退全屏（PiliNara / PiliPlus / BiliPai / YouTube）
+    if (cfg.centerSwipeFullscreen !== 'off' &&
+      startX >= curStageW * 0.34 && startX <= curStageW * 0.66) {
+      this.dragMode = 'fullscreen';
+      return;
+    }
+    if (cfg.verticalGestureMode === 'off') {
+      // 竖滑已关闭时，若起手阶段略有竖向抖动，允许后续转为水平拖动进度而非整次拖动失效
+      this.dragMode = allowPending && cfg.slideSeekOn && this.param.isLive !== true && this.durationMs > 0 ? 'pending' : '';
+      return;
+    }
+    const isLeft: boolean = startX < curStageW * 0.5;
+    let wantBright: boolean = cfg.verticalGestureMode === 'left_bright_right_vol' ? isLeft : !isLeft;
+    // 鸿蒙智感握姿单手模式：大拇指侧上下滑直接调节音量，对侧调节亮度
+    if (cfg.smartGripOn && cfg.smartGripInvertVert) {
+      const thumbLeft: boolean = SmartGrip.isLeft(this.smartGripOn, this.smartGripSide);
+      wantBright = thumbLeft ? !isLeft : isLeft;
+    }
+    if (wantBright && cfg.leftSlideBrightness) {
+      this.dragMode = 'brightness';
+      if (!this.hasCustomBrightness) {
+        this.brightnessVal = SafeArea.getScreenBrightness(0.5);
+      }
+      this.gestureStartBright = this.brightnessVal;
+      this.brightPanStartOffsetY = offsetY;
+      this.gestureHudKind = 'brightness';
+      this.gestureHudRatio = this.brightnessVal;
+      this.gestureHudPct = Math.round(this.brightnessVal * 100);
+      this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
+    } else if (!wantBright && cfg.rightSlideVolume) {
+      this.dragMode = 'volume';
+      this.clearVolPanelTimers();
+      this.volPanStartOffsetY = offsetY;
+      if (!this.sysVolReady) {
+        this.initSystemVolume();
+      }
+      if (this.sysVolReady) {
+        const curVol: number = this.readFreshSystemVolume();
+        const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+        if (!this.hasSteplessVol || curVol !== this.lastAppliedSysStep) {
+          this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (curVol - this.sysVolMin) / span));
+          this.lastAppliedSysStep = curVol;
+          this.targetSysVolStep = curVol;
+        }
+        this.gestureStartSysVol = curVol;
+        this.volStartRatio = this.volContinuousRatio;
+        this.sysVolLevel = curVol;
+        const wasMounted: boolean = this.volPanelMounted;
+        this.volPanelMounted = true;
+        this.volLastHapticStep = Math.round(this.volStartRatio * span);
+        if (!wasMounted) {
+          this.scheduleVolPanelVerifySync();
+        }
+      } else {
+        this.gestureStartSysVol = this.volumeVal;
+        this.volStartRatio = this.volumeVal;
+        this.volContinuousRatio = this.volumeVal;
+        this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
+      }
+      this.gestureHudKind = 'volume';
+      this.gestureHudRatio = this.volStartRatio;
+      this.gestureHudPct = Math.round(this.volStartRatio * 100);
+      this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
+    } else {
+      this.dragMode = allowPending && cfg.slideSeekOn && this.param.isLive !== true && this.durationMs > 0 ? 'pending' : '';
+    }
+  }
+
   private finishPinchZoom(): void {
     if (!this.isPinching) {
       return;
@@ -2880,10 +3022,15 @@ export struct PlayerPage {
       this.commentComposeOpen ||
       this.medalSheetOpen ||
       this.castSheetOpen ||
-      this.downloadSheetOpen;
+      this.downloadSheetOpen ||
+      this.sponsorSheetOpen;
   }
 
   private closeTopOpenSheet(): boolean {
+    if (this.sponsorSheetOpen) {
+      this.sponsorSheetOpen = false;
+      return true;
+    }
     if (this.commentComposeOpen) {
       this.commentComposeOpen = false;
       return true;
@@ -6784,6 +6931,10 @@ export struct PlayerPage {
     this.sponsorSegments = [];
     this.activeSponsorSeg = null;
     this.sponsorLoadedKey = '';
+    this.sponsorDraftStartSec = -1;
+    this.sponsorDraftEndSec = -1;
+    this.sponsorSubmitting = false;
+    this.sponsorVotingUuid = '';
     this.subtitleTracks = [];
     this.activeSubIdx = -1;
     this.secondarySubIdx = -1;
@@ -6794,12 +6945,7 @@ export struct PlayerPage {
     this.pickedDanmaku = null;
     this.speedLockedBySlide = false;
     this.longPressLockArmed = false;
-    if (this.longPressBoosting) {
-      this.longPressBoosting = false;
-      if (this.avCtrl !== null) {
-        this.avCtrl.setLongPressBoostActive(false);
-      }
-    }
+    this.resetTransientGestureState();
     this.resetVideoZoom(false);
     this.viewPoints = [];
     this.hasOfficialViewPoints = false;
@@ -7359,7 +7505,13 @@ export struct PlayerPage {
     return cfg.sponsorBlockServer + '|' + JSON.stringify(cfg.sponsorActions);
   }
 
-  private loadSponsorSegments(bvid: string, cid: number, sessionSeq: number, forceReload: boolean = false): void {
+  private loadSponsorSegments(
+    bvid: string,
+    cid: number,
+    sessionSeq: number,
+    forceReload: boolean = false,
+    skipCache: boolean = false
+  ): void {
     const cfg: AppSettings = PrefsStore.settings();
     if (!cfg.sponsorBlockOn || bvid === '' || this.param.isLive === true) {
       this.sponsorSegments = [];
@@ -7374,7 +7526,7 @@ export struct PlayerPage {
     this.sponsorLoadedKey = key;
     const reqSeq: number = ++this.sponsorFetchSeq;
     const isMultiPart: boolean = this.detail !== null && this.detail.pages.length > 1 && this.detail.isBangumi !== true;
-    void SponsorBlockApi.fetchSegments(bvid, cid, cfg.sponsorActions, cfg.sponsorBlockServer, !isMultiPart)
+    void SponsorBlockApi.fetchSegments(bvid, cid, cfg.sponsorActions, cfg.sponsorBlockServer, !isMultiPart, skipCache)
       .then((segs: SponsorSegment[]) => {
         if (!this.pageDisposed &&
           reqSeq === this.sponsorFetchSeq &&
@@ -7387,6 +7539,172 @@ export struct PlayerPage {
           }
         }
       });
+  }
+
+  private openSponsorSubmitSheet(captureEndNow: boolean = false): void {
+    if (this.param.isLive === true || this.currentBvid === '') {
+      Toast.info('当前内容暂不支持空降片段提交');
+      return;
+    }
+    if (captureEndNow && this.sponsorDraftStartSec >= 0) {
+      const nowSec: number = Math.round(Math.max(0, this.currentMs) / 100) / 10;
+      this.sponsorDraftEndSec = nowSec;
+    }
+    Haptics.tap();
+    this.sponsorSheetOpen = true;
+  }
+
+  private async submitCurrentSponsorDraft(): Promise<void> {
+    if (this.sponsorSubmitting || this.currentBvid === '' || this.param.isLive === true) {
+      return;
+    }
+    const bvid: string = this.currentBvid;
+    const cid: number = this.currentCid;
+    const sessionSeq: number = this.videoSessionSeq;
+    const startSec: number = this.sponsorDraftStartSec;
+    const endSec: number = this.sponsorDraftEndSec;
+    const category: string = this.sponsorDraftCategory;
+    const actionType: string = this.sponsorDraftActionType;
+    const durSec: number = this.durationMs > 0 ? (this.durationMs / 1000) : 0;
+    const cfg: AppSettings = PrefsStore.settings();
+    const uid: string = PrefsStore.ensureSponsorUserId();
+
+    this.sponsorSubmitting = true;
+    const res: SponsorSubmitResult = await SponsorBlockApi.submitSegment(
+      bvid,
+      cid,
+      startSec,
+      endSec,
+      category,
+      actionType,
+      durSec,
+      uid,
+      cfg.sponsorBlockServer
+    );
+    this.sponsorSubmitting = false;
+    if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+      return;
+    }
+    if (!res.ok) {
+      Haptics.warn();
+      Toast.err(res.message);
+      return;
+    }
+    Haptics.success();
+    Toast.ok(res.message);
+    this.sponsorDraftStartSec = -1;
+    this.sponsorDraftEndSec = -1;
+    if (res.segments.length > 0) {
+      const merged: SponsorSegment[] = this.sponsorSegments.slice();
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < merged.length; i++) {
+        seen.add(merged[i].uuid);
+      }
+      for (let i = 0; i < res.segments.length; i++) {
+        if (!seen.has(res.segments[i].uuid)) {
+          seen.add(res.segments[i].uuid);
+          merged.push(res.segments[i]);
+        }
+      }
+      merged.sort((a: SponsorSegment, b: SponsorSegment) => a.startSec - b.startSec);
+      this.sponsorSegments = merged;
+    }
+    if (cfg.sponsorBlockOn) {
+      this.loadSponsorSegments(bvid, cid, sessionSeq, true, true);
+    }
+  }
+
+  private async voteSponsorSegmentNow(uuid: string, voteType: number): Promise<void> {
+    if (this.sponsorVotingUuid !== '' || uuid === '') {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const uid: string = PrefsStore.ensureSponsorUserId();
+    const bvid: string = this.currentBvid;
+    const cid: number = this.currentCid;
+    const sessionSeq: number = this.videoSessionSeq;
+    this.sponsorVotingUuid = uuid;
+    const res: SponsorVoteResult = await SponsorBlockApi.voteSegment(uuid, uid, voteType, cfg.sponsorBlockServer);
+    this.sponsorVotingUuid = '';
+    if (this.pageDisposed) {
+      return;
+    }
+    if (res.ok) {
+      Haptics.soft();
+      Toast.ok(res.message);
+      if (voteType === 0 && cfg.sponsorBlockOn && bvid !== '') {
+        this.loadSponsorSegments(bvid, cid, sessionSeq, true, true);
+      }
+    } else {
+      Haptics.warn();
+      Toast.err(res.message);
+    }
+  }
+
+  private sponsorToolTileLabel(): string {
+    if (this.sponsorDraftStartSec >= 0) {
+      return '空降标记中';
+    }
+    if (this.sponsorSegments.length > 0) {
+      return '空降(' + this.sponsorSegments.length + ')';
+    }
+    return '空降提交';
+  }
+
+  @Builder
+  sponsorSubmitSheet() {
+    PlayerSponsorSheetView({
+      bvid: this.currentBvid,
+      cid: this.currentCid,
+      currentMs: this.currentMs,
+      durationMs: this.durationMs,
+      draftStartSec: this.sponsorDraftStartSec,
+      draftEndSec: this.sponsorDraftEndSec,
+      draftCategory: this.sponsorDraftCategory,
+      draftActionType: this.sponsorDraftActionType,
+      submitting: this.sponsorSubmitting,
+      votingUuid: this.sponsorVotingUuid,
+      segments: this.sponsorSegments,
+      onSetStartSec: (sec: number) => {
+        this.sponsorDraftStartSec = sec;
+      },
+      onSetEndSec: (sec: number) => {
+        this.sponsorDraftEndSec = sec;
+      },
+      onSelectCategory: (cat: string) => {
+        this.sponsorDraftCategory = cat;
+      },
+      onSelectActionType: (act: string) => {
+        this.sponsorDraftActionType = act;
+      },
+      onClearDraft: () => {
+        this.sponsorDraftStartSec = -1;
+        this.sponsorDraftEndSec = -1;
+      },
+      onSubmit: () => {
+        void this.submitCurrentSponsorDraft();
+      },
+      onSeekToSec: (sec: number) => {
+        this.seekAndSync(Math.round(sec * 1000), false);
+        Toast.info('已跳转至 ' + Format.duration(Math.round(sec)));
+      },
+      onVoteSegment: (uuid: string, voteType: number) => {
+        void this.voteSponsorSegmentNow(uuid, voteType);
+      },
+      onKeepWatching: () => {
+        this.sponsorSheetOpen = false;
+        Toast.info('继续播放，片段结束时点击画面左下角胶囊即可标记终点');
+      },
+      onOpenSettings: () => {
+        this.sponsorSheetOpen = false;
+        if (this.isFullscreen) {
+          this.isFullscreen = false;
+          this.infoPanelMounted = true;
+          void SafeArea.setFullscreenPlayer(false, false, false, true);
+        }
+        this.stack.pushPathByName('settings_sponsor', null);
+      }
+    })
   }
 
   private checkSponsorAtMs(ms: number): void {
@@ -8332,6 +8650,7 @@ export struct PlayerPage {
 
   private commitEnterFullscreenUi(): void {
     const cfg: AppSettings = PrefsStore.settings();
+    this.resetTransientGestureState();
     this.dismissPickedDanmaku();
     this.isFullscreen = true;
     this.stageW = this.effectiveStageW();
@@ -8362,6 +8681,7 @@ export struct PlayerPage {
   }
 
   private commitExitFullscreenUi(deferControlsMs: number = 0): void {
+    this.resetTransientGestureState();
     this.dismissPickedDanmaku();
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.infoPanelMounted = true;
@@ -8936,6 +9256,88 @@ export struct PlayerPage {
     return base + '_' + this.currentBvid + '.mp4';
   }
 
+  private async downloadStreamCandidatesToFd(
+    bvid: string,
+    cid: number,
+    qn: number,
+    epId: number,
+    fd: number,
+    onProgress?: (pct: number) => void
+  ): Promise<StreamDownloadResult> {
+    const primaryMeta: CastStreamMeta = await BiliVideoApi.fetchCastPlayStream(bvid, cid, qn, epId);
+    const urls: string[] = primaryMeta.urls.slice();
+    if (this.streamBundle !== null && this.streamBundle.durlFallbackUrl !== '' &&
+      this.currentBvid === bvid && this.currentCid === cid &&
+      urls.indexOf(this.streamBundle.durlFallbackUrl) < 0) {
+      urls.push(this.streamBundle.durlFallbackUrl);
+    }
+    let lastPct: number = -1;
+    const reportProg = (written: number, total: number): void => {
+      if (onProgress === undefined || total <= 0) {
+        return;
+      }
+      const pct: number = Math.max(0, Math.min(99, Math.floor((written * 100) / total)));
+      if (pct !== lastPct) {
+        lastPct = pct;
+        onProgress(pct);
+      }
+    };
+    if (urls.length > 0) {
+      const firstRes: StreamDownloadResult = await BiliHttp.downloadMediaToFd(
+        urls,
+        fd,
+        primaryMeta.sizeBytes,
+        reportProg
+      );
+      if (firstRes.ok) {
+        return firstRes;
+      }
+      // 若 html5 链路全部失效（如 403/节点异常），自动切换标准 fnval=1 链路二次兜底
+      if (epId <= 0) {
+        const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(qn, 64));
+        const extraUrls: string[] = [];
+        for (let i = 0; i < stdMeta.urls.length; i++) {
+          if (urls.indexOf(stdMeta.urls[i]) < 0) {
+            extraUrls.push(stdMeta.urls[i]);
+          }
+        }
+        if (extraUrls.length > 0) {
+          try {
+            fileIo.truncateSync(fd, 0);
+          } catch (_te) {
+          }
+          lastPct = -1;
+          const retryRes: StreamDownloadResult = await BiliHttp.downloadMediaToFd(
+            extraUrls,
+            fd,
+            stdMeta.sizeBytes,
+            reportProg
+          );
+          if (retryRes.ok) {
+            return retryRes;
+          }
+          return retryRes;
+        }
+      }
+      return firstRes;
+    }
+
+    if (epId <= 0) {
+      const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(qn, 64));
+      if (stdMeta.urls.length > 0) {
+        return await BiliHttp.downloadMediaToFd(stdMeta.urls, fd, stdMeta.sizeBytes, reportProg);
+      }
+    }
+    return {
+      ok: false,
+      bytesWritten: 0,
+      totalBytes: 0,
+      statusCode: -1,
+      errorMsg: '未能获取可下载的视频流',
+      usedUrl: ''
+    };
+  }
+
   private async downloadToSystemFolder(): Promise<void> {
     if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
       return;
@@ -8946,6 +9348,9 @@ export struct PlayerPage {
     }
     this.downloadSheetOpen = false;
     const qn: number = this.downloadQn;
+    const bvid: string = this.currentBvid;
+    const cid: number = this.currentCid;
+    const epId: number = this.currentEpId;
     const fileName: string = this.sanitizeMp4FileName();
     let targetUri: string = '';
     try {
@@ -8966,25 +9371,34 @@ export struct PlayerPage {
     this.cachingOffline = true;
     Haptics.tap();
     Toast.info('开始下载 ' + qualityLabelOf(qn).split(' ')[0] + ' 至所选文件夹...');
+    let openedFd: fileIo.File | null = null;
     try {
-      const mp4Url: string = await BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, qn);
-      if (mp4Url === '') {
-        Toast.err('未能获取可下载的视频流');
+      openedFd = fileIo.openSync(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const dlRes: StreamDownloadResult = await this.downloadStreamCandidatesToFd(
+        bvid,
+        cid,
+        qn,
+        epId,
+        openedFd.fd
+      );
+      fileIo.closeSync(openedFd.fd);
+      openedFd = null;
+      if (!dlRes.ok || dlRes.bytesWritten <= 0) {
+        Toast.err(dlRes.statusCode === -1
+          ? '未能获取可下载的视频流'
+          : (dlRes.statusCode > 0 ? ('视频流下载失败（HTTP ' + dlRes.statusCode + '）') : '视频流下载失败，请检查网络后重试'));
         this.cachingOffline = false;
         return;
       }
-      const bytesRes = await BiliHttp.getBytes(mp4Url);
-      if (!bytesRes.ok || bytesRes.data === null || bytesRes.data.byteLength <= 0) {
-        Toast.err('视频流下载失败');
-        this.cachingOffline = false;
-        return;
-      }
-      const fd = fileIo.openSync(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(fd.fd, bytesRes.data);
-      fileIo.closeSync(fd.fd);
       Haptics.success();
-      Toast.ok('已保存至所选文件夹（' + Format.bytes(bytesRes.data.byteLength) + '）');
+      Toast.ok('已保存至所选文件夹（' + Format.bytes(dlRes.bytesWritten) + '）');
     } catch (_e) {
+      if (openedFd !== null) {
+        try {
+          fileIo.closeSync(openedFd.fd);
+        } catch (_ce) {
+        }
+      }
       Toast.err('写入所选文件夹失败');
     }
     this.cachingOffline = false;
@@ -9007,48 +9421,64 @@ export struct PlayerPage {
     this.downloadSheetOpen = false;
     this.cachingOffline = true;
     Haptics.tap();
+    const bvid: string = this.currentBvid;
+    const cid: number = this.currentCid;
+    const epId: number = this.currentEpId;
     const qn: number = this.downloadQn > 0 ? this.downloadQn : (cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality));
     Toast.info('开始缓存 ' + qualityLabelOf(qn).split(' ')[0] + ' 至「' + folderName + '」...');
+    const rootDir: string = ctx.filesDir + '/offline';
+    const targetDir: string = folderId !== '' ? (rootDir + '/' + folderId) : rootDir;
+    const outPath: string = targetDir + '/' + bvid + '_' + cid + '.mp4';
+    const partPath: string = outPath + '.part';
+    let openedFd: fileIo.File | null = null;
     try {
-      const mp4Url: string = await BiliVideoApi.fetchDirectMp4Url(this.currentBvid, this.currentCid, qn);
-      if (mp4Url === '') {
-        Toast.err('未能获取可离线缓存的视频流');
-        this.cachingOffline = false;
-        return;
-      }
-      const bytesRes = await BiliHttp.getBytes(mp4Url);
-      if (!bytesRes.ok || bytesRes.data === null || bytesRes.data.byteLength <= 0) {
-        Toast.err('视频流下载失败');
-        this.cachingOffline = false;
-        return;
-      }
-      const rootDir: string = ctx.filesDir + '/offline';
       try {
         fileIo.mkdirSync(rootDir);
       } catch (_e) {
       }
-      const targetDir: string = folderId !== '' ? (rootDir + '/' + folderId) : rootDir;
       if (folderId !== '') {
         try {
           fileIo.mkdirSync(targetDir);
         } catch (_e) {
         }
       }
-      const outPath: string = targetDir + '/' + this.currentBvid + '_' + this.currentCid + '.mp4';
-      const fd = fileIo.openSync(outPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(fd.fd, bytesRes.data);
-      fileIo.closeSync(fd.fd);
+      openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const dlRes: StreamDownloadResult = await this.downloadStreamCandidatesToFd(
+        bvid,
+        cid,
+        qn,
+        epId,
+        openedFd.fd
+      );
+      fileIo.closeSync(openedFd.fd);
+      openedFd = null;
+      if (!dlRes.ok || dlRes.bytesWritten <= 0) {
+        try {
+          fileIo.unlinkSync(partPath);
+        } catch (_ue) {
+        }
+        Toast.err(dlRes.statusCode === -1
+          ? '未能获取可离线缓存的视频流'
+          : (dlRes.statusCode > 0 ? ('视频流下载失败（HTTP ' + dlRes.statusCode + '）') : '视频流下载失败，请检查网络后重试'));
+        this.cachingOffline = false;
+        return;
+      }
+      try {
+        fileIo.unlinkSync(outPath);
+      } catch (_oe) {
+      }
+      fileIo.renameSync(partPath, outPath);
 
       const d: VideoDetailModel | null = this.detail;
       PrefsStore.saveOfflineCache({
-        bvid: this.currentBvid,
-        cid: this.currentCid,
+        bvid: bvid,
+        cid: cid,
         title: d !== null ? d.title : this.param.title,
         cover: d !== null ? d.cover : this.param.cover,
         ownerName: d !== null ? d.ownerName : this.param.ownerName,
         qualityLabel: qualityLabelOf(qn).split(' ')[0],
         filePath: outPath,
-        sizeBytes: bytesRes.data.byteLength,
+        sizeBytes: dlRes.bytesWritten,
         durationSec: Math.floor(this.durationMs / 1000),
         createdAt: Date.now(),
         folderId: folderId,
@@ -9056,8 +9486,18 @@ export struct PlayerPage {
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       Haptics.success();
-      Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(bytesRes.data.byteLength) + '）');
+      Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '）');
     } catch (_e) {
+      if (openedFd !== null) {
+        try {
+          fileIo.closeSync(openedFd.fd);
+        } catch (_ce) {
+        }
+      }
+      try {
+        fileIo.unlinkSync(partPath);
+      } catch (_ue) {
+      }
       Toast.err('写入本机缓存失败');
     }
     this.cachingOffline = false;
@@ -10214,6 +10654,15 @@ export struct PlayerPage {
               }
             })
             PlayerMoreToolTile({
+              sym: $r('sys.symbol.paperplane_fill'),
+              label: this.sponsorToolTileLabel(),
+              active: this.sponsorDraftStartSec >= 0 || this.sponsorSegments.length > 0,
+              onTap: () => {
+                this.moreSheetOpen = false;
+                this.openSponsorSubmitSheet(false);
+              }
+            })
+            PlayerMoreToolTile({
               sym: $r('sys.symbol.funnel'),
               label: this.dafeiyuToolTileLabel(),
               active: this.aiCommentFilterMode !== 'off',
@@ -11323,6 +11772,7 @@ export struct PlayerPage {
                       .borderRadius(20)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
+                      .flexShrink(0)
                       .onClick(() => {
                         const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
                         if (mid > 0) {
@@ -11345,15 +11795,18 @@ export struct PlayerPage {
                         .fontColor(Tokens.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
                       if (this.ownerSubtitleText() !== '') {
                         Text(this.ownerSubtitleText())
                           .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
                       }
                     }
                     .layoutWeight(1)
+                    .constraintSize({ minWidth: 0 })
                     .alignItems(HorizontalAlign.Start)
                     .onClick(() => {
                       const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
@@ -11387,12 +11840,14 @@ export struct PlayerPage {
                           ? Tokens.surface2
                           : Tokens.accent
                       )
+                      .flexShrink(0)
                       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                       .onClick(() => {
                         this.toggleOwnerFollow();
                       })
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
 
                   // 标题、播放量/弹幕/独立发布日期行与可折叠简介（阅读型容器展开/收起采用无回弹 220ms Motion.std）
                   Column({ space: 6 }) {
@@ -13073,12 +13528,36 @@ export struct PlayerPage {
             .width('100%')
             .height('100%')
             .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Cancel) {
+                this.resetTransientGestureState();
+                return;
+              }
               if (ev.touches.length === 0) {
+                if (ev.type === TouchType.Up) {
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  this.panDownValid = false;
+                }
                 return;
               }
               const x: number = ev.touches[0].x;
               const y: number = ev.touches[0].y;
               if (ev.type === TouchType.Down) {
+                if (ev.touches.length === 1) {
+                  // 新单指起手自愈：若前次双指缩放/系统手势中断漏发结束回调，立即解除残留锁态防止拖屏失效
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  if (this.dragMode !== '' || this.isDraggingSlider) {
+                    this.cancelDragForPinch();
+                  }
+                  this.panDownX = x;
+                  this.panDownY = y;
+                  this.panDownValid = Number.isFinite(x) && Number.isFinite(y);
+                } else {
+                  this.panDownValid = false;
+                }
                 this.lastTouchX = x;
                 this.lastTouchY = y;
                 this.longPressStartX = x;
@@ -13122,7 +13601,30 @@ export struct PlayerPage {
                     }
                   }
                 }
+              } else if (ev.type === TouchType.Up) {
+                // 最后一根手指离屏时兜底收敛可能因系统打断漏发的捏合/长按残留态
+                if (ev.touches.length <= 1) {
+                  if (this.isPinching) {
+                    this.finishPinchZoom();
+                  }
+                  this.panDownValid = false;
+                }
               }
+            })
+            .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+              const gType: GestureControl.GestureType = current.getType();
+              if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+                const cfg: AppSettings = PrefsStore.settings();
+                if (this.screenLocked || this.isPinching || !cfg.longPressBoostOn || !this.isPlaying || this.param.isLive === true) {
+                  return GestureJudgeResult.REJECT;
+                }
+              } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
+                if (this.screenLocked || this.audioOnlyMode || this.dataSaverHold || this.cellularConfirmHold ||
+                  (!this.vrModeActive && !PrefsStore.settings().pinchZoomOn)) {
+                  return GestureJudgeResult.REJECT;
+                }
+              }
+              return GestureJudgeResult.CONTINUE;
             })
             .gesture(
               GestureGroup(GestureMode.Parallel,
@@ -13264,19 +13766,20 @@ export struct PlayerPage {
                         }
                       }
                     }),
-                  PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8, isFingerCountLimited: true })
+                  PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8 })
                     .onActionStart((e: GestureEvent) => {
                       if (this.screenLocked || this.isPinching) {
                         this.dragMode = '';
                         return;
                       }
-                      const cfg: AppSettings = PrefsStore.settings();
-                      const panFinger: FingerInfo | undefined = (e.fingerList !== undefined && e.fingerList.length > 0) ? e.fingerList[0] : undefined;
-                      const startX: number = panFinger !== undefined ? panFinger.localX : (this.stageW * 0.5);
-                      const startY: number = panFinger !== undefined ? panFinger.localY : (this.stageH * 0.5);
+                      const curStageW: number = this.effectiveStageW();
+                      const curStageH: number = this.effectiveStageH();
+                      const pt: number[] = this.resolvePanStartPoint(e, curStageW, curStageH);
+                      const startX: number = pt[0];
+                      const startY: number = pt[1];
                       // 360° 全景模式下，单指全向拖曳直接旋转全景镜头（仅保留 12vp 系统返回侧边防误触）
                       if (this.vrModeActive && !this.audioOnlyMode && !this.dataSaverHold && !this.cellularConfirmHold) {
-                        if (Date.now() - this.lastPinchEndMs < 160 || startX < 12 || startX > this.stageW - 12) {
+                        if (Date.now() - this.lastPinchEndMs < 160 || startX < 12 || startX > curStageW - 12) {
                           this.dragMode = '';
                           return;
                         }
@@ -13297,15 +13800,17 @@ export struct PlayerPage {
                         return;
                       }
                       // 双指缩放刚松手短时间内抑制单指顺滑误触（避免先后抬指触发寻址/亮音）
-                      if (Date.now() - this.lastPinchEndMs < 180) {
+                      if (Date.now() - this.lastPinchEndMs < 150) {
                         this.dragMode = '';
                         return;
                       }
                       this.clearZoomHudTimer();
                       this.zoomHudVisible = false;
-                      // 角落防误触（上下左右 8~10% 边缘起手不触发）
-                      if (startX < this.stageW * 0.08 || startX > this.stageW * 0.92 ||
-                        startY < this.stageH * 0.1 || startY > this.stageH * 0.9) {
+                      // 适度系统边缘防误触（封顶 20vp，修复横屏/平板按百分比 8~10% 导致左右 70~96vp 巨大死区吞掉拖动的问题）
+                      const edgeX: number = Math.min(20, curStageW * 0.05);
+                      const edgeY: number = Math.min(20, curStageH * 0.06);
+                      if (startX < edgeX || startX > curStageW - edgeX ||
+                        startY < edgeY || startY > curStageH - edgeY) {
                         this.dragMode = '';
                         return;
                       }
@@ -13314,87 +13819,29 @@ export struct PlayerPage {
                       this.fsSwipeArmed = false;
                       this.fsSwipeAlreadyTriggered = false;
                       this.fsSwipeHudText = '';
-                      if (Math.abs(e.offsetX) >= Math.abs(e.offsetY)) {
-                        if (cfg.slideSeekOn && this.param.isLive !== true && this.durationMs > 0) {
-                          this.dragMode = 'seek';
-                          this.seekPanStartOffsetX = e.offsetX;
-                          this.isDraggingSlider = true;
-                          this.dragPreviewMs = this.currentMs;
-                          this.syncDragPreviewFrame(this.dragPreviewMs);
-                        } else {
-                          this.dragMode = '';
-                        }
-                      } else {
-                        // 中区 1/3 竖滑进退全屏（PiliNara / PiliPlus / BiliPai / YouTube）
-                        if (cfg.centerSwipeFullscreen !== 'off' &&
-                          startX >= this.stageW * 0.34 && startX <= this.stageW * 0.66) {
-                          this.dragMode = 'fullscreen';
-                          return;
-                        }
-                        if (cfg.verticalGestureMode === 'off') {
-                          this.dragMode = '';
-                          return;
-                        }
-                        const isLeft: boolean = startX < this.stageW * 0.5;
-                        let wantBright: boolean = cfg.verticalGestureMode === 'left_bright_right_vol' ? isLeft : !isLeft;
-                        // 鸿蒙智感握姿单手模式：大拇指侧上下滑直接调节音量，对侧调节亮度
-                        if (cfg.smartGripOn && cfg.smartGripInvertVert) {
-                          const thumbLeft: boolean = SmartGrip.isLeft(this.smartGripOn, this.smartGripSide);
-                          wantBright = thumbLeft ? !isLeft : isLeft;
-                        }
-                        if (wantBright && cfg.leftSlideBrightness) {
-                          this.dragMode = 'brightness';
-                          if (!this.hasCustomBrightness) {
-                            this.brightnessVal = SafeArea.getScreenBrightness(0.5);
-                          }
-                          this.gestureStartBright = this.brightnessVal;
-                          this.brightPanStartOffsetY = e.offsetY;
-                          this.gestureHudKind = 'brightness';
-                          this.gestureHudRatio = this.brightnessVal;
-                          this.gestureHudPct = Math.round(this.brightnessVal * 100);
-                          this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
-                        } else if (!wantBright && cfg.rightSlideVolume) {
-                          this.dragMode = 'volume';
-                          this.clearVolPanelTimers();
-                          this.volPanStartOffsetY = e.offsetY;
-                          if (!this.sysVolReady) {
-                            this.initSystemVolume();
-                          }
-                          if (this.sysVolReady) {
-                            const curVol: number = this.readFreshSystemVolume();
-                            const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-                            if (!this.hasSteplessVol || curVol !== this.lastAppliedSysStep) {
-                              this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (curVol - this.sysVolMin) / span));
-                              this.lastAppliedSysStep = curVol;
-                              this.targetSysVolStep = curVol;
-                            }
-                            this.gestureStartSysVol = curVol;
-                            this.volStartRatio = this.volContinuousRatio;
-                            this.sysVolLevel = curVol;
-                            const wasMounted: boolean = this.volPanelMounted;
-                            this.volPanelMounted = true;
-                            this.volLastHapticStep = Math.round(this.volStartRatio * span);
-                            if (!wasMounted) {
-                              this.scheduleVolPanelVerifySync();
-                            }
-                          } else {
-                            this.gestureStartSysVol = this.volumeVal;
-                            this.volStartRatio = this.volumeVal;
-                            this.volContinuousRatio = this.volumeVal;
-                            this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
-                          }
-                          this.gestureHudKind = 'volume';
-                          this.gestureHudRatio = this.volStartRatio;
-                          this.gestureHudPct = Math.round(this.volStartRatio * 100);
-                          this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
-                        } else {
-                          this.dragMode = '';
-                        }
-                      }
+                      this.panPendingStartX = startX;
+                      this.panPendingStartY = startY;
+                      this.beginDirectionalPanMode(startX, startY, e.offsetX, e.offsetY, curStageW, curStageH, true);
                     })
                     .onActionUpdate((e: GestureEvent) => {
                       if (this.isPinching) {
                         return;
+                      }
+                      if (this.dragMode === 'pending') {
+                        if (Math.abs(e.offsetX) >= 14 || Math.abs(e.offsetY) >= 14) {
+                          this.beginDirectionalPanMode(
+                            this.panPendingStartX,
+                            this.panPendingStartY,
+                            e.offsetX,
+                            e.offsetY,
+                            this.effectiveStageW(),
+                            this.effectiveStageH(),
+                            false
+                          );
+                        }
+                        if (this.dragMode === 'pending' || this.dragMode === '') {
+                          return;
+                        }
                       }
                       if (this.dragMode === 'vr_look') {
                         const dx: number = e.offsetX - this.vrPanLastX;
@@ -13538,7 +13985,7 @@ export struct PlayerPage {
                       this.gestureHudText = '';
                     })
                 ),
-                PinchGesture({ fingers: 2 })
+                PinchGesture({ fingers: 2, distance: 12 })
                   .onActionStart(() => {
                     if (this.vrModeActive && !this.screenLocked && !this.audioOnlyMode &&
                       !this.dataSaverHold && !this.cellularConfirmHold) {
@@ -13738,7 +14185,7 @@ export struct PlayerPage {
 
           // 加载中 / 播放报错 / 长按倍速 / 亮度音量 HUD / 拖拽预览状态浮层
           if (this.isBuffering && this.playError === '' && !this.dataSaverHold && !this.cellularConfirmHold) {
-            LoadingProgress().width(36).height(36).color('#FFFFFF')
+            LoadingProgress().width(36).height(36).color('#FFFFFF').hitTestBehavior(HitTestMode.None)
           }
 
           if (this.playError !== '') {
@@ -14296,6 +14743,47 @@ export struct PlayerPage {
             })
           }
 
+          // 空降片段自主打点进行中悬浮胶囊（先标起点后继续观看，结束时点一下自动记录终点并打开提交页）
+          if (this.sponsorDraftStartSec >= 0 && this.sponsorDraftEndSec < 0 &&
+            this.activeSponsorSeg === null && !this.screenLocked && !this.isVideoCollapsedActive() && this.param.isLive !== true) {
+            Row({ space: 6 }) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.paperplane_fill'))
+                  .fontSize(12)
+                  .fontColor(['#FFFFFF'])
+                Text('起点 ' + Format.duration(Math.floor(this.sponsorDraftStartSec)) + ' · 标终点')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+              }
+              .onClick(() => {
+                this.openSponsorSubmitSheet(true);
+              })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(10.5)
+                  .fontColor(['#CCFFFFFF'])
+              }
+              .width(18)
+              .height(18)
+              .borderRadius(9)
+              .backgroundColor('#33FFFFFF')
+              .onClick(() => {
+                Haptics.soft();
+                this.sponsorDraftStartSec = -1;
+                this.sponsorDraftEndSec = -1;
+                Toast.info('已取消空降打点');
+              })
+            }
+            .padding({ left: 11, right: 7, top: 6.5, bottom: 6.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor('#D9111827')
+            .border({ width: 0.6, color: Tokens.accent })
+            .position({ x: 14, y: this.isFullscreen ? '72%' : Math.max(44, Math.min(138, Math.round(this.stageH - 44))) })
+            .transition(Motion.pillFloatTransition())
+          }
+
           // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记
           if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 && PrefsStore.settings().hiddenBottomProgress) {
             Stack({ alignContent: Alignment.Start }) {
@@ -14695,6 +15183,7 @@ export struct PlayerPage {
                 angle: 180,
                 colors: [['#A6000000', 0.0], ['#00000000', 1.0]]
               })
+              .hitTestBehavior(HitTestMode.Transparent)
 
               // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐；多分 P / 合集剧集自动升级为双行控条，提供上一 P / 下一 P 与直达选集入口）
               Column({ space: this.isFullscreen && this.canSwitchEpisodeList() ? 4 : 0 }) {
@@ -14810,6 +15299,12 @@ export struct PlayerPage {
                             this.isDraggingSlider = false;
                             this.seekAndSync(val, true);
                             this.scheduleAutoHideControls();
+                          }
+                        })
+                        .onTouch((ev: TouchEvent) => {
+                          if (ev.type === TouchType.Cancel && this.isDraggingSlider) {
+                            this.isDraggingSlider = false;
+                            this.seekCancelArmed = false;
                           }
                         })
 
@@ -15086,6 +15581,12 @@ export struct PlayerPage {
                               this.isDraggingSlider = false;
                               this.seekAndSync(val, true);
                               this.scheduleAutoHideControls();
+                            }
+                          })
+                          .onTouch((ev: TouchEvent) => {
+                            if (ev.type === TouchType.Cancel && this.isDraggingSlider) {
+                              this.isDraggingSlider = false;
+                              this.seekCancelArmed = false;
                             }
                           })
 
@@ -16222,6 +16723,10 @@ export struct PlayerPage {
           .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), this.cachedSheetOpts('download', this.downloadSheetOpen, () => this.modalFitSheetOpts(() => {
             this.downloadSheetOpen = false;
           })))
+        Row().width(0).height(0)
+          .bindSheet($$this.sponsorSheetOpen, this.sponsorSubmitSheet(), this.cachedSheetOpts('sponsor', this.sponsorSheetOpen, () => this.toolSheetOpts(() => {
+            this.sponsorSheetOpen = false;
+          }, '空降助手 · 提交片段', 540, 0.74)))
       }
       .id('balabala_player_key_host')
       .width('100%')
@@ -16286,6 +16791,7 @@ export struct PlayerPage {
       this.pageActive = true;
       this.enteringPip = false;
       this.openingInAppPip = false;
+      this.resetTransientGestureState();
       if (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted) {
         this.resetHeroExitState();
       }
@@ -16364,9 +16870,11 @@ export struct PlayerPage {
       const navWillHide: boolean = this.willHideNavPending;
       this.willHideNavPending = false;
       if (reason === VisibilityChangeReason.CONTENT_COVER) {
-        // 查看评论大图等全屏模态遮挡时保留当前播放状态，不误静音/暂停
+        // 查看评论大图等全屏模态遮挡时保留当前播放状态，但清空在途手势态防止回退后拖屏卡死
+        this.resetTransientGestureState();
         return;
       }
+      this.resetTransientGestureState();
       const isNavTransition: boolean = reason === VisibilityChangeReason.TRANSITION;
       const isAppBackground: boolean = reason === VisibilityChangeReason.APP_STATE ||
         (!isNavTransition && AvPlayerController.isAppInBackground()) ||

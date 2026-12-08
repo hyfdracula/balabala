@@ -129,6 +129,14 @@ export interface UpSpaceInfo {
   liveCover?: string;
 }
 
+export interface UpVideosPage {
+  items: VideoCardItem[];
+  hasMore: boolean;
+  totalCount: number;
+  lastAid: number;
+  ok: boolean;
+}
+
 export interface OwnerCardStats {
   mid: number;
   fans: number;
@@ -2434,8 +2442,19 @@ export class BiliUserApi {
     keyword: string = '',
     lastAid: number = 0
   ): Promise<VideoCardItem[]> {
+    const res: UpVideosPage = await BiliUserApi.fetchUpVideosPage(mid, page, order, keyword, lastAid);
+    return res.items;
+  }
+
+  static async fetchUpVideosPage(
+    mid: number,
+    page: number = 1,
+    order: string = 'pubdate',
+    keyword: string = '',
+    lastAid: number = 0
+  ): Promise<UpVideosPage> {
     const kw: string = keyword.trim();
-    // 登录态优先走 Web WBI 搜索（支持服务端关键词筛选）；游客或遇 412 自动回退 App 签名接口
+    // 登录态优先走 Web WBI 搜索（支持服务端关键词筛选与精确总数分页）；游客或遇 412 自动回退 App 签名接口
     if (BiliHttp.hasLoginCookie()) {
       const params: Record<string, string> = {
         'mid': String(mid),
@@ -2457,9 +2476,13 @@ export class BiliUserApi {
       if (res.ok && res.raw !== null) {
         const data: Record<string, Object> | null = asObj(res.raw['data']);
         const listObj: Record<string, Object> | null = data !== null ? asObj(data['list']) : null;
+        const pageObj: Record<string, Object> | null = data !== null ? asObj(data['page']) : null;
+        const totalCount: number = pageObj !== null ? Math.max(0, Math.floor(asNum(pageObj['count'], 0))) : 0;
+        const pageSize: number = pageObj !== null ? Math.max(1, Math.floor(asNum(pageObj['ps'], 20))) : 20;
         const vlist = listObj !== null ? listObj['vlist'] : undefined;
-        if (Array.isArray(vlist) && (vlist.length > 0 || page > 1)) {
+        if (Array.isArray(vlist) && (vlist.length > 0 || page > 1 || (pageObj !== null && totalCount === 0))) {
           const out: VideoCardItem[] = [];
+          let rawLastAid: number = lastAid;
           for (let i = 0; i < vlist.length; i++) {
             const obj: Record<string, Object> | null = asObj(vlist[i] as Object);
             if (obj === null) {
@@ -2468,6 +2491,10 @@ export class BiliUserApi {
             const bvid: string = asStr(obj['bvid']);
             if (bvid === '') {
               continue;
+            }
+            const itemAid: number = asNum(obj['aid']);
+            if (itemAid > 0) {
+              rawLastAid = itemAid;
             }
             const lenStr: string = asStr(obj['length']);
             const parts: string[] = lenStr.split(':');
@@ -2480,7 +2507,7 @@ export class BiliUserApi {
             out.push({
               id: 'upv_' + bvid + '_' + i,
               bvid: bvid,
-              aid: asNum(obj['aid']),
+              aid: itemAid,
               cid: 0,
               title: asStr(obj['title']),
               cover: Format.imgUrl(asStr(obj['pic']), 480),
@@ -2499,7 +2526,14 @@ export class BiliUserApi {
               progressSec: 0
             });
           }
-          return out;
+          const hasMore: boolean = vlist.length > 0 && (totalCount > 0 ? (page * pageSize < totalCount) : (vlist.length >= pageSize));
+          return {
+            items: out,
+            hasMore: hasMore,
+            totalCount: totalCount,
+            lastAid: rawLastAid,
+            ok: true
+          };
         }
       }
     }
@@ -2513,7 +2547,7 @@ export class BiliUserApi {
     if (lastAid > 0) {
       appParams['aid'] = String(lastAid);
     } else if (page > 1) {
-      return [];
+      return { items: [], hasMore: false, totalCount: 0, lastAid: lastAid, ok: true };
     }
     const appRes: HttpJsonResult = await BiliHttp.getJson(
       'https://app.bilibili.com/x/v2/space/archive/cursor',
@@ -2521,19 +2555,26 @@ export class BiliUserApi {
       { 'user-agent': BILI_APP_UA }
     );
     if (!appRes.ok || appRes.raw === null) {
-      return [];
+      return { items: [], hasMore: false, totalCount: 0, lastAid: lastAid, ok: false };
     }
     const ad: Record<string, Object> | null = asObj(appRes.raw['data']);
+    const totalCount: number = ad !== null ? Math.max(0, Math.floor(asNum(ad['count'], 0))) : 0;
+    const hasNextRaw: Object | undefined = ad !== null ? ad['has_next'] : undefined;
     const items = ad !== null ? ad['item'] : undefined;
-    if (!Array.isArray(items)) {
-      return [];
+    if (!Array.isArray(items) || items.length === 0) {
+      return { items: [], hasMore: false, totalCount: totalCount, lastAid: lastAid, ok: true };
     }
     const kwLow: string = kw.toLowerCase();
     const out: VideoCardItem[] = [];
+    let rawLastAid: number = lastAid;
     for (let i = 0; i < items.length; i++) {
       const obj: Record<string, Object> | null = asObj(items[i] as Object);
       if (obj === null) {
         continue;
+      }
+      const itemAid: number = asNum(obj['param']);
+      if (itemAid > 0) {
+        rawLastAid = itemAid;
       }
       const bvid: string = asStr(obj['bvid']);
       if (bvid === '') {
@@ -2546,7 +2587,7 @@ export class BiliUserApi {
       out.push({
         id: 'upv_' + bvid + '_' + i,
         bvid: bvid,
-        aid: asNum(obj['param']),
+        aid: itemAid,
         cid: asNum(obj['first_cid']),
         title: title,
         cover: Format.imgUrl(asStr(obj['cover']), 480),
@@ -2565,7 +2606,16 @@ export class BiliUserApi {
         progressSec: 0
       });
     }
-    return out;
+    const hasMore: boolean = typeof hasNextRaw === 'boolean'
+      ? (hasNextRaw as boolean)
+      : (totalCount > 0 && page === 1 ? (items.length < totalCount) : (items.length >= 20));
+    return {
+      items: out,
+      hasMore: hasMore,
+      totalCount: totalCount,
+      lastAid: rawLastAid,
+      ok: true
+    };
   }
 
   static async modifyRelation(fid: number, follow: boolean): Promise<boolean> {

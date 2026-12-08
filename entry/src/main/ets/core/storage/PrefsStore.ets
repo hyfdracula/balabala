@@ -26,6 +26,8 @@ import {
   DEFAULT_SPONSOR_SERVER,
   SponsorBlockApi,
   defaultSponsorActions,
+  generateSponsorUserId,
+  isValidSponsorUserId,
   migrateLegacySponsorServer,
   normalizeSponsorServer
 } from '../api/SponsorBlockApi';
@@ -311,6 +313,7 @@ export interface AppSettings {
   sponsorBlockOn: boolean;
   sponsorAutoSkip: boolean;
   sponsorBlockServer: string;
+  sponsorUserId: string;
   sponsorActions: Record<string, string>;
 
   // 首页与筛选
@@ -582,6 +585,7 @@ export function defaultAppSettings(): AppSettings {
     sponsorBlockOn: true,
     sponsorAutoSkip: true,
     sponsorBlockServer: DEFAULT_SPONSOR_SERVER,
+    sponsorUserId: '',
     sponsorActions: defaultSponsorActions(),
 
     useAppRcmd: false,
@@ -1529,6 +1533,7 @@ export class PrefsStore {
         out.sponsorBlockOn = mergeBool('sponsorBlockOn', def.sponsorBlockOn);
         out.sponsorAutoSkip = mergeBool('sponsorAutoSkip', def.sponsorAutoSkip);
         out.sponsorBlockServer = migrateLegacySponsorServer(mergeStr('sponsorBlockServer', def.sponsorBlockServer));
+        out.sponsorUserId = mergeStr('sponsorUserId', def.sponsorUserId).trim();
         const rawSb = parsed['sponsorActions'];
         if (rawSb !== undefined && rawSb !== null && typeof rawSb === 'object') {
           const sbObj = rawSb as Record<string, string>;
@@ -1910,6 +1915,19 @@ export class PrefsStore {
     return PrefsStore.cachedSettings;
   }
 
+  /** 确保已生成并持久化 ≥30 字符的空降助手私人用户 ID（首次提交/投票/查看时按需初始化） */
+  static ensureSponsorUserId(): string {
+    const cur: string = PrefsStore.cachedSettings.sponsorUserId.trim();
+    if (isValidSponsorUserId(cur)) {
+      return cur;
+    }
+    const gen: string = generateSponsorUserId();
+    const s: AppSettings = PrefsStore.settings();
+    s.sponsorUserId = gen;
+    PrefsStore.saveSettings(s);
+    return gen;
+  }
+
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
@@ -1921,6 +1939,7 @@ export class PrefsStore {
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
+    next.sponsorUserId = next.sponsorUserId.trim();
     SponsorBlockApi.setServerUrl(next.sponsorBlockServer);
     const serialized: string = JSON.stringify(next);
     // 生成全新对象引用，确保所有页面 `@State cfg = PrefsStore.settings()` 严格触发 ArkUI 状态刷新

@@ -1,4 +1,5 @@
 import { FloatingBarSpec } from '../../common/Chrome';
+import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SafeArea } from '../../common/SafeArea';
@@ -12,6 +13,8 @@ import {
   SPONSOR_CATEGORIES,
   SponsorBlockApi,
   SponsorCategoryMeta,
+  generateSponsorUserId,
+  isValidSponsorUserId,
   normalizeSponsorServer,
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
@@ -1680,6 +1683,8 @@ export struct SettingsSponsorPage {
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private serverDraft: string = PrefsStore.settings().sponsorBlockServer;
+  @State private userIdDraft: string = '';
+  @State private userIdVisible: boolean = false;
   @State private editingCatId: string = '';
   @State private editingCatTitle: string = '';
   @State private sheetOpen: boolean = false;
@@ -1689,7 +1694,33 @@ export struct SettingsSponsorPage {
 
   aboutToAppear(): void {
     this.serverDraft = this.cfg.sponsorBlockServer !== '' ? this.cfg.sponsorBlockServer : DEFAULT_SPONSOR_SERVER;
+    const ensuredUid: string = PrefsStore.ensureSponsorUserId();
+    this.cfg = PrefsStore.settings();
+    this.userIdDraft = ensuredUid;
     void this.probeServer();
+  }
+
+  private maskedSponsorUserId(): string {
+    const uid: string = this.cfg.sponsorUserId.trim();
+    if (uid === '') {
+      return '未生成';
+    }
+    if (this.userIdVisible || uid.length <= 12) {
+      return uid;
+    }
+    return uid.slice(0, 6) + '••••••••••••' + uid.slice(uid.length - 6);
+  }
+
+  private applySponsorUserId(raw: string): void {
+    const clean: string = raw.trim();
+    if (!isValidSponsorUserId(clean)) {
+      Toast.err('私人用户 ID 需为至少 30 位无空格字符');
+      return;
+    }
+    this.userIdDraft = clean;
+    this.save((c: AppSettings) => { c.sponsorUserId = clean; });
+    Haptics.success();
+    Toast.ok('已更新空降助手私人用户 ID');
   }
 
   private async probeServer(): Promise<void> {
@@ -1797,6 +1828,99 @@ export struct SettingsSponsorPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
+
+            SettingsGroupTitle({ label: '自主提交与贡献者身份' })
+            Column({ space: 10 }) {
+              Text('在视频播放页右上角「播放工具箱 → 空降提交」即可随时标记起止时间并向社区提交空降片段；下方私人用户 ID 用于提交与投票鉴权（≥30 位字符，不关联 B 站账号）。')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .lineHeight(17)
+                .width('100%')
+
+              Row({ space: 8 }) {
+                Text(this.maskedSponsorUserId())
+                  .fontSize(12)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text(this.userIdVisible ? '隐藏' : '明文')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.userIdVisible = !this.userIdVisible;
+                  })
+                Text('复制')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .flexShrink(0)
+                  .onClick(() => {
+                    const uid: string = PrefsStore.ensureSponsorUserId();
+                    if (Format.copyText(uid)) {
+                      Haptics.success();
+                      Toast.ok('已复制私人用户 ID');
+                    }
+                  })
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+
+              Row({ space: 8 }) {
+                TextInput({ text: this.userIdDraft, placeholder: '可导入已有 BSB 私人用户 ID（≥30 位字符）' })
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(12.5)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(Tokens.surface2)
+                  .borderRadius(Tokens.rMd)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => { this.userIdDraft = v; })
+                  .onSubmit(() => { this.applySponsorUserId(this.userIdDraft); })
+
+                Text('保存')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 13, right: 13, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rMd)
+                  .backgroundColor(Tokens.accent)
+                  .flexShrink(0)
+                  .onClick(() => { this.applySponsorUserId(this.userIdDraft); })
+              }
+              .width('100%')
+
+              Row({ space: 8 }) {
+                Text('随机生成新 ID')
+                  .fontSize(11.5)
+                  .fontColor(Tokens.dim)
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    const nextId: string = generateSponsorUserId();
+                    this.applySponsorUserId(nextId);
+                  })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .alignItems(HorizontalAlign.Start)
 
             SettingsGroupTitle({ label: '服务器地址' })
             Column({ space: 10 }) {

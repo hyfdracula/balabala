@@ -5536,6 +5536,7 @@ export struct RelationsPage {
                       .borderRadius(21)
                       .objectFit(ImageFit.Cover)
                       .backgroundColor(Tokens.surface2)
+                      .flexShrink(0)
                     Column({ space: 3 }) {
                       Text(PrefsStore.formatUpName(u.mid, u.uname))
                         .fontSize(Tokens.fsBody)
@@ -5543,15 +5544,18 @@ export struct RelationsPage {
                         .fontColor(Tokens.fg)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
                       if (u.sign !== '') {
                         Text(u.sign)
                           .fontSize(Tokens.fsCaption)
                           .fontColor(Tokens.dim2)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
                       }
                     }
                     .layoutWeight(1)
+                    .constraintSize({ minWidth: 0 })
                     .alignItems(HorizontalAlign.Start)
 
                     if (this.mode === 'following' && this.isSelfAccount() && this.groups.length > 0) {
@@ -5561,6 +5565,7 @@ export struct RelationsPage {
                         .padding({ left: 9, right: 9, top: 5, bottom: 5 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(Tokens.accentSoft)
+                        .flexShrink(0)
                         .onClick(() => {
                           Haptics.tap();
                           this.assignTarget = u;
@@ -5575,11 +5580,13 @@ export struct RelationsPage {
                       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(u.isFollowed ? Tokens.surface2 : Tokens.accent)
+                      .flexShrink(0)
                       .onClick(() => {
                         this.toggleFollow(u, idx);
                       })
                   }
                   .width('100%')
+                  .alignItems(VerticalAlign.Center)
                   .padding(12)
                   .borderRadius(Tokens.rCard)
                   .backgroundColor(Mat.cardBg(this.hdsOn))
