@@ -57,6 +57,8 @@ export struct DafeiyuCommentBanner {
   @Prop inSheet: boolean = false;
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
+  @Prop alwaysVisible: boolean = false;
+  @Prop @Watch('onExpandToggleTick') expandToggleTick: number = 0;
   onBatchBlock: (mids: number[]) => void = (_mids: number[]) => {};
   onOpenFullSettings: () => void = () => {};
 
@@ -77,6 +79,17 @@ export struct DafeiyuCommentBanner {
   @State private inlineExpanded: boolean = false;
   @State private confirmBatchBlock: boolean = false;
 
+  private onExpandToggleTick(): void {
+    if (this.expandToggleTick > 0) {
+      this.confirmBatchBlock = false;
+      if (this.inSheet) {
+        this.inlineExpanded = !this.inlineExpanded;
+      } else {
+        this.quickSheetOpen = true;
+      }
+    }
+  }
+
   private updateCfg(mutator: (c: AppSettings) => void): void {
     const next: AppSettings = PrefsStore.settings();
     mutator(next);
@@ -93,6 +106,9 @@ export struct DafeiyuCommentBanner {
   }
 
   private shouldShowBanner(): boolean {
+    if (this.alwaysVisible) {
+      return true;
+    }
     if (this.aiCommentFilterMode === 'off') {
       return this.inlineExpanded || this.quickSheetOpen;
     }
@@ -553,7 +569,7 @@ export struct DafeiyuCommentBanner {
               })
           }
 
-          Text(this.inSheet && this.inlineExpanded ? '收起' : '筛选')
+          Text(this.inSheet ? (this.inlineExpanded ? '收起' : '选项') : '筛选')
             .fontSize(11)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.floatingGlass

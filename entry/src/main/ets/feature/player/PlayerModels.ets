@@ -19,6 +19,7 @@ export const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60, 120];
 export const VIDEO_SCALE_MIN: number = 0.25;
 export const VIDEO_SCALE_MAX: number = 4.0;
 export const VIDEO_SCALE_SNAP_EPS: number = 0.05;
+export const VIDEO_SCALE_PRESETS: number[] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0];
 export const MAX_VIDEO_HISTORY_DEPTH: number = 50;
 
 export const AI_SUB_TABS: SegmentOption[] = [

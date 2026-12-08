@@ -882,7 +882,7 @@ struct HomeFeedCanvas {
     this.bloomTimer = setTimeout(() => {
       this.bloomTimer = -1;
       this.listEntered = true;
-    }, 36);
+    }, 72);
   }
 
   private supportsLoadMore(): boolean {
@@ -2051,6 +2051,7 @@ export struct HomeTabPage {
   private programmaticTimer: number = -1;
   private dragGuardTimer: number = -1;
   private layoutArmTimer: number = -1;
+  private enterPreviewTimer: number = -1;
   private pendingEnterPreview: boolean = false;
 
   aboutToAppear(): void {
@@ -2081,6 +2082,10 @@ export struct HomeTabPage {
     if (this.layoutArmTimer >= 0) {
       clearTimeout(this.layoutArmTimer);
       this.layoutArmTimer = -1;
+    }
+    if (this.enterPreviewTimer >= 0) {
+      clearTimeout(this.enterPreviewTimer);
+      this.enterPreviewTimer = -1;
     }
   }
 
@@ -2276,10 +2281,17 @@ export struct HomeTabPage {
       return;
     }
     this.pendingEnterPreview = false;
-    const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
-    if (activeBridge !== undefined) {
-      activeBridge.replayEnterAnim();
+    if (this.enterPreviewTimer >= 0) {
+      clearTimeout(this.enterPreviewTimer);
+      this.enterPreviewTimer = -1;
     }
+    this.enterPreviewTimer = setTimeout(() => {
+      this.enterPreviewTimer = -1;
+      const activeBridge: HomePaneBridge | undefined = this.paneBridges.get(this.activeTab);
+      if (activeBridge !== undefined) {
+        activeBridge.replayEnterAnim();
+      }
+    }, 240);
   }
 
   private onShellTabChange(): void {

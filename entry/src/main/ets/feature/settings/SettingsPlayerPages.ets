@@ -240,8 +240,8 @@ const LONG_DELAY_OPTS: PickOption[] = [
 ];
 
 const PINCH_MODE_OPTS: PickOption[] = [
-  { id: 'free', label: '自由缩放（0.25x~4x · 可平移）', desc: '支持缩小 4 倍至放大 4 倍，放大后可单指平移，退出全屏自动复位' },
-  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后，屏幕常驻显示一键「还原」胶囊按钮' }
+  { id: 'free', label: '自由缩放（0.25x~4x · 可平移）', desc: '支持缩小至 0.25x 与放大至 4x，缩放后均可单指拖动平移，退出全屏自动复位' },
+  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
 const SPONSOR_ACTION_OPTS: PickOption[] = [
@@ -1489,7 +1489,7 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '右侧滑动调节音量',
-                subtitle: '画面右侧区域上下滑动调节媒体音量',
+                subtitle: '画面右侧区域上下滑动无极调节媒体音量（0%~100% 连续跟手）',
                 isOn: this.cfg.rightSlideVolume,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
               })
@@ -1557,7 +1557,7 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '双指缩放',
-                subtitle: '播放时双指捏合缩放画面（0.25x~4x，缩小/放大各 4 倍），放大后可单指拖动平移',
+                subtitle: '播放时双指捏合或工具箱缩放画面（0.25x~4x），缩放后均可单指拖动平移',
                 isOn: this.cfg.pinchZoomOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
               })
@@ -1624,7 +1624,7 @@ export struct SettingsGesturePage {
                   + (this.cfg.longPressSlideUpLock ? ' · 上滑锁定' : '')
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，放大后单指平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
             }
             .width('100%')
             .padding(14)

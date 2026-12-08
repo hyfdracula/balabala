@@ -1442,20 +1442,25 @@ export struct MorphVideoCard {
         .alignItems(VerticalAlign.Top)
         .animation(this.morphAnim())
 
-        // 微亮落位专属柔光落定层（入场瞬间柔和提亮并自然散去，零离屏滤镜开销）
+        // 微亮落位专属斜向扫光层（卡片显形后延迟扫过并平滑散去，与缩放/上浮拉开鲜明视觉差异）
         if (this.itemEnterAnim === ENTER_ANIM_GLOW && (this.enableBloom() || this.appendOrder >= 0)) {
           Row()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              angle: 135,
-              colors: this.themeDark
-                ? [['#42FFFFFF', 0.0], ['#1CFFFFFF', 0.55], ['#00FFFFFF', 1.0]]
-                : [['#59FFFFFF', 0.0], ['#28FFF4F7', 0.55], ['#00FFFFFF', 1.0]]
-            })
-            .opacity(this.isCardRevealed() ? 0 : 1)
+            .width('72%')
+            .height('180%')
+            .rotate({ z: 1, angle: 18 })
+            .translate({ x: this.isCardRevealed() ? '160%' : '-125%', y: '-25%' })
             .animation(this.isAnimatingEnter()
-              ? Motion.itemEnterOpacityAnim(this.enterAnimDistVp(), this.motionMode, ENTER_ANIM_GLOW, 36)
+              ? Motion.itemEnterGlowSweepAnim(this.enterAnimDistVp(), this.motionMode)
+              : null)
+            .linearGradient({
+              angle: 90,
+              colors: this.themeDark
+                ? [['#00FFFFFF', 0.0], ['#4DFFFFFF', 0.24], ['#CCFFFFFF', 0.48], [Tokens.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
+                : [['#00FFFFFF', 0.0], [Tokens.accentSoft, 0.22], ['#E6FFFFFF', 0.48], [Tokens.accentTintBorder, 0.72], ['#00FFFFFF', 1.0]]
+            })
+            .opacity(this.isCardRevealed() ? 0 : 0.96)
+            .animation(this.isAnimatingEnter()
+              ? Motion.itemEnterGlowFadeAnim(this.enterAnimDistVp(), this.motionMode)
               : null)
             .hitTestBehavior(HitTestMode.None)
         }
@@ -1979,6 +1984,35 @@ export struct VideoCardView {
           .borderRadius(radius)
           .backgroundColor('#38000000')
           .hitTestBehavior(HitTestMode.None)
+      }
+
+      // 微亮落位专属封面斜向扫光层（供播放页相关推荐、搜索等复用 VideoCardView 同步呈现明显微亮落位动效）
+      if (this.shouldUseBloom() && this.itemEnterAnim === ENTER_ANIM_GLOW) {
+        Stack({ alignContent: Alignment.Center }) {
+          Row()
+            .width('72%')
+            .height('190%')
+            .rotate({ z: 1, angle: 18 })
+            .translate({ x: this.entered ? '160%' : '-125%' })
+            .animation(this.entered
+              ? Motion.itemEnterGlowSweepAnim(this.distanceVp, this.motionMode)
+              : null)
+            .linearGradient({
+              angle: 90,
+              colors: this.themeDark
+                ? [['#00FFFFFF', 0.0], ['#4DFFFFFF', 0.24], ['#CCFFFFFF', 0.48], [Tokens.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
+                : [['#00FFFFFF', 0.0], [Tokens.accentSoft, 0.22], ['#E6FFFFFF', 0.48], [Tokens.accentTintBorder, 0.72], ['#00FFFFFF', 1.0]]
+            })
+            .opacity(this.entered ? 0 : 0.96)
+            .animation(this.entered
+              ? Motion.itemEnterGlowFadeAnim(this.distanceVp, this.motionMode)
+              : null)
+        }
+        .width('100%')
+        .aspectRatio(aspect)
+        .borderRadius(radius)
+        .clip(true)
+        .hitTestBehavior(HitTestMode.None)
       }
 
       Row()

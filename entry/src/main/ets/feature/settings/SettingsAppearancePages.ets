@@ -97,10 +97,10 @@ const DYN_LAYOUT_OPTIONS: PickOption[] = [
 ];
 
 const ANIM_OPTIONS: PickOption[] = [
-  { id: 'scale', label: '缩放展开', desc: '弹性微缩绽放入场，灵动舒展（默认）' },
-  { id: 'glow', label: '微亮落位', desc: '轻柔微光淡入落位，克制细腻' },
-  { id: 'float', label: '上浮', desc: '经典纵向轻盈上浮入场，顺滑利落' },
-  { id: 'off', label: '关闭', desc: '关闭首页条目入场动效，卡片直接呈现' }
+  { id: 'scale', label: '缩放展开', desc: '由小到大弹性绽放入场，动感鲜明（默认）' },
+  { id: 'glow', label: '微亮落位', desc: '斜向柔光扫过提亮并轻缓落位，通透细腻' },
+  { id: 'float', label: '上浮', desc: '自下而上大幅顺滑上浮入场，层次清晰' },
+  { id: 'off', label: '关闭', desc: '关闭条目入场动效，卡片直接呈现' }
 ];
 const ANIM_PREVIEW_IDX: number[] = [0, 1];
 
@@ -238,7 +238,7 @@ export struct SettingsAppearancePage {
     this.animPreviewTimer = setTimeout(() => {
       this.animPreviewTimer = -1;
       this.animPreviewEntered = true;
-    }, 48);
+    }, 100);
   }
 
   private save(mutator: (c: AppSettings) => void): void {
@@ -1050,84 +1050,98 @@ export struct SettingsAppearancePage {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // 实时双卡动效预览舞台（点选下方任意风格立即回放所见即所得）
-        Row({ space: 10 }) {
-          ForEach(ANIM_PREVIEW_IDX, (idx: number) => {
-            Stack({ alignContent: Alignment.TopStart }) {
-              Column({ space: 6 }) {
-                Row()
+        // 实时双卡动效预览舞台（点选下方任意风格立即回放所见即所得，清晰对比三套差异）
+        Column({ space: 6 }) {
+          Row({ space: 10 }) {
+            ForEach(ANIM_PREVIEW_IDX, (idx: number) => {
+              Stack({ alignContent: Alignment.Center }) {
+                Column({ space: 6 }) {
+                  Row()
+                    .width('100%')
+                    .height(58)
+                    .borderRadius(Tokens.rSm)
+                    .linearGradient({
+                      angle: 135,
+                      colors: idx === 0
+                        ? [[Tokens.accentSoft, 0.0], [Tokens.surface2, 1.0]]
+                        : [[Tokens.surface2, 0.0], [Tokens.accentSoft, 1.0]]
+                    })
+                  Column({ space: 4 }) {
+                    Row()
+                      .width('86%')
+                      .height(7)
+                      .borderRadius(3.5)
+                      .backgroundColor(this.themeDark ? '#3DFFFFFF' : '#260F172A')
+                    Row()
+                      .width('56%')
+                      .height(6)
+                      .borderRadius(3)
+                      .backgroundColor(this.themeDark ? '#24FFFFFF' : '#160F172A')
+                  }
                   .width('100%')
-                  .height(50)
-                  .borderRadius(Tokens.rSm)
-                  .linearGradient({
-                    angle: 135,
-                    colors: idx === 0
-                      ? [[Tokens.accentSoft, 0.0], [Tokens.surface2, 1.0]]
-                      : [[Tokens.surface2, 0.0], [Tokens.accentSoft, 1.0]]
-                  })
-                Column({ space: 4 }) {
-                  Row()
-                    .width('86%')
-                    .height(7)
-                    .borderRadius(3.5)
-                    .backgroundColor(this.themeDark ? '#3DFFFFFF' : '#260F172A')
-                  Row()
-                    .width('56%')
-                    .height(6)
-                    .borderRadius(3)
-                    .backgroundColor(this.themeDark ? '#24FFFFFF' : '#160F172A')
+                  .alignItems(HorizontalAlign.Start)
+                  .padding({ left: 2, right: 2 })
                 }
                 .width('100%')
-                .alignItems(HorizontalAlign.Start)
-                .padding({ left: 2, right: 2 })
-              }
-              .width('100%')
-              .padding(7)
+                .height('100%')
+                .padding(7)
 
-              if (this.cfg.itemEnterAnim === ENTER_ANIM_GLOW) {
-                Row()
-                  .width('100%')
-                  .height('100%')
-                  .linearGradient({
-                    angle: 135,
-                    colors: this.themeDark
-                      ? [['#42FFFFFF', 0.0], ['#1CFFFFFF', 0.55], ['#00FFFFFF', 1.0]]
-                      : [['#59FFFFFF', 0.0], ['#28FFF4F7', 0.55], ['#00FFFFFF', 1.0]]
-                  })
-                  .opacity(this.animPreviewEntered ? 0 : 1)
-                  .animation(this.animPreviewEntered
-                    ? Motion.itemEnterOpacityAnim(idx * 96, this.motionMode, ENTER_ANIM_GLOW, 36)
-                    : null)
-                  .hitTestBehavior(HitTestMode.None)
+                if (this.cfg.itemEnterAnim === ENTER_ANIM_GLOW) {
+                  Row()
+                    .width('72%')
+                    .height('190%')
+                    .rotate({ z: 1, angle: 18 })
+                    .translate({ x: this.animPreviewEntered ? '160%' : '-125%' })
+                    .animation(this.animPreviewEntered
+                      ? Motion.itemEnterGlowSweepAnim(idx * 120, this.motionMode)
+                      : null)
+                    .linearGradient({
+                      angle: 90,
+                      colors: this.themeDark
+                        ? [['#00FFFFFF', 0.0], ['#55FFFFFF', 0.24], ['#D9FFFFFF', 0.48], [Tokens.accentSoft, 0.72], ['#00FFFFFF', 1.0]]
+                        : [['#00FFFFFF', 0.0], [Tokens.accentSoft, 0.20], ['#F0FFFFFF', 0.48], [Tokens.accentTintBorder, 0.74], ['#00FFFFFF', 1.0]]
+                    })
+                    .opacity(this.animPreviewEntered ? 0 : 0.96)
+                    .animation(this.animPreviewEntered
+                      ? Motion.itemEnterGlowFadeAnim(idx * 120, this.motionMode)
+                      : null)
+                    .hitTestBehavior(HitTestMode.None)
+                }
               }
-            }
-            .layoutWeight(1)
-            .height(92)
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-            .opacity(this.animPreviewEntered ? 1 : 0)
-            .animation(this.animPreviewEntered
-              ? Motion.itemEnterOpacityAnim(idx * 96, this.motionMode, this.cfg.itemEnterAnim)
-              : null)
-            .scale({
-              x: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim),
-              y: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim)
-            })
-            .translate({
-              y: this.animPreviewEntered ? 0 : Motion.itemEnterStartLift(this.cfg.itemEnterAnim)
-            })
-            .animation(this.animPreviewEntered
-              ? Motion.itemEnterTransformAnim(idx * 96, this.motionMode, this.cfg.itemEnterAnim)
-              : null)
-          }, (idx: number) => 'anim_prev_' + idx)
+              .layoutWeight(1)
+              .height(102)
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .clip(true)
+              .opacity(this.animPreviewEntered ? 1 : 0)
+              .animation(this.animPreviewEntered
+                ? Motion.itemEnterOpacityAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim)
+                : null)
+              .scale({
+                x: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim),
+                y: this.animPreviewEntered ? 1 : Motion.itemEnterStartScale(this.cfg.itemEnterAnim)
+              })
+              .translate({
+                y: this.animPreviewEntered ? 0 : Motion.itemEnterStartLift(this.cfg.itemEnterAnim)
+              })
+              .animation(this.animPreviewEntered
+                ? Motion.itemEnterTransformAnim(idx * 120, this.motionMode, this.cfg.itemEnterAnim)
+                : null)
+            }, (idx: number) => 'anim_prev_' + idx)
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 12, bottom: 12 })
+          .borderRadius(Tokens.rCard)
+          .backgroundColor(Tokens.surface2)
+          .clip(true)
+
+          Text('生效场景：首页刷新/切换频道及播放页相关推荐卡片入场')
+            .fontSize(11)
+            .fontColor(Tokens.dim2)
+            .width('100%')
         }
         .width('100%')
-        .padding(10)
-        .borderRadius(Tokens.rCard)
-        .backgroundColor(Tokens.surface2)
-        .clip(true)
 
         Column({ space: 8 }) {
           ForEach(ANIM_OPTIONS, (opt: PickOption) => {
@@ -1163,7 +1177,7 @@ export struct SettingsAppearancePage {
               this.save((c: AppSettings) => { c.itemEnterAnim = opt.id; });
               AppStorage.setOrCreate('homeEnterAnimPreviewTick', Date.now());
               this.replayAnimPreview();
-              Toast.info(opt.id === ENTER_ANIM_OFF ? '已关闭首页条目入场动效' : ('已切换为「' + opt.label + '」入场动效'));
+              Toast.info(opt.id === ENTER_ANIM_OFF ? '已关闭条目入场动效' : ('已切换为「' + opt.label + '」条目入场动效'));
             })
           }, (opt: PickOption) => opt.id)
         }

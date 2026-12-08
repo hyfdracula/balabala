@@ -523,7 +523,7 @@ export struct SettingsDafeiyuPage {
             Column() {
               SettingsToggleRow({
                 title: '评论区顶部显示净化统计与快捷筛选',
-                subtitle: '在视频/动态/专栏评论区顶部显示已净化条数，并支持原位切换筛选系统与一键拉黑',
+                subtitle: '在动态与专栏评论区顶部显示已净化条数与快捷筛选（视频播放页已收纳至「播放工具箱」）',
                 isOn: this.cfg.dafeiyuShowCount,
                 disabled: !this.isFilterOn(),
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dafeiyuShowCount = v; }); }

@@ -120,6 +120,11 @@ export class Motion {
   static readonly springPhysics = curves.springMotion(0.34, 0.88);
   static readonly springSnappy = curves.springMotion(0.24, 0.84);
   static readonly springFollow = curves.responsiveSpringMotion(0.28, 0.88);
+  /** 条目入场三套动效专属曲线（大幅增强感知度并拉开风格差异） */
+  static readonly itemEnterScaleSpring = curves.springMotion(0.46, 0.72);
+  static readonly itemEnterScaleClassic = curves.springMotion(0.36, 0.78);
+  static readonly itemEnterFloatSpring = curves.springMotion(0.52, 0.84);
+  static readonly itemEnterGlowCurve = curves.cubicBezierCurve(0.16, 0.84, 0.32, 1);
 
   private static cachedNumTrans: NumericTextTransition | undefined = undefined;
   private static cachedReplaceFx: ReplaceSymbolEffect | undefined = undefined;
@@ -146,9 +151,9 @@ export class Motion {
       return 1.0;
     }
     if (s === ENTER_ANIM_GLOW) {
-      return 0.975;
+      return 1.05;
     }
-    return 0.86;
+    return 0.72;
   }
 
   static itemEnterStartLift(style: string): number {
@@ -157,27 +162,24 @@ export class Motion {
       return 0;
     }
     if (s === ENTER_ANIM_FLOAT) {
-      return 32;
+      return 72;
     }
-    if (s === ENTER_ANIM_GLOW) {
-      return 6;
-    }
-    return 10;
+    return 0;
   }
 
   static itemEnterDelay(distanceVp: number, mode: string, baseDelay: number = 12): number {
     const d: number = distanceVp > 0 ? distanceVp : 0;
     if (!Motion.isFlagship(mode)) {
-      const classicRaw: number = Math.round(d * 0.14);
-      const classicClamped: number = classicRaw > 140 ? 140 : classicRaw;
+      const classicRaw: number = Math.round(d * 0.22);
+      const classicClamped: number = classicRaw > 220 ? 220 : classicRaw;
       return Math.min(8, baseDelay) + classicClamped;
     }
-    const vividRaw: number = Math.round(d * 0.30);
-    const vividClamped: number = vividRaw > 320 ? 320 : vividRaw;
+    const vividRaw: number = Math.round(d * 0.38);
+    const vividClamped: number = vividRaw > 420 ? 420 : vividRaw;
     return baseDelay + vividClamped;
   }
 
-  /** 首页条目入场透明度动画（同时兼容灵动与经典两档动效，支持缩放展开 / 微亮落位 / 上浮 / 关闭） */
+  /** 条目入场透明度动画（快速显形以完整呈现缩放/上浮过程，微亮落位保留舒缓淡入） */
   static itemEnterOpacityAnim(
     distanceVp: number,
     mode: string,
@@ -190,8 +192,8 @@ export class Motion {
     }
     const flagship: boolean = Motion.isFlagship(mode);
     const dur: number = s === ENTER_ANIM_GLOW
-      ? (flagship ? 320 : 240)
-      : (s === ENTER_ANIM_FLOAT ? (flagship ? 220 : 180) : (flagship ? 190 : 160));
+      ? (flagship ? 280 : 220)
+      : (s === ENTER_ANIM_FLOAT ? (flagship ? 145 : 125) : (flagship ? 150 : 130));
     const opts: AnimateParam = {
       duration: dur,
       delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay),
@@ -200,7 +202,7 @@ export class Motion {
     return opts;
   }
 
-  /** 首页条目入场位移与缩放动画（按风格区分弹性缩放 / 无回弹微光落位 / 轻盈上浮） */
+  /** 条目入场位移与缩放动画（按风格显著区分：中心弹性缩放 / 柔光轻缓落位 / 大幅纵向上浮） */
   static itemEnterTransformAnim(
     distanceVp: number,
     mode: string,
@@ -215,25 +217,61 @@ export class Motion {
     const delayMs: number = Motion.itemEnterDelay(distanceVp, mode, baseDelay);
     if (s === ENTER_ANIM_GLOW) {
       const glowOpts: AnimateParam = {
-        duration: flagship ? 320 : 240,
+        duration: flagship ? 420 : 320,
         delay: delayMs,
-        curve: Motion.std
+        curve: Motion.itemEnterGlowCurve
       };
       return glowOpts;
     }
     if (s === ENTER_ANIM_FLOAT) {
       if (flagship) {
-        const floatSpring: AnimateParam = { delay: delayMs, curve: Motion.springPhysics };
+        const floatSpring: AnimateParam = { delay: delayMs, curve: Motion.itemEnterFloatSpring };
         return floatSpring;
       }
-      const floatClassic: AnimateParam = { duration: 240, delay: delayMs, curve: Motion.std };
+      const floatClassic: AnimateParam = { duration: 360, delay: delayMs, curve: Motion.std };
       return floatClassic;
     }
     const scaleOpts: AnimateParam = {
       delay: delayMs,
-      curve: flagship ? Motion.unifiedElastic : Motion.springSnappy
+      curve: flagship ? Motion.itemEnterScaleSpring : Motion.itemEnterScaleClassic
     };
     return scaleOpts;
+  }
+
+  /** 微亮落位专属斜向扫光位移动画（在卡片显形后错拍扫过，彻底避免与卡片淡入互相抵消） */
+  static itemEnterGlowSweepAnim(
+    distanceVp: number,
+    mode: string,
+    baseDelay: number = 12
+  ): AnimateParam | undefined {
+    if (distanceVp < 0) {
+      return undefined;
+    }
+    const flagship: boolean = Motion.isFlagship(mode);
+    const opts: AnimateParam = {
+      duration: flagship ? 560 : 420,
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay) + 70,
+      curve: Motion.itemEnterGlowCurve
+    };
+    return opts;
+  }
+
+  /** 微亮落位专属高光消退动画（保留充分峰值可见时长后平滑散去） */
+  static itemEnterGlowFadeAnim(
+    distanceVp: number,
+    mode: string,
+    baseDelay: number = 12
+  ): AnimateParam | undefined {
+    if (distanceVp < 0) {
+      return undefined;
+    }
+    const flagship: boolean = Motion.isFlagship(mode);
+    const opts: AnimateParam = {
+      duration: flagship ? 360 : 280,
+      delay: Motion.itemEnterDelay(distanceVp, mode, baseDelay) + 240,
+      curve: Motion.std
+    };
+    return opts;
   }
 
   static isFlagship(mode?: string): boolean {

@@ -135,6 +135,7 @@ import {
   LONG_SLIDE_SPEEDS,
   VIDEO_SCALE_MAX,
   VIDEO_SCALE_MIN,
+  VIDEO_SCALE_PRESETS,
   VIDEO_SCALE_SNAP_EPS
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView, PlayerMoreToolTile } from './PlayerWidgets';
@@ -177,6 +178,7 @@ export struct PlayerPage {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('itemEnterAnim') @Watch('onPlayerItemEnterAnimChange') itemEnterAnim: string = PrefsStore.settings().itemEnterAnim;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
@@ -184,7 +186,6 @@ export struct PlayerPage {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
-  @StorageLink('dafeiyuShowCount') dafeiyuShowCount: boolean = PrefsStore.settings().dafeiyuShowCount;
   @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
 
   // 播放状态
@@ -294,6 +295,7 @@ export struct PlayerPage {
   @State private gestureHudText: string = '';
   @State private gestureHudKind: string = ''; // 'volume' | 'brightness' | ''
   @State private gestureHudPct: number = 0;
+  @State private gestureHudRatio: number = 0;
   @State private sysVolLevel: number = 7;
   @State private volPanelMounted: boolean = false;
   @State private dataSaverHold: boolean = false;
@@ -493,6 +495,9 @@ export struct PlayerPage {
   private dmLikePending: Set<string> = new Set<string>();
   private dmStatsFetched: Set<string> = new Set<string>();
   @State private moreSheetOpen: boolean = false;
+  @State private dafeiyuToolboxToggleTick: number = 0;
+  @State private relatedEntered: boolean = true;
+  private relatedEnterTimer: number = -1;
   @State private castSheetOpen: boolean = false;
   @State private castSessionReady: boolean = false;
   @State private castState: CastStateSnapshot = CastManager.shared().snapshot();
@@ -548,8 +553,21 @@ export struct PlayerPage {
   private brightnessVal: number = 0.5;
   private hasCustomBrightness: boolean = false;
   private gestureStartBright: number = 0.5;
+  private brightPanStartOffsetY: number = 0;
   private volumeVal: number = 1.0;
   private gestureStartSysVol: number = 7;
+  private volContinuousRatio: number = 0.5;
+  private volStartRatio: number = 0.5;
+  private volPanStartOffsetY: number = 0;
+  private lastAppliedSysStep: number = -1;
+  private targetSysVolStep: number = 7;
+  private lastFineVolGain: number = 1.0;
+  private hasSteplessVol: boolean = false;
+  private lastVolUpdateMs: number = 0;
+  private volSyncRetryTimer: number = -1;
+  private volSyncNudgeTimer: number = -1;
+  private volSyncRetryAttempts: number = 0;
+  private volLastHapticStep: number = -1;
   private sysVolMin: number = 0;
   private sysVolMax: number = 15;
   private sysVolReady: boolean = false;
@@ -567,6 +585,8 @@ export struct PlayerPage {
   private zoomHudHideTimer: number = -1;
   private panBaseX: number = 0;
   private panBaseY: number = 0;
+  private panStartOffsetX: number = 0;
+  private panStartOffsetY: number = 0;
   private tripleHoldInterval: number = -1;
   private tripleHoldCompleteTimer: number = -1;
   private bypassNetworkHold: boolean = false;
@@ -753,10 +773,37 @@ export struct PlayerPage {
       if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
       }
+      if (this.activeTab === 'related' && this.related.length > 0) {
+        this.triggerRelatedEnterAnim(60);
+      }
       if (this.activeTab === 'ai' && this.aiSummary === null && !this.aiLoading) {
         void this.loadAiSummary();
       }
     }
+  }
+
+  private onPlayerItemEnterAnimChange(): void {
+    if (this.related.length > 0) {
+      this.triggerRelatedEnterAnim(120);
+    }
+  }
+
+  private triggerRelatedEnterAnim(delayMs: number = 72): void {
+    if (this.relatedEnterTimer >= 0) {
+      clearTimeout(this.relatedEnterTimer);
+      this.relatedEnterTimer = -1;
+    }
+    if (!Motion.isItemEnterAnimEnabled(this.itemEnterAnim) || Motion.isEnterSuppressed()) {
+      this.relatedEntered = true;
+      return;
+    }
+    this.relatedEntered = false;
+    this.relatedEnterTimer = setTimeout(() => {
+      this.relatedEnterTimer = -1;
+      if (!this.pageDisposed) {
+        this.relatedEntered = true;
+      }
+    }, delayMs);
   }
 
   private buildPlayerCallbacks(): PlayerCallbacks {
@@ -1178,6 +1225,21 @@ export struct PlayerPage {
     this.scheduleAutoHideControls();
   }
 
+  private clearVolPanelTimers(): void {
+    if (this.volPanelHideTimer >= 0) {
+      clearTimeout(this.volPanelHideTimer);
+      this.volPanelHideTimer = -1;
+    }
+    if (this.volSyncRetryTimer >= 0) {
+      clearTimeout(this.volSyncRetryTimer);
+      this.volSyncRetryTimer = -1;
+    }
+    if (this.volSyncNudgeTimer >= 0) {
+      clearTimeout(this.volSyncNudgeTimer);
+      this.volSyncNudgeTimer = -1;
+    }
+  }
+
   private initSystemVolume(): void {
     if (this.volManager !== null) {
       return;
@@ -1188,11 +1250,28 @@ export struct PlayerPage {
       this.sysVolMin = vm.getMinVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
       this.sysVolMax = Math.max(this.sysVolMin + 1, vm.getMaxVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC));
       const cur: number = vm.getVolumeByStream(audio.StreamUsage.STREAM_USAGE_MUSIC);
-      this.sysVolLevel = Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
+      const clampedCur: number = Math.max(this.sysVolMin, Math.min(this.sysVolMax, cur));
+      const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+      this.sysVolLevel = clampedCur;
+      this.targetSysVolStep = clampedCur;
+      this.lastAppliedSysStep = clampedCur;
+      this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (clampedCur - this.sysVolMin) / span));
+      this.hasSteplessVol = false;
       this.sysVolReady = true;
       this.sysVolCb = (ev: audio.StreamVolumeEvent) => {
-        if (this.dragMode !== 'volume') {
-          this.sysVolLevel = Math.max(this.sysVolMin, Math.min(this.sysVolMax, ev.volume));
+        if (this.dragMode !== 'volume' && !this.volPanelMounted) {
+          const nextSys: number = Math.max(this.sysVolMin, Math.min(this.sysVolMax, ev.volume));
+          const evSpan: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+          this.sysVolLevel = nextSys;
+          this.targetSysVolStep = nextSys;
+          this.lastAppliedSysStep = nextSys;
+          this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (nextSys - this.sysVolMin) / evSpan));
+          this.hasSteplessVol = false;
+          this.volumeVal = 1.0;
+          this.lastFineVolGain = 1.0;
+          if (this.avCtrl !== null) {
+            this.avCtrl.setVolume(1.0);
+          }
         }
       };
       vm.on('streamVolumeChange', audio.StreamUsage.STREAM_USAGE_MUSIC, this.sysVolCb);
@@ -1212,11 +1291,118 @@ export struct PlayerPage {
     return this.sysVolLevel;
   }
 
-  private releaseSystemVolume(): void {
-    if (this.volPanelHideTimer >= 0) {
-      clearTimeout(this.volPanelHideTimer);
-      this.volPanelHideTimer = -1;
+  private volumeGestureDragSpan(): number {
+    const h: number = this.effectiveStageH();
+    if (this.isFullscreen) {
+      return Math.max(170, Math.min(250, h * 0.54));
     }
+    return Math.max(132, Math.min(190, h * 0.72));
+  }
+
+  private runVolPanelVerifyCheck(delayMs: number): void {
+    if (this.volSyncRetryTimer >= 0) {
+      clearTimeout(this.volSyncRetryTimer);
+      this.volSyncRetryTimer = -1;
+    }
+    this.volSyncRetryTimer = setTimeout(() => {
+      this.volSyncRetryTimer = -1;
+      if (this.pageDisposed || !this.volPanelMounted || !this.sysVolReady) {
+        return;
+      }
+      if (Date.now() - this.lastVolUpdateMs < 110) {
+        if (this.volSyncRetryAttempts < 4) {
+          this.runVolPanelVerifyCheck(140);
+        }
+        return;
+      }
+      const actual: number = this.readFreshSystemVolume();
+      if (actual === this.targetSysVolStep) {
+        return;
+      }
+      // AVVolumePanel 首次冷挂载期间可能丢弃早期 volumeLevel 变更：先对齐当前真实档位再触发一次刷新确保必达
+      this.sysVolLevel = actual;
+      if (this.volSyncNudgeTimer >= 0) {
+        clearTimeout(this.volSyncNudgeTimer);
+      }
+      this.volSyncNudgeTimer = setTimeout(() => {
+        this.volSyncNudgeTimer = -1;
+        if (this.pageDisposed || !this.volPanelMounted) {
+          return;
+        }
+        this.sysVolLevel = this.targetSysVolStep;
+        this.volSyncRetryAttempts += 1;
+        if (this.volSyncRetryAttempts < 3) {
+          this.runVolPanelVerifyCheck(220);
+        }
+      }, 24);
+    }, delayMs);
+  }
+
+  private scheduleVolPanelVerifySync(): void {
+    if (!this.sysVolReady || !this.volPanelMounted) {
+      return;
+    }
+    this.volSyncRetryAttempts = 0;
+    this.runVolPanelVerifyCheck(150);
+  }
+
+  /** 无极连续音量调节：系统音量进档 + 播放器流内精细增益协同，实现 0%~100% 丝滑无级控制 */
+  private applySteplessVolume(ratio: number, allowHaptics: boolean): void {
+    const clampedRatio: number = Math.max(0.0, Math.min(1.0, ratio));
+    this.volContinuousRatio = clampedRatio;
+    this.hasSteplessVol = true;
+    this.lastVolUpdateMs = Date.now();
+    const pct: number = Math.round(clampedRatio * 100);
+    this.gestureHudKind = 'volume';
+    this.gestureHudRatio = clampedRatio;
+    this.gestureHudPct = pct;
+    this.gestureHudText = '音量 ' + pct + '%';
+
+    if (this.sysVolReady) {
+      const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
+      const continuousLevel: number = clampedRatio * span;
+      let ceilStep: number = this.sysVolMin;
+      let fineGain: number = 0.0;
+      if (clampedRatio > 0.004) {
+        ceilStep = Math.min(this.sysVolMax, Math.max(this.sysVolMin + 1, this.sysVolMin + Math.ceil(continuousLevel)));
+        const stepUnits: number = Math.max(1, ceilStep - this.sysVolMin);
+        fineGain = Math.max(0.04, Math.min(1.0, continuousLevel / stepUnits));
+      }
+      if (Math.abs(fineGain - this.lastFineVolGain) >= 0.004 ||
+        (fineGain === 0 && this.lastFineVolGain !== 0) ||
+        (fineGain === 1 && this.lastFineVolGain !== 1)) {
+        this.lastFineVolGain = fineGain;
+        this.volumeVal = fineGain;
+        if (this.avCtrl !== null) {
+          this.avCtrl.setVolume(fineGain);
+        }
+      }
+      this.targetSysVolStep = ceilStep;
+      this.lastAppliedSysStep = ceilStep;
+      if (ceilStep !== this.sysVolLevel) {
+        this.sysVolLevel = ceilStep;
+      }
+      const hapticStep: number = clampedRatio <= 0.004 ? -1 : (clampedRatio >= 0.996 ? span + 1 : Math.round(continuousLevel));
+      if (allowHaptics && hapticStep !== this.volLastHapticStep) {
+        this.volLastHapticStep = hapticStep;
+        Haptics.tick();
+      }
+    } else {
+      this.volumeVal = clampedRatio;
+      this.lastFineVolGain = clampedRatio;
+      if (this.avCtrl !== null) {
+        this.avCtrl.setVolume(clampedRatio);
+      }
+      const hapticBucket: number = clampedRatio <= 0.004 ? -1 : (clampedRatio >= 0.996 ? 11 : Math.floor(clampedRatio * 10));
+      if (allowHaptics && hapticBucket !== this.volLastHapticStep) {
+        this.volLastHapticStep = hapticBucket;
+        Haptics.tick();
+      }
+    }
+  }
+
+  private releaseSystemVolume(): void {
+    this.clearVolPanelTimers();
     if (this.volManager !== null && this.sysVolCb !== null) {
       try {
         this.volManager.off('streamVolumeChange', this.sysVolCb);
@@ -1272,6 +1458,10 @@ export struct PlayerPage {
     if (this.dblSeekResetTimer >= 0) {
       clearTimeout(this.dblSeekResetTimer);
       this.dblSeekResetTimer = -1;
+    }
+    if (this.relatedEnterTimer >= 0) {
+      clearTimeout(this.relatedEnterTimer);
+      this.relatedEnterTimer = -1;
     }
     this.clearZoomHudTimer();
     this.clearVrFovHudTimer();
@@ -1984,25 +2174,23 @@ export struct PlayerPage {
   }
 
   private maxVideoPanX(scale: number): number {
-    if (scale <= 1.0) {
+    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
       return 0;
     }
     const box: VideoRenderBox = this.renderVideoBox();
-    const overflow: number = (box.w * scale - this.effectiveStageW()) * 0.5;
-    return overflow > 0 ? overflow : 0;
+    return Math.abs(box.w * scale - this.effectiveStageW()) * 0.5;
   }
 
   private maxVideoPanY(scale: number): number {
-    if (scale <= 1.0) {
+    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
       return 0;
     }
     const box: VideoRenderBox = this.renderVideoBox();
-    const overflow: number = (box.h * scale - this.effectiveStageH()) * 0.5;
-    return overflow > 0 ? overflow : 0;
+    return Math.abs(box.h * scale - this.effectiveStageH()) * 0.5;
   }
 
   private clampVideoPan(scale: number = this.videoScale): void {
-    if (scale <= 1.02) {
+    if (Math.abs(scale - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
       if (this.videoPanX !== 0 || this.videoPanY !== 0) {
         this.videoPanX = 0;
         this.videoPanY = 0;
@@ -2019,6 +2207,43 @@ export struct PlayerPage {
     if (nextY !== this.videoPanY) {
       this.videoPanY = nextY;
     }
+  }
+
+  private isScalePresetActive(preset: number): boolean {
+    return Math.abs(this.videoScale - preset) <= (preset < 1.0 ? 0.03 : 0.05);
+  }
+
+  private scalePresetLabel(preset: number): string {
+    if (Math.abs(preset - 0.5) < 0.005) {
+      return '0.5x';
+    }
+    return formatVideoScale(preset);
+  }
+
+  private applyVideoScalePreset(target: number): void {
+    const clamped: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, target));
+    if (Math.abs(clamped - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
+      Haptics.soft();
+      this.resetVideoZoom(true);
+      Toast.info('已还原 1.0x 画面');
+      return;
+    }
+    const alreadyActive: boolean = this.isScalePresetActive(clamped);
+    this.isPinching = false;
+    this.isZoomInteracting = false;
+    this.videoScale = clamped;
+    if (alreadyActive && (Math.abs(this.videoPanX) > 1 || Math.abs(this.videoPanY) > 1)) {
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      Haptics.soft();
+      Toast.info('已居中复位画面位置');
+    } else {
+      this.clampVideoPan(clamped);
+      Haptics.tick();
+      Toast.info('已缩放至 ' + this.scalePresetLabel(clamped) + '，可单指拖动平移');
+    }
+    this.zoomHudVisible = true;
+    this.scheduleHideZoomHud(900);
   }
 
   private clearZoomHudTimer(): void {
@@ -2082,10 +2307,7 @@ export struct PlayerPage {
     this.gestureHudKind = '';
     this.gestureHudText = '';
     if (this.volPanelMounted) {
-      if (this.volPanelHideTimer >= 0) {
-        clearTimeout(this.volPanelHideTimer);
-        this.volPanelHideTimer = -1;
-      }
+      this.clearVolPanelTimers();
       this.volPanelMounted = false;
     }
     if (this.longPressBoosting) {
@@ -3064,6 +3286,35 @@ export struct PlayerPage {
       return stat.likes;
     }
     return dm.likeCount ?? 0;
+  }
+
+  private pickedDanmakuSidePad(): number {
+    return this.isLandscapeFullscreen() ? 22 : 12;
+  }
+
+  private pickedDanmakuCardWidth(): number {
+    const sidePad: number = this.pickedDanmakuSidePad();
+    const avail: number = Math.max(220, this.effectiveStageW() - sidePad * 2);
+    return Math.min(392, avail);
+  }
+
+  private pickedDanmakuTopY(): number {
+    const baseTop: number = this.topOverlaySafePad();
+    if (this.controlsVisible || this.speedLockedBySlide) {
+      return baseTop + (this.isLandscapeFullscreen() ? 56 : 46);
+    }
+    if (this.isVideoZoomed() && !this.isLandscapeFullscreen() && PrefsStore.settings().pinchZoomMode === 'piliplus') {
+      return baseTop + 42;
+    }
+    return baseTop + (this.isLandscapeFullscreen() ? 18 : 14);
+  }
+
+  private dismissPickedDanmaku(): void {
+    this.pickedDanmaku = null;
+    if (this.pickedDmHideTimer >= 0) {
+      clearTimeout(this.pickedDmHideTimer);
+      this.pickedDmHideTimer = -1;
+    }
   }
 
   private schedulePickedDmAutoHide(delayMs: number = 5500): void {
@@ -6288,6 +6539,9 @@ export struct PlayerPage {
       void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
         if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
           this.related = list;
+          if (list.length > 0) {
+            this.triggerRelatedEnterAnim(72);
+          }
         }
       });
     }
@@ -7050,6 +7304,7 @@ export struct PlayerPage {
 
   private commitEnterFullscreenUi(): void {
     const cfg: AppSettings = PrefsStore.settings();
+    this.dismissPickedDanmaku();
     this.isFullscreen = true;
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
@@ -7078,6 +7333,7 @@ export struct PlayerPage {
   }
 
   private commitExitFullscreenUi(deferControlsMs: number = 0): void {
+    this.dismissPickedDanmaku();
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.infoPanelMounted = true;
     this.isFullscreen = false;
@@ -8788,6 +9044,37 @@ export struct PlayerPage {
         }.width('100%')
       }.width('100%')
 
+      // 1.2 画面缩放（支持 0.25x 缩小至 4.0x 放大一键切换，缩放后均支持单指拖动平移）
+      if (!this.audioOnlyMode && !this.vrModeActive) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('画面缩放').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(this.isVideoZoomed()
+              ? (formatVideoScale(this.videoScale) + ' · 单指拖动可平移')
+              : '支持双指捏合 / 0.25x~4x')
+              .fontSize(11)
+              .fontColor(this.isVideoZoomed() ? Tokens.accent : Tokens.dim2)
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(VIDEO_SCALE_PRESETS, (sc: number) => {
+              Text(this.scalePresetLabel(sc))
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.isScalePresetActive(sc) ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.isScalePresetActive(sc) ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.isScalePresetActive(sc) ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.applyVideoScalePreset(sc);
+                })
+            }, (sc: number) => 'vsc_' + sc + '_' + (this.isScalePresetActive(sc) ? '1' : '0'))
+          }.width('100%')
+        }.width('100%')
+      }
+
       // 2. 快捷功能格（独立 @Component 确保点击切换高亮态实时刷新）
       Column() {
         Flex({ wrap: FlexWrap.Wrap }) {
@@ -8857,6 +9144,15 @@ export struct PlayerPage {
                 this.openDanmakuListSheet();
               }
             })
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.funnel'),
+              label: this.dafeiyuToolTileLabel(),
+              active: this.aiCommentFilterMode !== 'off',
+              onTap: () => {
+                Haptics.tick();
+                this.dafeiyuToolboxToggleTick += 1;
+              }
+            })
           }
           PlayerMoreToolTile({
             sym: $r('sys.symbol.picture_on_square'),
@@ -8916,6 +9212,31 @@ export struct PlayerPage {
           })
         }.width('100%')
       }.width('100%')
+
+      // 2.2 大肥鱼评论净化（由评论区顶部统一收纳至播放工具箱，节约评论区空间）
+      if (this.param.isLive !== true) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('大肥鱼评论净化').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(this.aiCommentFilterMode === 'off' ? '已关闭' : (this.aiCommentFilterMode === 'hide' ? '直接隐藏' : '折叠疑似'))
+              .fontSize(11)
+              .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent)
+          }.width('100%')
+          DafeiyuCommentBanner({
+            oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
+            commentType: 1,
+            inSheet: true,
+            alwaysVisible: true,
+            expandToggleTick: this.dafeiyuToolboxToggleTick,
+            onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
+            onOpenFullSettings: () => {
+              this.moreSheetOpen = false;
+              this.stack.pushPathByName('settings_dafeiyu', null);
+            }
+          })
+        }.width('100%')
+      }
 
       // 2.5 360° 全景 / VR 投影与陀螺仪控制（全景模式下展示）
       if (this.vrModeActive) {
@@ -9337,47 +9658,22 @@ export struct PlayerPage {
         })
   }
 
-  @Builder
-  commentDafeiyuBar(insideList: boolean) {
-    Row() {
-      DafeiyuCommentBanner({
-        oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
-        commentType: 1,
-        inSheet: false,
-        compact: this.isCompactSplitPanel() || this.isCompactPanelHeight(),
-        onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
-        onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
-      })
+  private dafeiyuToolTileLabel(): string {
+    if (this.aiCommentFilterMode === 'off') {
+      return '大肥鱼·关';
     }
-    .width('100%')
-    .padding(insideList
-      ? { left: 0, right: 0, top: 0, bottom: 2 }
-      : {
-          left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-          right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-          top: 2,
-          bottom: 4
-        })
+    const _tick: number = this.dafeiyuStatsTick;
+    if (_tick < 0) {
+      return '大肥鱼净化';
+    }
+    const oid: string = this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : '');
+    const cnt: number = AiCommentGuard.getScopeSnapshot(oid, 1).totalCount;
+    return cnt > 0 ? ('已净化 ' + cnt) : '大肥鱼净化';
   }
 
   /** 是否启用播放页信息区原生沉浸光感（需用户手动开启 + 视觉皮肤为沉浸光感 + 非流畅档） */
   private isPlayerPanelImmersiveActive(): boolean {
     return this.playerPanelImmersive && this.hdsOn && this.materialQuality !== 'smooth';
-  }
-
-  private isDafeiyuBannerVisible(): boolean {
-    if (this.aiCommentFilterMode === 'off') {
-      return false;
-    }
-    if (this.dafeiyuShowCount) {
-      return true;
-    }
-    const _tick: number = this.dafeiyuStatsTick;
-    if (_tick < 0) {
-      return false;
-    }
-    const oid: string = this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : '');
-    return AiCommentGuard.getScopeSnapshot(oid, 1).totalCount > 0;
   }
 
   private commentTabLabel(): string {
@@ -9452,7 +9748,7 @@ export struct PlayerPage {
   private playerPanelHeaderHeight(): number {
     const topPad: number = this.playerPanelHeaderTopPad();
     if (this.activeTab === 'comments') {
-      return topPad + (this.isDafeiyuBannerVisible() ? 142 : 98);
+      return topPad + 98;
     }
     if (this.activeTab === 'ai') {
       return topPad + 98;
@@ -9466,7 +9762,7 @@ export struct PlayerPage {
     }
     const topPad: number = this.playerPanelHeaderTopPad();
     if (tabId === 'comments') {
-      return topPad + (this.isDafeiyuBannerVisible() ? 136 : 92);
+      return topPad + 92;
     }
     if (tabId === 'ai') {
       return topPad + 92;
@@ -9576,7 +9872,7 @@ export struct PlayerPage {
         .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
 
-        // 评论页第二行 & 第三行：按热度/按时间分段胶囊 + 大肥鱼净化悬浮胶囊条（评论数已整合至顶部选项栏）
+        // 评论页第二行：按热度/按时间分段胶囊（评论数已整合至顶部选项栏，大肥鱼净化已收纳至播放工具箱）
         if (this.activeTab === 'comments') {
           Row({ space: 8 }) {
             SlidingSegment({
@@ -9627,15 +9923,6 @@ export struct PlayerPage {
           .width('100%')
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.Transparent)
-
-          DafeiyuCommentBanner({
-            oid: this.loadedCommentOid !== '' ? this.loadedCommentOid : (this.currentAid > 0 ? String(this.currentAid) : ''),
-            commentType: 1,
-            inSheet: false,
-            floatingGlass: true,
-            onBatchBlock: (mids: number[]) => { this.batchBlockAiCommentMids(mids); },
-            onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
-          })
         } else if (this.activeTab === 'ai') {
           // AI 页第二行：AI 总结 / AI 字幕问答 悬浮胶囊 + 重新总结胶囊
           Row({ space: 8 }) {
@@ -9696,6 +9983,20 @@ export struct PlayerPage {
     }
     .width('100%')
     .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  /** 播放页右下/左下悬浮圆钮局部滑入淡出转场（避免依赖窗口级 TransitionEffect.move 导致切页退场偏移至顶栏） */
+  private playerFabTransition(): TransitionEffect {
+    const dx: number = this.isGripLeft() ? -76 : 76;
+    const enterAnim: AnimateParam = Motion.flagshipSnappy();
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.animation({ duration: 150, curve: Motion.std })
+        .combine(TransitionEffect.translate({ x: dx }).animation(enterAnim))
+        .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(enterAnim)),
+      TransitionEffect.OPACITY.animation({ duration: 130, curve: Motion.std })
+        .combine(TransitionEffect.translate({ x: dx }).animation({ duration: 140, curve: Motion.std }))
+        .combine(TransitionEffect.scale({ x: 0.90, y: 0.90 }).animation({ duration: 130, curve: Motion.std }))
+    );
   }
 
   /** 播放页右下角（或左手握姿左下角）悬浮发布 / 直达评论圆形光感按钮 */
@@ -10540,12 +10841,14 @@ export struct PlayerPage {
 
                     if (this.relatedGridCols() <= 1) {
                       Column({ space: 10 }) {
-                        ForEach(this.related, (item: VideoCardItem) => {
+                        ForEach(this.related, (item: VideoCardItem, rIdx: number) => {
                           VideoCardView({
                             item: item,
                             columns: 1,
                             compactList: this.isCompactSplitPanel(),
-                            entered: true,
+                            enableBloom: rIdx < 10,
+                            entered: this.relatedEntered,
+                            distanceVp: rIdx * 76,
                             onOpen: (v: VideoCardItem) => {
                               this.switchToVideo(v);
                             },
@@ -10563,13 +10866,15 @@ export struct PlayerPage {
                       Column({ space: 10 }) {
                         ForEach(this.relatedRows(), (rowItems: VideoCardItem[], rIdx: number) => {
                           Row({ space: 10 }) {
-                            ForEach(rowItems, (item: VideoCardItem) => {
+                            ForEach(rowItems, (item: VideoCardItem, cIdx: number) => {
                               Column() {
                                 VideoCardView({
                                   item: item,
                                   columns: 1,
                                   compactList: this.winWidthVp < 740,
-                                  entered: true,
+                                  enableBloom: (rIdx * this.relatedGridCols() + cIdx) < 12,
+                                  entered: this.relatedEntered,
+                                  distanceVp: (rIdx * this.relatedGridCols() + cIdx) * 68,
                                   onOpen: (v: VideoCardItem) => {
                                     this.switchToVideo(v);
                                   },
@@ -10616,10 +10921,9 @@ export struct PlayerPage {
               })
             } else if (tab.id === 'comments') {
               Column() {
-                // 常规屏固定排序栏与大肥鱼净化条；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏
+                // 常规屏固定排序栏；小折叠外屏/矮屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
                 if (!this.isPlayerPanelImmersiveActive() && (!this.isCompactPanelHeight() || this.commentsLoading || this.comments.length === 0)) {
                   this.commentSortBar(false)
-                  this.commentDafeiyuBar(false)
                 }
 
                 if (this.commentsLoading) {
@@ -10719,7 +11023,6 @@ export struct PlayerPage {
                       ListItem() {
                         Column({ space: 4 }) {
                           this.commentSortBar(true)
-                          this.commentDafeiyuBar(true)
                         }
                         .width('100%')
                       }
@@ -11070,12 +11373,14 @@ export struct PlayerPage {
             } else if (tab.id === 'related') {
               Scroll() {
                 Column({ space: 10 }) {
-                  ForEach(this.related, (item: VideoCardItem) => {
+                  ForEach(this.related, (item: VideoCardItem, rIdx: number) => {
                     VideoCardView({
                       item: item,
                       columns: 1,
                       compactList: this.isCompactSplitPanel(),
-                      entered: true,
+                      enableBloom: rIdx < 10,
+                      entered: this.relatedEntered,
+                      distanceVp: rIdx * 76,
                       onOpen: (v: VideoCardItem) => {
                         this.switchToVideo(v);
                       },
@@ -11292,6 +11597,9 @@ export struct PlayerPage {
                   if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
                     this.flushPendingSecondaryLoads();
                   }
+                  if (nextId === 'related' && this.related.length > 0) {
+                    this.triggerRelatedEnterAnim(60);
+                  }
                   if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
                     void this.loadAiSummary();
                   }
@@ -11307,6 +11615,9 @@ export struct PlayerPage {
                   this.activeTab = nextId;
                   if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
                     this.flushPendingSecondaryLoads();
+                  }
+                  if (nextId === 'related' && this.related.length > 0) {
+                    this.triggerRelatedEnterAnim(60);
                   }
                   if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
                     void this.loadAiSummary();
@@ -11659,7 +11970,7 @@ export struct PlayerPage {
                         }
                       }
                     }),
-                  PanGesture({ fingers: 1, direction: PanDirection.All, distance: 12, isFingerCountLimited: true })
+                  PanGesture({ fingers: 1, direction: PanDirection.All, distance: 8, isFingerCountLimited: true })
                     .onActionStart((e: GestureEvent) => {
                       if (this.screenLocked || this.isPinching) {
                         this.dragMode = '';
@@ -11681,12 +11992,14 @@ export struct PlayerPage {
                         this.vrCtrl.onDragStart();
                         return;
                       }
-                      // 若处于放大状态，单指拖动直接平移画面（缩小状态下保留正常进退/亮音手势）
-                      if (this.videoScale > 1.0 + VIDEO_SCALE_SNAP_EPS && cfg.pinchZoomOn && !this.audioOnlyMode) {
+                      // 无论缩小（如 0.25x）还是放大状态，单指拖动均可直接平移画面
+                      if (this.isVideoZoomed() && !this.audioOnlyMode) {
                         this.dragMode = 'pan';
                         this.isZoomInteracting = true;
                         this.panBaseX = this.videoPanX;
                         this.panBaseY = this.videoPanY;
+                        this.panStartOffsetX = e.offsetX;
+                        this.panStartOffsetY = e.offsetY;
                         return;
                       }
                       // 双指缩放刚松手短时间内抑制单指顺滑误触（避免先后抬指触发寻址/亮音）
@@ -11741,30 +12054,44 @@ export struct PlayerPage {
                             this.brightnessVal = SafeArea.getScreenBrightness(0.5);
                           }
                           this.gestureStartBright = this.brightnessVal;
+                          this.brightPanStartOffsetY = e.offsetY;
                           this.gestureHudKind = 'brightness';
+                          this.gestureHudRatio = this.brightnessVal;
                           this.gestureHudPct = Math.round(this.brightnessVal * 100);
                           this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
                         } else if (!wantBright && cfg.rightSlideVolume) {
                           this.dragMode = 'volume';
-                          if (this.volPanelHideTimer >= 0) {
-                            clearTimeout(this.volPanelHideTimer);
-                            this.volPanelHideTimer = -1;
-                          }
+                          this.clearVolPanelTimers();
+                          this.volPanStartOffsetY = e.offsetY;
                           if (!this.sysVolReady) {
                             this.initSystemVolume();
                           }
                           if (this.sysVolReady) {
                             const curVol: number = this.readFreshSystemVolume();
-                            this.gestureStartSysVol = curVol;
-                            this.sysVolLevel = curVol;
-                            this.volPanelMounted = true;
                             const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-                            this.gestureHudPct = Math.round(((curVol - this.sysVolMin) / span) * 100);
+                            if (!this.hasSteplessVol || curVol !== this.lastAppliedSysStep) {
+                              this.volContinuousRatio = Math.max(0.0, Math.min(1.0, (curVol - this.sysVolMin) / span));
+                              this.lastAppliedSysStep = curVol;
+                              this.targetSysVolStep = curVol;
+                            }
+                            this.gestureStartSysVol = curVol;
+                            this.volStartRatio = this.volContinuousRatio;
+                            this.sysVolLevel = curVol;
+                            const wasMounted: boolean = this.volPanelMounted;
+                            this.volPanelMounted = true;
+                            this.volLastHapticStep = Math.round(this.volStartRatio * span);
+                            if (!wasMounted) {
+                              this.scheduleVolPanelVerifySync();
+                            }
                           } else {
                             this.gestureStartSysVol = this.volumeVal;
-                            this.gestureHudPct = Math.round(this.volumeVal * 100);
+                            this.volStartRatio = this.volumeVal;
+                            this.volContinuousRatio = this.volumeVal;
+                            this.volLastHapticStep = Math.floor(this.volStartRatio * 10);
                           }
                           this.gestureHudKind = 'volume';
+                          this.gestureHudRatio = this.volStartRatio;
+                          this.gestureHudPct = Math.round(this.volStartRatio * 100);
                           this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
                         } else {
                           this.dragMode = '';
@@ -11784,8 +12111,8 @@ export struct PlayerPage {
                       } else if (this.dragMode === 'pan') {
                         const maxX: number = this.maxVideoPanX(this.videoScale);
                         const maxY: number = this.maxVideoPanY(this.videoScale);
-                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.panBaseX + e.offsetX));
-                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.panBaseY + e.offsetY));
+                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.panBaseX + (e.offsetX - this.panStartOffsetX)));
+                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.panBaseY + (e.offsetY - this.panStartOffsetY)));
                       } else if (this.dragMode === 'fullscreen') {
                         const cfg: AppSettings = PrefsStore.settings();
                         const dist: number = this.isFullscreen
@@ -11829,44 +12156,21 @@ export struct PlayerPage {
                           this.syncDragPreviewFrame(this.dragPreviewMs);
                         }
                       } else if (this.dragMode === 'brightness') {
-                        const dragSpan: number = this.isFullscreen ? Math.max(280, this.stageH * 0.78) : Math.max(260, this.stageH * 1.15);
-                        const ratioDelta: number = -e.offsetY / dragSpan;
+                        const dragSpan: number = this.isFullscreen ? Math.max(220, Math.min(300, this.effectiveStageH() * 0.66)) : Math.max(165, Math.min(220, this.effectiveStageH() * 0.85));
+                        const ratioDelta: number = -(e.offsetY - this.brightPanStartOffsetY) / dragSpan;
                         const nextBright: number = Math.max(0.02, Math.min(1.0, this.gestureStartBright + ratioDelta));
                         this.brightnessVal = nextBright;
                         this.hasCustomBrightness = true;
                         void SafeArea.setScreenBrightness(nextBright);
                         this.gestureHudKind = 'brightness';
+                        this.gestureHudRatio = nextBright;
                         this.gestureHudPct = Math.round(nextBright * 100);
                         this.gestureHudText = '亮度 ' + this.gestureHudPct + '%';
                       } else if (this.dragMode === 'volume') {
-                        // 线性 1:1 映射系统媒体音量（基于起始音量 + 累计位移 / 滑动行程，彻底杜绝帧累积加速度）
-                        const dragSpan: number = this.isFullscreen ? Math.max(280, this.stageH * 0.78) : Math.max(260, this.stageH * 1.15);
-                        const ratioDelta: number = -e.offsetY / dragSpan;
-                        if (this.sysVolReady) {
-                          const span: number = Math.max(1, this.sysVolMax - this.sysVolMin);
-                          const targetFloat: number = Math.max(
-                            this.sysVolMin,
-                            Math.min(this.sysVolMax, this.gestureStartSysVol + ratioDelta * span)
-                          );
-                          const targetStep: number = Math.round(targetFloat);
-                          if (targetStep !== this.sysVolLevel) {
-                            this.sysVolLevel = targetStep;
-                            Haptics.tick();
-                          }
-                          const pct: number = Math.round(((targetStep - this.sysVolMin) / span) * 100);
-                          this.gestureHudKind = 'volume';
-                          this.gestureHudPct = pct;
-                          this.gestureHudText = '音量 ' + pct + '%';
-                        } else {
-                          const nextVol: number = Math.max(0.0, Math.min(1.0, this.gestureStartSysVol + ratioDelta));
-                          this.volumeVal = nextVol;
-                          if (this.avCtrl !== null) {
-                            this.avCtrl.setVolume(nextVol);
-                          }
-                          this.gestureHudKind = 'volume';
-                          this.gestureHudPct = Math.round(nextVol * 100);
-                          this.gestureHudText = '音量 ' + this.gestureHudPct + '%';
-                        }
+                        // 灵敏无极连续音量映射（0%~100% 线性跟手 + 系统音量与流内增益协同，单次滑动一步到位）
+                        const dragSpan: number = this.volumeGestureDragSpan();
+                        const ratioDelta: number = -(e.offsetY - this.volPanStartOffsetY) / dragSpan;
+                        this.applySteplessVolume(this.volStartRatio + ratioDelta, true);
                       }
                     })
                     .onActionEnd((e: GestureEvent) => {
@@ -11891,13 +12195,15 @@ export struct PlayerPage {
                         }
                       }
                       if (this.dragMode === 'volume' && this.volPanelMounted) {
+                        this.scheduleVolPanelVerifySync();
                         if (this.volPanelHideTimer >= 0) {
                           clearTimeout(this.volPanelHideTimer);
                         }
                         this.volPanelHideTimer = setTimeout(() => {
                           this.volPanelHideTimer = -1;
+                          this.clearVolPanelTimers();
                           this.volPanelMounted = false;
-                        }, 500);
+                        }, 1200);
                       }
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
@@ -11918,13 +12224,17 @@ export struct PlayerPage {
                       this.fsSwipeAlreadyTriggered = false;
                       this.fsSwipeHudText = '';
                       if (this.volPanelMounted) {
+                        if (this.dragMode === 'volume') {
+                          this.scheduleVolPanelVerifySync();
+                        }
                         if (this.volPanelHideTimer >= 0) {
                           clearTimeout(this.volPanelHideTimer);
                         }
                         this.volPanelHideTimer = setTimeout(() => {
                           this.volPanelHideTimer = -1;
+                          this.clearVolPanelTimers();
                           this.volPanelMounted = false;
-                        }, 500);
+                        }, 1200);
                       }
                       if (this.dragMode === 'pan' && !this.isPinching) {
                         this.isZoomInteracting = false;
@@ -11993,15 +12303,20 @@ export struct PlayerPage {
                       this.pinchLastSide = nextSide;
                     }
                     this.videoScale = nextS;
-                    if (nextS <= 1.02) {
+                    if (Math.abs(nextS - 1.0) <= VIDEO_SCALE_SNAP_EPS) {
                       this.videoPanX = 0;
                       this.videoPanY = 0;
                     } else {
-                      const ratio: number = nextS / Math.max(VIDEO_SCALE_MIN, this.pinchBaseScale);
                       const maxX: number = this.maxVideoPanX(nextS);
                       const maxY: number = this.maxVideoPanY(nextS);
-                      this.videoPanX = Math.max(-maxX, Math.min(maxX, this.pinchBasePanX * ratio));
-                      this.videoPanY = Math.max(-maxY, Math.min(maxY, this.pinchBasePanY * ratio));
+                      if (nextS < 1.0) {
+                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.pinchBasePanX));
+                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.pinchBasePanY));
+                      } else {
+                        const ratio: number = nextS / Math.max(VIDEO_SCALE_MIN, this.pinchBaseScale);
+                        this.videoPanX = Math.max(-maxX, Math.min(maxX, this.pinchBasePanX * ratio));
+                        this.videoPanY = Math.max(-maxY, Math.min(maxY, this.pinchBasePanY * ratio));
+                      }
                     }
                     this.zoomHudVisible = true;
                   })
@@ -12401,13 +12716,15 @@ export struct PlayerPage {
               }
               .width('100%')
             }
-            .constraintSize({ maxWidth: Math.min(392, Math.max(248, this.effectiveStageW() - 24)) })
+            .width(this.pickedDanmakuCardWidth())
+            .alignItems(HorizontalAlign.Start)
+            .clip(true)
             .padding({ left: 12, right: 10, top: 8, bottom: 8 })
             .borderRadius(Tokens.rCard)
             .backgroundColor('#E0111827')
             .border({ width: 0.6, color: '#45FFFFFF' })
             .shadow({ radius: 14, color: '#59000000', offsetY: 4 })
-            .position({ x: 12, y: this.topOverlaySafePad() + 42 })
+            .position({ x: this.pickedDanmakuSidePad(), y: this.pickedDanmakuTopY() })
             .onClick(() => {
               this.schedulePickedDmAutoHide(5500);
             })
@@ -12428,7 +12745,7 @@ export struct PlayerPage {
                   .borderRadius(2)
                   .backgroundColor('#4DFFFFFF')
                 Row()
-                  .width(Math.max(0, Math.min(104, Math.round(104 * (this.gestureHudPct / 100)))))
+                  .width(Math.max(0, Math.min(104, Math.round(104 * this.gestureHudRatio))))
                   .height(4)
                   .borderRadius(2)
                   .backgroundColor(Tokens.accent)
@@ -14302,7 +14619,7 @@ export struct PlayerPage {
                 .clip(false)
                 .backgroundColor(Color.Transparent)
                 .margin({ bottom: this.bottomInset })
-                .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+                .transition(this.playerFabTransition())
               }
             }
             .layoutWeight(1)
@@ -14399,13 +14716,15 @@ export struct PlayerPage {
               .height('100%')
               .backgroundColor(Tokens.bg)
 
-              // 评论页：悬浮液态玻璃圆形发评论键（默认非沉浸态保持轻量高斯模糊，并随智感握姿左右切换）
+              // 评论页：悬浮液态玻璃圆形发评论键（固定 56x56 锚点容器 + 局部平移动效，杜绝切页退场塌缩或窗口边移引发按钮飞移至顶栏）
               if (this.hasPlayerBottomFab()) {
-                Row() {
+                Stack({ alignContent: Alignment.Center }) {
                   this.playerBottomFabOrb(false)
                 }
+                .width(56)
+                .height(56)
                 .hitTestBehavior(HitTestMode.Transparent)
-                .transition(SmartGrip.edgeTransition(this.isGripLeft()))
+                .transition(this.playerFabTransition())
                 .margin(this.isGripLeft()
                   ? { left: 16, bottom: this.bottomInset + 16 }
                   : { right: 16, bottom: this.bottomInset + 16 })
@@ -14490,6 +14809,7 @@ export struct PlayerPage {
           .bindSheet($$this.moreSheetOpen, this.moreOptionsSheet(), this.toolSheetOpts(() => {
             this.moreSheetOpen = false;
             this.sleepCustomEditorOpen = false;
+            this.dafeiyuToolboxToggleTick = 0;
           }, '播放工具箱', 520, 0.66))
         Row().width(0).height(0)
           .bindSheet($$this.commentComposeOpen, this.commentComposeSheet(), this.modalFitSheetOpts(() => {
