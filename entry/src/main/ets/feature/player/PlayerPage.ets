@@ -197,6 +197,7 @@ export struct PlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
+  @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -13806,7 +13807,7 @@ export struct PlayerPage {
             .transition(Motion.pillFloatTransition())
           }
 
-          // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记
+          // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记（竖屏全屏支持在设置中切换「贴紧屏幕最底边」或「避让底部安全区」）
           if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 && PrefsStore.settings().hiddenBottomProgress) {
             Stack({ alignContent: Alignment.Start }) {
               Row()
@@ -13828,7 +13829,11 @@ export struct PlayerPage {
             .width('100%')
             .height(2.5)
             .position({ x: 0, y: '100%' })
-            .translate({ y: this.isPortraitFullscreen() ? -(this.bottomInset + 2.5) : -2.5 })
+            .translate({
+              y: (this.isPortraitFullscreen() && this.portraitFsProgressPos === 'safe')
+                ? -(this.bottomInset + 2.5)
+                : -2.5
+            })
             .hitTestBehavior(HitTestMode.None)
           }
 

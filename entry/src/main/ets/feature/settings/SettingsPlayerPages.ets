@@ -264,6 +264,11 @@ const PINCH_MODE_OPTS: PickOption[] = [
   { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
 ];
 
+const PORTRAIT_FS_PROGRESS_POS_OPTS: PickOption[] = [
+  { id: 'bottom', label: '贴紧屏幕最底边（默认）', desc: '竖屏全屏隐藏控件时，细进度线贴紧屏幕最底沿（与横屏全屏一致）' },
+  { id: 'safe', label: '避让底部安全区（原样式）', desc: '竖屏全屏隐藏控件时，细进度线上移避开底部手势区与屏幕圆角' }
+];
+
 const SPONSOR_ACTION_OPTS: PickOption[] = [
   { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
   { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
@@ -1730,6 +1735,16 @@ export struct SettingsGesturePage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'portraitFsProgressPos') {
+      OptionSheetContent({
+        title: '竖屏全屏进度条位置',
+        options: PORTRAIT_FS_PROGRESS_POS_OPTS,
+        selectedId: this.cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom',
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.portraitFsProgressPos = id === 'safe' ? 'safe' : 'bottom'; }, false);
+          this.sheetOpen = false;
+        }
+      })
     } else {
       OptionSheetContent({
         title: '双指缩放模式',
@@ -1874,6 +1889,15 @@ export struct SettingsGesturePage {
                 subtitle: '隐藏播放控件时，屏幕底部保留一条细进度线',
                 isOn: this.cfg.hiddenBottomProgress,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hiddenBottomProgress = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '竖屏全屏进度条位置',
+                subtitle: '隐藏控件时，选择贴紧屏幕最底边或避让底部安全区',
+                valueText: this.cfg.portraitFsProgressPos === 'safe' ? '避让安全区' : '贴紧最底边',
+                showArrow: false,
+                disabled: !this.cfg.hiddenBottomProgress,
+                onTap: () => { this.openSheet('portraitFsProgressPos'); }
               })
             }
             .width('100%')
