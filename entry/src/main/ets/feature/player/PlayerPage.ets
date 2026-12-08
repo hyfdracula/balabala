@@ -541,6 +541,7 @@ export struct PlayerPage {
 
   @State private aiSummary: AiSummaryItem | null = null;
   @State private aiLoading: boolean = false;
+  @State private aiLoadingHint: string = '';
   @State private aiError: string = '';
 
   @State private qualitySheetOpen: boolean = false;
@@ -7067,6 +7068,7 @@ export struct PlayerPage {
     this.onlineTotal = '';
     this.videoTags = [];
     this.aiSummary = null;
+    this.aiLoadingHint = '';
     this.aiError = '';
     if (!adoptingLive && PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
       this.playbackSpeed = 1.0;
@@ -9331,7 +9333,15 @@ export struct PlayerPage {
     });
   }
 
-  private async loadAiSummary(): Promise<void> {
+  private hasCustomAiApi(): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
+    return this.settingsRev >= 0 &&
+      cfg.aiApiKey.trim() !== '' &&
+      cfg.aiBaseUrl.trim() !== '' &&
+      cfg.aiModel.trim() !== '';
+  }
+
+  private async loadAiSummary(forceCustom: boolean = false): Promise<void> {
     if (this.aiLoading || this.currentBvid === '') {
       return;
     }
@@ -9340,40 +9350,92 @@ export struct PlayerPage {
       this.aiError = 'AI 总结已在设置中关闭，前往「设置 / AI 总结」即可重新开启';
       return;
     }
+    const reqSession: number = this.videoSessionSeq;
+    const reqBvid: string = this.currentBvid;
+    const reqCid: number = this.currentCid;
     this.aiLoading = true;
     this.aiError = '';
     const d: VideoDetailModel | null = this.detail;
     const title: string = d !== null ? d.title : this.param.title;
     const desc: string = d !== null ? d.desc : '';
     const cover: string = d !== null ? d.cover : this.param.cover;
+    const upMid: number = d !== null && d.ownerMid > 0 ? d.ownerMid : this.param.ownerMid;
+    const hasCustomApi: boolean =
+      cfg.aiApiKey.trim() !== '' && cfg.aiBaseUrl.trim() !== '' && cfg.aiModel.trim() !== '';
     let res: AiSummaryItem | null = null;
+    let officialMiss: boolean = false;
+    let customFailed: boolean = false;
 
-    // 1. 若用户配置了自定义模型 API Key，优先拉取 B 站字幕并调用自配模型生成高质量章节总结
-    if (cfg.aiApiKey.trim() !== '' && cfg.aiBaseUrl.trim() !== '' && cfg.aiModel.trim() !== '') {
-      const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(this.currentBvid, this.currentCid);
-      res = await AiClientApi.generateCustomSummary(cfg, this.currentBvid, title, desc, cover, cues);
+    const isStale = (): boolean =>
+      this.pageDisposed || reqSession !== this.videoSessionSeq || reqBvid !== this.currentBvid;
+
+    if (forceCustom && hasCustomApi) {
+      // 用户主动点击「改用 API」：跳过官方总结，直接调用自配模型
+      this.aiLoadingHint = '正在调用自定义模型生成总结...';
+      const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+      if (!isStale()) {
+        res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+        if (res === null) {
+          customFailed = true;
+        }
+      }
+    } else if (cfg.aiPreferOfficial || !hasCustomApi) {
+      // 默认策略：有 B 站官方 AI 总结时免费直取官方，无官方总结时再调用自定义模型 API
+      this.aiLoadingHint = '正在获取 B 站官方 AI 总结...';
+      res = await BiliVideoApi.fetchBiliAiSummary(reqBvid, reqCid, upMid, title, cover);
+      if (res === null && !isStale()) {
+        officialMiss = true;
+        if (hasCustomApi) {
+          this.aiLoadingHint = '暂无官方总结，正在调用自定义 API 生成...';
+          const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+          if (!isStale()) {
+            res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+            if (res === null) {
+              customFailed = true;
+            }
+          }
+        }
+      }
+    } else {
+      // 用户关闭「优先使用 B 站官方总结」：优先调用自配模型，失败再回退 B 站官方总结
+      this.aiLoadingHint = '正在调用自定义模型生成总结...';
+      const cues: SubtitleCue[] = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
+      if (!isStale()) {
+        res = await AiClientApi.generateCustomSummary(cfg, reqBvid, title, desc, cover, cues);
+        if (res === null && !isStale()) {
+          customFailed = true;
+          this.aiLoadingHint = '自定义模型未返回，正在尝试 B 站官方总结...';
+          res = await BiliVideoApi.fetchBiliAiSummary(reqBvid, reqCid, upMid, title, cover);
+          if (res === null) {
+            officialMiss = true;
+          }
+        }
+      }
     }
 
-    // 2. 兜底或未配置 Key 时，免费直取 B 站官方 AI 视频总结
-    if (res === null) {
-      res = await BiliVideoApi.fetchBiliAiSummary(
-        this.currentBvid,
-        this.currentCid,
-        d !== null ? d.ownerMid : this.param.ownerMid,
-        title,
-        cover
-      );
+    if (isStale()) {
+      this.aiLoading = false;
+      this.aiLoadingHint = '';
+      return;
     }
 
     this.aiLoading = false;
+    this.aiLoadingHint = '';
     if (res !== null) {
       this.aiSummary = res;
       PrefsStore.saveAiSummary(res);
       Haptics.success();
+    } else if (forceCustom && customFailed && this.aiSummary !== null) {
+      Haptics.warn();
+      Toast.err('自定义 AI 模型调用失败，已保留原官方总结');
     } else {
-      this.aiError = cfg.aiApiKey.trim() !== ''
-        ? '自定义 AI 模型调用失败或无返回，请前往「设置 / AI 总结」检查接口与密钥'
-        : '该视频暂无 B 站官方 AI 总结；可在「设置 / AI 总结」填入 DeepSeek / 百炼 / 硅基流动等密钥解锁全视频总结';
+      if (hasCustomApi) {
+        this.aiError = officialMiss
+          ? '该视频暂无 B 站官方 AI 总结，且自定义模型调用失败或无返回，请前往「设置 / AI 总结」检查接口与密钥'
+          : '自定义 AI 模型调用失败或无返回，请前往「设置 / AI 总结」检查接口与密钥';
+      } else {
+        this.aiError = '该视频暂无 B 站官方 AI 总结；可在「设置 / AI 总结」填入 DeepSeek / 百炼 / 硅基流动等密钥解锁全视频总结';
+      }
     }
   }
 
@@ -12043,7 +12105,10 @@ export struct PlayerPage {
                 hasAiSummary: this.aiSummary !== null,
                 aiSummaryText: this.aiSummary !== null ? this.aiSummary.summary : '',
                 aiSummaryOutline: this.aiSummary !== null ? this.aiSummary.outline : [],
+                aiSummarySource: this.aiSummary !== null && this.aiSummary.source !== undefined ? this.aiSummary.source : '',
+                hasCustomAiApi: this.hasCustomAiApi(),
                 aiLoading: this.aiLoading,
+                aiLoadingHint: this.aiLoadingHint,
                 aiError: this.aiError,
                 currentBvid: this.currentBvid,
                 videoTitle: this.detail !== null ? this.detail.title : this.param.title,
@@ -12053,7 +12118,10 @@ export struct PlayerPage {
                   this.aiSubMode = id;
                 },
                 onLoadAiSummary: () => {
-                  void this.loadAiSummary();
+                  void this.loadAiSummary(false);
+                },
+                onUseCustomAiSummary: () => {
+                  void this.loadAiSummary(true);
                 },
                 onSeekSecFromChat: (sec: number) => {
                   this.seekAndSync(sec * 1000, false);

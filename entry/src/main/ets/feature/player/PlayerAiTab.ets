@@ -20,7 +20,10 @@ export struct PlayerAiTabView {
   @Prop hasAiSummary: boolean = false;
   @Prop aiSummaryText: string = '';
   @Prop aiSummaryOutline: AiOutlinePart[] = [];
+  @Prop aiSummarySource: string = '';
+  @Prop hasCustomAiApi: boolean = false;
   @Prop aiLoading: boolean = false;
+  @Prop aiLoadingHint: string = '';
   @Prop aiError: string = '';
 
   @Prop currentBvid: string = '';
@@ -30,6 +33,7 @@ export struct PlayerAiTabView {
 
   onSelectSubMode: (id: string) => void = () => {};
   onLoadAiSummary: () => void = () => {};
+  onUseCustomAiSummary: () => void = () => {};
   onSeekSecFromChat: (sec: number) => void = () => {};
   onSeekSecFromOutline: (sec: number) => void = () => {};
   onOpenAiSettings: () => void = () => {};
@@ -92,7 +96,9 @@ export struct PlayerAiTabView {
                 AiFlowGlow({ radius: Tokens.rCard })
                 Column({ space: 10 }) {
                   LoadingProgress().width(30).height(30).color(Tokens.accent)
-                  Text('正在获取视频 AI 总结与章节要点...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                  Text(this.aiLoadingHint !== '' ? this.aiLoadingHint : '正在获取视频 AI 总结与章节要点...')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
                 }
                 .width('100%')
                 .padding(this.isCompactHeight
@@ -115,7 +121,32 @@ export struct PlayerAiTabView {
                     .fontSize(Tokens.fsSub)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.fg)
+                  if (this.aiSummarySource === 'official' || this.aiSummarySource === 'custom') {
+                    Text(this.aiSummarySource === 'official' ? 'B站官方' : '自定义模型')
+                      .fontSize(10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                  }
+                  Blank()
+                  if (this.aiSummarySource === 'official' && this.hasCustomAiApi) {
+                    Text('改用 API')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.dim)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onUseCustomAiSummary();
+                      })
+                  }
                 }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
                 Text(this.aiSummaryText)
                   .fontSize(Tokens.fsBody)
                   .fontColor(Tokens.fg)

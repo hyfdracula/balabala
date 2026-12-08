@@ -391,6 +391,7 @@ export interface AppSettings {
 
   // AI 总结与转写模型
   aiSummaryOn: boolean;
+  aiPreferOfficial: boolean; // 有 B 站官方 AI 总结时优先免费使用官方，无官方总结时再调用自定义 API
   aiProvider: string; // 'deepseek' | 'bailian' | 'siliconflow' | 'zhipu' | 'custom'
   aiBaseUrl: string;
   aiModel: string;
@@ -656,6 +657,7 @@ export function defaultAppSettings(): AppSettings {
     hideMessageEntry: false,
 
     aiSummaryOn: true,
+    aiPreferOfficial: true,
     aiProvider: 'deepseek',
     aiBaseUrl: 'https://api.deepseek.com',
     aiModel: 'deepseek-chat',
@@ -1768,6 +1770,7 @@ export class PrefsStore {
         out.hideMessageEntry = mergeBool('hideMessageEntry', def.hideMessageEntry);
 
         out.aiSummaryOn = mergeBool('aiSummaryOn', def.aiSummaryOn);
+        out.aiPreferOfficial = mergeBool('aiPreferOfficial', def.aiPreferOfficial);
         out.aiProvider = mergeStr('aiProvider', def.aiProvider);
         out.aiBaseUrl = mergeStr('aiBaseUrl', def.aiBaseUrl);
         out.aiModel = mergeStr('aiModel', def.aiModel);

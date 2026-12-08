@@ -1612,11 +1612,14 @@ export class BiliVideoApi {
       return null;
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
-    const modelRes: Record<string, Object> | null = data !== null ? asObj(data['model_result']) : null;
+    if (data === null || asNum(data['code'], 0) !== 0) {
+      return null;
+    }
+    const modelRes: Record<string, Object> | null = asObj(data['model_result']);
     if (modelRes === null) {
       return null;
     }
-    const summaryText: string = asStr(modelRes['summary']);
+    const summaryText: string = asStr(modelRes['summary']).trim();
     const outline: AiOutlinePart[] = [];
     const rawOutline = modelRes['outline'];
     if (Array.isArray(rawOutline)) {
@@ -1631,7 +1634,7 @@ export class BiliVideoApi {
           for (let j = 0; j < rawPts.length; j++) {
             const pObj: Record<string, Object> | null = asObj(rawPts[j] as Object);
             if (pObj !== null) {
-              const txt: string = asStr(pObj['content']);
+              const txt: string = asStr(pObj['content']).trim();
               if (txt !== '') {
                 pts.push(txt);
               }
@@ -1654,7 +1657,8 @@ export class BiliVideoApi {
       cover: cover,
       summary: summaryText,
       outline: outline,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      source: 'official'
     };
   }
 

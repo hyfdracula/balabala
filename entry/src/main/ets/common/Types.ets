@@ -439,6 +439,7 @@ export interface AiSummaryItem {
   summary: string;
   outline: AiOutlinePart[];
   updatedAt: number;
+  source?: string; // 'official' | 'custom'
 }
 
 export interface AiOutlinePart {

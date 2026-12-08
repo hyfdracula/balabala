@@ -1445,6 +1445,14 @@ export struct SettingsAiSummaryPage {
                 isOn: this.cfg.aiSummaryOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiSummaryOn = v; }); }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '优先使用 B 站官方总结',
+                subtitle: '有 B 站官方 AI 总结时免费直取，无官方总结时再调用自定义模型 API',
+                isOn: this.cfg.aiPreferOfficial,
+                disabled: !this.cfg.aiSummaryOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiPreferOfficial = v; }); }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -1481,7 +1489,7 @@ export struct SettingsAiSummaryPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            Text('选择服务商后会自动填入接口地址与默认模型；接口需兼容 OpenAI Chat Completions。未填写 API Key 时仍可免费读取 B 站官方 AI 总结。')
+            Text('选择服务商后会自动填入接口地址与默认模型；接口需兼容 OpenAI Chat Completions。开启「优先使用 B 站官方总结」时，仅在视频无官方总结时才调用 API；未填写 API Key 也可免费读取 B 站官方 AI 总结。')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
               .lineHeight(17)

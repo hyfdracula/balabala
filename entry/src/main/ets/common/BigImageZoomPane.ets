@@ -6,15 +6,16 @@ import { Motion } from './Motion';
 
 const ZOOM_MIN: number = 1.0;
 const ZOOM_MAX: number = 5.0;
+const ZOOM_LONG_MAX: number = 14.0;
 const ZOOM_ACTIVE_EPS: number = 1.02;
 const ZOOM_SNAP_RESET_EPS: number = 1.05;
 const ZOOM_RUBBER_MIN: number = 0.75;
-const ZOOM_RUBBER_MAX: number = 5.5;
 const PAN_RUBBER_MAX_VP: number = 48;
 const FLING_CURVE: ICurve = curves.cubicBezierCurve(0.16, 0.84, 0.32, 1.0);
 
 interface PanBounds {
   maxX: number;
+  minY: number;
   maxY: number;
 }
 
@@ -33,12 +34,15 @@ export struct BigImageZoomPane {
   @Prop @Watch('onActiveChange') activeIndex: number = 0;
   @Prop @Watch('onViewportResize') viewW: number = 390;
   @Prop @Watch('onViewportResize') viewH: number = 844;
+  @Prop @Watch('onViewportResize') topChromeInset: number = 0;
+  @Prop @Watch('onViewportResize') bottomChromeInset: number = 0;
   @Prop @Watch('onResetSeqChange') resetSeq: number = 0;
   @Prop disabled: boolean = false;
 
   onDecodedSize: (idx: number, natW: number, natH: number) => void = () => {};
   onZoomChange: (idx: number, zoomed: boolean, scale: number) => void = () => {};
   onPinchStateChange: (idx: number, pinching: boolean) => void = () => {};
+  onPanStateChange: (idx: number, panning: boolean, panY: number, vertPanned: boolean) => void = () => {};
   onLoadingStateChange: (idx: number, loading: boolean, degraded: boolean) => void = () => {};
   onSingleTap: () => void = () => {};
 
@@ -63,6 +67,13 @@ export struct BigImageZoomPane {
   private lastPanEndAt: number = 0;
   private lastReportedZoomed: boolean = false;
   private lastReportedScaleTenths: number = 10;
+  private lastReportedPanning: boolean = false;
+  private lastReportedVertPanned: boolean = false;
+  private lastReportedPanYInt: number = 0;
+  private touchDownX: number = 0;
+  private touchDownY: number = 0;
+  private touchMovedTooFar: boolean = false;
+  private panOrPinchInTouch: boolean = false;
   private loadedUrls: Set<string> = new Set<string>();
   private loadSeq: number = 0;
   private loadingHintActive: boolean = false;
@@ -82,6 +93,10 @@ export struct BigImageZoomPane {
     if (this.isPinching) {
       this.isPinching = false;
       this.onPinchStateChange(this.slideIndex, false);
+    }
+    if (this.isPanning) {
+      this.isPanning = false;
+      this.reportPanState(true);
     }
   }
 
@@ -182,6 +197,7 @@ export struct BigImageZoomPane {
   private onActiveChange(): void {
     if (this.activeIndex === this.slideIndex) {
       this.onLoadingStateChange(this.slideIndex, this.loadingHintActive, this.fallbackLevel > 0);
+      this.reportPanState(true);
       return;
     }
     if (this.isPinching) {
@@ -189,6 +205,9 @@ export struct BigImageZoomPane {
       this.onPinchStateChange(this.slideIndex, false);
     }
     this.isPanning = false;
+    this.lastReportedPanning = false;
+    this.lastReportedVertPanned = false;
+    this.lastReportedPanYInt = 0;
     if (this.zoomScale !== ZOOM_MIN || this.panX !== 0 || this.panY !== 0) {
       this.zoomScale = ZOOM_MIN;
       this.panX = 0;
@@ -199,14 +218,10 @@ export struct BigImageZoomPane {
   }
 
   private onViewportResize(): void {
-    if (this.zoomScale <= ZOOM_ACTIVE_EPS) {
-      this.panX = 0;
-      this.panY = 0;
-      return;
-    }
     const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
-    this.panX = Math.max(-bounds.maxX, Math.min(bounds.maxX, this.panX));
-    this.panY = Math.max(-bounds.maxY, Math.min(bounds.maxY, this.panY));
+    this.panX = bounds.maxX <= 0.5 ? 0 : this.clampRange(this.panX, -bounds.maxX, bounds.maxX);
+    this.panY = (bounds.maxY - bounds.minY) <= 0.5 ? 0 : this.clampRange(this.panY, bounds.minY, bounds.maxY);
+    this.reportPanState(false);
   }
 
   private onResetSeqChange(): void {
@@ -218,6 +233,23 @@ export struct BigImageZoomPane {
     }
   }
 
+  private fitWidthScale(): number {
+    const w: number = this.safeViewW();
+    const h: number = this.safeViewH();
+    if (this.natW <= 0 || this.natH <= 0) {
+      return 1;
+    }
+    const base: HeroRectVp = HeroTransition.computeImageTargetRect(this.natW, this.natH, w, h);
+    if (base.width <= 1) {
+      return 1;
+    }
+    return Math.max(1, w / base.width);
+  }
+
+  private effectiveZoomMax(): number {
+    return Math.min(ZOOM_LONG_MAX, Math.max(ZOOM_MAX, this.fitWidthScale() * 2.2));
+  }
+
   private panBoundsFor(scale: number): PanBounds {
     const w: number = this.safeViewW();
     const h: number = this.safeViewH();
@@ -226,22 +258,62 @@ export struct BigImageZoomPane {
       : { left: 0, top: 0, width: w, height: h };
     const scaledW: number = base.width * scale;
     const scaledH: number = base.height * scale;
+    const maxX: number = Math.max(0, (scaledW - w) * 0.5);
+    const bottomPad: number = Math.min(Math.max(0, this.bottomChromeInset), h * 0.38);
+    const topPad: number = Math.min(Math.max(0, this.topChromeInset), h * 0.30);
+    // 底部按钮避让：长图或满屏竖图在 1.0x 与放大态均允许向上拖动，使底边完整露出在「原图 / 保存图片」按钮上方
+    const minY: number = Math.min(0, (h - scaledH) * 0.5 - bottomPad);
+    // 顶部避让：放大态允许向下拖动避让状态栏与关闭钮；1.0x 原比例顶边维持 0，完整保留下拉关闭手势
+    const maxY: number = scale > ZOOM_ACTIVE_EPS
+      ? Math.max(0, topPad - (h - scaledH) * 0.5)
+      : 0;
     return {
-      maxX: Math.max(0, (scaledW - w) * 0.5),
-      maxY: Math.max(0, (scaledH - h) * 0.5)
+      maxX: maxX,
+      minY: minY,
+      maxY: maxY
     };
   }
 
-  private softClamp(val: number, maxAbs: number): number {
-    if (val > maxAbs) {
-      const over: number = val - maxAbs;
-      return maxAbs + Math.min(PAN_RUBBER_MAX_VP, over * 0.32);
+  private canPanAtCurrentScale(): boolean {
+    const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
+    return this.zoomScale > ZOOM_ACTIVE_EPS || bounds.maxX > 1 || (bounds.maxY - bounds.minY) > 1;
+  }
+
+  private isVerticallyPanned(): boolean {
+    const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
+    return this.panY < (bounds.maxY - 2) && (bounds.maxY - bounds.minY) > 1;
+  }
+
+  private clampRange(val: number, minVal: number, maxVal: number): number {
+    return Math.max(minVal, Math.min(maxVal, val));
+  }
+
+  private softClampRange(val: number, minVal: number, maxVal: number): number {
+    if (val > maxVal) {
+      const over: number = val - maxVal;
+      return maxVal + Math.min(PAN_RUBBER_MAX_VP, over * 0.32);
     }
-    if (val < -maxAbs) {
-      const over: number = -maxAbs - val;
-      return -maxAbs - Math.min(PAN_RUBBER_MAX_VP, over * 0.32);
+    if (val < minVal) {
+      const over: number = minVal - val;
+      return minVal - Math.min(PAN_RUBBER_MAX_VP, over * 0.32);
     }
     return val;
+  }
+
+  private reportPanState(force: boolean = false): void {
+    const vertPanned: boolean = this.isVerticallyPanned();
+    const panYInt: number = Math.round(this.panY);
+    if (
+      force ||
+      this.isPanning !== this.lastReportedPanning ||
+      vertPanned !== this.lastReportedVertPanned ||
+      panYInt !== this.lastReportedPanYInt
+    ) {
+      this.lastReportedPanning = this.isPanning;
+      this.lastReportedVertPanned = vertPanned;
+      this.lastReportedPanYInt = panYInt;
+      this.onPanStateChange(this.slideIndex, this.isPanning, this.panY, vertPanned);
+    }
   }
 
   private reportZoomState(scale: number, force: boolean = false): void {
@@ -255,10 +327,10 @@ export struct BigImageZoomPane {
   }
 
   private animateZoomTo(targetScale: number, targetPanX: number, targetPanY: number, useOpenSpring: boolean = false): void {
-    const clampedS: number = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, targetScale));
+    const clampedS: number = Math.max(ZOOM_MIN, Math.min(this.effectiveZoomMax(), targetScale));
     const bounds: PanBounds = this.panBoundsFor(clampedS);
-    const finalX: number = clampedS <= ZOOM_ACTIVE_EPS ? 0 : Math.max(-bounds.maxX, Math.min(bounds.maxX, targetPanX));
-    const finalY: number = clampedS <= ZOOM_ACTIVE_EPS ? 0 : Math.max(-bounds.maxY, Math.min(bounds.maxY, targetPanY));
+    const finalX: number = bounds.maxX <= 0.5 ? 0 : this.clampRange(targetPanX, -bounds.maxX, bounds.maxX);
+    const finalY: number = (bounds.maxY - bounds.minY) <= 0.5 ? 0 : this.clampRange(targetPanY, bounds.minY, bounds.maxY);
     const animOpts: AnimateParam = useOpenSpring
       ? { curve: HeroTransition.imageOpenSpring }
       : Motion.flagshipFollow();
@@ -274,6 +346,7 @@ export struct BigImageZoomPane {
       this.panY = finalY;
     }
     this.reportZoomState(clampedS, true);
+    this.reportPanState(true);
   }
 
   private handleMainComplete(w: number, h: number, status: number | undefined, urlSnapshot: string): void {
@@ -286,7 +359,7 @@ export struct BigImageZoomPane {
         this.natW = w;
         this.natH = h;
         this.onDecodedSize(this.slideIndex, w, h);
-        if (sizeChanged && this.zoomScale > ZOOM_ACTIVE_EPS) {
+        if (sizeChanged && (this.zoomScale > ZOOM_ACTIVE_EPS || this.panX !== 0 || this.panY !== 0)) {
           this.onViewportResize();
         }
       }
@@ -342,7 +415,12 @@ export struct BigImageZoomPane {
     if (this.disabled) {
       return;
     }
-    this.isPanning = false;
+    if (this.isPanning) {
+      this.isPanning = false;
+      this.reportPanState(true);
+    }
+    this.touchMovedTooFar = true;
+    this.panOrPinchInTouch = true;
     this.isPinching = true;
     this.pinchHitEdge = false;
     this.onPinchStateChange(this.slideIndex, true);
@@ -365,14 +443,16 @@ export struct BigImageZoomPane {
     if (!Number.isFinite(ev.scale) || ev.scale <= 0) {
       return;
     }
+    const maxZoom: number = this.effectiveZoomMax();
+    const rubberMax: number = maxZoom * 1.12;
     const rawS: number = this.pinchStartScale * ev.scale;
     let nextS: number = rawS;
     if (rawS < ZOOM_MIN) {
       nextS = Math.max(ZOOM_RUBBER_MIN, ZOOM_MIN - (ZOOM_MIN - rawS) * 0.45);
-    } else if (rawS > ZOOM_MAX) {
-      nextS = Math.min(ZOOM_RUBBER_MAX, ZOOM_MAX + (rawS - ZOOM_MAX) * 0.30);
+    } else if (rawS > maxZoom) {
+      nextS = Math.min(rubberMax, maxZoom + (rawS - maxZoom) * 0.30);
     }
-    const atEdge: boolean = rawS <= ZOOM_MIN || rawS >= ZOOM_MAX;
+    const atEdge: boolean = rawS <= ZOOM_MIN || rawS >= maxZoom;
     if (atEdge && !this.pinchHitEdge) {
       this.pinchHitEdge = true;
       Haptics.tick();
@@ -391,12 +471,13 @@ export struct BigImageZoomPane {
 
     this.zoomScale = nextS;
     if (nextS <= ZOOM_MIN) {
+      const baseBounds: PanBounds = this.panBoundsFor(ZOOM_MIN);
       this.panX = Math.max(-PAN_RUBBER_MAX_VP, Math.min(PAN_RUBBER_MAX_VP, targetPanX * 0.32));
-      this.panY = Math.max(-PAN_RUBBER_MAX_VP, Math.min(PAN_RUBBER_MAX_VP, targetPanY * 0.32));
+      this.panY = this.softClampRange(targetPanY, baseBounds.minY, baseBounds.maxY);
     } else {
       const bounds: PanBounds = this.panBoundsFor(nextS);
-      this.panX = this.softClamp(targetPanX, bounds.maxX);
-      this.panY = this.softClamp(targetPanY, bounds.maxY);
+      this.panX = this.softClampRange(targetPanX, -bounds.maxX, bounds.maxX);
+      this.panY = this.softClampRange(targetPanY, bounds.minY, bounds.maxY);
     }
     this.reportZoomState(nextS, false);
   }
@@ -412,37 +493,50 @@ export struct BigImageZoomPane {
       this.animateZoomTo(ZOOM_MIN, 0, 0);
       return;
     }
-    const clampedS: number = Math.min(ZOOM_MAX, this.zoomScale);
+    const clampedS: number = Math.min(this.effectiveZoomMax(), this.zoomScale);
     const bounds: PanBounds = this.panBoundsFor(clampedS);
-    const clampedX: number = Math.max(-bounds.maxX, Math.min(bounds.maxX, this.panX));
-    const clampedY: number = Math.max(-bounds.maxY, Math.min(bounds.maxY, this.panY));
+    const clampedX: number = this.clampRange(this.panX, -bounds.maxX, bounds.maxX);
+    const clampedY: number = this.clampRange(this.panY, bounds.minY, bounds.maxY);
     if (clampedS !== this.zoomScale || clampedX !== this.panX || clampedY !== this.panY) {
       this.animateZoomTo(clampedS, clampedX, clampedY);
     } else {
       this.reportZoomState(clampedS, true);
+      this.reportPanState(true);
     }
   }
 
   private handlePanStart(ev: GestureEvent): void {
-    if (this.disabled || this.isPinching || this.zoomScale <= ZOOM_ACTIVE_EPS || ev.fingerList.length >= 2) {
-      this.isPanning = false;
+    if (this.disabled || this.isPinching || !this.canPanAtCurrentScale() || ev.fingerList.length >= 2) {
+      if (this.isPanning) {
+        this.isPanning = false;
+        this.reportPanState(true);
+      }
       return;
     }
+    this.touchMovedTooFar = true;
+    this.panOrPinchInTouch = true;
     this.isPanning = true;
     this.panStartX = this.panX;
     this.panStartY = this.panY;
+    this.reportPanState(true);
   }
 
   private handlePanUpdate(ev: GestureEvent): void {
-    if (!this.isPanning || this.disabled || this.isPinching || this.zoomScale <= ZOOM_ACTIVE_EPS || ev.fingerList.length >= 2) {
-      if (this.isPinching || ev.fingerList.length >= 2) {
+    if (!this.isPanning || this.disabled || this.isPinching || !this.canPanAtCurrentScale() || ev.fingerList.length >= 2) {
+      if (this.isPanning && (this.isPinching || this.disabled || !this.canPanAtCurrentScale() || ev.fingerList.length >= 2)) {
         this.isPanning = false;
+        this.reportPanState(true);
       }
       return;
     }
     const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
-    this.panX = this.softClamp(this.panStartX + ev.offsetX, bounds.maxX);
-    this.panY = this.softClamp(this.panStartY + ev.offsetY, bounds.maxY);
+    this.panX = bounds.maxX > 0.5
+      ? this.softClampRange(this.panStartX + ev.offsetX, -bounds.maxX, bounds.maxX)
+      : 0;
+    this.panY = (bounds.maxY - bounds.minY) > 0.5
+      ? this.softClampRange(this.panStartY + ev.offsetY, bounds.minY, bounds.maxY)
+      : 0;
+    this.reportPanState(false);
   }
 
   private handlePanEnd(ev: GestureEvent | null): void {
@@ -451,27 +545,34 @@ export struct BigImageZoomPane {
     }
     this.isPanning = false;
     this.lastPanEndAt = Date.now();
-    if (this.zoomScale <= ZOOM_ACTIVE_EPS) {
+    const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
+    if (bounds.maxX <= 0.5 && (bounds.maxY - bounds.minY) <= 0.5) {
       this.animateZoomTo(ZOOM_MIN, 0, 0);
       return;
     }
-    const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
     let carryX: number = 0;
     let carryY: number = 0;
+    const maxCarryY: number = (bounds.maxY - bounds.minY) > this.safeViewH() ? 460 : 260;
     if (ev !== null) {
       const vx: number = Number.isFinite(ev.velocityX) ? ev.velocityX : 0;
       const vy: number = Number.isFinite(ev.velocityY) ? ev.velocityY : 0;
-      if (Math.abs(vx) > 120) {
+      if (bounds.maxX > 0.5 && Math.abs(vx) > 120) {
         carryX = Math.max(-260, Math.min(260, vx * 0.14));
       }
-      if (Math.abs(vy) > 120) {
-        carryY = Math.max(-260, Math.min(260, vy * 0.14));
+      if ((bounds.maxY - bounds.minY) > 0.5 && Math.abs(vy) > 120) {
+        carryY = Math.max(-maxCarryY, Math.min(maxCarryY, vy * 0.16));
       }
     }
-    const targetX: number = Math.max(-bounds.maxX, Math.min(bounds.maxX, this.panX + carryX));
-    const targetY: number = Math.max(-bounds.maxY, Math.min(bounds.maxY, this.panY + carryY));
+    const targetX: number = bounds.maxX > 0.5
+      ? this.clampRange(this.panX + carryX, -bounds.maxX, bounds.maxX)
+      : 0;
+    const targetY: number = (bounds.maxY - bounds.minY) > 0.5
+      ? this.clampRange(this.panY + carryY, bounds.minY, bounds.maxY)
+      : 0;
     if (Math.abs(targetX - this.panX) > 0.5 || Math.abs(targetY - this.panY) > 0.5) {
-      const overEdge: boolean = Math.abs(this.panX) > bounds.maxX || Math.abs(this.panY) > bounds.maxY;
+      const overEdge: boolean = Math.abs(this.panX) > bounds.maxX ||
+        this.panY < bounds.minY ||
+        this.panY > bounds.maxY;
       const animOpts: AnimateParam = overEdge
         ? Motion.flagshipFollow()
         : { duration: 240, curve: FLING_CURVE };
@@ -485,6 +586,7 @@ export struct BigImageZoomPane {
         this.panY = targetY;
       }
     }
+    this.reportPanState(true);
   }
 
   private handleDoubleTap(ev: GestureEvent): void {
@@ -512,25 +614,30 @@ export struct BigImageZoomPane {
       ? HeroTransition.computeImageTargetRect(this.natW, this.natH, w, h)
       : { left: 0, top: 0, width: w, height: h };
     let targetScale: number = 2.5;
-    if (base.width > 0 && base.width < w * 0.65) {
-      targetScale = Math.min(4.0, Math.max(2.5, (w / base.width) * 1.02));
+    const fitW: number = this.fitWidthScale();
+    if (fitW > 1.22) {
+      // 长竖图双击精准贴满屏宽，避免过度裁切两侧内容或超长图倍率不足
+      targetScale = Math.min(this.effectiveZoomMax(), Math.max(1.8, fitW));
     } else if (base.height > 0 && base.height < h * 0.45) {
       targetScale = Math.min(3.5, Math.max(2.5, (h / base.height) * 0.72));
     }
 
     const fx: number = tapX - w * 0.5;
     const fy: number = tapY - h * 0.5;
-    const targetPanX: number = fx - targetScale * fx;
-    const targetPanY: number = fy - targetScale * fy;
+    const safeCurScale: number = Math.max(0.2, this.zoomScale);
+    const localX: number = (fx - this.panX) / safeCurScale;
+    const localY: number = (fy - this.panY) / safeCurScale;
+    const targetPanX: number = fx - targetScale * localX;
+    const targetPanY: number = fy - targetScale * localY;
     this.animateZoomTo(targetScale, targetPanX, targetPanY, true);
   }
 
   private handleSingleTap(): void {
-    if (this.disabled || this.isPinching || this.isPanning) {
+    if (this.disabled || this.isPinching || this.isPanning || this.touchMovedTooFar || this.panOrPinchInTouch) {
       return;
     }
     const now: number = Date.now();
-    if ((now - this.lastPinchEndAt) < 160 || (now - this.lastPanEndAt) < 140) {
+    if ((now - this.lastPinchEndAt) < 520 || (now - this.lastPanEndAt) < 520) {
       return;
     }
     this.onSingleTap();
@@ -585,10 +692,60 @@ export struct BigImageZoomPane {
     .width('100%')
     .height('100%')
     .clip(true)
+    .onTouch((ev: TouchEvent) => {
+      if (ev.type === TouchType.Down) {
+        if (ev.touches.length === 1) {
+          this.touchDownX = ev.touches[0].windowX;
+          this.touchDownY = ev.touches[0].windowY;
+          this.touchMovedTooFar = false;
+          this.panOrPinchInTouch = false;
+        } else if (ev.touches.length >= 2) {
+          this.touchMovedTooFar = true;
+          this.panOrPinchInTouch = true;
+        }
+      } else if (ev.type === TouchType.Move) {
+        if (ev.touches.length >= 2) {
+          this.touchMovedTooFar = true;
+          this.panOrPinchInTouch = true;
+        } else if (ev.touches.length > 0 && !this.touchMovedTooFar) {
+          const mdx: number = ev.touches[0].windowX - this.touchDownX;
+          const mdy: number = ev.touches[0].windowY - this.touchDownY;
+          if ((mdx * mdx + mdy * mdy) > 144) {
+            this.touchMovedTooFar = true;
+          }
+        }
+      }
+    })
     .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
-      if (current.getType() === GestureControl.GestureType.PAN_GESTURE && !current.isBuiltIn()) {
-        if (this.zoomScale <= ZOOM_ACTIVE_EPS || this.isPinching || this.disabled || event.fingerList.length >= 2) {
+      if (current.getType() === GestureControl.GestureType.TAP_GESTURE && !current.isBuiltIn()) {
+        if (this.isPinching || this.isPanning || this.touchMovedTooFar || this.panOrPinchInTouch) {
           return GestureJudgeResult.REJECT;
+        }
+      }
+      if (current.getType() === GestureControl.GestureType.PAN_GESTURE && !current.isBuiltIn()) {
+        if (this.isPinching || this.disabled || event.fingerList.length >= 2) {
+          return GestureJudgeResult.REJECT;
+        }
+        const bounds: PanBounds = this.panBoundsFor(this.zoomScale);
+        const canPanX: boolean = bounds.maxX > 1;
+        const canPanY: boolean = (bounds.maxY - bounds.minY) > 1;
+        const isZoomed: boolean = this.zoomScale > ZOOM_ACTIVE_EPS;
+        if (!isZoomed && !canPanX && !canPanY) {
+          return GestureJudgeResult.REJECT;
+        }
+        if (!isZoomed && !canPanX) {
+          // 1.0x 满屏竖图/长图仅拦截纵向拖动：横向主导完整放行给 Swiper 切图，顶边下拉完整放行给外层下拉关闭
+          const panEvt: PanGestureEvent = event as PanGestureEvent;
+          const dx: number = Number.isFinite(panEvt.offsetX) ? panEvt.offsetX : 0;
+          const dy: number = Number.isFinite(panEvt.offsetY) ? panEvt.offsetY : 0;
+          const absX: number = Math.abs(dx);
+          const absY: number = Math.abs(dy);
+          if (absX > 0 && absX > absY * 1.15) {
+            return GestureJudgeResult.REJECT;
+          }
+          if (dy > 0 && absY >= absX && this.panY >= (bounds.maxY - 2)) {
+            return GestureJudgeResult.REJECT;
+          }
         }
       }
       return GestureJudgeResult.CONTINUE;

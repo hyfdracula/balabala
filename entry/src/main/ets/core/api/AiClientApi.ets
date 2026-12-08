@@ -316,7 +316,8 @@ export class AiClientApi {
         cover: cover,
         summary: content.substring(0, 600),
         outline: [],
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        source: 'custom'
       };
     } catch (_e) {
       return null;
@@ -366,7 +367,8 @@ export class AiClientApi {
         cover: cover,
         summary: summary !== '' ? summary : '已完成本视频 AI 章节提炼',
         outline: outline,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        source: 'custom'
       };
     } catch (_e) {
       return null;

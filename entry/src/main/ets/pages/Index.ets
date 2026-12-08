@@ -145,6 +145,8 @@ struct Index {
   @State private bigImgQualityMenuOpen: boolean = false;
   @State private bigImgZoomed: boolean = false;
   @State private bigImgPinching: boolean = false;
+  @State private bigImgPanning: boolean = false;
+  @State private bigImgVertPanned: boolean = false;
   @State private bigImgCurScale: number = 1;
   @State private bigImgZoomResetSeq: number = 0;
   @State private bigImgChromeHidden: boolean = false;
@@ -157,11 +159,13 @@ struct Index {
   private bigImgNatSizes: Map<number, BigImgNaturalSize> = new Map<number, BigImgNaturalSize>();
   private bigImgNatW: number = 0;
   private bigImgNatH: number = 0;
+  private bigImgCurPanY: number = 0;
   private bigImgAnimSeq: number = 0;
   private bigImgSwiping: boolean = false;
   private bigImgSwipeAnimating: boolean = false;
   private bigImgLastDragEndAt: number = 0;
   private bigImgLastSwipeEndAt: number = 0;
+  private bigImgLastPanEndAt: number = 0;
   private bigImgTimers: number[] = [];
   private bigImgHandoffTimer: number = -1;
   private bigImgSwipeGuardTimer: number = -1;
@@ -463,11 +467,14 @@ struct Index {
   }
 
   private canTapCloseBigImg(): boolean {
-    if (this.bigImgDragging || this.bigImgSwiping || this.bigImgClosing || this.bigImgPinching || this.bigImgZoomed) {
+    if (this.bigImgDragging || this.bigImgSwiping || this.bigImgClosing ||
+      this.bigImgPinching || this.bigImgPanning || this.bigImgZoomed) {
       return false;
     }
     const now: number = Date.now();
-    if ((now - this.bigImgLastDragEndAt) < 180 || (now - this.bigImgLastSwipeEndAt) < 180) {
+    if ((now - this.bigImgLastDragEndAt) < 420 ||
+      (now - this.bigImgLastSwipeEndAt) < 420 ||
+      (now - this.bigImgLastPanEndAt) < 520) {
       return false;
     }
     return true;
@@ -479,6 +486,16 @@ struct Index {
 
   private effectiveBigImgH(): number {
     return this.winHeightVp > 100 ? this.winHeightVp : HeroTransition.currentWinH();
+  }
+
+  private effectiveBigImgTopChromeInset(): number {
+    return this.topInset + 56;
+  }
+
+  private effectiveBigImgBottomChromeInset(): number {
+    const baseBottom: number = Math.max(24, this.bottomInset + 18) + 40;
+    const dotsExtra: number = (this.bigImgUrls.length > 1 && this.bigImgUrls.length <= 9) ? 26 : 0;
+    return baseBottom + dotsExtra + 20;
   }
 
   private effectiveBigImgChromeOpacity(): number {
@@ -555,6 +572,24 @@ struct Index {
     }
   }
 
+  private handleBigImgPanState(idx: number, panning: boolean, panY: number, vertPanned: boolean): void {
+    if (idx !== this.bigImgDisplayIndex) {
+      return;
+    }
+    if (this.bigImgPanning && !panning) {
+      this.bigImgLastPanEndAt = Date.now();
+    }
+    this.bigImgPanning = panning;
+    this.bigImgVertPanned = vertPanned;
+    this.bigImgCurPanY = panY;
+    if (panning) {
+      this.bigImgQualityMenuOpen = false;
+      if (this.bigImgDragging) {
+        this.resetBigImgDragImmediate();
+      }
+    }
+  }
+
   private handleBigImgLoadingState(idx: number, loading: boolean, _degraded: boolean): void {
     if (idx !== this.bigImgDisplayIndex) {
       return;
@@ -587,6 +622,9 @@ struct Index {
       this.bigImgDisplayIndex = nextIdx;
       this.bigImgZoomed = false;
       this.bigImgPinching = false;
+      this.bigImgPanning = false;
+      this.bigImgVertPanned = false;
+      this.bigImgCurPanY = 0;
       this.bigImgCurScale = 1;
       this.bigImgChromeHidden = false;
       this.bigImgQualityMenuOpen = false;
@@ -657,6 +695,9 @@ struct Index {
     this.bigImgSwipeAnimating = false;
     this.bigImgZoomed = false;
     this.bigImgPinching = false;
+    this.bigImgPanning = false;
+    this.bigImgVertPanned = false;
+    this.bigImgCurPanY = 0;
     this.bigImgCurScale = 1;
     this.bigImgChromeHidden = false;
     this.bigImgQualityMenuOpen = false;
@@ -833,6 +874,9 @@ struct Index {
     this.bigImgContentVisible = false;
     this.bigImgZoomed = false;
     this.bigImgPinching = false;
+    this.bigImgPanning = false;
+    this.bigImgVertPanned = false;
+    this.bigImgCurPanY = 0;
     this.bigImgCurScale = 1;
     this.bigImgChromeHidden = false;
     this.bigImgQualityMenuOpen = false;
@@ -1213,6 +1257,7 @@ struct Index {
     Haptics.soft();
     this.bigImgClosing = true;
     this.bigImgDragging = false;
+    this.bigImgPanning = false;
     this.bigImgSwiping = false;
     this.bigImgSwipeAnimating = false;
     this.bigImgQualityMenuOpen = false;
@@ -1246,7 +1291,7 @@ struct Index {
           : this.viewerImgUrl;
         this.viewerImgUrl = curUrl;
         this.bigImgBoxX = startRect.left;
-        this.bigImgBoxY = startRect.top;
+        this.bigImgBoxY = startRect.top + this.bigImgCurPanY;
         this.bigImgBoxW = startRect.width;
         this.bigImgBoxH = startRect.height;
         this.bigImgBoxRadius = 0;
@@ -1360,6 +1405,8 @@ struct Index {
               activeIndex: this.bigImgDisplayIndex,
               viewW: this.effectiveBigImgW(),
               viewH: this.effectiveBigImgH(),
+              topChromeInset: this.effectiveBigImgTopChromeInset(),
+              bottomChromeInset: this.effectiveBigImgBottomChromeInset(),
               resetSeq: this.bigImgZoomResetSeq,
               disabled: this.bigImgClosing || this.bigImgHeroStage || !this.bigImgContentVisible,
               onDecodedSize: (i: number, w: number, h: number) => {
@@ -1370,6 +1417,9 @@ struct Index {
               },
               onPinchStateChange: (i: number, pinching: boolean) => {
                 this.handleBigImgPinchState(i, pinching);
+              },
+              onPanStateChange: (i: number, panning: boolean, panY: number, vertPanned: boolean) => {
+                this.handleBigImgPanState(i, panning, panY, vertPanned);
               },
               onLoadingStateChange: (i: number, loading: boolean, degraded: boolean) => {
                 this.handleBigImgLoadingState(i, loading, degraded);
@@ -1392,7 +1442,7 @@ struct Index {
         .disableSwipe(this.bigImgDragging || this.bigImgClosing || this.bigImgHeroStage || this.bigImgZoomed || this.bigImgPinching)
         .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
           if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
-            if (this.bigImgZoomed || this.bigImgPinching || this.bigImgDragging || event.fingerList.length >= 2) {
+            if (this.bigImgZoomed || this.bigImgPinching || this.bigImgDragging || this.bigImgPanning || event.fingerList.length >= 2) {
               return GestureJudgeResult.REJECT;
             }
           }
@@ -1450,6 +1500,8 @@ struct Index {
             activeIndex: 0,
             viewW: this.effectiveBigImgW(),
             viewH: this.effectiveBigImgH(),
+            topChromeInset: this.effectiveBigImgTopChromeInset(),
+            bottomChromeInset: this.effectiveBigImgBottomChromeInset(),
             resetSeq: this.bigImgZoomResetSeq,
             disabled: this.bigImgClosing || this.bigImgHeroStage || !this.bigImgContentVisible,
             onDecodedSize: (i: number, w: number, h: number) => {
@@ -1460,6 +1512,9 @@ struct Index {
             },
             onPinchStateChange: (i: number, pinching: boolean) => {
               this.handleBigImgPinchState(i, pinching);
+            },
+            onPanStateChange: (i: number, panning: boolean, panY: number, vertPanned: boolean) => {
+              this.handleBigImgPanState(i, panning, panY, vertPanned);
             },
             onLoadingStateChange: (i: number, loading: boolean, degraded: boolean) => {
               this.handleBigImgLoadingState(i, loading, degraded);
@@ -1715,7 +1770,8 @@ struct Index {
       PanGesture({ direction: PanDirection.Down, distance: 12 })
         .onActionStart((ev: GestureEvent) => {
           if (this.bigImgClosing || this.savingBigImg || this.bigImgSwiping ||
-            this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2) {
+            this.bigImgZoomed || this.bigImgPinching || this.bigImgPanning || this.bigImgVertPanned ||
+            ev.fingerList.length >= 2) {
             return;
           }
           if (this.bigImgUrls.length > 1 && Math.abs(ev.offsetX) > Math.abs(ev.offsetY)) {
@@ -1726,8 +1782,9 @@ struct Index {
         })
         .onActionUpdate((ev: GestureEvent) => {
           if (!this.bigImgDragging || this.bigImgClosing || this.bigImgSwiping ||
-            this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2) {
-            if (this.bigImgDragging && (this.bigImgZoomed || this.bigImgPinching || ev.fingerList.length >= 2)) {
+            this.bigImgZoomed || this.bigImgPinching || this.bigImgPanning || this.bigImgVertPanned ||
+            ev.fingerList.length >= 2) {
+            if (this.bigImgDragging && (this.bigImgZoomed || this.bigImgPinching || this.bigImgPanning || this.bigImgVertPanned || ev.fingerList.length >= 2)) {
               this.resetBigImgDragImmediate();
             }
             return;
@@ -2085,6 +2142,9 @@ struct Index {
               this.bigImgContentVisible = false;
               this.bigImgZoomed = false;
               this.bigImgPinching = false;
+              this.bigImgPanning = false;
+              this.bigImgVertPanned = false;
+              this.bigImgCurPanY = 0;
               this.bigImgCurScale = 1;
               this.bigImgChromeHidden = false;
               this.bigImgQualityMenuOpen = false;
