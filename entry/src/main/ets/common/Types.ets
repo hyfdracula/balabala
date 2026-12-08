@@ -37,6 +37,8 @@ export interface PlayerRouteParam {
   videoWidth?: number;
   videoHeight?: number;
   is360?: boolean;
+  argueMsg?: string;
+  argueLink?: string;
   initialTab?: string;
   commentJump?: CommentJumpTarget;
 }
@@ -116,6 +118,9 @@ export interface VideoCardItem {
   tid?: number;
   trackId?: string;
   is360?: boolean;
+  argueMsg?: string;
+  argueLink?: string;
+  isAigc?: boolean;
 }
 
 export interface AccountProfile {
@@ -228,6 +233,9 @@ export interface DynamicFeedItem {
   reserve?: DynamicReserveInfo;
   origReserve?: DynamicReserveInfo;
   origItem?: DynamicFeedItem;
+  contentNotice?: string;
+  contentNoticeLink?: string;
+  isAigc?: boolean;
 }
 
 export interface CommentJumpLink {
@@ -380,6 +388,9 @@ export interface VideoDetailModel {
   isBangumi?: boolean;
   staffMids?: number[];
   is360?: boolean;
+  argueMsg?: string;
+  argueLink?: string;
+  isAigc?: boolean;
 }
 
 export interface VideoStreamTrack {

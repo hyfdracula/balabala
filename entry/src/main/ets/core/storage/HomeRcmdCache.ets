@@ -75,7 +75,11 @@ function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
     height: src.height,
     isChargeOnly: src.isChargeOnly,
     tid: src.tid,
-    trackId: src.trackId
+    trackId: src.trackId,
+    is360: src.is360,
+    argueMsg: src.argueMsg,
+    argueLink: src.argueLink,
+    isAigc: src.isAigc
   };
   return copy;
 }

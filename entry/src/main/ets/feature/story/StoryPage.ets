@@ -1,6 +1,7 @@
 import { image } from '@kit.ImageKit';
 import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { AiCommentTagBadge, AiContentLabel, ContentNoticeKind, StoryAiNoticePill } from '../../common/AiContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -283,6 +284,7 @@ export struct StoryPage {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -477,6 +479,7 @@ export struct StoryPage {
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
   private resolvedFaces: Map<string, string> = new Map<string, string>();
   private resolvedViews: Map<string, number> = new Map<string, number>();
+  private resolvedArgueMsgs: Map<string, string> = new Map<string, string>();
   private avatarOrigFallbackIds: Set<string> = new Set<string>();
   private metaFetchingIds: Set<string> = new Set<string>();
   private activeSlotId: string = '';
@@ -565,6 +568,35 @@ export struct StoryPage {
     return item.viewCount;
   }
 
+  private slideArgueMsg(item: VideoCardItem, _rev: number): string {
+    const resolved: string | undefined = this.resolvedArgueMsgs.get(item.id);
+    if (resolved !== undefined && resolved !== '') {
+      return resolved;
+    }
+    if (item.argueMsg !== undefined && item.argueMsg !== '') {
+      return item.argueMsg;
+    }
+    if (item.bvid !== '') {
+      const cached = AiContentLabel.getCachedVideoNotice(item.bvid);
+      if (cached !== null && cached.msg !== '') {
+        return cached.msg;
+      }
+    }
+    return '';
+  }
+
+  private shouldShowStoryNotice(item: VideoCardItem, rev: number): boolean {
+    const msg: string = this.slideArgueMsg(item, rev);
+    const k: ContentNoticeKind = AiContentLabel.classify(msg, item.isAigc === true);
+    if (k === 'none') {
+      return false;
+    }
+    if ((k === 'ai_declared' || k === 'ai_suspected') && !this.showAiContentLabel) {
+      return false;
+    }
+    return AiContentLabel.storyPillText(msg, item.isAigc === true) !== '';
+  }
+
   private handleAvatarLoadError(itemId: string, faceUrl: string): void {
     if (faceUrl === '' || this.avatarOrigFallbackIds.has(itemId)) {
       return;
@@ -610,6 +642,19 @@ export struct StoryPage {
     }
     if (detail.duration > 0 && item.duration <= 0) {
       item.duration = detail.duration;
+      changed = true;
+    }
+    if (detail.argueMsg !== undefined && detail.argueMsg !== '') {
+      if (item.argueMsg !== detail.argueMsg || this.resolvedArgueMsgs.get(item.id) !== detail.argueMsg) {
+        item.argueMsg = detail.argueMsg;
+        item.argueLink = detail.argueLink;
+        item.isAigc = detail.isAigc;
+        this.resolvedArgueMsgs.set(item.id, detail.argueMsg);
+        changed = true;
+      }
+    } else if (detail.isAigc === true && item.isAigc !== true) {
+      item.isAigc = true;
+      this.resolvedArgueMsgs.set(item.id, '含AI生成内容');
       changed = true;
     }
     if (changed) {
@@ -1870,8 +1915,11 @@ export struct StoryPage {
         if (!this.pageActive || probeSeq !== probeSlot.loadSeq || this.slots.get(probeSlot.itemId) !== probeSlot) {
           return;
         }
-        if (d !== null && d.is360 === true) {
-          this.markSlotAsVr(probeSlot);
+        if (d !== null) {
+          this.applyDetailMetaToItem(item, d);
+          if (d.is360 === true) {
+            this.markSlotAsVr(probeSlot);
+          }
         }
       });
     } else if (slot.is360 && !slot.vrActive && !slot.vrUserDisabled && this.activeSlotId === slot.itemId) {
@@ -3927,7 +3975,9 @@ export struct StoryPage {
       startMs: this.currentMs,
       videoWidth: vw > 0 ? vw : undefined,
       videoHeight: vh > 0 ? vh : undefined,
-      is360: this.activeSlideIsVr || this.activeSlideVrOn
+      is360: this.activeSlideIsVr || this.activeSlideVrOn,
+      argueMsg: this.slideArgueMsg(it, this.itemMetaRev) !== '' ? this.slideArgueMsg(it, this.itemMetaRev) : undefined,
+      argueLink: it.argueLink
     };
     this.stack.pushPathByName('player', p);
   }
@@ -4564,6 +4614,13 @@ export struct StoryPage {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
+                        if (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                          AiCommentTagBadge({
+                            reason: sc.aiBotReason ?? '',
+                            score: sc.aiBotScore ?? 0,
+                            isRuleHit: sc.aiBotRuleHit === true
+                          })
+                        }
                       }
                       .layoutWeight(1)
                       Text(Format.relativeTime(sc.ctime))
@@ -4652,7 +4709,7 @@ export struct StoryPage {
                 .alignItems(VerticalAlign.Top)
                 }
               }
-            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : 'an'))
+            }, (sc: CommentItem) => sc.rpid + '_' + (sc.isLiked ? '1' : '0') + '_' + sc.likeCount + '_' + (this.isCommentExpanded('ssub_' + sc.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(sc) ? 'u' : '') + (sc.upLiked === true ? 'l' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(sc, 'ssub_' + sc.rpid) ? ('af' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0) + (sc.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(sc, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (sc.aiBotRuleHit === true ? 'r' : '') + (sc.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Row() {
@@ -5047,6 +5104,13 @@ export struct StoryPage {
                             .margin({ left: 5 })
                             .flexShrink(0)
                         }
+                        if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                          AiCommentTagBadge({
+                            reason: c.aiBotReason ?? '',
+                            score: c.aiBotScore ?? 0,
+                            isRuleHit: c.aiBotRuleHit === true
+                          })
+                        }
                       }
                       .layoutWeight(1)
                       Text(Format.relativeTime(c.ctime))
@@ -5211,7 +5275,7 @@ export struct StoryPage {
                 })
                 }
               }
-            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Row() {
@@ -5968,6 +6032,12 @@ export struct StoryPage {
                 if (!this.pureImmersiveMode) {
                 Column({ space: this.isUltraShortStoryViewport() ? 4 : 6 }) {
                   Column({ space: 5 }) {
+                    if (this.shouldShowStoryNotice(item, this.itemMetaRev)) {
+                      StoryAiNoticePill({
+                        message: this.slideArgueMsg(item, this.itemMetaRev),
+                        isAigc: item.isAigc === true
+                      })
+                    }
                     Row({ space: 8 }) {
                       if (this.slideOwnerFace(item, this.itemMetaRev) !== '') {
                         Image(this.slideOwnerFace(item, this.itemMetaRev))

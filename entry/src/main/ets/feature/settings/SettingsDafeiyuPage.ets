@@ -22,7 +22,8 @@ import {
 } from './SettingsWidgets';
 
 const DFY_MODE_OPTS: PickOption[] = [
-  { id: 'fold', label: '折叠疑似（推荐）', desc: '将命中评论折叠为单行灰条，可点击展开或一键拉黑' },
+  { id: 'fold', label: '折叠疑似（推荐）', desc: '将命中评论折叠为单行灰条，点开后附带「疑似AI」辨识标签' },
+  { id: 'tag', label: '仅标 AI 标签', desc: '不折叠也不隐藏，在疑似 AI 评论作者旁展示「疑似AI」辨识标签' },
   { id: 'hide', label: '直接隐藏', desc: '命中后直接从评论区移除（置顶/UP主/白名单自动豁免）' },
   { id: 'off', label: '关闭', desc: '关闭全部大肥鱼与 AI 评论净化' }
 ];
@@ -222,7 +223,7 @@ export struct SettingsDafeiyuPage {
         options: DFY_MODE_OPTS,
         selectedId: this.cfg.aiCommentFilterMode,
         onPick: (id: string) => {
-          const mode: string = (id === 'off' || id === 'hide') ? id : 'fold';
+          const mode: string = (id === 'off' || id === 'hide' || id === 'tag') ? id : 'fold';
           this.save((c: AppSettings) => { c.aiCommentFilterMode = mode; });
           this.sheetOpen = false;
         }
@@ -374,7 +375,7 @@ export struct SettingsDafeiyuPage {
             Column() {
               SettingsLinkRow({
                 title: '命中处理方式',
-                subtitle: '推荐「折叠疑似」防误伤，也可切换为「直接隐藏」一键清空',
+                subtitle: '支持「折叠疑似」「仅标 AI 标签」「直接隐藏」三种模式自由切换',
                 valueText: findPickLabel(DFY_MODE_OPTS, this.cfg.aiCommentFilterMode, '折叠疑似（推荐）'),
                 onTap: () => { this.openSheet('mode'); }
               })

@@ -7450,7 +7450,10 @@ export struct PlayerPage {
             pubdate: dNow !== null ? dNow.pubdate : 0,
             tname: dNow !== null ? dNow.tname : '',
             badgeText: '竖屏', isLive: false, roomId: 0, progressSec: 0,
-            width: probeTr.width, height: probeTr.height
+            width: probeTr.width, height: probeTr.height,
+            argueMsg: dNow !== null ? dNow.argueMsg : this.param.argueMsg,
+            argueLink: dNow !== null ? dNow.argueLink : this.param.argueLink,
+            isAigc: dNow !== null ? dNow.isAigc : undefined
           };
           PlayPreloadCache.putReady(bvid, resolvedCidNow, this.currentQuality, dNow, stream, dNow === null ? detailTaskInFlight : null);
           if (this.avCtrl !== null) {
@@ -7586,7 +7589,10 @@ export struct PlayerPage {
         badgeText: '',
         isLive: false,
         roomId: 0,
-        progressSec: PrefsStore.loadProgressSec(detail.bvid)
+        progressSec: PrefsStore.loadProgressSec(detail.bvid),
+        argueMsg: detail.argueMsg,
+        argueLink: detail.argueLink,
+        isAigc: detail.isAigc
       });
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
     }
@@ -11972,6 +11978,13 @@ export struct PlayerPage {
                 bangumiFollowed: this.bangumiFollowed,
                 title: this.detail !== null ? this.detail.title : this.param.title,
                 desc: this.detail !== null ? this.detail.desc : '',
+                argueMsg: this.detail !== null && this.detail.argueMsg !== undefined
+                  ? this.detail.argueMsg
+                  : (this.param.argueMsg ?? ''),
+                argueLink: this.detail !== null && this.detail.argueLink !== undefined
+                  ? this.detail.argueLink
+                  : (this.param.argueLink ?? ''),
+                isAigc: this.detail !== null && this.detail.isAigc === true,
                 descExpanded: this.descExpanded,
                 viewCount: this.detail !== null ? this.detail.viewCount : 0,
                 danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,
@@ -12021,6 +12034,13 @@ export struct PlayerPage {
                 },
                 onOpenDanmakuList: () => {
                   this.openDanmakuListSheet();
+                },
+                onOpenNoticeLink: (url: string) => {
+                  void BiliLinkNavigator.open({
+                    stack: this.stack,
+                    rawUrl: url,
+                    titleHint: '内容说明'
+                  });
                 },
                 onToggleDescExpanded: () => {
                   Haptics.tick();

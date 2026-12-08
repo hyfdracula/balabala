@@ -96,7 +96,9 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: 
     playlist: playlist,
     playlistIndex: index,
     videoWidth: item.width,
-    videoHeight: item.height
+    videoHeight: item.height,
+    argueMsg: item.argueMsg,
+    argueLink: item.argueLink
   };
   stack.pushPathByName('player', p);
 }
@@ -960,7 +962,10 @@ export struct HistoryPage {
             width: cur.width, height: cur.height,
             isChargeOnly: cur.isChargeOnly,
             historyBusiness: cur.historyBusiness,
-            liveStatus: cur.liveStatus
+            liveStatus: cur.liveStatus,
+            argueMsg: cur.argueMsg,
+            argueLink: cur.argueLink,
+            isAigc: cur.isAigc
           };
           next.push(clone);
           changed = true;

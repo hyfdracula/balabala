@@ -7,6 +7,7 @@ import {
   resolvePagePad
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
@@ -1183,7 +1184,10 @@ export struct DynamicTabPage {
             liveStatus: cur.liveStatus,
             reserve: cur.reserve,
             origReserve: cur.origReserve,
-            origItem: cur.origItem
+            origItem: cur.origItem,
+            contentNotice: cur.contentNotice,
+            contentNoticeLink: cur.contentNoticeLink,
+            isAigc: cur.isAigc
           };
           cloned[idx] = updated;
           this.items = cloned;
@@ -1761,6 +1765,13 @@ export struct DynamicTabPage {
                           .backgroundColor(Tokens.accentSoft)
                           .margin({ left: 5 })
                           .flexShrink(0)
+                      }
+                      if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                        AiCommentTagBadge({
+                          reason: c.aiBotReason ?? '',
+                          score: c.aiBotScore ?? 0,
+                          isRuleHit: c.aiBotRuleHit === true
+                        })
                       }
                     }
                     .layoutWeight(1)

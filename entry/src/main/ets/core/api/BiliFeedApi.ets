@@ -1,3 +1,4 @@
+import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
@@ -188,6 +189,15 @@ function parseStandardVideo(
   const isCharge: boolean = raw['is_upower_exclusive'] === true ||
     badge.indexOf('充电专属') >= 0 ||
     asStr(raw['rights']).indexOf('upower') >= 0;
+  const stdNotice: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(raw);
+  if (bvid !== '' && stdNotice.msg !== '') {
+    AiContentLabel.rememberVideoNotice(bvid, stdNotice.msg, stdNotice.link);
+  }
+  const cachedStdNotice: ContentNoticeInfo | null = (stdNotice.msg === '' && bvid !== '')
+    ? AiContentLabel.getCachedVideoNotice(bvid)
+    : null;
+  const effStdMsg: string = stdNotice.msg !== '' ? stdNotice.msg : (cachedStdNotice !== null ? cachedStdNotice.msg : '');
+  const effStdLink: string = stdNotice.link !== '' ? stdNotice.link : (cachedStdNotice !== null ? cachedStdNotice.link : '');
   const videoKey: string = bvid !== '' ? bvid : String(aid);
   const item: VideoCardItem = {
     id: stableByVideoKey ? (idxPrefix + '_' + videoKey) : (idxPrefix + '_' + videoKey + '_' + idx),
@@ -220,7 +230,10 @@ function parseStandardVideo(
     isChargeOnly: isCharge,
     tid: asNum(raw['tid']) > 0 ? asNum(raw['tid']) : undefined,
     trackId: asStr(raw['track_id']) !== '' ? asStr(raw['track_id']) : undefined,
-    is360: is360Card
+    is360: is360Card,
+    argueMsg: effStdMsg !== '' ? effStdMsg : undefined,
+    argueLink: effStdLink !== '' ? effStdLink : undefined,
+    isAigc: AiContentLabel.isAiNotice(effStdMsg) ? true : undefined
   };
   return item;
 }
@@ -430,6 +443,15 @@ export class BiliFeedApi {
       const rawAppFace: string = avatarObj !== null
         ? asStr(avatarObj['cover'] ?? avatarObj['face'])
         : asStr(obj['up_face'] ?? (args !== null ? args['up_face'] : ''));
+      const appNotice: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(obj);
+      if (bvid !== '' && appNotice.msg !== '') {
+        AiContentLabel.rememberVideoNotice(bvid, appNotice.msg, appNotice.link);
+      }
+      const cachedAppNotice: ContentNoticeInfo | null = (appNotice.msg === '' && bvid !== '')
+        ? AiContentLabel.getCachedVideoNotice(bvid)
+        : null;
+      const effAppMsg: string = appNotice.msg !== '' ? appNotice.msg : (cachedAppNotice !== null ? cachedAppNotice.msg : '');
+      const effAppLink: string = appNotice.link !== '' ? appNotice.link : (cachedAppNotice !== null ? cachedAppNotice.link : '');
       out.push({
         id: 'app_' + aid + '_' + freshIdx + '_' + i,
         bvid: bvid,
@@ -454,7 +476,10 @@ export class BiliFeedApi {
         height: appH,
         isChargeOnly: isChargeApp,
         tid: args !== null && asNum(args['tid']) > 0 ? asNum(args['tid']) : undefined,
-        trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined
+        trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined,
+        argueMsg: effAppMsg !== '' ? effAppMsg : undefined,
+        argueLink: effAppLink !== '' ? effAppLink : undefined,
+        isAigc: AiContentLabel.isAiNotice(effAppMsg) ? true : undefined
       });
     }
     if (lastValidIdx > 0) {
@@ -843,6 +868,19 @@ export class BiliFeedApi {
         (rightsObj !== null && (rightsObj['is_360'] === true || asNum(rightsObj['is_360']) === 1)) ||
         obj['is_360'] === true ||
         asNum(obj['is_360']) === 1;
+      const storyNotice: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(obj);
+      if (bvid !== '' && storyNotice.msg !== '') {
+        AiContentLabel.rememberVideoNotice(bvid, storyNotice.msg, storyNotice.link);
+      }
+      const cachedStoryNotice: ContentNoticeInfo | null = (storyNotice.msg === '' && bvid !== '')
+        ? AiContentLabel.getCachedVideoNotice(bvid)
+        : null;
+      const effStoryMsg: string = storyNotice.msg !== ''
+        ? storyNotice.msg
+        : (cachedStoryNotice !== null ? cachedStoryNotice.msg : '');
+      const effStoryLink: string = storyNotice.link !== ''
+        ? storyNotice.link
+        : (cachedStoryNotice !== null ? cachedStoryNotice.link : '');
       out.push({
         id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
         bvid: bvid,
@@ -868,7 +906,10 @@ export class BiliFeedApi {
         width: dimW,
         height: dimH,
         trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined,
-        is360: is360Story
+        is360: is360Story,
+        argueMsg: effStoryMsg !== '' ? effStoryMsg : undefined,
+        argueLink: effStoryLink !== '' ? effStoryLink : undefined,
+        isAigc: AiContentLabel.isAiNotice(effStoryMsg) ? true : undefined
       });
     }
     return out;

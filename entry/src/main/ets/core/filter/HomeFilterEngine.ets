@@ -688,21 +688,24 @@ export class HomeFilterEngine {
           if (aiMode === 'hide') {
             continue;
           }
-          // fold 模式：整条主楼/楼中楼折叠为灰条，不重复过滤楼中楼避免重复计数
-          if (cloneOnAiChange) {
-            out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, c.subReplies, nextAiRuleHit));
-          } else {
-            c.aiBotScore = nextAiScore;
-            c.aiBotReason = nextAiReason;
-            c.aiBotRuleHit = nextAiRuleHit;
-            out.push(c);
+          if (aiMode === 'fold') {
+            // fold 模式：整条主楼/楼中楼折叠为灰条，不重复过滤楼中楼避免重复计数
+            if (cloneOnAiChange) {
+              out.push(AiCommentGuard.cloneCommentWithAi(c, nextAiScore, nextAiReason, c.subReplies, nextAiRuleHit));
+            } else {
+              c.aiBotScore = nextAiScore;
+              c.aiBotReason = nextAiReason;
+              c.aiBotRuleHit = nextAiRuleHit;
+              out.push(c);
+            }
+            continue;
           }
-          continue;
+          // tag 模式：保留评论原文并附加「疑似AI」辨识标签，同时继续向下递归标注楼中楼
         }
       }
 
-      // 3. 大肥鱼「整楼处理（whole）」：非豁免主楼未命中，但楼中楼命中时整楼折叠/隐藏（仅记录命中楼中楼作者）
-      if (!isSubLevel && !isExempt && useDafeiyu && dfySubMode === 'whole' && c.subReplies.length > 0) {
+      // 3. 大肥鱼「整楼处理（whole）」：非豁免主楼未命中，但楼中楼命中时整楼折叠/隐藏（tag 模式不整楼折叠，交由步骤 4 逐条标注楼中楼）
+      if (!isSubLevel && !isExempt && useDafeiyu && dfySubMode === 'whole' && aiMode !== 'tag' && c.subReplies.length > 0) {
         let firstSubReason: string = '';
         for (let j = 0; j < c.subReplies.length; j++) {
           const sr: CommentItem = c.subReplies[j];

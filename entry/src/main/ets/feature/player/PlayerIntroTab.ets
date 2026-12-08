@@ -1,4 +1,5 @@
 import { resolvePagePad } from '../../common/Adaptive';
+import { AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -29,6 +30,9 @@ export struct PlayerIntroTabView {
 
   @Prop title: string = '';
   @Prop desc: string = '';
+  @Prop argueMsg: string = '';
+  @Prop argueLink: string = '';
+  @Prop isAigc: boolean = false;
   @Prop descExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
@@ -69,6 +73,7 @@ export struct PlayerIntroTabView {
   onOpenOwnerSpace: () => void = () => {};
   onToggleOwnerFollow: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
+  onOpenNoticeLink: (url: string) => void = () => {};
   onToggleDescExpanded: () => void = () => {};
   onStartTripleCharge: () => void = () => {};
   onStopTripleCharge: () => void = () => {};
@@ -91,6 +96,18 @@ export struct PlayerIntroTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+
+  private shouldShowNoticeBanner(): boolean {
+    const k: ContentNoticeKind = AiContentLabel.classify(this.argueMsg, this.isAigc);
+    if (k === 'none') {
+      return false;
+    }
+    if ((k === 'ai_declared' || k === 'ai_suspected') && !this.showAiContentLabel) {
+      return false;
+    }
+    return AiContentLabel.effectiveMessage(this.argueMsg, this.isAigc) !== '';
+  }
 
   private isCurrentSeasonEpisode(ep: VideoSeasonEpisode): boolean {
     if (ep.cid > 0 && this.currentCid > 0) {
@@ -248,6 +265,19 @@ export struct PlayerIntroTabView {
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
+          }
+
+          if (this.shouldShowNoticeBanner()) {
+            AiContentNoticeBanner({
+              message: this.argueMsg,
+              link: this.argueLink,
+              isAigc: this.isAigc,
+              compact: this.isCompactSplit,
+              onOpenLink: (url: string) => {
+                this.onOpenNoticeLink(url);
+              }
+            })
+              .margin({ top: 2 })
           }
 
           if (this.hasDetail && this.desc !== '') {

@@ -1,3 +1,4 @@
+import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -730,9 +731,20 @@ export class BiliVideoApi {
       (rights !== null && (rights['is_360'] === true || asNum(rights['is_360']) === 1)) ||
       d['is_360'] === true ||
       asNum(d['is_360']) === 1;
+    const noticeInfo: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(d);
+    const isAigcVideo: boolean =
+      d['aigc'] === true ||
+      d['is_aigc'] === true ||
+      asNum(d['aigc']) === 1 ||
+      asNum(d['is_aigc']) === 1 ||
+      AiContentLabel.isAiNotice(noticeInfo.msg);
+    const detailBvid: string = asStr(d['bvid']);
+    if (detailBvid !== '' && noticeInfo.msg !== '') {
+      AiContentLabel.rememberVideoNotice(detailBvid, noticeInfo.msg, noticeInfo.link);
+    }
 
     return {
-      bvid: asStr(d['bvid']),
+      bvid: detailBvid,
       aid: asNum(d['aid']),
       cid: asNum(d['cid']),
       title: asStr(d['title']),
@@ -759,7 +771,10 @@ export class BiliVideoApi {
       seasonTitle: seasonTitle,
       seasonEpisodes: seasonEps,
       staffMids: staffMids,
-      is360: is360Video
+      is360: is360Video,
+      argueMsg: noticeInfo.msg !== '' ? noticeInfo.msg : undefined,
+      argueLink: noticeInfo.link !== '' ? noticeInfo.link : undefined,
+      isAigc: isAigcVideo ? true : undefined
     };
   }
 
@@ -1523,6 +1538,15 @@ export class BiliVideoApi {
       if (itemBvid === '') {
         continue;
       }
+      const relNotice: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(obj);
+      const cachedRelNotice: ContentNoticeInfo | null = relNotice.msg === ''
+        ? AiContentLabel.getCachedVideoNotice(itemBvid)
+        : null;
+      const effRelMsg: string = relNotice.msg !== '' ? relNotice.msg : (cachedRelNotice !== null ? cachedRelNotice.msg : '');
+      const effRelLink: string = relNotice.link !== '' ? relNotice.link : (cachedRelNotice !== null ? cachedRelNotice.link : '');
+      if (relNotice.msg !== '') {
+        AiContentLabel.rememberVideoNotice(itemBvid, relNotice.msg, relNotice.link);
+      }
       out.push({
         id: 'rel_' + itemBvid + '_' + i,
         bvid: itemBvid,
@@ -1543,7 +1567,10 @@ export class BiliVideoApi {
         isLive: false,
         roomId: 0,
         progressSec: 0,
-        isChargeOnly: obj['is_upower_exclusive'] === true
+        isChargeOnly: obj['is_upower_exclusive'] === true,
+        argueMsg: effRelMsg !== '' ? effRelMsg : undefined,
+        argueLink: effRelLink !== '' ? effRelLink : undefined,
+        isAigc: AiContentLabel.isAiNotice(effRelMsg) ? true : undefined
       });
     }
     return HomeFilterEngine.filterVideosForScope(out, 'related');

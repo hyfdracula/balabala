@@ -840,7 +840,8 @@ const COMMENT_FOLD_OPTS: PickOption[] = [
 ];
 
 const AI_COMMENT_MODE_OPTS: PickOption[] = [
-  { id: 'fold', label: '折叠疑似（推荐）', desc: '将疑似大肥鱼 / AI 评论折叠为单行灰条，可点击展开或一键拉黑' },
+  { id: 'fold', label: '折叠疑似（推荐）', desc: '将疑似大肥鱼 / AI 评论折叠为单行灰条，展开后附带「疑似AI」标签' },
+  { id: 'tag', label: '仅标 AI 标签', desc: '不折叠也不隐藏，在疑似 AI 评论作者旁展示「疑似AI」辨识标签' },
   { id: 'hide', label: '直接隐藏', desc: '命中阈值后直接过滤不显示（UP主/置顶/白名单自动豁免）' },
   { id: 'off', label: '关闭', desc: '关闭大肥鱼 / AI 评论识别与过滤' }
 ];
@@ -942,7 +943,7 @@ export struct SettingsDynCommentPage {
         options: AI_COMMENT_MODE_OPTS,
         selectedId: this.cfg.aiCommentFilterMode,
         onPick: (id: string) => {
-          const mode: string = (id === 'off' || id === 'hide') ? id : 'fold';
+          const mode: string = (id === 'off' || id === 'hide' || id === 'tag') ? id : 'fold';
           this.save((c: AppSettings) => { c.aiCommentFilterMode = mode; });
           this.sheetOpen = false;
         }

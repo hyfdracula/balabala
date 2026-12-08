@@ -1,4 +1,5 @@
 import { resolvePagePad } from '../../common/Adaptive';
+import { AiCardBadge, AiContentLabel, ContentNoticeKind } from '../../common/AiContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -273,6 +274,8 @@ export struct DynamicFeedCard {
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
 
@@ -400,6 +403,26 @@ export struct DynamicFeedCard {
 
   private isCompactCard(): boolean {
     return this.layoutMode !== 'large' && this.layoutMode !== 'list' && this.cardWidthVp < 240;
+  }
+
+  private dynAiKind(item: DynamicFeedItem): ContentNoticeKind {
+    if (!this.showAiContentLabel || this.aiNoticeRev < 0) {
+      return 'none';
+    }
+    const direct: ContentNoticeKind = AiContentLabel.classify(item.contentNotice, item.isAigc === true);
+    if (direct === 'ai_declared' || direct === 'ai_suspected') {
+      return direct;
+    }
+    if (item.videoBvid !== '') {
+      const cached = AiContentLabel.getCachedVideoNotice(item.videoBvid);
+      if (cached !== null) {
+        const ck: ContentNoticeKind = AiContentLabel.classify(cached.msg, false);
+        if (ck === 'ai_declared' || ck === 'ai_suspected') {
+          return ck;
+        }
+      }
+    }
+    return 'none';
   }
 
   private typeTag(item: DynamicFeedItem): string {
@@ -592,6 +615,13 @@ export struct DynamicFeedCard {
             .layoutWeight(1)
         } else {
           Blank()
+        }
+        if (this.dynAiKind(item) !== 'none') {
+          AiCardBadge({
+            label: this.dynAiKind(item) === 'ai_suspected' ? '疑似AI' : '含AI',
+            suspected: this.dynAiKind(item) === 'ai_suspected',
+            compact: false
+          })
         }
         if (this.typeTag(item) !== '') {
           Text(this.typeTag(item))
@@ -936,6 +966,13 @@ export struct DynamicFeedCard {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+        if (this.dynAiKind(item) !== 'none') {
+          AiCardBadge({
+            label: dense ? 'AI' : (this.dynAiKind(item) === 'ai_suspected' ? '疑似AI' : '含AI'),
+            suspected: this.dynAiKind(item) === 'ai_suspected',
+            compact: dense
+          })
+        }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)

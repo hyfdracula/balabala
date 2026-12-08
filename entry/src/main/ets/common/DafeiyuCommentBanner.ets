@@ -14,6 +14,7 @@ interface QuickChoiceItem {
 
 const QUICK_MODE_ITEMS: QuickChoiceItem[] = [
   { id: 'fold', label: '折叠疑似', desc: '' },
+  { id: 'tag', label: '仅标标签', desc: '' },
   { id: 'hide', label: '直接隐藏', desc: '' },
   { id: 'off', label: '关闭', desc: '' }
 ];
@@ -131,7 +132,9 @@ export struct DafeiyuCommentBanner {
     if (this.aiCommentFilterMode === 'off') {
       return '已关闭';
     }
-    const modeTag: string = this.aiCommentFilterMode === 'hide' ? '隐藏' : '折叠';
+    const modeTag: string = this.aiCommentFilterMode === 'hide'
+      ? '隐藏'
+      : (this.aiCommentFilterMode === 'tag' ? '标标签' : '折叠');
     const eng: string = DafeiyuRuleEngine.normalizeEngine(this.aiCommentEngine);
     if (eng === 'dafeiyu') {
       return '规则·' + DafeiyuRuleEngine.tierLabel(this.dafeiyuTier) + ' · ' + modeTag;
@@ -163,7 +166,8 @@ export struct DafeiyuCommentBanner {
       const detail: string = snap.subCount > 0
         ? ('（主 ' + snap.rootCount + ' · 楼 ' + snap.subCount + '）')
         : '';
-      return '已净化 ' + snap.totalCount + ' 条' + detail + ' · ' + tag;
+      const verb: string = this.aiCommentFilterMode === 'tag' ? '已识别 ' : '已净化 ';
+      return verb + snap.totalCount + ' 条' + detail + ' · ' + tag;
     }
     return '大肥鱼净化 · ' + this.modeShortLabel();
   }

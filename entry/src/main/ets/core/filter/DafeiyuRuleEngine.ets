@@ -143,7 +143,9 @@ export class DafeiyuRuleEngine {
     if (cfg.aiCommentFilterMode === 'off') {
       return '已关闭';
     }
-    const modeTag: string = cfg.aiCommentFilterMode === 'hide' ? '隐藏' : '折叠';
+    const modeTag: string = cfg.aiCommentFilterMode === 'hide'
+      ? '隐藏'
+      : (cfg.aiCommentFilterMode === 'tag' ? '标标签' : '折叠');
     const e: string = DafeiyuRuleEngine.normalizeEngine(cfg.aiCommentEngine);
     if (e === 'dafeiyu') {
       return '规则·' + DafeiyuRuleEngine.tierLabel(cfg.dafeiyuTier) + ' · ' + modeTag;

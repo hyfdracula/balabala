@@ -1,5 +1,6 @@
 import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
+import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeInfo, ContentNoticeKind } from '../../common/AiContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
@@ -94,6 +95,7 @@ export struct ArticleDetailPage {
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
 
   @State private title: string = '';
   @State private cover: string = '';
@@ -103,6 +105,9 @@ export struct ArticleDetailPage {
   @State private pubTimeText: string = '';
   @State private likeCount: number = 0;
   @State private liked: boolean = false;
+  @State private contentNotice: string = '';
+  @State private contentNoticeLink: string = '';
+  @State private isAigc: boolean = false;
   @State private blocks: ArticleBlock[] = [];
   @State private loading: boolean = true;
   @State private errorMsg: string = '';
@@ -297,6 +302,17 @@ export struct ArticleDetailPage {
     }
   }
 
+  private shouldShowArticleNotice(): boolean {
+    const k: ContentNoticeKind = AiContentLabel.classify(this.contentNotice, this.isAigc);
+    if (k === 'none') {
+      return false;
+    }
+    if ((k === 'ai_declared' || k === 'ai_suspected') && !this.showAiContentLabel) {
+      return false;
+    }
+    return AiContentLabel.effectiveMessage(this.contentNotice, this.isAigc) !== '';
+  }
+
   private switchCommentSort(mode: number): void {
     const nextMode: number = mode === 2 ? 2 : 3;
     if (this.commentSortMode === nextMode) {
@@ -405,13 +421,16 @@ export struct ArticleDetailPage {
       return false;
     }
     const basic: Record<string, Object> | null = asObj(item['basic']);
+    let opusAigc: boolean = false;
     if (basic !== null) {
       this.commentOid = asStr(basic['comment_id_str']);
       this.commentType = asNum(basic['comment_type'], 11);
       if (this.title === '') {
         this.title = asStr(basic['title']);
       }
+      opusAigc = basic['aigc'] === true || asNum(basic['aigc']) === 1;
     }
+    let opusDispute: Record<string, Object> | null = null;
     const modules = item['modules'];
     const parsed: ArticleBlock[] = [];
     if (Array.isArray(modules)) {
@@ -498,6 +517,8 @@ export struct ArticleDetailPage {
               }
             }
           }
+        } else if (mType === 'MODULE_TYPE_DISPUTE') {
+          opusDispute = asObj(mod['module_dispute']);
         } else if (mType === 'MODULE_TYPE_STAT') {
           const ms: Record<string, Object> | null = asObj(mod['module_stat']);
           const lk: Record<string, Object> | null = ms !== null ? asObj(ms['like']) : null;
@@ -508,6 +529,10 @@ export struct ArticleDetailPage {
         }
       }
     }
+    const opusNotice: ContentNoticeInfo = AiContentLabel.extractFromDynamicDispute(opusDispute, opusAigc);
+    this.contentNotice = opusNotice.msg;
+    this.contentNoticeLink = opusNotice.link;
+    this.isAigc = opusAigc || AiContentLabel.isAiNotice(opusNotice.msg);
     this.blocks = parsed;
     return parsed.length > 0 || this.title !== '';
   }
@@ -935,6 +960,13 @@ export struct ArticleDetailPage {
                           .margin({ left: 5 })
                           .flexShrink(0)
                       }
+                      if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                        AiCommentTagBadge({
+                          reason: c.aiBotReason ?? '',
+                          score: c.aiBotScore ?? 0,
+                          isRuleHit: c.aiBotRuleHit === true
+                        })
+                      }
                     }
                     .layoutWeight(1)
                     Text(Format.relativeTime(c.ctime))
@@ -994,7 +1026,7 @@ export struct ArticleDetailPage {
               .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
               .alignItems(VerticalAlign.Top)
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : ''))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an'))
 
           if (this.subReplies.length > 0) {
             ListItem() {
@@ -1216,6 +1248,21 @@ export struct ArticleDetailPage {
                 .border(Mat.cardBorder(this.hdsOn))
               }
 
+              if (this.shouldShowArticleNotice()) {
+                AiContentNoticeBanner({
+                  message: this.contentNotice,
+                  link: this.contentNoticeLink,
+                  isAigc: this.isAigc,
+                  onOpenLink: (url: string) => {
+                    void BiliLinkNavigator.open({
+                      stack: this.stack,
+                      rawUrl: url,
+                      titleHint: '内容说明'
+                    });
+                  }
+                })
+              }
+
               if (this.cover !== '' && this.blocks.length === 0) {
                 Image(this.cover)
                   .id('hl_art_cover_' + this.param.id)
@@ -1431,6 +1478,13 @@ export struct ArticleDetailPage {
                                 .margin({ left: 5 })
                                 .flexShrink(0)
                             }
+                            if (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                              AiCommentTagBadge({
+                                reason: c.aiBotReason ?? '',
+                                score: c.aiBotScore ?? 0,
+                                isRuleHit: c.aiBotRuleHit === true
+                              })
+                            }
                           }
                           .layoutWeight(1)
                           Text(Format.relativeTime(c.ctime))
@@ -1516,7 +1570,7 @@ export struct ArticleDetailPage {
                       this.openSubReplies(c);
                     })
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : 'an'))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)

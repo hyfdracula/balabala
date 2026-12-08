@@ -1,4 +1,6 @@
+import { AiCommentGuard } from '../core/filter/AiCommentGuard';
 import { PrefsStore } from '../core/storage/PrefsStore';
+import { AiCommentTagBadge } from './AiContentLabel';
 import { CommentImageStrip } from './CommentPicHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
@@ -47,6 +49,8 @@ export struct SubReplyRootBlock {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsGlass') hdsOn: boolean = true;
+  @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
 
   private accentColor(): string {
     const _d: boolean = this.themeDark;
@@ -175,6 +179,13 @@ export struct SubReplyRootBlock {
                   .backgroundColor(this.accentSoftColor())
                   .margin({ left: 5 })
                   .flexShrink(0)
+              }
+              if (AiCommentGuard.shouldShowAiTag(this.root, this.aiCommentFilterMode, this.aiCommentThreshold)) {
+                AiCommentTagBadge({
+                  reason: this.root.aiBotReason ?? '',
+                  score: this.root.aiBotScore ?? 0,
+                  isRuleHit: this.root.aiBotRuleHit === true
+                })
               }
             }
             .layoutWeight(1)

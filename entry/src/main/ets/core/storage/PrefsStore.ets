@@ -57,7 +57,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
 export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance', 'app_icon',
   'play_settings', 'danmaku', 'gesture', 'sponsor',
-  'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
+  'home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist',
   'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
   'story_entry', 'swap_search_story', 'listen_entry',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
@@ -323,6 +323,7 @@ export interface AppSettings {
   useAppRcmd: boolean;
   rcmdSourceMode: string; // 'web' | 'app' | 'merge' (PiliNara App+Web 混合推荐)
   showRcmdReason: boolean; // 显示视频推荐理由角标
+  showAiContentLabel: boolean; // 显示 AI 内容辨识标签（官方含AI生成标识 + 卡片/动态/竖屏标签）
   rcmdUseSearchHistory: boolean;
   enterAutoRefresh: boolean;
   immersiveCoverOn: boolean;
@@ -358,7 +359,7 @@ export interface AppSettings {
   hideBangumiComments: boolean; // 隐藏番剧评论区
   swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
   subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
-  aiCommentFilterMode: string; // 'off' | 'fold' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
+  aiCommentFilterMode: string; // 'off' | 'fold' | 'tag' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
   aiCommentEngine: string; // 'smart' (智能综合评分) | 'dafeiyu' (大肥鱼规则 Pro) | 'both' (双引擎联合)
   aiCommentThreshold: number; // 离线评分阈值：宽松 68 | 均衡 55 | 严格 42
   aiCommentAvatarScan: boolean; // 灰区评论后台异步头像鲸鱼蓝检测（默认开启）
@@ -597,6 +598,7 @@ export function defaultAppSettings(): AppSettings {
     useAppRcmd: false,
     rcmdSourceMode: 'web',
     showRcmdReason: true,
+    showAiContentLabel: true,
     rcmdUseSearchHistory: true,
     enterAutoRefresh: false,
     immersiveCoverOn: false,
@@ -1565,6 +1567,7 @@ export class PrefsStore {
         }
         out.useAppRcmd = out.rcmdSourceMode === 'app';
         out.showRcmdReason = mergeBool('showRcmdReason', def.showRcmdReason);
+        out.showAiContentLabel = mergeBool('showAiContentLabel', def.showAiContentLabel);
         out.rcmdUseSearchHistory = mergeBool('rcmdUseSearchHistory', def.rcmdUseSearchHistory);
         out.enterAutoRefresh = mergeBool('enterAutoRefresh', def.enterAutoRefresh);
         out.immersiveCoverOn = mergeBool('immersiveCoverOn', def.immersiveCoverOn);
@@ -1666,7 +1669,7 @@ export class PrefsStore {
         out.swapCommentLikeDislike = mergeBool('swapCommentLikeDislike', def.swapCommentLikeDislike);
         out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
         const rawAiCmtMode: string = mergeStr('aiCommentFilterMode', def.aiCommentFilterMode);
-        out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'hide')
+        out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'tag' || rawAiCmtMode === 'hide')
           ? rawAiCmtMode
           : def.aiCommentFilterMode;
         const rawAiEngine: string = mergeStr('aiCommentEngine', def.aiCommentEngine);
@@ -2010,6 +2013,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
     AppStorage.setOrCreate('showRcmdReason', cfg.showRcmdReason);
+    AppStorage.setOrCreate('showAiContentLabel', cfg.showAiContentLabel);
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);

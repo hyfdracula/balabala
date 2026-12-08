@@ -1,4 +1,5 @@
 import { fileIo } from '@kit.CoreFileKit';
+import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
@@ -496,6 +497,22 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
 
   let isGoods: boolean = false;
   let isChargeOnly: boolean = false;
+  let isAigc: boolean = basic !== null && (basic['aigc'] === true || asNum(basic['aigc']) === 1);
+  const disputeObj: Record<string, Object> | null = asObj(modules['module_dispute']);
+  const dynNotice: ContentNoticeInfo = AiContentLabel.extractFromDynamicDispute(disputeObj, isAigc);
+  let contentNotice: string = dynNotice.msg;
+  let contentNoticeLink: string = dynNotice.link;
+  if (!isAigc && AiContentLabel.isAiNotice(contentNotice)) {
+    isAigc = true;
+  }
+  if (videoBvid !== '' && contentNotice === '') {
+    const cachedArcNotice: ContentNoticeInfo | null = AiContentLabel.getCachedVideoNotice(videoBvid);
+    if (cachedArcNotice !== null && AiContentLabel.isAiNotice(cachedArcNotice.msg)) {
+      contentNotice = cachedArcNotice.msg;
+      contentNoticeLink = cachedArcNotice.link;
+      isAigc = true;
+    }
+  }
   let reserveInfo: DynamicReserveInfo | undefined = undefined;
   const modTag: Record<string, Object> | null = asObj(modules['module_tag']);
   if (modTag !== null && asStr(modTag['text']).indexOf('充电专属') >= 0) {
@@ -561,6 +578,13 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
       if (parsedOrig.isChargeOnly === true) {
         isChargeOnly = true;
       }
+      if (parsedOrig.isAigc === true) {
+        isAigc = true;
+      }
+      if (contentNotice === '' && parsedOrig.contentNotice !== undefined && parsedOrig.contentNotice !== '') {
+        contentNotice = parsedOrig.contentNotice;
+        contentNoticeLink = parsedOrig.contentNoticeLink ?? '';
+      }
     }
   }
 
@@ -605,7 +629,10 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
     liveStatus: liveStatus,
     reserve: reserveInfo,
     origReserve: origReserve,
-    origItem: origItem
+    origItem: origItem,
+    contentNotice: contentNotice !== '' ? contentNotice : undefined,
+    contentNoticeLink: contentNoticeLink !== '' ? contentNoticeLink : undefined,
+    isAigc: isAigc ? true : undefined
   };
 }
 

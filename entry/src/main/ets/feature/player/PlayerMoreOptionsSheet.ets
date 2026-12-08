@@ -305,7 +305,11 @@ export struct PlayerMoreOptionsSheetView {
           Row() {
             Text('大肥鱼评论净化').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
             Blank()
-            Text(this.aiCommentFilterMode === 'off' ? '已关闭' : (this.aiCommentFilterMode === 'hide' ? '直接隐藏' : '折叠疑似'))
+            Text(this.aiCommentFilterMode === 'off'
+              ? '已关闭'
+              : (this.aiCommentFilterMode === 'hide'
+                ? '直接隐藏'
+                : (this.aiCommentFilterMode === 'tag' ? '仅标 AI 标签' : '折叠疑似')))
               .fontSize(11)
               .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent)
           }.width('100%')

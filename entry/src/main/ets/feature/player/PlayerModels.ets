@@ -345,7 +345,10 @@ export function buildStubDetailForCard(item: VideoCardItem, targetBvid: string):
     pages: [],
     width: item.width,
     height: item.height,
-    is360: item.is360
+    is360: item.is360,
+    argueMsg: item.argueMsg,
+    argueLink: item.argueLink,
+    isAigc: item.isAigc
   };
 }
 

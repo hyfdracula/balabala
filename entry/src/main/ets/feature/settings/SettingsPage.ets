@@ -51,7 +51,8 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '空降助手（9 大类别独立策略、拖动自动跳过与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 手动 拖动 自动跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor', basic: false, simpleId: 'sponsor' },
   { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter', basic: false, simpleId: 'home_filter' },
   { title: '搜索显示与历史（关闭搜索发现 / 关闭B站热搜 / 搜索历史 / 搜索建议）', keywords: '搜索 搜索发现 发现 B站热搜 热搜 榜单 关闭 隐藏 历史 建议 联想 直达', group: '搜索与过滤', route: '__search_display__', basic: true },
-  { title: '打击大肥鱼 Pro（智能评分 / 规则四档小杯·标准·杀戮 / 完全隐藏 / 评论区浮窗开关）', keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 评论 净化 浮窗 悬浮 悬浮条 关闭浮窗 挡视野 统计条 快捷条 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 完全隐藏 不显示 拉黑', group: '搜索与过滤', route: 'settings_dafeiyu', basic: false, simpleId: 'dafeiyu' },
+  { title: '打击大肥鱼 Pro（智能评分 / 规则四档小杯·标准·杀戮 / 仅标AI标签 / 完全隐藏 / 浮窗开关）', keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 辨识 标签 仅标标签 评论 净化 浮窗 悬浮 悬浮条 关闭浮窗 挡视野 统计条 快捷条 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 完全隐藏 不显示 拉黑', group: '搜索与过滤', route: 'settings_dafeiyu', basic: false, simpleId: 'dafeiyu' },
+  { title: '显示 AI 内容辨识标签（视频播放页 / 竖屏连刷 / 动态与卡片官方 AI 生成标识）', simpleTitle: '显示 AI 内容辨识标签', keywords: 'AI ai 辨识 标签 标识 AI生成 含AI生成内容 AIGC 合成 内容提示 虚构演绎 疑似AI', group: '首页', route: '__ai_content_label__', basic: true, simpleId: 'ai_content_label' },
   { title: '动态与评论（大肥鱼/AI评论净化/完全隐藏/排序/折叠/楼中楼/过滤规则）', keywords: '动态 评论 大肥鱼 鲸鱼 AI 机器人 评论净化 折叠 完全隐藏 不显示 头像 灵敏度 行数 楼主 楼中楼 隐藏评论 番剧评论 点赞点踩互换 置顶 纯@ 带货 充电 屏蔽 等级 LV 正则 豁免 排序 UP 列表', group: '搜索与过滤', route: 'settings_dyn_comment', basic: false, simpleId: 'dyn_comment' },
   { title: 'AI 总结（官方优先/DeepSeek/百炼/硅基流动/智谱/思考深度/Prompt预设）', keywords: 'AI 总结 官方 优先 免费 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 字幕 思考深度 reasoning Prompt 预设 追问', group: '搜索与过滤', route: 'settings_ai', basic: false, simpleId: 'ai_summary' },
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr', basic: false, simpleId: 'asr_model' },
@@ -250,7 +251,7 @@ export struct SettingsPage {
 
   private hasVisibleHomeRows(): boolean {
     return this.anyRowVis([
-      'home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
+      'home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist',
       'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry', 'listen_entry'
     ]) || (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn)
       || (this.isRowVis('swap_search_story') && this.cfg.storyEntryOn);
@@ -694,6 +695,10 @@ export struct SettingsPage {
                           const nextVal: boolean = !this.cfg.searchResultImmersive;
                           this.save((c: AppSettings) => { c.searchResultImmersive = nextVal; });
                           Toast.info(nextVal ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
+                        } else if (it.route === '__ai_content_label__') {
+                          const nextVal: boolean = !this.cfg.showAiContentLabel;
+                          this.save((c: AppSettings) => { c.showAiContentLabel = nextVal; });
+                          Toast.info(nextVal ? '已开启 AI 内容辨识标签' : '已关闭 AI 内容辨识标签');
                         } else if (it.route === '__mine_modules__') {
                           this.mineModulesSheetOpen = true;
                         } else if (it.route === '__search_display__') {
@@ -984,8 +989,24 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('guest_rcmd')) {
+                  if (this.isRowVis('ai_content_label')) {
                     if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.wand_and_stars'),
+                      title: '显示 AI 内容辨识标签',
+                      subtitle: '在播放页、竖屏连刷、动态与卡片展示 B 站官方含 AI 生成标识',
+                      isOn: this.cfg.showAiContentLabel,
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_home', 600),
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.showAiContentLabel = v; });
+                      }
+                    })
+                  }
+                  if (this.isRowVis('guest_rcmd')) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1003,7 +1024,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('rcmd_search_hist')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1018,7 +1039,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('enter_auto_refresh')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1036,7 +1057,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('keep_old_rcmd')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1052,7 +1073,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('tap_tab_refresh')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1068,7 +1089,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('immersive_cover')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1088,7 +1109,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover'])) {
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover'])) {
                       SettingsDivider()
                     }
                     SettingsToggleRow({
@@ -1103,7 +1124,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('story_entry')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover']) ||
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover']) ||
                       (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn)) {
                       SettingsDivider()
                     }
@@ -1125,7 +1146,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('swap_search_story') && this.cfg.storyEntryOn) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry']) ||
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry']) ||
                       (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn)) {
                       SettingsDivider()
                     }
@@ -1142,7 +1163,7 @@ export struct SettingsPage {
                     })
                   }
                   if (this.isRowVis('listen_entry')) {
-                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry']) ||
+                    if (this.anyRowVis(['home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist', 'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'story_entry']) ||
                       (this.isRowVis('immersive_autoplay') && this.cfg.immersiveCoverOn) ||
                       (this.isRowVis('swap_search_story') && this.cfg.storyEntryOn)) {
                       SettingsDivider()

@@ -59,6 +59,7 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'home_filter', title: '全站屏蔽与首页筛选' },
       { id: 'rcmd_source', title: '首页推荐源' },
       { id: 'rcmd_reason', title: '显示视频推荐理由标签' },
+      { id: 'ai_content_label', title: '显示 AI 内容辨识标签' },
       { id: 'guest_rcmd', title: '游客推荐模式' },
       { id: 'rcmd_search_hist', title: '推荐参考搜索历史' },
       { id: 'enter_auto_refresh', title: '进入App自动刷新推荐' },

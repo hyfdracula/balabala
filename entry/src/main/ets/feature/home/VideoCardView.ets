@@ -3,6 +3,7 @@ import {
   resolveHomeLargeMaxWidth,
   resolveListColumns
 } from '../../common/Adaptive';
+import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -569,6 +570,8 @@ export struct MorphVideoCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -729,6 +732,17 @@ export struct MorphVideoCard {
       return this.item.ownerName;
     }
     return PrefsStore.formatUpName(this.item.ownerMid, this.item.ownerName);
+  }
+
+  private hasAiTag(): boolean {
+    if (!this.showAiContentLabel || this.aiNoticeRev < 0) {
+      return false;
+    }
+    return AiContentLabel.hasCardAiTag(this.item);
+  }
+
+  private isSuspectedAiCard(): boolean {
+    return AiContentLabel.resolveCardAiKind(this.item) === 'ai_suspected';
   }
 
   private showBadgeChip(): boolean {
@@ -1333,6 +1347,13 @@ export struct MorphVideoCard {
             Blank()
 
             Row({ space: 4 }) {
+              if (this.hasAiTag()) {
+                AiCardBadge({
+                  label: AiContentLabel.cardAiText(this.item, this.layoutMode === 'grid3'),
+                  suspected: this.isSuspectedAiCard(),
+                  compact: this.layoutMode === 'grid3'
+                })
+              }
               if (this.isPortraitCard()) {
                 Text(this.portraitTagText())
                   .fontSize(this.layoutMode === 'grid3' ? 9 : 10)
@@ -1548,6 +1569,8 @@ export struct VideoCardView {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('itemEnterAnim') itemEnterAnim: string = 'scale';
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
+  @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -1619,6 +1642,17 @@ export struct VideoCardView {
       return this.item.ownerName;
     }
     return PrefsStore.formatUpName(this.item.ownerMid, this.item.ownerName);
+  }
+
+  private hasAiTag(): boolean {
+    if (!this.showAiContentLabel || this.aiNoticeRev < 0) {
+      return false;
+    }
+    return AiContentLabel.hasCardAiTag(this.item);
+  }
+
+  private isSuspectedAiCard(): boolean {
+    return AiContentLabel.resolveCardAiKind(this.item) === 'ai_suspected';
   }
 
   private showBadgeChip(): boolean {
@@ -2204,6 +2238,13 @@ export struct VideoCardView {
               .width('100%')
 
             Row({ space: 6 }) {
+              if (this.hasAiTag()) {
+                AiCardBadge({
+                  label: AiContentLabel.cardAiText(this.item, false),
+                  suspected: this.isSuspectedAiCard(),
+                  compact: false
+                })
+              }
               if (this.isPortraitCard()) {
                 Text(this.portraitTagText(false))
                   .fontSize(10)
@@ -2332,6 +2373,13 @@ export struct VideoCardView {
                   .flexShrink(0)
               }
             }
+            if (this.hasAiTag()) {
+              AiCardBadge({
+                label: AiContentLabel.cardAiText(this.item, this.compactList),
+                suspected: this.isSuspectedAiCard(),
+                compact: this.compactList
+              })
+            }
             if (this.isPortraitCard()) {
               Text(this.portraitTagText(this.compactList || this.narrowList))
                 .fontSize(9.5)
@@ -2414,6 +2462,13 @@ export struct VideoCardView {
             .height(this.columns >= 3 ? 33 : 37)
 
           Row({ space: 4 }) {
+            if (this.hasAiTag()) {
+              AiCardBadge({
+                label: AiContentLabel.cardAiText(this.item, this.columns >= 3),
+                suspected: this.isSuspectedAiCard(),
+                compact: this.columns >= 3
+              })
+            }
             if (this.isPortraitCard()) {
               Text(this.portraitTagText(true))
                 .fontSize(this.columns >= 3 ? 9 : 10)

@@ -1131,6 +1131,17 @@ export class AiCommentGuard {
     return c.aiBotScore !== undefined && c.aiBotScore >= threshold;
   }
 
+  /** 是否在评论作者栏展示「疑似AI」辨识标签（「仅标 AI 标签」模式直接展示；「折叠疑似」模式在用户点开原文后展示） */
+  static shouldShowAiTag(c: CommentItem, mode: string, threshold: number): boolean {
+    if (mode === 'off') {
+      return false;
+    }
+    if (c.aiBotRuleHit === true) {
+      return true;
+    }
+    return c.aiBotScore !== undefined && c.aiBotScore >= threshold;
+  }
+
   static cloneCommentWithAi(
     c: CommentItem,
     aiBotScore: number | undefined,
