@@ -205,6 +205,7 @@ export struct PlayerPage {
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
+  @StorageLink('pipBgCurtainActive') pipBgCurtainActive: boolean = false;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
@@ -260,6 +261,7 @@ export struct PlayerPage {
   @State private heroPopSnap: image.PixelMap | null = null;
   @State private heroPopSnapOpacity: number = 1;
   @State private heroPopPanelHidden: boolean = false;
+  @State private pipEnteringCurtain: boolean = false;
   @State private isOrientationTransitioning: boolean = false;
 
   private navDestId: string = '';
@@ -1124,6 +1126,8 @@ export struct PlayerPage {
     this.pageActive = true;
     this.pageDisposed = false;
     this.enteringPip = false;
+    this.pipEnteringCurtain = false;
+    AppStorage.setOrCreate('pipBgCurtainActive', false);
     this.openingInAppPip = false;
     this.adoptedFromInAppPip = false;
     const cfg: AppSettings = PrefsStore.settings();
@@ -1592,6 +1596,8 @@ export struct PlayerPage {
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
+    this.pipEnteringCurtain = false;
+    AppStorage.setOrCreate('pipBgCurtainActive', false);
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
@@ -4004,9 +4010,12 @@ export struct PlayerPage {
       return;
     }
     this.appBackgrounded = false;
+    this.pipEnteringCurtain = false;
+    AppStorage.setOrCreate('pipBgCurtainActive', false);
     if (this.avCtrl !== null && !this.avCtrl.isPipActive()) {
       this.enteringPip = false;
     }
+    SafeArea.scheduleSettledInsetsRefresh();
     this.syncKeepScreenOnState(true);
     this.syncGravitySensorWatch();
     this.syncAutoSystemPiP();
@@ -8887,7 +8896,9 @@ export struct PlayerPage {
   }
 
   private onWindowMetricsChange(): void {
-    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted ||
+      this.appBackgrounded || AvPlayerController.isAppInBackground() ||
+      (this.avCtrl !== null && this.avCtrl.isPipActive())) {
       return;
     }
     if (this.heroActive) {
@@ -8917,7 +8928,9 @@ export struct PlayerPage {
   }
 
   private syncAutoFullscreenFromWindow(isInitial: boolean): void {
-    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted) {
+    if (!this.pageActive || this.pageDisposed || this.enteringPip || this.openingInAppPip || this.popCommitted ||
+      this.appBackgrounded || AvPlayerController.isAppInBackground() ||
+      (this.avCtrl !== null && this.avCtrl.isPipActive())) {
       return;
     }
     const w: number = this.winWidthVp;
@@ -9250,6 +9263,10 @@ export struct PlayerPage {
     });
   }
 
+  private isPipCurtainActive(): boolean {
+    return this.pipEnteringCurtain || this.pipBgCurtainActive;
+  }
+
   private bindAvPipStateListener(): void {
     if (this.avCtrl === null) {
       return;
@@ -9259,11 +9276,18 @@ export struct PlayerPage {
         return;
       }
       this.enteringPip = active;
+      this.pipEnteringCurtain = active;
       if (active) {
+        SafeArea.syncWindowBackground('#000000', false);
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
-      } else if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
-        this.syncGravitySensorWatch();
-        this.syncAutoSystemPiP();
+      } else {
+        AppStorage.setOrCreate('pipBgCurtainActive', false);
+        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
+        SafeArea.scheduleSettledInsetsRefresh();
+        if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
+          this.syncGravitySensorWatch();
+          this.syncAutoSystemPiP();
+        }
       }
     });
   }
@@ -9316,6 +9340,8 @@ export struct PlayerPage {
       return;
     }
     this.enteringPip = true;
+    this.pipEnteringCurtain = true;
+    SafeArea.syncWindowBackground('#000000', false);
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
       if (this.pageDisposed) {
@@ -9323,6 +9349,9 @@ export struct PlayerPage {
       }
       if (!ok) {
         this.enteringPip = false;
+        this.pipEnteringCurtain = false;
+        AppStorage.setOrCreate('pipBgCurtainActive', false);
+        SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
         if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
           void this.openInAppMiniWindow(false, '当前窗口暂不支持系统画中画，已切入应用内小窗');
         } else {
@@ -14851,7 +14880,7 @@ export struct PlayerPage {
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .backgroundColor(Tokens.bg)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.heroPanelOpacity)
+            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
         } else if (!this.isFullscreen || this.infoPanelMounted) {
@@ -14912,7 +14941,7 @@ export struct PlayerPage {
             .width('100%')
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.heroPanelOpacity)
+            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
           } else {
@@ -15025,7 +15054,7 @@ export struct PlayerPage {
             .width('100%')
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.heroPanelOpacity)
+            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
           }
@@ -15037,7 +15066,7 @@ export struct PlayerPage {
         .width(this.heroActive ? this.heroWinW : '100%')
         .height(this.heroActive ? this.heroWinH : '100%')
         .translate(this.heroActive ? { x: this.heroInnerX, y: this.heroInnerY } : { x: 0, y: 0 })
-        .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
+        .backgroundColor((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg)
         }
         .width(this.heroActive ? this.heroClipW : '100%')
         .height(this.heroActive ? this.heroClipH : '100%')
@@ -15135,7 +15164,7 @@ export struct PlayerPage {
       .onKeyEvent((ev: KeyEvent): boolean => {
         return this.handlePlayerKeyEvent(ev);
       })
-      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+      .backgroundColor(this.heroActive ? Color.Transparent : ((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
@@ -15154,7 +15183,7 @@ export struct PlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
+    .backgroundColor(this.heroActive ? Color.Transparent : ((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg))
     .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
@@ -15189,6 +15218,8 @@ export struct PlayerPage {
       this.appBackgrounded = false;
       this.pageActive = true;
       this.enteringPip = false;
+      this.pipEnteringCurtain = false;
+      AppStorage.setOrCreate('pipBgCurtainActive', false);
       this.openingInAppPip = false;
       this.resetTransientGestureState();
       if (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted) {
@@ -15198,6 +15229,7 @@ export struct PlayerPage {
         InAppPipManager.close();
       }
       SafeArea.refreshCurrentInsets();
+      SafeArea.scheduleSettledInsetsRefresh();
       SafeArea.enterDarkSurface(this.darkBarToken);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
@@ -15336,6 +15368,10 @@ export struct PlayerPage {
       // 一镜到底退场动画期间延后至 aboutToDisappear 再切回默认色域，避免 HDR 视频退场中途触发全屏色域重配掉帧
       if (!(this.popCommitted && this.heroActive)) {
         SafeArea.leaveWideGamut(this.wideGamutToken);
+      }
+      if (!this.enteringPip) {
+        this.pipEnteringCurtain = false;
+        AppStorage.setOrCreate('pipBgCurtainActive', false);
       }
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       const coveredByChild: boolean = !this.willDisappearPending &&

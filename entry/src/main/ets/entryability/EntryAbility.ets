@@ -90,12 +90,15 @@ export default class EntryAbility extends UIAbility {
     DisplayScale.onForeground();
     LocalMpdServer.shared().markNeedsHealthCheck();
     AvPlayerController.notifyAppBackground(false);
+    AppStorage.setOrCreate('pipBgCurtainActive', false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     SafeArea.syncWindowBackground(Tokens.bg, true);
     if (SafeArea.isFullscreenActive()) {
       SafeArea.syncWindowBackground('#000000', false);
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
+    SafeArea.refreshCurrentInsets();
+    SafeArea.scheduleSettledInsetsRefresh();
     void SafeArea.syncKeepScreenOnAsync(true);
     // 切后台返回前台仅静默补齐预缓存池，不触发当前页刷新，保持原浏览状态（重启冷启动自动刷新由首页 ensureLoaded 按 enterAutoRefresh 控制）
     HomeRcmdCache.scheduleRefillIfLow();
@@ -103,11 +106,19 @@ export default class EntryAbility extends UIAbility {
 
   onWillBackground(): void {
     DiagLog.record('APP', 'onWillBackground');
+    if (AvPlayerController.isActiveAutoPiPArmed()) {
+      AppStorage.setOrCreate('pipBgCurtainActive', true);
+      SafeArea.syncWindowBackground('#000000', false);
+    }
     AvPlayerController.notifyAppBackground(true);
   }
 
   onBackground(): void {
     DiagLog.record('APP', 'onBackground');
+    if (AvPlayerController.isActiveAutoPiPArmed()) {
+      AppStorage.setOrCreate('pipBgCurtainActive', true);
+      SafeArea.syncWindowBackground('#000000', false);
+    }
     AvPlayerController.notifyAppBackground(true);
   }
 
@@ -266,12 +277,27 @@ export default class EntryAbility extends UIAbility {
       if (ev === window.WindowStageEventType.INACTIVE || ev === window.WindowStageEventType.PAUSED) {
         // 失焦/上滑多任务瞬间提前就绪 AVSession 后台模式与 AUDIO_PLAYBACK 长时任务，抢在系统后台管控前完成报备
         AvPlayerController.prewarmBackgroundIfAllowed();
+        // 仅在上滑退后台触发的 PAUSED（且非多窗分屏/悬浮窗）抢在系统冻帧动画前压黑详情底色，避免下拉通知栏 INACTIVE 误遮挡
+        if (ev === window.WindowStageEventType.PAUSED &&
+          !SafeArea.isCurrentMultiWindow() &&
+          AvPlayerController.isActiveAutoPiPArmed()) {
+          AppStorage.setOrCreate('pipBgCurtainActive', true);
+          SafeArea.syncWindowBackground('#000000', false);
+        }
       } else if (ev === window.WindowStageEventType.HIDDEN) {
         DiagLog.record('APP', 'windowStage HIDDEN');
+        if (AvPlayerController.isActiveAutoPiPArmed()) {
+          AppStorage.setOrCreate('pipBgCurtainActive', true);
+          SafeArea.syncWindowBackground('#000000', false);
+        }
         AvPlayerController.notifyAppBackground(true);
       } else if (ev === window.WindowStageEventType.SHOWN ||
         ev === window.WindowStageEventType.ACTIVE ||
         ev === window.WindowStageEventType.RESUMED) {
+        if (AppStorage.get<boolean>('pipBgCurtainActive') === true) {
+          AppStorage.setOrCreate('pipBgCurtainActive', false);
+          SafeArea.syncWindowBackground(SafeArea.isFullscreenActive() ? '#000000' : Tokens.bg, false);
+        }
         if (AvPlayerController.isAppInBackground()) {
           LocalMpdServer.shared().markNeedsHealthCheck();
           AvPlayerController.notifyAppBackground(false);
@@ -279,6 +305,7 @@ export default class EntryAbility extends UIAbility {
         } else {
           AvPlayerController.notifyAppBackground(false);
         }
+        SafeArea.scheduleSettledInsetsRefresh();
         void SafeArea.syncKeepScreenOnAsync(true);
       }
     };

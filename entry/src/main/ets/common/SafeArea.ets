@@ -63,11 +63,24 @@ export class SafeArea {
   private static persistInsetsTimer: number = -1;
   private static pendingPersistTop: number = -1;
   private static pendingPersistBot: number = -1;
+  private static settledInsetsTimer1: number = -1;
+  private static settledInsetsTimer2: number = -1;
 
   private static clearPersistInsetsTimer(): void {
     if (SafeArea.persistInsetsTimer >= 0) {
       clearTimeout(SafeArea.persistInsetsTimer);
       SafeArea.persistInsetsTimer = -1;
+    }
+  }
+
+  private static clearSettledInsetsTimers(): void {
+    if (SafeArea.settledInsetsTimer1 >= 0) {
+      clearTimeout(SafeArea.settledInsetsTimer1);
+      SafeArea.settledInsetsTimer1 = -1;
+    }
+    if (SafeArea.settledInsetsTimer2 >= 0) {
+      clearTimeout(SafeArea.settledInsetsTimer2);
+      SafeArea.settledInsetsTimer2 = -1;
     }
   }
 
@@ -429,7 +442,7 @@ export class SafeArea {
       const p: preferences.Preferences = preferences.getPreferencesSync(ctx, { name: INSET_PREF_STORE });
       const topRaw: number = Number(p.getSync('lastTopInset', '0') as string);
       const botRaw: number = Number(p.getSync('lastBottomInset', '0') as string);
-      if (Number.isFinite(topRaw) && topRaw >= 20 && topRaw <= 96) {
+      if (Number.isFinite(topRaw) && topRaw >= 20 && topRaw <= 76) {
         AppStorage.setOrCreate('topInset', Math.ceil(topRaw));
       }
       if (Number.isFinite(botRaw) && botRaw >= 8 && botRaw <= 60) {
@@ -591,13 +604,32 @@ export class SafeArea {
     return fallback > 0 ? Math.ceil(fallback) : Math.ceil(px / 3.25);
   }
 
-  private static topPxOf(win: window.Window, kind: window.AvoidAreaType): number {
+  /** 判定全屏主窗口是否处于系统画中画/切后台挂起的负 Y 离屏暂存位置（此时窗口坐标下的 topRect.top 会被整体平移放大） */
+  private static isWindowOffscreenTop(win: window.Window): boolean {
+    if (SafeArea.isMultiWindowMode(win)) {
+      return false;
+    }
     try {
-      const area: window.AvoidArea = win.getWindowAvoidArea(kind);
+      const rect: window.Rect = win.getWindowProperties().windowRect;
+      if (rect !== undefined && Number.isFinite(rect.top) && rect.top < -4) {
+        return true;
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  private static cutoutTopPxOf(win: window.Window): number {
+    try {
+      const area: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
       if (area === undefined || area.topRect === undefined || area.topRect.height <= 0) {
         return 0;
       }
-      return area.topRect.top + area.topRect.height;
+      const rectTop: number = area.topRect.top;
+      if (rectTop < 0 || SafeArea.toVp(win, rectTop) > 32) {
+        return 0;
+      }
+      return rectTop + area.topRect.height;
     } catch (_e) {
       return 0;
     }
@@ -615,19 +647,55 @@ export class SafeArea {
     }
   }
 
+  /** 画中画还原或前后台恢复后延迟补采一次落定后的安全区，确保主窗口归位到 y=0 后刷新正确值 */
+  static scheduleSettledInsetsRefresh(): void {
+    if (SafeArea.mainWin === null) {
+      return;
+    }
+    SafeArea.clearSettledInsetsTimers();
+    SafeArea.settledInsetsTimer1 = setTimeout(() => {
+      SafeArea.settledInsetsTimer1 = -1;
+      if (SafeArea.mainWin !== null && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
+        SafeArea.refreshInsets(SafeArea.mainWin);
+      }
+    }, 180);
+    SafeArea.settledInsetsTimer2 = setTimeout(() => {
+      SafeArea.settledInsetsTimer2 = -1;
+      if (SafeArea.mainWin !== null && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
+        SafeArea.refreshInsets(SafeArea.mainWin);
+      }
+    }, 450);
+  }
+
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
     // 全屏态系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
     if (!forceWrite && (SafeArea.fullscreenActive || SafeArea.rotationInProgress)) {
       return;
     }
-    const sysTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
-    const cutTop: number = SafeArea.topPxOf(win, window.AvoidAreaType.TYPE_CUTOUT);
+    // 系统画中画退后台/还原动画过渡中主窗口会被挂在负 Y 离屏位置，此时避让区坐标失真，延后待主窗口归位后再采
+    if (SafeArea.isWindowOffscreenTop(win)) {
+      SafeArea.scheduleSettledInsetsRefresh();
+      return;
+    }
+    let sysTop: number = 0;
+    try {
+      const sysArea: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      if (sysArea !== undefined && sysArea.topRect !== undefined && sysArea.topRect.height > 0) {
+        if (!SafeArea.isMultiWindowMode(win) && sysArea.topRect.top > 12) {
+          SafeArea.scheduleSettledInsetsRefresh();
+          return;
+        }
+        sysTop = sysArea.topRect.height;
+      }
+    } catch (_e) {
+    }
+    const cutTop: number = SafeArea.cutoutTopPxOf(win);
     const rawTop: number = SafeArea.toVp(win, Math.max(sysTop, cutTop));
     const prevTop: number | undefined = AppStorage.get<number>('topInset');
-    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 20 && prevTop <= 96
+    const safePrevTop: number = prevTop !== undefined && Number.isFinite(prevTop) && prevTop >= 20 && prevTop <= 76
       ? Math.ceil(prevTop)
       : 40;
-    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(96, Math.max(20, Math.ceil(rawTop)));
+    const topVp: number = rawTop <= 0 ? safePrevTop : Math.min(76, Math.max(20, Math.ceil(rawTop)));
 
     const sysBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_SYSTEM);
     const navBot: number = SafeArea.bottomPxOf(win, window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -779,6 +847,7 @@ export class SafeArea {
     SafeArea.playerOrientationTokens.clear();
     AppStorage.setOrCreate('playerRouteActive', false);
     SafeArea.clearPersistInsetsTimer();
+    SafeArea.clearSettledInsetsTimers();
     SafeArea.stopGravityRotationWatch();
     SafeArea.fullscreenReqSeq += 1;
     SafeArea.mainWin = null;

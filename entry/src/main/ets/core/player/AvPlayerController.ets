@@ -394,6 +394,15 @@ export class AvPlayerController {
     return AvPlayerController.appInBackground;
   }
 
+  /** 当前活跃播放器是否已就绪自动系统画中画或正处于画中画状态（供退后台/手势过渡瞬间启停纯黑遮幕） */
+  static isActiveAutoPiPArmed(): boolean {
+    const owner: AvPlayerController | null = AvPlayerController.activeOwner;
+    if (owner === null || owner.disposed) {
+      return false;
+    }
+    return owner.pipActive || (owner.pipAutoStartArmed && owner.getState() === 'playing');
+  }
+
   /** 窗口失焦/进入多任务手势瞬间提前预热 AVSession 与后台长时任务（仅在允许后台播放且正在播放时触发，绝不误暂停） */
   static prewarmBackgroundIfAllowed(): void {
     const owner: AvPlayerController | null = AvPlayerController.activeOwner;
