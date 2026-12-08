@@ -394,6 +394,20 @@ export struct SettingsDafeiyuPage {
                   }
                 }
               })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '显示评论区净化浮窗',
+                subtitle: '默认关闭不遮挡视野；开启后在动态、专栏与短视频评论区顶部显示快捷浮窗条（视频播放页收纳于「播放工具箱」）',
+                isOn: this.cfg.dafeiyuShowCount,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.dafeiyuShowCount = v; });
+                  if (v) {
+                    Toast.ok(this.isFilterOn() ? '已开启评论区净化浮窗' : '已开启，启用评论净化后将在评论区顶部显示');
+                  } else {
+                    Toast.ok('已关闭评论区净化浮窗');
+                  }
+                }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)
@@ -518,17 +532,9 @@ export struct SettingsDafeiyuPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            // 5. 评论区提示与豁免
-            SettingsGroupTitle({ label: '评论区提示与豁免' })
+            // 5. 评论区豁免与重置
+            SettingsGroupTitle({ label: '评论区豁免与重置' })
             Column() {
-              SettingsToggleRow({
-                title: '评论区顶部显示净化统计与快捷筛选',
-                subtitle: '默认关闭；开启后在动态、专栏与短视频评论区顶部显示已净化条数与快捷筛选（视频播放页已收纳至「播放工具箱」）',
-                isOn: this.cfg.dafeiyuShowCount,
-                disabled: !this.isFilterOn(),
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dafeiyuShowCount = v; }); }
-              })
-              SettingsDivider()
               SettingsToggleRow({
                 title: '保留 UP 主置顶评论',
                 subtitle: '置顶评论免受规则与评分拦截',

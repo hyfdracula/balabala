@@ -1655,21 +1655,20 @@ export struct DynamicTabPage {
       .padding({ left: 16, right: 16, top: 6 })
 
       if (this.commentTarget !== null) {
-        Row() {
-          DafeiyuCommentBanner({
-            oid: this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id,
-            commentType: this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17,
-            inSheet: true,
-            compact: true,
-            onBatchBlock: (mids: number[]) => { this.batchBlockDynTabAiMids(mids); },
-            onOpenFullSettings: () => {
-              this.commentSheetOpen = false;
-              this.stack.pushPathByName('settings_dafeiyu', null);
-            }
-          })
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, top: 4, bottom: 2 })
+        DafeiyuCommentBanner({
+          oid: this.commentTarget.commentOid !== '' ? this.commentTarget.commentOid : this.commentTarget.id,
+          commentType: this.commentTarget.commentType > 0 ? this.commentTarget.commentType : 17,
+          inSheet: true,
+          compact: true,
+          padH: 16,
+          padTop: 4,
+          padBottom: 2,
+          onBatchBlock: (mids: number[]) => { this.batchBlockDynTabAiMids(mids); },
+          onOpenFullSettings: () => {
+            this.commentSheetOpen = false;
+            this.stack.pushPathByName('settings_dafeiyu', null);
+          }
+        })
       }
 
       if (this.commentsLoading) {

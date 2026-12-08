@@ -58,6 +58,9 @@ export struct DafeiyuCommentBanner {
   @Prop compact: boolean = false;
   @Prop floatingGlass: boolean = false;
   @Prop alwaysVisible: boolean = false;
+  @Prop padH: number = 0;
+  @Prop padTop: number = 0;
+  @Prop padBottom: number = 0;
   @Prop @Watch('onExpandToggleTick') expandToggleTick: number = 0;
   onBatchBlock: (mids: number[]) => void = (_mids: number[]) => {};
   onOpenFullSettings: () => void = () => {};
@@ -105,14 +108,23 @@ export struct DafeiyuCommentBanner {
     return AiCommentGuard.getScopeSnapshot(this.oid, this.commentType);
   }
 
+  private closeFloatingBanner(): void {
+    Haptics.soft();
+    this.confirmBatchBlock = false;
+    this.inlineExpanded = false;
+    this.quickSheetOpen = false;
+    this.updateCfg((c: AppSettings) => { c.dafeiyuShowCount = false; });
+    Toast.ok('已关闭净化浮窗（可在「打击大肥鱼 Pro」重新开启）');
+  }
+
   private shouldShowBanner(): boolean {
     if (this.alwaysVisible) {
       return true;
     }
     if (this.aiCommentFilterMode === 'off') {
-      return this.inlineExpanded || this.quickSheetOpen;
+      return this.inlineExpanded;
     }
-    return this.dafeiyuShowCount || this.inlineExpanded || this.quickSheetOpen;
+    return this.dafeiyuShowCount || this.inlineExpanded;
   }
 
   private modeShortLabel(): string {
@@ -482,6 +494,39 @@ export struct DafeiyuCommentBanner {
         }
       }
 
+      // 5.5 评论区净化浮窗快捷关闭开关（仅非工具箱内置态显示）
+      if (!this.alwaysVisible) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('显示评论区净化浮窗')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Text('关闭后隐藏评论区顶部浮窗条，仍保持后台净化')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          Toggle({ type: ToggleType.Switch, isOn: this.dafeiyuShowCount })
+            .selectedColor(Tokens.accent)
+            .onChange((v: boolean) => {
+              if (!v && this.dafeiyuShowCount) {
+                this.closeFloatingBanner();
+              } else if (v && !this.dafeiyuShowCount) {
+                Haptics.tick();
+                this.updateCfg((c: AppSettings) => { c.dafeiyuShowCount = true; });
+              }
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+      }
+
       // 6. 跳转完整设置页（自定义词、自定义用户名、豁免项）
       Row({ space: 4 }) {
         Text('自定义屏蔽词 / 用户名与全部设置')
@@ -526,114 +571,140 @@ export struct DafeiyuCommentBanner {
   }
 
   build() {
-    if (this.shouldShowBanner()) {
-      Column({ space: 6 }) {
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.funnel'))
-            .fontSize(13)
-            .fontColor([this.aiCommentFilterMode === 'off'
-              ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim2)
-              : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
-            .flexShrink(0)
-
-          Text(this.bannerSummaryText())
-            .fontSize(this.compact ? 11.5 : 12)
-            .fontColor(this.floatingGlass
-              ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
-              : Tokens.dim)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          if (this.aiCommentFilterMode !== 'off') {
-            Text(this.aiCommentFilterMode === 'hide' ? '已隐藏' : '去隐藏')
-              .fontSize(10.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.aiCommentFilterMode === 'hide'
-                ? Tokens.accentInk
-                : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim))
-              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.aiCommentFilterMode === 'hide'
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : (this.floatingGlass ? (this.themeDark ? '#26FFFFFF' : '#16000000') : Tokens.surface))
+    Column() {
+      if (this.shouldShowBanner()) {
+        Column({ space: 6 }) {
+          Row({ space: this.compact ? 5 : 6 }) {
+            SymbolGlyph($r('sys.symbol.funnel'))
+              .fontSize(13)
+              .fontColor([this.aiCommentFilterMode === 'off'
+                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim2)
+                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
               .flexShrink(0)
+
+            Text(this.bannerSummaryText())
+              .fontSize(this.compact ? 11.5 : 12)
+              .fontColor(this.floatingGlass
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                : Tokens.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            if (this.aiCommentFilterMode !== 'off') {
+              Text(this.aiCommentFilterMode === 'hide' ? '已隐藏' : '去隐藏')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.aiCommentFilterMode === 'hide'
+                  ? Tokens.accentInk
+                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim))
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.aiCommentFilterMode === 'hide'
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : (this.floatingGlass ? (this.themeDark ? '#26FFFFFF' : '#16000000') : Tokens.surface))
+                .flexShrink(0)
+                .onClick(() => {
+                  Haptics.tick();
+                  const nextMode: string = this.aiCommentFilterMode === 'hide' ? 'fold' : 'hide';
+                  this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = nextMode; });
+                  Toast.ok(nextMode === 'hide' ? '已切换：命中评论完全隐藏不显示' : '已切换：命中评论折叠为灰条');
+                })
+            }
+
+            Text(this.inSheet ? (this.inlineExpanded ? '收起' : '选项') : '筛选')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.floatingGlass
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.floatingGlass
+                ? (this.themeDark ? '#26FFFFFF' : '#16000000')
+                : Tokens.accentSoft)
+              .flexShrink(0)
+
+            if (!this.alwaysVisible) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(this.compact ? 11 : 12)
+                  .fontColor([this.floatingGlass
+                    ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)
+                    : Tokens.dim2])
+              }
+              .width(this.compact ? 24 : 26)
+              .height(this.compact ? 24 : 26)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.floatingGlass
+                ? (this.themeDark ? '#1FFFFFFF' : '#12000000')
+                : Tokens.surface)
+              .flexShrink(0)
+              .accessibilityText('关闭净化浮窗')
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
               .onClick(() => {
-                Haptics.tick();
-                const nextMode: string = this.aiCommentFilterMode === 'hide' ? 'fold' : 'hide';
-                this.updateCfg((c: AppSettings) => { c.aiCommentFilterMode = nextMode; });
-                Toast.ok(nextMode === 'hide' ? '已切换：命中评论完全隐藏不显示' : '已切换：命中评论折叠为灰条');
+                this.closeFloatingBanner();
               })
-          }
-
-          Text(this.inSheet ? (this.inlineExpanded ? '收起' : '选项') : '筛选')
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.floatingGlass
-              ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
-              : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.floatingGlass
-              ? (this.themeDark ? '#26FFFFFF' : '#16000000')
-              : Tokens.accentSoft)
-            .flexShrink(0)
-        }
-        .width('100%')
-        .padding({
-          left: this.compact ? 10 : 12,
-          right: this.compact ? 8 : (this.floatingGlass ? 8 : 10),
-          top: this.compact ? 6 : (this.floatingGlass ? 6 : 7),
-          bottom: this.compact ? 6 : (this.floatingGlass ? 6 : 7)
-        })
-        .borderRadius(this.floatingGlass ? Tokens.rPill : Tokens.rMd)
-        .backgroundColor(this.floatingGlass
-          ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
-          : Tokens.surface2)
-        .backgroundEffect(this.floatingGlass
-          ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality)
-          : undefined)
-        .border(this.floatingGlass
-          ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
-          : { width: 0.5, color: Tokens.lineSoft })
-        .shadow(this.floatingGlass
-          ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
-          : undefined)
-        .systemMaterial(this.floatingGlass
-          ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
-          : Mat.empty())
-        .alignItems(VerticalAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-        .onClick(() => {
-          Haptics.tick();
-          this.confirmBatchBlock = false;
-          if (this.inSheet) {
-            this.inlineExpanded = !this.inlineExpanded;
-          } else {
-            this.quickSheetOpen = true;
-          }
-        })
-
-        if (this.inSheet && this.inlineExpanded) {
-          Column() {
-            this.quickPanelContent(false)
+            }
           }
           .width('100%')
-          .borderRadius(Tokens.rCard)
-          .backgroundColor(Mat.cardBg(this.hdsOn))
-          .border(Mat.cardBorder(this.hdsOn))
-          .clip(true)
-        }
+          .padding({
+            left: this.compact ? 10 : 12,
+            right: this.compact ? 6 : (this.floatingGlass ? 8 : 8),
+            top: this.compact ? 5 : (this.floatingGlass ? 6 : 6),
+            bottom: this.compact ? 5 : (this.floatingGlass ? 6 : 6)
+          })
+          .borderRadius(this.floatingGlass ? Tokens.rPill : Tokens.rMd)
+          .backgroundColor(this.floatingGlass
+            ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
+            : Tokens.surface2)
+          .backgroundEffect(this.floatingGlass
+            ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality)
+            : undefined)
+          .border(this.floatingGlass
+            ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
+            : { width: 0.5, color: Tokens.lineSoft })
+          .shadow(this.floatingGlass
+            ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
+            : undefined)
+          .systemMaterial(this.floatingGlass
+            ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+            : Mat.empty())
+          .alignItems(VerticalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            Haptics.tick();
+            this.confirmBatchBlock = false;
+            if (this.inSheet) {
+              this.inlineExpanded = !this.inlineExpanded;
+            } else {
+              this.quickSheetOpen = true;
+            }
+          })
 
-        // 仅在非半模态宿主页挂载独立 0x0 bindSheet 锚点，杜绝嵌套半模态冲突
-        if (!this.inSheet) {
-          Row()
-            .width(0)
-            .height(0)
-            .bindSheet($$this.quickSheetOpen, this.quickSheetBuilder(), this.quickSheetOpts())
+          if (this.inSheet && this.inlineExpanded) {
+            Column() {
+              this.quickPanelContent(false)
+            }
+            .width('100%')
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .clip(true)
+          }
         }
+        .width('100%')
+        .padding({ left: this.padH, right: this.padH, top: this.padTop, bottom: this.padBottom })
       }
-      .width('100%')
+
+      // 仅在非半模态宿主页挂载独立 0x0 bindSheet 锚点，保持常驻以确保关闭浮窗时半模态退场动效完整
+      if (!this.inSheet) {
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.quickSheetOpen, this.quickSheetBuilder(), this.quickSheetOpts())
+      }
     }
+    .width('100%')
   }
 }

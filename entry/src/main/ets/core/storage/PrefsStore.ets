@@ -1701,11 +1701,10 @@ export class PrefsStore {
           out.dafeiyuNames = cleanDfyNames;
         }
         out.dafeiyuShowCount = mergeBool('dafeiyuShowCount', def.dafeiyuShowCount);
+        let needPersistDafeiyuBannerOff: boolean = false;
         if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
           out.dafeiyuShowCount = false;
-          PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
-          PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
-          PrefsStore.flushPrefSync();
+          needPersistDafeiyuBannerOff = true;
         }
 
         const rawRemarks = parsed['upRemarks'];
@@ -1893,9 +1892,19 @@ export class PrefsStore {
             out.aiPromptPresets = cleanP;
           }
         }
+        if (needPersistDafeiyuBannerOff) {
+          PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
+          PrefsStore.putStr(SETTINGS_JSON_KEY, JSON.stringify(out));
+          PrefsStore.flushPrefSync();
+        }
         return out;
       } catch (_e) {
       }
+    }
+
+    // 新装首次启动标记迁移完成，避免用户后续手动开启浮窗在下次重启被误重置
+    if (!PrefsStore.getBool('migrated_dafeiyu_banner_off_v1', false)) {
+      PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
     }
 
     // 兼容旧版单键迁移
@@ -1948,6 +1957,7 @@ export class PrefsStore {
     } catch (_e) {
       PrefsStore.cachedSettings = next;
     }
+    PrefsStore.putBool('migrated_dafeiyu_banner_off_v1', true);
     PrefsStore.putStr(SETTINGS_JSON_KEY, serialized);
     PrefsStore.flushPrefSync();
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);

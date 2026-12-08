@@ -1271,63 +1271,67 @@ export struct ArticleDetailPage {
               // 评论区
               if (this.commentOid !== '') {
                 Column({ space: 10 }) {
-                  Row({ space: 8 }) {
-                    Row({ space: 6 }) {
-                      Text(this.commentsLoading && this.comments.length === 0
-                        ? '评论'
-                        : ('评论 (' + this.comments.length + ')'))
-                        .fontSize(Tokens.fsSub)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                      if (this.commentsLoading && this.comments.length > 0) {
-                        LoadingProgress()
-                          .width(14)
-                          .height(14)
-                          .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  Column() {
+                    Row({ space: 8 }) {
+                      Row({ space: 6 }) {
+                        Text(this.commentsLoading && this.comments.length === 0
+                          ? '评论'
+                          : ('评论 (' + this.comments.length + ')'))
+                          .fontSize(Tokens.fsSub)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Tokens.fg)
+                          .maxLines(1)
+                        if (this.commentsLoading && this.comments.length > 0) {
+                          LoadingProgress()
+                            .width(14)
+                            .height(14)
+                            .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                        }
                       }
+                      .alignItems(VerticalAlign.Center)
+                      Blank()
+                      Row({ space: 6 }) {
+                        Text('按热度')
+                          .fontSize(11.5)
+                          .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.commentSortMode === 3
+                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                            : Tokens.dim2)
+                          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(this.commentSortMode === 3
+                            ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                            : Tokens.surface2)
+                          .onClick(() => { this.switchCommentSort(3); })
+                        Text('按时间')
+                          .fontSize(11.5)
+                          .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.commentSortMode === 2
+                            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                            : Tokens.dim2)
+                          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor(this.commentSortMode === 2
+                            ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                            : Tokens.surface2)
+                          .onClick(() => { this.switchCommentSort(2); })
+                      }
+                      .flexShrink(0)
                     }
+                    .width('100%')
                     .alignItems(VerticalAlign.Center)
-                    Blank()
-                    Row({ space: 6 }) {
-                      Text('按热度')
-                        .fontSize(11.5)
-                        .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.commentSortMode === 3
-                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                          : Tokens.dim2)
-                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.commentSortMode === 3
-                          ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-                          : Tokens.surface2)
-                        .onClick(() => { this.switchCommentSort(3); })
-                      Text('按时间')
-                        .fontSize(11.5)
-                        .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.commentSortMode === 2
-                          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                          : Tokens.dim2)
-                        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(this.commentSortMode === 2
-                          ? (this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-                          : Tokens.surface2)
-                        .onClick(() => { this.switchCommentSort(2); })
-                    }
-                    .flexShrink(0)
+                    .padding({ top: 8 })
+
+                    DafeiyuCommentBanner({
+                      oid: this.commentOid,
+                      commentType: this.commentType,
+                      inSheet: false,
+                      padTop: 10,
+                      onBatchBlock: (mids: number[]) => { this.batchBlockArticleAiMids(mids); },
+                      onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                    })
                   }
                   .width('100%')
-                  .alignItems(VerticalAlign.Center)
-                  .padding({ top: 8 })
-
-                  DafeiyuCommentBanner({
-                    oid: this.commentOid,
-                    commentType: this.commentType,
-                    inSheet: false,
-                    onBatchBlock: (mids: number[]) => { this.batchBlockArticleAiMids(mids); },
-                    onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
-                  })
 
                   if (this.commentsLoading && this.comments.length === 0) {
                     Column() {

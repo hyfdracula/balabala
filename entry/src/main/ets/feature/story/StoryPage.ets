@@ -4689,25 +4689,19 @@ export struct StoryPage {
         .border({ width: { bottom: 0.5 }, color: this.storyCommentDividerColor() })
 
         if (this.commentOid !== '') {
-          Row() {
-            DafeiyuCommentBanner({
-              oid: this.commentOid,
-              commentType: 1,
-              inSheet: true,
-              compact: true,
-              onBatchBlock: (mids: number[]) => { this.batchBlockStoryAiMids(mids); },
-              onOpenFullSettings: () => {
-                this.commentSheetOpen = false;
-                this.stack.pushPathByName('settings_dafeiyu', null);
-              }
-            })
-          }
-          .width('100%')
-          .padding({
-            left: this.isCompactStoryCommentSheet() ? 14 : 16,
-            right: this.isCompactStoryCommentSheet() ? 14 : 16,
-            top: this.isCompactStoryCommentSheet() ? 4 : 6,
-            bottom: 2
+          DafeiyuCommentBanner({
+            oid: this.commentOid,
+            commentType: 1,
+            inSheet: true,
+            compact: true,
+            padH: this.isCompactStoryCommentSheet() ? 14 : 16,
+            padTop: this.isCompactStoryCommentSheet() ? 4 : 6,
+            padBottom: 2,
+            onBatchBlock: (mids: number[]) => { this.batchBlockStoryAiMids(mids); },
+            onOpenFullSettings: () => {
+              this.commentSheetOpen = false;
+              this.stack.pushPathByName('settings_dafeiyu', null);
+            }
           })
         }
 

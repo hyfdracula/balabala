@@ -2013,53 +2013,57 @@ export struct DynamicDetailPage {
               .border(Mat.cardBorder(this.hdsOn))
 
               // 评论区抬头与按热度/时间排序（紧邻标题左侧排布，避免被右下角悬浮发评论圆钮遮挡）
-              Row({ space: 10 }) {
-                Text('评论 ' + Format.count(Math.max(this.dyn.commentCount, this.comments.length)))
-                  .fontSize(Tokens.fsSection)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(Tokens.fg)
-                Row({ space: 6 }) {
-                  Text('按热度')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
-                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
-                    .onClick(() => {
-                      if (this.commentSortMode !== 3) {
-                        Haptics.tick();
-                        this.commentSortMode = 3;
-                        void this.loadComments();
-                      }
-                    })
-                  Text('按时间')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
-                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
-                    .onClick(() => {
-                      if (this.commentSortMode !== 2) {
-                        Haptics.tick();
-                        this.commentSortMode = 2;
-                        void this.loadComments();
-                      }
-                    })
+              Column() {
+                Row({ space: 10 }) {
+                  Text('评论 ' + Format.count(Math.max(this.dyn.commentCount, this.comments.length)))
+                    .fontSize(Tokens.fsSection)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(Tokens.fg)
+                  Row({ space: 6 }) {
+                    Text('按热度')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(this.commentSortMode === 3 ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.commentSortMode === 3 ? Tokens.accentSoft : Tokens.surface2)
+                      .onClick(() => {
+                        if (this.commentSortMode !== 3) {
+                          Haptics.tick();
+                          this.commentSortMode = 3;
+                          void this.loadComments();
+                        }
+                      })
+                    Text('按时间')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(this.commentSortMode === 2 ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.commentSortMode === 2 ? Tokens.accentSoft : Tokens.surface2)
+                      .onClick(() => {
+                        if (this.commentSortMode !== 2) {
+                          Haptics.tick();
+                          this.commentSortMode = 2;
+                          void this.loadComments();
+                        }
+                      })
+                  }
                 }
+                .width('100%')
+                .padding({ top: 4 })
+
+                DafeiyuCommentBanner({
+                  oid: this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id,
+                  commentType: this.dyn.commentType > 0 ? this.dyn.commentType : 17,
+                  inSheet: false,
+                  compact: isCompactWidth(this.winWidthVp),
+                  padTop: 12,
+                  onBatchBlock: (mids: number[]) => { this.batchBlockDynAiMids(mids); },
+                  onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                })
               }
               .width('100%')
-              .padding({ top: 4 })
-
-              DafeiyuCommentBanner({
-                oid: this.dyn.commentOid !== '' ? this.dyn.commentOid : this.dyn.id,
-                commentType: this.dyn.commentType > 0 ? this.dyn.commentType : 17,
-                inSheet: false,
-                compact: isCompactWidth(this.winWidthVp),
-                onBatchBlock: (mids: number[]) => { this.batchBlockDynAiMids(mids); },
-                onOpenFullSettings: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
-              })
 
               if (this.commentsLoading) {
                 Column() {
