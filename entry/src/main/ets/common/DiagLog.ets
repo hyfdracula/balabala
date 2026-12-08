@@ -212,7 +212,7 @@ export class DiagLog {
         ' | player=' + s.playerEngine + '/' + s.preferVideoCodec +
         '/wifi=' + String(s.wifiQuality) + '/cell=' + String(s.cellularQuality) +
         '/hdr=' + (s.hdrPlayEnabled ? '1' : '0') +
-        '/cdn=' + cdnTag + '/fast=' + (s.smartFastStart ? '1' : '0') +
+        '/cdn=' + cdnTag + (s.biliDirectTraffic ? '/dt=1' : '') + '/fast=' + (s.smartFastStart ? '1' : '0') +
         '/btr=' + (s.btrEnabled ? (String(s.btrThreads) + 'x' + String(s.btrChunkSizeKb) + 'k') : '0') +
         '/buf=' + String(s.bufferDurationSec) + 's' +
         '/bg=' + (s.bgPlay ? '1' : '0') + '/fgR=' + (s.autoResumeOnForeground ? '1' : '0') + '/pip=' + (s.autoPip ? '1' : '0') +

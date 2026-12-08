@@ -288,17 +288,10 @@ export function liveQualityLabelOf(qn: number): string {
 }
 
 function isLivePcdnHost(url: string): boolean {
+  if (NetUtil.isPcdnUrl(url)) {
+    return true;
+  }
   const low: string = url.toLowerCase();
-  if (low.indexOf('mcdn.bilivideo') >= 0 || low.indexOf('.mcdn.') >= 0 ||
-    low.indexOf('pcdn') >= 0 || low.indexOf('szbdyd.com') >= 0) {
-    return true;
-  }
-  if (/^https?:\/\/(?:\d+\.\d+\.\d+\.\d+|\[)/i.test(low)) {
-    return true;
-  }
-  if (/^https?:\/\/xy\d+x\d+/i.test(low)) {
-    return true;
-  }
   if (/^https?:\/\/[^\/]*\.bilivideo\.(?:cn|com):\d+/i.test(low)) {
     return true;
   }
@@ -314,12 +307,24 @@ function isLiveOverseasOrSlowHost(url: string): boolean {
     return false;
   }
   return host.indexOf('akamaized.net') >= 0 || host.indexOf('mirrorakam') >= 0 ||
-    host.indexOf('ov-gotcha') >= 0 || host.indexOf('-ov.') >= 0;
+    host.indexOf('ov-gotcha') >= 0 || host.indexOf('-ov.') >= 0 ||
+    host.startsWith('cn-hk-');
 }
 
 function liveHostRank(url: string): number {
   if (NetUtil.isHostBlacklisted(url)) {
     return 3;
+  }
+  const directCell: boolean = PrefsStore.settings().biliDirectTraffic && NetUtil.isCellular();
+  if (directCell) {
+    if (NetUtil.isDirectTrafficWhitelistHost(url)) {
+      return NetUtil.isHostSlow(url) ? 1 : 0;
+    }
+    if (isLivePcdnHost(url) || isLiveOverseasOrSlowHost(url)) {
+      return 2;
+    }
+    // 非 *.bilivideo.com 域名在定向流量模式下降权至白名单之后
+    return 2;
   }
   if (isLivePcdnHost(url)) {
     return 2;
@@ -872,20 +877,30 @@ export class BiliVideoApi {
         cfgCdn.customCdnHost
       );
       const out: string[] = [];
-      if (ordered.length > 0) {
-        out.push(ordered[0]);
-      }
-      if (out.indexOf(primary) < 0) {
-        out.push(primary);
-      }
-      for (let i = 0; i < backups.length && out.length < 4; i++) {
-        if (out.indexOf(backups[i]) < 0) {
-          out.push(backups[i]);
+      const directCell: boolean = cfgCdn.biliDirectTraffic && NetUtil.isCellular();
+      if (directCell) {
+        // 蜂窝定向流量模式严格保留白名单免流节点优先级，不将可能为 PCDN 的 primary 插到官方节点前面
+        for (let i = 0; i < ordered.length && out.length < 6; i++) {
+          if (out.indexOf(ordered[i]) < 0) {
+            out.push(ordered[i]);
+          }
         }
-      }
-      for (let i = 0; i < ordered.length && out.length < 6; i++) {
-        if (out.indexOf(ordered[i]) < 0) {
-          out.push(ordered[i]);
+      } else {
+        if (ordered.length > 0) {
+          out.push(ordered[0]);
+        }
+        if (out.indexOf(primary) < 0) {
+          out.push(primary);
+        }
+        for (let i = 0; i < backups.length && out.length < 4; i++) {
+          if (out.indexOf(backups[i]) < 0) {
+            out.push(backups[i]);
+          }
+        }
+        for (let i = 0; i < ordered.length && out.length < 6; i++) {
+          if (out.indexOf(ordered[i]) < 0) {
+            out.push(ordered[i]);
+          }
         }
       }
       return { urls: out, sizeBytes: sizeBytes };
@@ -1011,20 +1026,30 @@ export class BiliVideoApi {
       cfgCdn.customCdnHost
     );
     const out: string[] = [];
-    if (ordered.length > 0) {
-      out.push(ordered[0]);
-    }
-    if (out.indexOf(primary) < 0) {
-      out.push(primary);
-    }
-    for (let i = 0; i < backups.length && out.length < 4; i++) {
-      if (out.indexOf(backups[i]) < 0) {
-        out.push(backups[i]);
+    const directCell: boolean = cfgCdn.biliDirectTraffic && NetUtil.isCellular();
+    if (directCell) {
+      // 蜂窝定向流量模式严格保留白名单免流节点优先级，不将可能为 PCDN 的 primary 插到官方节点前面
+      for (let i = 0; i < ordered.length && out.length < 6; i++) {
+        if (out.indexOf(ordered[i]) < 0) {
+          out.push(ordered[i]);
+        }
       }
-    }
-    for (let i = 0; i < ordered.length && out.length < 6; i++) {
-      if (out.indexOf(ordered[i]) < 0) {
-        out.push(ordered[i]);
+    } else {
+      if (ordered.length > 0) {
+        out.push(ordered[0]);
+      }
+      if (out.indexOf(primary) < 0) {
+        out.push(primary);
+      }
+      for (let i = 0; i < backups.length && out.length < 4; i++) {
+        if (out.indexOf(backups[i]) < 0) {
+          out.push(backups[i]);
+        }
+      }
+      for (let i = 0; i < ordered.length && out.length < 6; i++) {
+        if (out.indexOf(ordered[i]) < 0) {
+          out.push(ordered[i]);
+        }
       }
     }
     return { urls: out, sizeBytes: sizeBytes };
@@ -1276,6 +1301,28 @@ export class BiliVideoApi {
     for (let b = 0; b < hevcBuckets.length; b++) {
       for (let idx = 0; idx < hevcBuckets[b].length; idx++) {
         addCand(hevcBuckets[b][idx]);
+      }
+    }
+
+    // 蜂窝定向流量模式下，确保跨协议合并后全部白名单官方域名（*.bilivideo.com）严格排在非白名单/PCDN 兜底节点之前
+    if (PrefsStore.settings().biliDirectTraffic && NetUtil.isCellular() && ordered.length > 1) {
+      const wlCands: LiveStreamCandidate[] = [];
+      const fbCands: LiveStreamCandidate[] = [];
+      for (let i = 0; i < ordered.length; i++) {
+        if (liveHostRank(ordered[i].url) <= 1) {
+          wlCands.push(ordered[i]);
+        } else {
+          fbCands.push(ordered[i]);
+        }
+      }
+      if (wlCands.length > 0 && fbCands.length > 0) {
+        ordered.length = 0;
+        for (let i = 0; i < wlCands.length; i++) {
+          ordered.push(wlCands[i]);
+        }
+        for (let i = 0; i < fbCands.length; i++) {
+          ordered.push(fbCands[i]);
+        }
       }
     }
 
@@ -2974,7 +3021,18 @@ export class BiliVideoApi {
     if (Array.isArray(durl) && durl.length > 0) {
       const first: Record<string, Object> | null = asObj(durl[0] as Object);
       if (first !== null) {
-        durlUrl = asStr(first['url']);
+        const backups: string[] = [];
+        const rawBu = first['backup_url'];
+        if (Array.isArray(rawBu)) {
+          for (let bi = 0; bi < rawBu.length; bi++) {
+            const s: string = asStr(rawBu[bi] as Object);
+            if (s !== '') {
+              backups.push(s);
+            }
+          }
+        }
+        const cfgCdn = PrefsStore.settings();
+        durlUrl = NetUtil.pickCdnUrl(asStr(first['url']), backups, cfgCdn.cdnNode, cfgCdn.biliDirectTraffic, cfgCdn.customCdnHost);
       }
     }
     return {

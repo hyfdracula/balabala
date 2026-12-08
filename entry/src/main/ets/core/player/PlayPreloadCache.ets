@@ -307,7 +307,8 @@ export class PlayPreloadCache {
     const aQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
     const aTrack: VideoStreamTrack | null = pickAudioTrackForWarm(bundle.dashAudios, aQn);
     if (aTrack !== null) {
-      const aOrdered: string[] = cfg.audioIgnoreCdn
+      const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
+      const aOrdered: string[] = (cfg.audioIgnoreCdn && !enforceDirectCell)
         ? [aTrack.baseUrl].concat(aTrack.backupUrls)
         : NetUtil.buildOrderedCdnUrls(
             aTrack.baseUrl,

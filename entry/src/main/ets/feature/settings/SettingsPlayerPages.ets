@@ -18,7 +18,7 @@ import {
   normalizeSponsorServer,
   sponsorActionLabel
 } from '../../core/api/SponsorBlockApi';
-import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil } from '../../core/net/NetUtil';
+import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil, OperatorWallInfo } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
 import {
@@ -29,6 +29,7 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
+  SettingsSplitToggleRow,
   SettingsToggleRow
 } from './SettingsWidgets';
 
@@ -117,14 +118,28 @@ const ENGINE_OPTS: PickOption[] = [
 ];
 
 const CDN_OPTS: PickOption[] = [
-  { id: 'auto', label: '自动', desc: '智能规避限速节点，优先高质量 CDN' },
-  { id: 'mcdn', label: 'MCDN 运营商节点', desc: '保留 B 站默认运营商调度节点' },
+  { id: 'auto', label: '自动', desc: '智能规避限速 PCDN/MCDN，优先国内官方 UPOS' },
+  { id: 'tf_hw', label: '免流华为云 (tf_hw)', desc: '优先走 upos-tf-all-hw.bilivideo.com 官方免流节点' },
+  { id: 'tf_tx', label: '免流腾讯云 (tf_tx)', desc: '优先走 upos-tf-all-tx.bilivideo.com 官方免流节点' },
   { id: 'ali', label: '阿里云 CDN (ali)', desc: '优先走 upos-sz-mirrorali 节点' },
   { id: 'tx', label: '腾讯云 CDN (tx)', desc: '优先走 upos-sz-mirrorcos 节点' },
   { id: 'hw', label: '华为云 CDN (hw)', desc: '优先走 upos-sz-mirrorhw 节点' },
   { id: 'bd', label: '百度云 CDN (bd)', desc: '优先走 upos-sz-mirrorbd 节点' },
-  { id: 'akamai', label: '海外 Akamai', desc: '跨境/海外优先节点' },
+  { id: 'akamai', label: '海外 Akamai', desc: '跨境/海外优先节点（不走国内免流）' },
+  { id: 'mcdn', label: 'MCDN 原始节点', desc: '保留 B 站原始返回线路（常含 PCDN）' },
   { id: 'custom', label: '自定义 CDN 域名', desc: '手动填写任意 upos/镜像主机名' }
+];
+
+interface DirectTrafficProbeNode {
+  id: string;
+  label: string;
+  host: string;
+}
+
+const DIRECT_TRAFFIC_PROBE_NODES: DirectTrafficProbeNode[] = [
+  { id: 'tf_hw', label: '免流华为云专域', host: 'upos-tf-all-hw.bilivideo.com' },
+  { id: 'tf_tx', label: '免流腾讯云专域', host: 'upos-tf-all-tx.bilivideo.com' },
+  { id: 'proxy_tf', label: '官方免流代理域', host: 'proxy-tf-all-ws.bilivideo.com' }
 ];
 
 const GESTURE_PRESET_OPTS: PickOption[] = [
@@ -298,6 +313,146 @@ export struct SettingsPlayerPage {
   @State private cdnTesting: boolean = false;
   @State private cdnResults: Record<string, CdnSpeedResult> = {};
   @State private customCdnDraft: string = PrefsStore.settings().customCdnHost;
+  @State private netKindLabel: string = NetUtil.getNetworkKindLabel();
+  @State private netCellular: boolean = NetUtil.isCellular();
+  @State private netVpn: boolean = NetUtil.isVpnActive();
+  @State private dtTesting: boolean = false;
+  @State private dtResults: Record<string, CdnSpeedResult> = {};
+  @State private opWallInfo: OperatorWallInfo | null = null;
+  @State private opWallLoading: boolean = false;
+  private opWallSeq: number = 0;
+
+  aboutToAppear(): void {
+    this.refreshNetworkStatus();
+  }
+
+  private refreshNetworkStatus(): void {
+    this.netKindLabel = NetUtil.getNetworkKindLabel();
+    this.netCellular = NetUtil.isCellular();
+    this.netVpn = NetUtil.isVpnActive();
+  }
+
+  private cloneSpeedMap(src: Record<string, CdnSpeedResult>): Record<string, CdnSpeedResult> {
+    const next: Record<string, CdnSpeedResult> = {};
+    const keys: string[] = Object.keys(src);
+    for (let i = 0; i < keys.length; i++) {
+      next[keys[i]] = src[keys[i]];
+    }
+    return next;
+  }
+
+  private async refreshOperatorWallInfo(): Promise<void> {
+    const seq: number = ++this.opWallSeq;
+    this.opWallLoading = true;
+    const info: OperatorWallInfo = await NetUtil.probeOperatorWallInfo();
+    if (seq !== this.opWallSeq) {
+      return;
+    }
+    this.opWallInfo = info;
+    this.opWallLoading = false;
+  }
+
+  private operatorWallStatusText(): string {
+    if (this.opWallLoading) {
+      return '检测中...';
+    }
+    if (this.opWallInfo === null) {
+      return '待检测';
+    }
+    return this.opWallInfo.operatorLabel;
+  }
+
+  private operatorWallStatusColor(): string {
+    if (this.opWallLoading || this.opWallInfo === null) {
+      return Tokens.dim2;
+    }
+    if (this.opWallInfo.isFreeFlowCarrier) {
+      return Tokens.ok;
+    }
+    return this.opWallInfo.ok ? Tokens.warn : Tokens.err;
+  }
+
+  private directTrafficSubtitle(): string {
+    if (!this.cfg.biliDirectTraffic) {
+      return '移动数据下拦截 PCDN/海外节点，优先官方免流专域（点左侧查看说明与检测）';
+    }
+    if (this.netVpn) {
+      return '已开启 · 检测到 VPN/代理，当前不会走运营商免流（点左侧查看详情）';
+    }
+    if (this.netCellular) {
+      return '已生效（移动数据）· 优先官方免流专域并过滤 PCDN（点左侧测速与说明）';
+    }
+    return '已开启（当前 ' + this.netKindLabel + '，切至移动数据自动生效 · 点左侧测速与说明）';
+  }
+
+  private directTrafficBadgeText(): string {
+    if (!this.cfg.biliDirectTraffic) {
+      return '未开启';
+    }
+    if (this.netVpn) {
+      return '代理阻断中';
+    }
+    if (this.netCellular) {
+      return '蜂窝已生效';
+    }
+    return '待切移动数据';
+  }
+
+  private directTrafficBadgeColor(): string {
+    if (!this.cfg.biliDirectTraffic) {
+      return Tokens.dim2;
+    }
+    if (this.netVpn) {
+      return Tokens.err;
+    }
+    if (this.netCellular) {
+      return Tokens.ok;
+    }
+    return Tokens.accent;
+  }
+
+  private toggleDirectTraffic(v: boolean): void {
+    this.save((c: AppSettings) => { c.biliDirectTraffic = v; });
+    this.refreshNetworkStatus();
+    if (v) {
+      if (this.netVpn) {
+        Toast.info('已开启定向流量支持，但检测到 VPN/代理，关闭代理后免流才会生效');
+      } else if (this.netCellular) {
+        Toast.ok('已开启 B 站定向流量支持，移动数据下已切换官方免流专域');
+      } else {
+        Toast.ok('已开启 B 站定向流量支持，切至移动数据后自动生效');
+      }
+    } else {
+      Toast.info('已关闭 B 站定向流量支持');
+    }
+  }
+
+  private async runDirectTrafficProbe(): Promise<void> {
+    if (this.dtTesting) {
+      return;
+    }
+    this.refreshNetworkStatus();
+    this.dtTesting = true;
+    this.dtResults = {};
+    Haptics.tap();
+    const wallTask: Promise<void> = this.refreshOperatorWallInfo();
+    const tasks: Array<Promise<void>> = [];
+    for (let i = 0; i < DIRECT_TRAFFIC_PROBE_NODES.length; i++) {
+      const node: DirectTrafficProbeNode = DIRECT_TRAFFIC_PROBE_NODES[i];
+      tasks.push(
+        NetUtil.testCdnNode(node.id, node.host).then((res: CdnSpeedResult) => {
+          const nextMap: Record<string, CdnSpeedResult> = this.cloneSpeedMap(this.dtResults);
+          nextMap[res.nodeId] = res;
+          this.dtResults = nextMap;
+        })
+      );
+    }
+    tasks.push(wallTask);
+    await Promise.all(tasks);
+    this.dtTesting = false;
+    Haptics.success();
+    Toast.ok('官方免流专域与网段检测完成');
+  }
 
   private async runCdnSpeedTest(): Promise<void> {
     if (this.cdnTesting) {
@@ -306,20 +461,21 @@ export struct SettingsPlayerPage {
     this.cdnTesting = true;
     this.cdnResults = {};
     Haptics.tap();
-    const tasks: Array<Promise<CdnSpeedResult>> = [];
+    const tasks: Array<Promise<void>> = [];
     for (let i = 0; i < CDN_PRESET_NODES.length; i++) {
       const node: CdnNodeSpec = CDN_PRESET_NODES[i];
       const host: string = node.id === 'custom' ? this.customCdnDraft.trim() : node.host;
       if (host !== '') {
-        tasks.push(NetUtil.testCdnNode(node.id, host));
+        tasks.push(
+          NetUtil.testCdnNode(node.id, host).then((res: CdnSpeedResult) => {
+            const nextMap: Record<string, CdnSpeedResult> = this.cloneSpeedMap(this.cdnResults);
+            nextMap[res.nodeId] = res;
+            this.cdnResults = nextMap;
+          })
+        );
       }
     }
-    const done: CdnSpeedResult[] = await Promise.all(tasks);
-    const map: Record<string, CdnSpeedResult> = {};
-    for (let i = 0; i < done.length; i++) {
-      map[done[i].nodeId] = done[i];
-    }
-    this.cdnResults = map;
+    await Promise.all(tasks);
     this.cdnTesting = false;
     Haptics.success();
     Toast.ok('CDN 节点延迟测速完成');
@@ -607,6 +763,195 @@ export struct SettingsPlayerPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'directTraffic') {
+      Scroll() {
+        Column({ space: 10 }) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text('B站定向流量支持')
+                .fontSize(Tokens.fsSection)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+              Text('移动数据免流专域调度与网络环境检测')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.cfg.biliDirectTraffic })
+              .selectedColor(Tokens.accent)
+              .onChange((val: boolean) => {
+                if (val === this.cfg.biliDirectTraffic) {
+                  return;
+                }
+                Haptics.toggle(val);
+                this.toggleDirectTraffic(val);
+              })
+          }
+          .width('100%')
+
+          // 当前网络环境实时状态卡片
+          Column({ space: 8 }) {
+            Row() {
+              Text('当前网络')
+                .fontSize(12.5)
+                .fontColor(Tokens.dim2)
+              Blank()
+              Text(this.netKindLabel)
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.fg)
+            }
+            .width('100%')
+
+            Row() {
+              Text('VPN / 代理通道')
+                .fontSize(12.5)
+                .fontColor(Tokens.dim2)
+              Blank()
+              Text(this.netVpn ? '已开启（会阻断免流）' : '未检测到')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.netVpn ? Tokens.err : Tokens.ok)
+            }
+            .width('100%')
+
+            Row() {
+              Text('B站免流网关')
+                .fontSize(12.5)
+                .fontColor(Tokens.dim2)
+              Blank()
+              Text(this.operatorWallStatusText())
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.operatorWallStatusColor())
+            }
+            .width('100%')
+
+            if (this.opWallInfo !== null && this.opWallInfo.regionText !== '') {
+              Row({ space: 8 }) {
+                Text('当前出口归属')
+                  .fontSize(12)
+                  .fontColor(Tokens.dim2)
+                Text(this.opWallInfo.regionText)
+                  .fontSize(12)
+                  .fontColor(Tokens.dim)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .textAlign(TextAlign.End)
+                  .layoutWeight(1)
+              }
+              .width('100%')
+            }
+
+            Row() {
+              Text('定向免流优化')
+                .fontSize(12.5)
+                .fontColor(Tokens.dim2)
+              Blank()
+              Text(this.directTrafficBadgeText())
+                .fontSize(12)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.directTrafficBadgeColor())
+                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(11)
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+
+          // 官方免流专域连通测速
+          Column({ space: 7 }) {
+            Row() {
+              Text('官方免流专域连通检测')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+              Blank()
+              Text(this.dtTesting ? '检测中...' : '一键检测')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.dtTesting ? Tokens.dim2 : Tokens.accent)
+                .onClick(() => { void this.runDirectTrafficProbe(); })
+            }
+            .width('100%')
+
+            ForEach(DIRECT_TRAFFIC_PROBE_NODES, (node: DirectTrafficProbeNode) => {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(node.label)
+                    .fontSize(12.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                  Text(node.host)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Text(this.dtResults[node.id] !== undefined
+                  ? this.dtResults[node.id].statusText
+                  : (this.dtTesting ? '检测中...' : '待检测'))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.dtResults[node.id] !== undefined
+                    ? (this.dtResults[node.id].ok ? Tokens.ok : Tokens.err)
+                    : Tokens.dim2)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface)
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(10)
+              .backgroundColor(Tokens.surface2)
+            }, (node: DirectTrafficProbeNode) => node.id + '_' + (this.dtTesting ? '1' : '0') + '_' + (this.dtResults[node.id]?.statusText ?? ''))
+          }
+          .width('100%')
+
+          // 免流原理与边界说明
+          Column({ space: 5 }) {
+            Text('支持说明与注意事项')
+              .fontSize(13)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .width('100%')
+            Text('1. 已实现优化：移动数据下自动拦截不免流的 PCDN / MCDN / 裸 IP 与海外节点，优先调度 B 站官方免流专域（upos-tf-all-hw / tx）与国内官方 UPOS 镜像（*.bilivideo.com），覆盖点播视频、音轨、番剧、直播与离线缓存。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+              .lineHeight(16.5)
+              .width('100%')
+            Text('2. 使用前提：须使用含 B 站定向流量包的 SIM 卡上网，并关闭 VPN / 代理与手机热点共享；切换 Wi-Fi 时自动按常规线路播放。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+              .lineHeight(16.5)
+              .width('100%')
+            Text('3. 计费边界：系统不向应用开放运营商零计费回执，最终是否扣除定向流量以运营商白名单和营业厅账单为准；空降助手、自定义 AI 总结与 WebDAV 等外站文本请求不在免流范围内。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .lineHeight(16.5)
+              .width('100%')
+          }
+          .width('100%')
+          .padding(11)
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+        }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 8, bottom: 22 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 680 })
+      .scrollBar(BarState.Off)
     } else {
       // PiliNara CDN 线路选择 + 实时节点测速 + 自定义域名输入面板
       Scroll() {
@@ -663,10 +1008,18 @@ export struct SettingsPlayerPage {
                 Text(this.cdnResults[node.id].statusText)
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.cdnResults[node.id].ok ? '#10B981' : Tokens.err)
+                  .fontColor(this.cdnResults[node.id].ok ? Tokens.ok : Tokens.err)
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(Tokens.surface)
+              } else if (this.cdnTesting && (node.host !== '' || (node.id === 'custom' && this.customCdnDraft.trim() !== ''))) {
+                Text('测速中...')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.surface)
               }
 
               if (this.cfg.cdnNode === node.id) {
@@ -684,7 +1037,7 @@ export struct SettingsPlayerPage {
               this.save((c: AppSettings) => { c.cdnNode = node.id; });
               this.sheetOpen = false;
             })
-          }, (node: CdnNodeSpec) => node.id + '_' + (this.cdnResults[node.id]?.statusText ?? ''))
+          }, (node: CdnNodeSpec) => node.id + '_' + (this.cfg.cdnNode === node.id ? 's' : 'n') + '_' + (this.cdnTesting ? '1' : '0') + '_' + (this.cdnResults[node.id]?.statusText ?? ''))
         }
         .width('100%')
         .padding({ left: 18, right: 18, top: 8, bottom: 26 })
@@ -1196,11 +1549,18 @@ export struct SettingsPlayerPage {
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.audioIgnoreCdn = v; }); }
                 })
                 SettingsDivider()
-                SettingsToggleRow({
+                SettingsSplitToggleRow({
                   title: 'B站定向流量支持',
-                  subtitle: '定向流量标识头 + mcdn 免流节点优先，自动启用',
+                  subtitle: this.directTrafficSubtitle(),
                   isOn: this.cfg.biliDirectTraffic,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.biliDirectTraffic = v; }); }
+                  onTap: () => {
+                    this.refreshNetworkStatus();
+                    this.openSheet('directTraffic');
+                    void this.refreshOperatorWallInfo();
+                  },
+                  onChanged: (v: boolean) => {
+                    this.toggleDirectTraffic(v);
+                  }
                 })
               }
               .width('100%')
@@ -1239,6 +1599,9 @@ export struct SettingsPlayerPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .onShown(() => {
+      this.refreshNetworkStatus();
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

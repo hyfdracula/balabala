@@ -1084,9 +1084,6 @@ export class BiliHttp {
     if (rangeHeader !== undefined && rangeHeader !== '') {
       headers['range'] = rangeHeader;
     }
-    if (PrefsStore.isInitialized() && PrefsStore.settings().biliDirectTraffic) {
-      headers['x-bili-traffic-mode'] = 'direct';
-    }
     return headers;
   }
 

@@ -2357,9 +2357,6 @@ export class AvPlayerController {
     if (forLive) {
       h['Origin'] = 'https://live.bilibili.com';
     }
-    if (PrefsStore.settings().biliDirectTraffic) {
-      h['X-Bili-Traffic-Mode'] = 'direct';
-    }
     return h;
   }
 
@@ -3681,7 +3678,8 @@ export class AvPlayerController {
   }
 
   private cloneTrackWithCdn(t: VideoStreamTrack, cfg: AppSettings, isAudio: boolean): VideoStreamTrack {
-    const ordered: string[] = (isAudio && cfg.audioIgnoreCdn)
+    const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
+    const ordered: string[] = (isAudio && cfg.audioIgnoreCdn && !enforceDirectCell)
       ? [t.baseUrl].concat(t.backupUrls)
       : NetUtil.buildOrderedCdnUrls(t.baseUrl, t.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
     const primaryUrl: string = ordered.length > 0 ? ordered[0] : t.baseUrl;
@@ -3917,19 +3915,17 @@ export class AvPlayerController {
       this.notifyHdrState(false);
       const targetAudioQn: number = NetUtil.isCellular() ? cfg.cellularAudioQuality : cfg.wifiAudioQuality;
       const pickedAudioOnly: VideoStreamTrack = this.pickBestAudioTrack(bundle.dashAudios, targetAudioQn);
-      const audioUrl: string = cfg.audioIgnoreCdn
-        ? pickedAudioOnly.baseUrl
-        : NetUtil.pickCdnUrl(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+      const enforceDirectCell: boolean = cfg.biliDirectTraffic && NetUtil.isCellular();
+      const orderedAudioUrls: string[] = (cfg.audioIgnoreCdn && !enforceDirectCell)
+        ? [pickedAudioOnly.baseUrl].concat(pickedAudioOnly.backupUrls ?? [])
+        : NetUtil.buildOrderedCdnUrls(pickedAudioOnly.baseUrl, pickedAudioOnly.backupUrls, cfg.cdnNode, cfg.biliDirectTraffic, cfg.customCdnHost);
+      const audioUrl: string = orderedAudioUrls.length > 0 ? orderedAudioUrls[0] : pickedAudioOnly.baseUrl;
       let backupAudioUrl: string = '';
-      if (pickedAudioOnly.baseUrl !== '' && pickedAudioOnly.baseUrl !== audioUrl) {
-        backupAudioUrl = pickedAudioOnly.baseUrl;
-      } else if (pickedAudioOnly.backupUrls !== undefined) {
-        for (let i = 0; i < pickedAudioOnly.backupUrls.length; i++) {
-          const cand: string = pickedAudioOnly.backupUrls[i];
-          if (cand !== '' && cand !== audioUrl) {
-            backupAudioUrl = cand;
-            break;
-          }
+      for (let i = 1; i < orderedAudioUrls.length; i++) {
+        const cand: string = orderedAudioUrls[i];
+        if (cand !== '' && cand !== audioUrl) {
+          backupAudioUrl = cand;
+          break;
         }
       }
       if (backupAudioUrl !== '') {
