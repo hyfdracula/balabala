@@ -687,6 +687,11 @@ export struct PlayerPage {
   private panDownValid: boolean = false;
   private panPendingStartX: number = 0;
   private panPendingStartY: number = 0;
+  private sliderBarTouchActive: boolean = false;
+  private sliderBarTouchTs: number = 0;
+  private sliderClickCommitted: boolean = false;
+  private lastSliderSeekTs: number = 0;
+  private lastSliderSeekMs: number = -1;
   private longPressStartX: number = 0;
   private longPressStartY: number = 0;
   private longPressBaseSpeedIdx: number = 4;
@@ -2636,6 +2641,8 @@ export struct PlayerPage {
   }
 
   private cancelDragForPinch(): void {
+    this.sliderBarTouchActive = false;
+    this.sliderClickCommitted = false;
     if (this.isDraggingSlider) {
       this.isDraggingSlider = false;
     }
@@ -7969,6 +7976,61 @@ export struct PlayerPage {
     this.checkSponsorAtMs(ms);
   }
 
+  private handleSliderChange(val: number, mode: SliderChangeMode): void {
+    if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+      if (mode === SliderChangeMode.Begin) {
+        this.seekCancelArmed = false;
+        this.sliderClickCommitted = false;
+      }
+      this.sliderBarTouchActive = true;
+      this.sliderBarTouchTs = Date.now();
+      this.isDraggingSlider = true;
+      this.dragPreviewMs = val;
+      this.syncActiveChapterIndex(val);
+      this.syncDragPreviewFrame(val);
+    } else if (mode === SliderChangeMode.Click) {
+      this.sliderBarTouchActive = false;
+      this.isDraggingSlider = false;
+      this.sliderClickCommitted = true;
+      const nowTs: number = Date.now();
+      const targetMs: number = Math.round(val);
+      this.lastSliderSeekTs = nowTs;
+      this.lastSliderSeekMs = targetMs;
+      this.seekAndSync(val, true);
+      this.scheduleAutoHideControls();
+    } else if (mode === SliderChangeMode.End) {
+      const alreadyCommitted: boolean = this.sliderClickCommitted;
+      this.sliderClickCommitted = false;
+      this.sliderBarTouchActive = false;
+      this.isDraggingSlider = false;
+      const nowTs: number = Date.now();
+      const targetMs: number = Math.round(val);
+      if (alreadyCommitted && (nowTs - this.lastSliderSeekTs) < 200 && Math.abs(targetMs - this.lastSliderSeekMs) <= 250) {
+        return;
+      }
+      this.lastSliderSeekTs = nowTs;
+      this.lastSliderSeekMs = targetMs;
+      this.seekAndSync(val, true);
+      this.scheduleAutoHideControls();
+    }
+  }
+
+  private handleSliderTouch(ev: TouchEvent): void {
+    if (ev.type === TouchType.Down) {
+      this.sliderBarTouchActive = true;
+      this.sliderBarTouchTs = Date.now();
+    } else if (ev.type === TouchType.Up) {
+      this.sliderBarTouchActive = false;
+    } else if (ev.type === TouchType.Cancel) {
+      this.sliderBarTouchActive = false;
+      this.sliderClickCommitted = false;
+      if (this.isDraggingSlider) {
+        this.isDraggingSlider = false;
+        this.seekCancelArmed = false;
+      }
+    }
+  }
+
   private seekAndSync(targetMs: number, fromUserSeek: boolean = false): void {
     let destMs: number = targetMs;
     const cfg: AppSettings = PrefsStore.settings();
@@ -12459,6 +12521,11 @@ export struct PlayerPage {
               const y: number = ev.touches[0].y;
               if (ev.type === TouchType.Down) {
                 if (ev.touches.length === 1) {
+                  // 若本次按下刚命中底部进度条 Slider（外层透传兜底），严禁误清本次拖拽态或抢占手势
+                  if (this.sliderBarTouchActive && (Date.now() - this.sliderBarTouchTs) < 120) {
+                    this.panDownValid = false;
+                    return;
+                  }
                   // 新单指起手自愈：若前次双指缩放/系统手势中断漏发结束回调，立即解除残留锁态防止拖屏失效
                   if (this.isPinching) {
                     this.finishPinchZoom();
@@ -12526,6 +12593,9 @@ export struct PlayerPage {
               }
             })
             .onGestureRecognizerJudgeBegin((_event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+              if (this.sliderBarTouchActive) {
+                return GestureJudgeResult.REJECT;
+              }
               const gType: GestureControl.GestureType = current.getType();
               if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
                 const cfg: AppSettings = PrefsStore.settings();
@@ -14203,7 +14273,7 @@ export struct PlayerPage {
                         .height(this.isFullscreen ? 21 : 19)
                         .padding({ left: 6, right: 6 })
                         .position({ x: 0, y: 0 })
-                        .hitTestBehavior(HitTestMode.None)
+                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                       }
 
                       Slider({
@@ -14219,25 +14289,10 @@ export struct PlayerPage {
                         .trackThickness(this.isFullscreen ? 4 : 3)
                         .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
                         .onChange((val: number, mode: SliderChangeMode) => {
-                          if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                            if (mode === SliderChangeMode.Begin) {
-                              this.seekCancelArmed = false;
-                            }
-                            this.isDraggingSlider = true;
-                            this.dragPreviewMs = val;
-                            this.syncActiveChapterIndex(val);
-                            this.syncDragPreviewFrame(val);
-                          } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                            this.isDraggingSlider = false;
-                            this.seekAndSync(val, true);
-                            this.scheduleAutoHideControls();
-                          }
+                          this.handleSliderChange(val, mode);
                         })
                         .onTouch((ev: TouchEvent) => {
-                          if (ev.type === TouchType.Cancel && this.isDraggingSlider) {
-                            this.isDraggingSlider = false;
-                            this.seekCancelArmed = false;
-                          }
+                          this.handleSliderTouch(ev);
                         })
 
                       if (this.chapterRatios.length > 0) {
@@ -14252,12 +14307,13 @@ export struct PlayerPage {
                         .width('100%')
                         .height(12)
                         .padding({ left: 6, right: 6 })
-                        .hitTestBehavior(HitTestMode.None)
+                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                       }
                     }
                     .layoutWeight(1)
                     .height(this.isFullscreen ? (this.shouldShowHighEnergyBar() ? 46 : 34) : (this.shouldShowHighEnergyBar() ? 40 : 28))
                     .clip(false)
+                    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
 
                     Text(Format.durationMs(this.durationMs))
                       .fontSize(this.ctrlBotTimeFont())
@@ -14485,7 +14541,7 @@ export struct PlayerPage {
                           .height(this.isFullscreen ? 21 : 19)
                           .padding({ left: 6, right: 6 })
                           .position({ x: 0, y: 0 })
-                          .hitTestBehavior(HitTestMode.None)
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
 
                         Slider({
@@ -14501,25 +14557,10 @@ export struct PlayerPage {
                           .trackThickness(this.isFullscreen ? 4 : 3)
                           .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
                           .onChange((val: number, mode: SliderChangeMode) => {
-                            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-                              if (mode === SliderChangeMode.Begin) {
-                                this.seekCancelArmed = false;
-                              }
-                              this.isDraggingSlider = true;
-                              this.dragPreviewMs = val;
-                              this.syncActiveChapterIndex(val);
-                              this.syncDragPreviewFrame(val);
-                            } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                              this.isDraggingSlider = false;
-                              this.seekAndSync(val, true);
-                              this.scheduleAutoHideControls();
-                            }
+                            this.handleSliderChange(val, mode);
                           })
                           .onTouch((ev: TouchEvent) => {
-                            if (ev.type === TouchType.Cancel && this.isDraggingSlider) {
-                              this.isDraggingSlider = false;
-                              this.seekCancelArmed = false;
-                            }
+                            this.handleSliderTouch(ev);
                           })
 
                         if (this.chapterRatios.length > 0) {
@@ -14534,12 +14575,13 @@ export struct PlayerPage {
                           .width('100%')
                           .height(12)
                           .padding({ left: 6, right: 6 })
-                          .hitTestBehavior(HitTestMode.None)
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
                       }
                       .layoutWeight(1)
                       .height(this.isFullscreen ? 46 : 40)
                       .clip(false)
+                      .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
 
                       Text(Format.durationMs(this.durationMs))
                         .fontSize(this.ctrlBotTimeFont())

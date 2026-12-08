@@ -140,6 +140,7 @@ export struct HighEnergyWaveView {
     Canvas(this.ctx)
       .width('100%')
       .height('100%')
+      .hitTestBehavior(HitTestMode.None)
       .onReady(() => {
         this.ready = true;
         this.redraw();
@@ -229,6 +230,7 @@ export struct ChapterTrackMarkersView {
     Canvas(this.ctx)
       .width('100%')
       .height('100%')
+      .hitTestBehavior(HitTestMode.None)
       .onReady(() => {
         this.ready = true;
         this.redraw();

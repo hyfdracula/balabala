@@ -3181,6 +3181,13 @@ export class AvPlayerController {
         timeMs < 1500) {
         return;
       }
+      if (this.seekPending && this.seekTargetMs >= 0) {
+        const seekElapsed: number = Date.now() - this.seekStartTs;
+        const distToTarget: number = Math.abs(timeMs - this.seekTargetMs);
+        if ((seekElapsed < 2500 && distToTarget > 15000) || (seekElapsed < 600 && distToTarget > 1500)) {
+          return;
+        }
+      }
       if (timeMs > 0 && !this.firstFrameEmitted) {
         this.markFirstFrameRendered(this.loadGen);
       }
@@ -3224,12 +3231,15 @@ export class AvPlayerController {
         return;
       }
       this.clearInitialSeekTimer();
+      let syncedDonePos: boolean = false;
       if (Number.isFinite(seekDoneTime) && seekDoneTime >= 0) {
         if (this.postPlayVerifySeekMs > 1500 && seekDoneTime >= this.postPlayVerifySeekMs - 4000) {
           this.postPlayVerifySeekMs = 0;
           this.lastKnownPosMs = Math.floor(seekDoneTime);
+          syncedDonePos = true;
         } else if (!(this.postPlayVerifySeekMs > 1500 && seekDoneTime < 1500)) {
           this.lastKnownPosMs = Math.floor(seekDoneTime);
+          syncedDonePos = true;
         }
         if (AvPlayerController.sharedSession !== null && this.avSessionEnabled) {
           void this.syncAvSessionState(this.currentState === 'playing', this.lastKnownPosMs);
@@ -3253,11 +3263,16 @@ export class AvPlayerController {
         const nextMs: number = this.pendingNextSeekMs;
         this.pendingNextSeekMs = -1;
         this.seekTo(nextMs);
-      } else if (this.isBufferingNow && this.currentState === 'playing') {
-        // seek 完成后若仍处于缓冲态，刷新播中卡顿看门狗以防跳转后新分片拉流卡死
-        this.bufferingStartTs = Date.now();
-        this.bufferingProgressBaseMs = this.lastKnownPosMs;
-        this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
+      } else {
+        if (syncedDonePos) {
+          this.callbacks.onTimeUpdate(this.lastKnownPosMs);
+        }
+        if (this.isBufferingNow && this.currentState === 'playing') {
+          // seek 完成后若仍处于缓冲态，刷新播中卡顿看门狗以防跳转后新分片拉流卡死
+          this.bufferingStartTs = Date.now();
+          this.bufferingProgressBaseMs = this.lastKnownPosMs;
+          this.armMidStallWatchdog(this.loadGen, this.attemptGen, false);
+        }
       }
     });
 
