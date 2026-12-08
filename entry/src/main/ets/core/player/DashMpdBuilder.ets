@@ -285,6 +285,10 @@ interface ProxyTrackTarget {
   head: TrackHeadSlot | null;
   redirectSegments: boolean;
   isAudio: boolean;
+  bandwidth: number;
+  qualityId: number;
+  width: number;
+  height: number;
 }
 
 interface DashProxySession {
@@ -298,6 +302,12 @@ interface DashProxySession {
   upstreamErrors: number;
   lastVideoUrl: string;
   lastAudioUrl: string;
+  playbackSpeed: number;
+}
+
+interface BtrTailOutcome {
+  completed: boolean;
+  nextStart: number;
 }
 
 interface BoundedChunkResult {
@@ -317,6 +327,7 @@ interface BtrPlan {
   sliceBytes: number;
   maxWindowSlots: number;
   multiCdn: boolean;
+  adaptiveAuto: boolean;
 }
 
 interface BtrChunkJob {
@@ -338,13 +349,17 @@ const BTR_FIRST_CHUNK_CAP: number = 384 * 1024;              // 开启 BTR 时�
 const BTR_PREWARM_WIFI_BYTES: number = 512 * 1024;           // BTR 模式下 Wi-Fi 单连接预热首 GOP 512KB
 const BTR_PREWARM_CELL_BYTES: number = 256 * 1024;           // BTR 模式下蜂窝单连接预热首 GOP 256KB
 
-const VIDEO_TCP_SEND_SLICE: number = 65536;           // 64KB 视频回环发送片：兼顾低 IPC 与避免 256KB 单次写超时
-const AUDIO_TCP_SEND_SLICE: number = 32768;           // 32KB 音频回环发送片：防低码率音频满缓冲触发 netstack 20s 写超时
-const VIDEO_WRITER_HIGH_WATER: number = 1536 * 1024;  // 1.5MB 视频写队列背压高水位：支撑 1080P/60fps 持续满速吞吐
-const VIDEO_WRITER_LOW_WATER: number = 512 * 1024;    // 512KB 视频背压恢复低水位：消除高码率分片衔接气泡
-const AUDIO_WRITER_HIGH_WATER: number = 256 * 1024;   // 256KB 音频写队列背压高水位
-const AUDIO_WRITER_LOW_WATER: number = 64 * 1024;     // 64KB 音频背压恢复低水位
+const VIDEO_TCP_SEND_SLICE: number = 65536;                // 64KB 常规视频回环发送片：兼顾低 IPC 与避免 256KB 单次写超时
+const HIGHRES_VIDEO_TCP_SEND_SLICE: number = 131072;       // 128KB 高分辨率视频回环发送片：倍速高码率下减半主线程 IPC 与拷贝次数
+const AUDIO_TCP_SEND_SLICE: number = 32768;                // 32KB 音频回环发送片：防低码率音频满缓冲触发 netstack 20s 写超时
+const VIDEO_WRITER_HIGH_WATER: number = 1536 * 1024;       // 1.5MB 常规视频写队列背压高水位
+const VIDEO_WRITER_LOW_WATER: number = 512 * 1024;         // 512KB 常规视频背压恢复低水位
+const HIGHRES_VIDEO_WRITER_HIGH_WATER: number = 3 * 1024 * 1024; // 3MB 高分辨率视频写队列背压高水位（大于 2MB 上游块，消除块间气泡）
+const HIGHRES_VIDEO_WRITER_LOW_WATER: number = 1024 * 1024;      // 1MB 高分辨率视频背压恢复低水位
+const AUDIO_WRITER_HIGH_WATER: number = 256 * 1024;        // 256KB 音频写队列背压高水位
+const AUDIO_WRITER_LOW_WATER: number = 64 * 1024;          // 64KB 音频背压恢复低水位
 const UPSTREAM_VIDEO_CHUNK_BYTES: number = 2 * 1024 * 1024; // 2MB 视频有界分段拉取窗口，彻底杜绝长连接背压触发 12s inactivity/CDN 断链
+const UPSTREAM_HIGHRES_BOOST_CHUNK_BYTES: number = 3 * 1024 * 1024; // 高清倍速单连接兜底时放大单块至 3MB，减少串行往返空档
 const UPSTREAM_AUDIO_CHUNK_BYTES: number = 512 * 1024;      // 512KB 音频有界分段拉取窗口
 const VIDEO_SPEED_SAMPLE_MIN_BYTES: number = 256 * 1024;    // >=256KB 视频分片即评估节点真实吞吐，及时识别限速节点
 const VIDEO_FAST_HOST_KBPS: number = 450;                   // >=450KB/s (~3.6Mbps) 才认定为 1080P 热节点
@@ -583,6 +598,17 @@ export class LocalMpdServer {
 
   lastSessionId(): number {
     return this.seq;
+  }
+
+  /** 动态同步指定代理会话的实时播放倍速（供高分辨率倍速期自动触发并发拉流与按需吞吐判定） */
+  setSessionPlaybackSpeed(sid: number, speed: number): void {
+    if (sid <= 0) {
+      return;
+    }
+    const sess: DashProxySession | undefined = this.sessions.get(sid);
+    if (sess !== undefined) {
+      sess.playbackSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    }
   }
 
   /** 判断指定代理会话与本机回环监听是否仍然健康存活（严格校验会话绑定端口与当前监听端口一致） */
@@ -915,20 +941,69 @@ export class LocalMpdServer {
     return merged.length > 8 ? merged.slice(0, 8) : merged;
   }
 
-  /** 根据实测视频大块吞吐判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死 1080P 十分钟 */
-  private evaluateVideoChunkSpeed(url: string, bytes: number, elapsedMs: number): boolean {
+  private isHighResVideoTarget(target: ProxyTrackTarget): boolean {
+    if (target.isAudio) {
+      return false;
+    }
+    return target.qualityId >= 112 || target.height >= 1440 || target.width >= 2560 || target.bandwidth >= 4500000;
+  }
+
+  private isSpeedBoostAccelTarget(target: ProxyTrackTarget): boolean {
+    if (target.isAudio) {
+      return false;
+    }
+    return target.qualityId >= 80 || target.height >= 1080 || target.width >= 1920 || target.bandwidth >= 2500000;
+  }
+
+  private estimateDemandKbps(sess: DashProxySession | undefined, target?: ProxyTrackTarget): number {
+    const speed: number = sess !== undefined && sess.playbackSpeed > 1.0 ? sess.playbackSpeed : 1.0;
+    if (target === undefined || target.isAudio) {
+      return 0;
+    }
+    let trackKbps: number = 0;
+    if (target.bandwidth > 0) {
+      trackKbps = target.bandwidth / 8192;
+    } else if (target.qualityId >= 127) {
+      trackKbps = 3500;
+    } else if (target.qualityId >= 120) {
+      trackKbps = 1800;
+    } else if (target.qualityId >= 112) {
+      trackKbps = 850;
+    } else if (target.qualityId >= 80) {
+      trackKbps = 400;
+    }
+    return trackKbps * speed;
+  }
+
+  /** 根据实测视频大块吞吐与当前码率×倍速需求判定节点快慢：高速晋升热节点，限速软降权，避免慢节点锁死高清/倍速播放 */
+  private evaluateVideoChunkSpeed(
+    url: string,
+    bytes: number,
+    elapsedMs: number,
+    sess?: DashProxySession,
+    target?: ProxyTrackTarget
+  ): boolean {
     if (bytes < VIDEO_SPEED_SAMPLE_MIN_BYTES || elapsedMs < 150) {
       return false;
     }
     const kbps: number = (bytes / 1024) / (elapsedMs / 1000);
-    if (kbps >= VIDEO_FAST_HOST_KBPS) {
+    const isCell: boolean = NetUtil.isCellular();
+    const demandKbps: number = this.estimateDemandKbps(sess, target);
+    const fastThreshold: number = isCell
+      ? VIDEO_FAST_HOST_KBPS
+      : Math.max(VIDEO_FAST_HOST_KBPS, Math.min(3200, Math.round(demandKbps * 1.15)));
+    if (kbps >= fastThreshold) {
       NetUtil.reportHostSuccess(url, true);
       return false;
     }
-    const slowThreshold: number = NetUtil.isCellular() ? VIDEO_SLOW_HOST_CELL_KBPS : VIDEO_SLOW_HOST_WIFI_KBPS;
+    const baseSlow: number = isCell ? VIDEO_SLOW_HOST_CELL_KBPS : VIDEO_SLOW_HOST_WIFI_KBPS;
+    const slowThreshold: number = isCell
+      ? baseSlow
+      : Math.max(baseSlow, Math.min(2200, Math.round(demandKbps * 0.8)));
     if (kbps < slowThreshold) {
       NetUtil.reportHostSlow(url);
-      DiagLog.record('PROXY', 'slow-cdn rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(Math.round(kbps)));
+      DiagLog.record('PROXY', 'slow-cdn rotate host=' + NetUtil.extractHost(url) + ' kbps=' + String(Math.round(kbps)) +
+        ' need=' + String(Math.round(slowThreshold)));
       return true;
     }
     return false;
@@ -1447,6 +1522,16 @@ export class LocalMpdServer {
         AUDIO_WRITER_LOW_WATER
       );
     }
+    if (this.isHighResVideoTarget(target)) {
+      return new CoalescedTcpWriter(
+        conn,
+        isConnDead,
+        onWriteError,
+        HIGHRES_VIDEO_TCP_SEND_SLICE,
+        HIGHRES_VIDEO_WRITER_HIGH_WATER,
+        HIGHRES_VIDEO_WRITER_LOW_WATER
+      );
+    }
     return new CoalescedTcpWriter(
       conn,
       isConnDead,
@@ -1564,7 +1649,8 @@ export class LocalMpdServer {
       ramHits: 0,
       upstreamErrors: 0,
       lastVideoUrl: '',
-      lastAudioUrl: ''
+      lastAudioUrl: '',
+      playbackSpeed: 1.0
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -1573,23 +1659,25 @@ export class LocalMpdServer {
   async publishHybridDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
-    selectedAudio: VideoStreamTrack | null
+    selectedAudio: VideoStreamTrack | null,
+    initialSpeed: number = 1.0
   ): Promise<string> {
-    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, true);
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, true, false, initialSpeed);
   }
 
   /**
    * 旗舰流式 RAM 预热加速代理模式：
    * - 复用 PlayPreloadCache 已在转场期间预热好的 256~512KB 视频 + 64KB 音频 RAM 缓冲；
-   * - 支持流式增量唤醒、HTTP 206 前缀无缝拼接、256KB 合并回环写入泵与多 CDN 自动故障转移。
+   * - 支持流式增量唤醒、HTTP 206 前缀无缝拼接、合并回环写入泵与多 CDN 自动故障转移。
    */
   async publishProxyDashSession(
     bundle: PlayStreamBundle,
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null,
-    seekStart: boolean = false
+    seekStart: boolean = false,
+    initialSpeed: number = 1.0
   ): Promise<string> {
-    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false, seekStart);
+    return this.publishLocalMpdSession(bundle, videoTracks, selectedAudio, false, seekStart, initialSpeed);
   }
 
   private async publishLocalMpdSession(
@@ -1597,7 +1685,8 @@ export class LocalMpdServer {
     videoTracks: VideoStreamTrack[],
     selectedAudio: VideoStreamTrack | null,
     redirectSegments: boolean,
-    seekStart: boolean = false
+    seekStart: boolean = false,
+    initialSpeed: number = 1.0
   ): Promise<string> {
     if (videoTracks.length === 0) {
       return '';
@@ -1651,7 +1740,11 @@ export class LocalMpdServer {
         mimeType: mime,
         head: head,
         redirectSegments: redirectSegments,
-        isAudio: false
+        isAudio: false,
+        bandwidth: vt.bandwidth,
+        qualityId: vt.id,
+        width: vt.width,
+        height: vt.height
       });
     }
     let aProxy: string = '';
@@ -1668,10 +1761,15 @@ export class LocalMpdServer {
         mimeType: aMime,
         head: aHead,
         redirectSegments: redirectSegments,
-        isAudio: true
+        isAudio: true,
+        bandwidth: selectedAudio.bandwidth,
+        qualityId: selectedAudio.id,
+        width: 0,
+        height: 0
       };
     }
     const mpdXml: string = buildBiliDashMpdMulti(bundle, videoTracks, selectedAudio, vOverrides, aProxy);
+    const cleanInitSpeed: number = Number.isFinite(initialSpeed) && initialSpeed > 0 ? initialSpeed : 1.0;
     this.registerSession(sid, {
       boundPort: this.port,
       mpdXml: mpdXml,
@@ -1682,7 +1780,8 @@ export class LocalMpdServer {
       ramHits: 0,
       upstreamErrors: 0,
       lastVideoUrl: '',
-      lastAudioUrl: ''
+      lastAudioUrl: '',
+      playbackSpeed: cleanInitSpeed
     });
     return prefix + '/stream_' + String(sid) + '.mpd';
   }
@@ -1731,7 +1830,8 @@ export class LocalMpdServer {
       ramHits: 0,
       upstreamErrors: 0,
       lastVideoUrl: '',
-      lastAudioUrl: ''
+      lastAudioUrl: '',
+      playbackSpeed: 1.0
     });
     return 'http://127.0.0.1:' + String(this.port) + '/stream_' + String(sid) + '.mpd';
   }
@@ -2014,28 +2114,44 @@ export class LocalMpdServer {
     }
   }
 
-  private resolveBtrPlan(target: ProxyTrackTarget, remainingBytes: number): BtrPlan {
+  private resolveBtrPlan(
+    sess: DashProxySession | undefined,
+    target: ProxyTrackTarget,
+    remainingBytes: number
+  ): BtrPlan {
     const off: BtrPlan = {
       enabled: false,
       workers: 1,
       sliceBytes: UPSTREAM_VIDEO_CHUNK_BYTES,
       maxWindowSlots: 1,
-      multiCdn: false
+      multiCdn: false,
+      adaptiveAuto: false
     };
     if (target.isAudio || remainingBytes < BTR_MIN_TAIL_BYTES) {
       return off;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    if (!cfg.btrEnabled || cfg.smoothPriority === 'on') {
+    if (cfg.smoothPriority === 'on') {
       return off;
     }
     const isCell: boolean = NetUtil.isCellular();
     if (isCell && cfg.dataSaverReadMode) {
       return off;
     }
-    const sliceKb: number = cfg.btrChunkSizeKb <= 512 ? 512 : (cfg.btrChunkSizeKb >= 2048 ? 2048 : 1024);
+    const speedNow: number = sess !== undefined ? sess.playbackSpeed : 1.0;
+    // 未手动开启 BTR 时，Wi-Fi 下高分辨率/高码率视频触发倍速（>=1.5x）自动启用多节点并发预取，避免单连接限速抽空缓冲区卡顿
+    const adaptiveSpeedBoost: boolean = !cfg.btrEnabled && !isCell &&
+      speedNow >= 1.5 && this.isSpeedBoostAccelTarget(target);
+    if (!cfg.btrEnabled && !adaptiveSpeedBoost) {
+      return off;
+    }
+    const sliceKb: number = adaptiveSpeedBoost
+      ? 1024
+      : (cfg.btrChunkSizeKb <= 512 ? 512 : (cfg.btrChunkSizeKb >= 2048 ? 2048 : 1024));
     const sliceBytes: number = sliceKb * 1024;
-    let workers: number = cfg.btrThreads;
+    let workers: number = adaptiveSpeedBoost
+      ? (this.isHighResVideoTarget(target) ? 4 : 3)
+      : cfg.btrThreads;
     if (workers <= 0) {
       workers = isCell ? 2 : (remainingBytes >= 24 * 1024 * 1024 ? 6 : 4);
     } else {
@@ -2051,7 +2167,7 @@ export class LocalMpdServer {
     workers = Math.min(workers, totalSlices);
     const maxWindowSlots: number = Math.max(
       2,
-      Math.min(workers + 1, Math.floor(BTR_MAX_INFLIGHT_RAM_BYTES / sliceBytes))
+      Math.min(workers + (speedNow >= 1.5 ? 2 : 1), Math.floor(BTR_MAX_INFLIGHT_RAM_BYTES / sliceBytes))
     );
     workers = Math.min(workers, maxWindowSlots);
     if (workers < 2) {
@@ -2062,7 +2178,8 @@ export class LocalMpdServer {
       workers: workers,
       sliceBytes: sliceBytes,
       maxWindowSlots: maxWindowSlots,
-      multiCdn: cfg.btrMultiCdn
+      multiCdn: adaptiveSpeedBoost ? true : cfg.btrMultiCdn,
+      adaptiveAuto: adaptiveSpeedBoost
     };
   }
 
@@ -2107,11 +2224,11 @@ export class LocalMpdServer {
     plan: BtrPlan,
     isConnDead: () => boolean,
     setActiveCancel: (fn: (() => void) | null) => void
-  ): Promise<boolean> {
+  ): Promise<BtrTailOutcome> {
     const rawPool: string[] = plan.multiCdn ? NetUtil.expandBtrCdnUrls(urls) : urls.slice();
     const pool: string[] = rawPool.length > 0 ? rawPool : urls.slice();
     if (pool.length === 0 || tailEnd < tailStart) {
-      return tailEnd < tailStart;
+      return { completed: tailEnd < tailStart, nextStart: tailEnd < tailStart ? (tailEnd + 1) : -1 };
     }
 
     const totalBytes: number = tailEnd - tailStart + 1;
@@ -2361,7 +2478,7 @@ export class LocalMpdServer {
             if (nowReceived >= job.totalLen) {
               progressedRound = true;
               if (attemptReceived >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
-                const isSlow: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptReceived, elapsedMs);
+                const isSlow: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptReceived, elapsedMs, sess, target);
                 if (isSlow) {
                   this.clearStaleResolvedUrl(target, targetUrl);
                 }
@@ -2423,14 +2540,24 @@ export class LocalMpdServer {
     setActiveCancel(cancelAllWorkers);
     DiagLog.record(
       'BTR',
-      'start workers=' + String(plan.workers) + ' slice=' + String(Math.round(plan.sliceBytes / 1024)) +
+      'start' + (plan.adaptiveAuto ? '(auto-boost)' : '') +
+        ' workers=' + String(plan.workers) + ' slice=' + String(Math.round(plan.sliceBytes / 1024)) +
         'KB hosts=' + String(pool.length) + ' multiCdn=' + (plan.multiCdn ? '1' : '0') + ' bytes=' + String(totalBytes)
     );
 
+    let yieldedToSerial: boolean = false;
     try {
       while (nextCommitIdx < totalChunks && !fatalFailed && !abortedAll && !isConnDead() && !writer.hasError()) {
         drainCommittedJobs();
         if (nextCommitIdx >= totalChunks || fatalFailed || abortedAll || isConnDead() || writer.hasError()) {
+          break;
+        }
+        // 自适应倍速并发在松手恢复原速后不再派发新分片，等在途分片按序落盘后无损交还单连接模式
+        const stopForSpeedRestore: boolean = plan.adaptiveAuto &&
+          !PrefsStore.settings().btrEnabled &&
+          (sess === undefined || sess.playbackSpeed < 1.5);
+        if (stopForSpeedRestore && activeWorkers === 0 && nextCommitIdx >= nextScheduleIdx) {
+          yieldedToSerial = true;
           break;
         }
         if (writer.isBackpressured()) {
@@ -2439,6 +2566,7 @@ export class LocalMpdServer {
         }
         let launched: boolean = false;
         while (
+          !stopForSpeedRestore &&
           nextScheduleIdx < totalChunks &&
           activeWorkers < plan.workers &&
           (nextScheduleIdx - nextCommitIdx) < plan.maxWindowSlots &&
@@ -2474,6 +2602,9 @@ export class LocalMpdServer {
           continue;
         }
         if (activeWorkers === 0) {
+          if (stopForSpeedRestore && nextCommitIdx >= nextScheduleIdx && nextCommitIdx < totalChunks) {
+            yieldedToSerial = true;
+          }
           break;
         }
         await new Promise<void>((resolve: () => void) => {
@@ -2500,19 +2631,28 @@ export class LocalMpdServer {
         sess.upstreamErrors += 1;
       }
       this.recordUpstreamFailure();
-      return false;
+      return { completed: false, nextStart: -1 };
     }
     const elapsedTotalMs: number = Math.max(1, Date.now() - btrStartMs);
     if (totalBytesDelivered >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
       const kbps: number = Math.round((totalBytesDelivered / 1024) / (elapsedTotalMs / 1000));
-      DiagLog.record('BTR', 'done bytes=' + String(totalBytesDelivered) + ' ms=' + String(elapsedTotalMs) + ' kbps=' + String(kbps));
+      DiagLog.record('BTR', (yieldedToSerial ? 'yield' : 'done') + ' bytes=' + String(totalBytesDelivered) +
+        ' ms=' + String(elapsedTotalMs) + ' kbps=' + String(kbps));
     }
-    return nextCommitIdx >= totalChunks;
+    if (nextCommitIdx >= totalChunks) {
+      return { completed: true, nextStart: tailEnd + 1 };
+    }
+    if (yieldedToSerial && !abortedAll && !isConnDead() && !writer.hasError()) {
+      const resumedStart: number = Math.min(tailEnd + 1, tailStart + nextCommitIdx * plan.sliceBytes);
+      return { completed: resumedStart > tailEnd, nextStart: resumedStart };
+    }
+    return { completed: false, nextStart: -1 };
   }
 
   /**
-   * 有界分段拉流续传（核心防卡顿引擎，开启 BTR 时自动切换多线程多节点并发引擎）：
-   * - 将剩余 [tailStart..tailEnd] 拆分为有界短分片（视频 2MB / 音频 512KB）顺序拉取并写入共享 writer；
+   * 有界分段拉流续传（核心防卡顿引擎，开启 BTR 或高分辨率倍速期自动无缝切换多线程多节点并发引擎）：
+   * - 将剩余 [tailStart..tailEnd] 拆分为有界短分片（视频 2~3MB / 音频 512KB）顺序拉取并写入共享 writer；
+   * - 播中触发长按倍速时可在同一 TCP 连接内就地升档为并发分片窗口，松手后按序无损交还单连接模式；
    * - onDataReceive 永远同步返回 len，绝不挂起上游 rcp；下游满缓冲时在两个短分片之间无上游连接状态下等待 writer.waitForDrain()，
    *   彻底消除 12s inactivityMs 误杀、CDN 空闲断链与长视频 16 次续传上限；
    * - 跨回调合并响应头并延迟至首个正文块校验 Content-Range，彻底根除 RCP 分段回调/302 重定向误杀。
@@ -2530,21 +2670,6 @@ export class LocalMpdServer {
     if (tailEnd < tailStart || urls.length === 0) {
       return tailEnd < tailStart;
     }
-    const btrPlan: BtrPlan = this.resolveBtrPlan(target, tailEnd - tailStart + 1);
-    if (btrPlan.enabled) {
-      return this.streamBtrParallelTail(
-        writer,
-        sess,
-        target,
-        urls,
-        tailStart,
-        tailEnd,
-        btrPlan,
-        isConnDead,
-        setActiveCancel
-      );
-    }
-    const chunkBytes: number = target.isAudio ? UPSTREAM_AUDIO_CHUNK_BYTES : UPSTREAM_VIDEO_CHUNK_BYTES;
     let curStart: number = tailStart;
     const candidateUrls: string[] = urls.slice();
     let consecutiveZeroRounds: number = 0;
@@ -2559,6 +2684,37 @@ export class LocalMpdServer {
           return false;
         }
       }
+
+      const btrPlan: BtrPlan = this.resolveBtrPlan(sess, target, tailEnd - curStart + 1);
+      if (btrPlan.enabled) {
+        const btrOutcome: BtrTailOutcome = await this.streamBtrParallelTail(
+          writer,
+          sess,
+          target,
+          candidateUrls,
+          curStart,
+          tailEnd,
+          btrPlan,
+          isConnDead,
+          setActiveCancel
+        );
+        if (btrOutcome.completed) {
+          return true;
+        }
+        if (btrOutcome.nextStart > curStart && btrOutcome.nextStart <= tailEnd &&
+          !isConnDead() && !writer.hasError()) {
+          curStart = btrOutcome.nextStart;
+          continue;
+        }
+        return false;
+      }
+
+      const speedNow: number = sess !== undefined ? sess.playbackSpeed : 1.0;
+      const chunkBytes: number = target.isAudio
+        ? UPSTREAM_AUDIO_CHUNK_BYTES
+        : ((speedNow >= 1.5 && this.isHighResVideoTarget(target))
+          ? UPSTREAM_HIGHRES_BOOST_CHUNK_BYTES
+          : UPSTREAM_VIDEO_CHUNK_BYTES);
 
       let progressed: boolean = false;
 
@@ -2714,7 +2870,7 @@ export class LocalMpdServer {
         if (curStart > tailEnd) {
           this.consecutiveUpstreamFailures = 0;
           if (!target.isAudio && attemptSent >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
-            const slowNode: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs);
+            const slowNode: boolean = this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs, sess, target);
             if (slowNode && candidateUrls.length > 1) {
               this.clearStaleResolvedUrl(target, targetUrl);
             }
@@ -2739,7 +2895,7 @@ export class LocalMpdServer {
           progressed = true;
           consecutiveZeroRounds = 0;
           const slowNode: boolean = !target.isAudio && attemptSent >= VIDEO_SPEED_SAMPLE_MIN_BYTES &&
-            this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs);
+            this.evaluateVideoChunkSpeed(targetUrl, attemptSent, chunkElapsedMs, sess, target);
           if (sess !== undefined) {
             if (targetUrl === target.primaryUrl) {
               sess.primaryHit = true;
@@ -2821,7 +2977,10 @@ export class LocalMpdServer {
     const reqStart: number = parsed !== null ? parsed.start : 0;
     const reqEnd: number = parsed !== null ? parsed.end : -1;
     const cfgBtr: AppSettings = PrefsStore.settings();
-    const useCompactBtrFirst: boolean = !target.isAudio && cfgBtr.btrEnabled && cfgBtr.smoothPriority !== 'on' &&
+    const adaptiveBoostFirst: boolean = !target.isAudio && !NetUtil.isCellular() &&
+      sess.playbackSpeed >= 1.5 && this.isSpeedBoostAccelTarget(target);
+    const useCompactBtrFirst: boolean = !target.isAudio && (cfgBtr.btrEnabled || adaptiveBoostFirst) &&
+      cfgBtr.smoothPriority !== 'on' &&
       !(NetUtil.isCellular() && cfgBtr.dataSaverReadMode);
     const chunkWindowBytes: number = target.isAudio
       ? UPSTREAM_AUDIO_CHUNK_BYTES
@@ -2858,7 +3017,7 @@ export class LocalMpdServer {
             sess.upstreamErrors = 0;
             NetUtil.reportHostSuccess(urls[ui], false);
             if (!target.isAudio && res.sentBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
-              firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs);
+              firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs, sess, target);
             }
             if (firstChunkSlow && urls.length > 1) {
               this.clearStaleResolvedUrl(target, urls[ui]);

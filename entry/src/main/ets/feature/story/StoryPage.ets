@@ -510,6 +510,8 @@ export struct StoryPage {
   private longPressStartX: number = 0;
   private longPressStartY: number = 0;
   private longPressBaseIdx: number = 2;
+  private longPressCurrentIdx: number = 2;
+  private lastUiTimeSyncTs: number = 0;
   private speedBeforeBoost: number = 1.0;
   private panStartMs: number = 0;
   private panSeekStartOffsetX: number = 0;
@@ -993,8 +995,15 @@ export struct StoryPage {
           return;
         }
         slot.currentMs = ms;
-        if (this.activeSlotId === itemId && !this.isSeeking && !this.isPanSeeking) {
-          this.currentMs = ms;
+        if (this.activeSlotId === itemId) {
+          this.dmHitBridge.setTimeMs(ms);
+          if (!this.isSeeking && !this.isPanSeeking) {
+            const nowTs: number = Date.now();
+            if (!this.longPressBoosting || (nowTs - this.lastUiTimeSyncTs) >= 250) {
+              this.lastUiTimeSyncTs = nowTs;
+              this.currentMs = ms;
+            }
+          }
         }
       },
       onDuration: (durMs: number) => {
@@ -1117,6 +1126,7 @@ export struct StoryPage {
         }
         if (this.activeSlotId === itemId) {
           this.currentMs = targetMs;
+          this.dmHitBridge.setTimeMs(targetMs);
           this.danmakuSeekRev += 1;
         }
       },
@@ -1150,6 +1160,7 @@ export struct StoryPage {
           if (slot !== undefined) {
             slot.currentMs = 0;
             this.currentMs = 0;
+            this.dmHitBridge.setTimeMs(0);
             this.danmakuSeekRev += 1;
             slot.ctrl.seekTo(0);
             slot.ctrl.syncExternalSeekPosition(0);
@@ -1926,6 +1937,8 @@ export struct StoryPage {
     this.clearPendingNextPrefetch();
     this.lastResumeTapMs = 0;
     this.danmakus = [];
+    this.dmHitBridge.setItems([]);
+    this.dmHitBridge.setTimeMs(0);
     this.danmakuSeekRev += 1;
     this.isSeeking = false;
     this.isPanSeeking = false;
@@ -1940,6 +1953,7 @@ export struct StoryPage {
       this.longPressBoosting = false;
       this.longPressLockArmed = false;
       this.playbackSpeed = 1.0;
+      this.dmHitBridge.setPlaybackSpeed(1.0);
     }
 
     // 0ms 立即静音并暂停其它所有槽位，仅保留 idx-1 暂停帧（回滑秒开）与 idx+1 预载态
@@ -2025,6 +2039,7 @@ export struct StoryPage {
         existingSlot.currentMs = 0;
       }
       this.currentMs = existingSlot.currentMs;
+      this.dmHitBridge.setTimeMs(existingSlot.currentMs);
       this.playError = '';
       this.firstFrameReady = existingSlot.firstFrameReady || existingSlot.ctrl.isFirstFrameEmitted();
       this.isBuffering = false;
@@ -2515,6 +2530,7 @@ export struct StoryPage {
       return;
     }
     this.danmakus = list;
+    this.dmHitBridge.setItems(list);
     this.danmakuSeekRev += 1;
   }
 
@@ -2523,8 +2539,10 @@ export struct StoryPage {
     this.longPressBoosting = false;
     this.longPressLockArmed = false;
     this.playbackSpeed = 1.0;
+    this.dmHitBridge.setPlaybackSpeed(1.0);
     const ctrl: AvPlayerController | null = this.activeCtrl();
     if (ctrl !== null) {
+      ctrl.setLongPressBoostActive(false);
       ctrl.setSpeed(1.0);
     }
   }
@@ -3863,7 +3881,9 @@ export struct StoryPage {
           weight: 10,
           isSelf: true
         };
-        this.danmakus = this.danmakus.concat([localItem]);
+        const nextDm: DanmakuItem[] = this.danmakus.concat([localItem]);
+        this.danmakus = nextDm;
+        this.dmHitBridge.setItems(nextDm);
         this.dmHitBridge.pushLocal(localItem);
         Toast.ok('弹幕已发送');
       } else {
@@ -5312,16 +5332,13 @@ export struct StoryPage {
                 .padding({ bottom: this.slideShiftUp(item, this.slotVisualRev) * 2 })
                 .backgroundColor('#000000')
 
-                // 竖屏 60/120Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡）
+                // 竖屏 60Hz 原生弹幕叠加层（置于视频画面之上、手势与暂停/点赞/底部控条之下，确保按键始终位于弹幕上层不遮挡；弹幕列表/进度/倍速经 hitBridge 零拷贝直通）
                 if (idx === this.currentIndex && this.storyDanmakuOn && !this.pureImmersiveMode && !this.heroPopFrozen && this.danmakus.length > 0) {
                   DanmakuOverlay({
-                    items: this.danmakus,
                     isPlaying: this.isPlaying,
                     pausedForTransition: this.heroActive,
                     dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
                     seekRevision: this.danmakuSeekRev,
-                    currentMs: this.currentMs,
-                    playbackSpeed: this.playbackSpeed,
                     opacityLevel: this.dmOpacity,
                     fontScale: this.dmFontScale,
                     displayArea: this.dmArea,
@@ -5370,22 +5387,39 @@ export struct StoryPage {
                       this.longPressStartX = tx;
                       this.longPressStartY = ty;
                       this.longPressLockArmed = false;
-                    } else if (ev.type === TouchType.Move && this.longPressBoosting) {
-                      const armed: boolean = (this.longPressStartY - ty) >= 44;
-                      if (armed !== this.longPressLockArmed) {
-                        this.longPressLockArmed = armed;
-                        Haptics.tick();
-                      }
-                      const step: number = Math.round((tx - this.longPressStartX) / 52);
-                      const nextIdx: number = Math.max(0, Math.min(STORY_SPEEDS.length - 1, this.longPressBaseIdx + step));
-                      const nextSp: number = STORY_SPEEDS[nextIdx];
-                      if (nextSp !== this.playbackSpeed) {
-                        this.playbackSpeed = nextSp;
-                        const ctrl: AvPlayerController | null = this.activeCtrl();
-                        if (ctrl !== null) {
-                          ctrl.setSpeed(nextSp);
+                    } else if (ev.type === TouchType.Move) {
+                      this.lastTouchX = tx;
+                      this.lastTouchY = ty;
+                      if (this.longPressBoosting) {
+                        const armed: boolean = (this.longPressStartY - ty) >= 44;
+                        if (armed !== this.longPressLockArmed) {
+                          this.longPressLockArmed = armed;
+                          Haptics.tick();
                         }
-                        Haptics.tick();
+                        // 迟滞死区（每档中心 ±36vp 才切档，避免指尖微颤连续反复调用 setSpeed 导致卡顿）
+                        const dx: number = tx - this.longPressStartX;
+                        let nextIdx: number = this.longPressCurrentIdx;
+                        while (nextIdx < STORY_SPEEDS.length - 1 &&
+                          dx >= (nextIdx - this.longPressBaseIdx) * 52 + 36) {
+                          nextIdx += 1;
+                        }
+                        while (nextIdx > 0 &&
+                          dx <= (nextIdx - this.longPressBaseIdx) * 52 - 36) {
+                          nextIdx -= 1;
+                        }
+                        if (nextIdx !== this.longPressCurrentIdx) {
+                          this.longPressCurrentIdx = nextIdx;
+                          const nextSp: number = STORY_SPEEDS[nextIdx];
+                          if (nextSp !== this.playbackSpeed) {
+                            this.playbackSpeed = nextSp;
+                            this.dmHitBridge.setPlaybackSpeed(nextSp);
+                            const ctrl: AvPlayerController | null = this.activeCtrl();
+                            if (ctrl !== null) {
+                              ctrl.setSpeed(nextSp);
+                            }
+                            Haptics.tick();
+                          }
+                        }
                       }
                     }
                   })
@@ -5401,6 +5435,8 @@ export struct StoryPage {
                           if (!this.speedLockedBySlide) {
                             this.speedBeforeBoost = this.playbackSpeed;
                           }
+                          this.longPressStartX = this.lastTouchX;
+                          this.longPressStartY = this.lastTouchY;
                           this.longPressBoosting = true;
                           this.longPressLockArmed = false;
                           this.speedLockedBySlide = false;
@@ -5413,9 +5449,12 @@ export struct StoryPage {
                             }
                           }
                           this.longPressBaseIdx = bIdx;
+                          this.longPressCurrentIdx = bIdx;
                           this.playbackSpeed = startSp;
+                          this.dmHitBridge.setPlaybackSpeed(startSp);
                           const ctrl: AvPlayerController | null = this.activeCtrl();
                           if (ctrl !== null) {
+                            ctrl.setLongPressBoostActive(true);
                             ctrl.setSpeed(startSp);
                           }
                         })
@@ -5424,6 +5463,10 @@ export struct StoryPage {
                             const lockNow: boolean = this.longPressLockArmed;
                             this.longPressBoosting = false;
                             this.longPressLockArmed = false;
+                            const ctrl: AvPlayerController | null = this.activeCtrl();
+                            if (ctrl !== null) {
+                              ctrl.setLongPressBoostActive(false);
+                            }
                             if (lockNow) {
                               this.speedLockedBySlide = true;
                               Haptics.success();
@@ -5431,10 +5474,14 @@ export struct StoryPage {
                             } else {
                               this.speedLockedBySlide = false;
                               this.playbackSpeed = this.speedBeforeBoost;
-                              const ctrl: AvPlayerController | null = this.activeCtrl();
+                              this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                               if (ctrl !== null) {
                                 ctrl.setSpeed(this.speedBeforeBoost);
                               }
+                            }
+                            const liveMs: number = this.dmHitBridge.getTimeMs();
+                            if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
+                              this.currentMs = liveMs;
                             }
                           }
                         })
@@ -5444,9 +5491,15 @@ export struct StoryPage {
                             this.longPressLockArmed = false;
                             this.speedLockedBySlide = false;
                             this.playbackSpeed = this.speedBeforeBoost;
+                            this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (ctrl !== null) {
+                              ctrl.setLongPressBoostActive(false);
                               ctrl.setSpeed(this.speedBeforeBoost);
+                            }
+                            const liveMs: number = this.dmHitBridge.getTimeMs();
+                            if (liveMs > 0 && !this.isSeeking && !this.isPanSeeking) {
+                              this.currentMs = liveMs;
                             }
                           }
                         }),
@@ -5525,6 +5578,7 @@ export struct StoryPage {
                             Toast.info('已取消进度跳转');
                           } else {
                             this.currentMs = this.seekPreviewMs;
+                            this.dmHitBridge.setTimeMs(this.seekPreviewMs);
                             this.danmakuSeekRev += 1;
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (ctrl !== null) {
@@ -5865,6 +5919,7 @@ export struct StoryPage {
                           } else {
                             this.isSeeking = false;
                             this.currentMs = val;
+                            this.dmHitBridge.setTimeMs(val);
                             this.danmakuSeekRev += 1;
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (ctrl !== null) {

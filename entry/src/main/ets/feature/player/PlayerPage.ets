@@ -660,9 +660,13 @@ export struct PlayerPage {
   private bypassNetworkHold: boolean = false;
   private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
   private pickedDmHideTimer: number = -1;
+  private lastTouchX: number = 0;
+  private lastTouchY: number = 0;
   private longPressStartX: number = 0;
   private longPressStartY: number = 0;
   private longPressBaseSpeedIdx: number = 4;
+  private longPressCurrentSpeedIdx: number = 4;
+  private lastUiTimeSyncTs: number = 0;
   private dblSeekResetTimer: number = -1;
   private fsSwipeAlreadyTriggered: boolean = false;
   private portraitQualityBeforeFs: number = 0;
@@ -932,13 +936,18 @@ export struct PlayerPage {
         if (this.param.isLive === true || this.switchingVideoSession) {
           return;
         }
+        this.dmHitBridge.setTimeMs(ms);
         this.latestTimeUpdateMs = ms;
         // 转场与横竖屏旋转窗口内跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
         if (this.heroActive || this.isOrientationTransitioning) {
           return;
         }
         if (!this.isDraggingSlider) {
-          this.currentMs = ms;
+          const nowTs: number = Date.now();
+          if (!this.longPressBoosting || (nowTs - this.lastUiTimeSyncTs) >= 250) {
+            this.lastUiTimeSyncTs = nowTs;
+            this.currentMs = ms;
+          }
         }
         this.onProgressTick(ms);
       },
@@ -1063,6 +1072,7 @@ export struct PlayerPage {
     this.playbackSpeed = this.param.isLive === true
       ? 1.0
       : (cfg.defaultPlaybackSpeed > 0 ? cfg.defaultPlaybackSpeed : 1.0);
+    this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.subtitleOn = cfg.subtitleOn;
@@ -1206,6 +1216,7 @@ export struct PlayerPage {
       const livePos: number = adopted.ctrl.getCurrentPosMs();
       if (livePos > 0) {
         this.currentMs = livePos;
+        this.dmHitBridge.setTimeMs(livePos);
       }
       const liveDur: number = adopted.ctrl.getCurrentDurationMs();
       if (liveDur > 0) {
@@ -1223,6 +1234,7 @@ export struct PlayerPage {
       }
       if (this.param.isLive !== true) {
         this.playbackSpeed = adopted.ctrl.getCurrentSpeed();
+        this.dmHitBridge.setPlaybackSpeed(this.playbackSpeed);
         adopted.ctrl.setLooping(this.playLoopMode === 'single');
       }
       this.syncHdrDisplayState(adopted.isHdr || adopted.ctrl.isHdrActive());
@@ -2562,8 +2574,14 @@ export struct PlayerPage {
       this.longPressLockArmed = false;
       this.speedLockedBySlide = false;
       this.playbackSpeed = this.speedBeforeBoost;
+      this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
       if (this.avCtrl !== null) {
+        this.avCtrl.setLongPressBoostActive(false);
         this.avCtrl.setSpeed(this.speedBeforeBoost);
+      }
+      const liveMs: number = this.dmHitBridge.getTimeMs();
+      if (liveMs > 0 && !this.isDraggingSlider) {
+        this.currentMs = liveMs;
       }
     }
   }
@@ -4577,6 +4595,7 @@ export struct PlayerPage {
     const maxMs: number = this.durationMs > 0 ? this.durationMs : Math.max(0, targetMs);
     const clamped: number = Math.max(0, Math.min(maxMs, Math.floor(targetMs)));
     this.currentMs = clamped;
+    this.dmHitBridge.setTimeMs(clamped);
     this.danmakuSeekRev += 1;
   }
 
@@ -4727,6 +4746,7 @@ export struct PlayerPage {
     this.currentEpId = ep.epId !== undefined ? ep.epId : 0;
     this.hasPlayerDuration = false;
     this.currentMs = 0;
+    this.dmHitBridge.setTimeMs(0);
     this.lastHeartbeatSec = 0;
     this.danmakuSeekRev += 1;
     this.durationMs = ep.duration > 0 ? ep.duration * 1000 : 0;
@@ -5880,6 +5900,7 @@ export struct PlayerPage {
     }
     this.playError = '';
     this.danmakus = [];
+    this.dmHitBridge.setItems([]);
     this.loadedDmSegments.clear();
     this.resetDanmakuLikeCache();
     this.subtitleTracks = [];
@@ -6076,6 +6097,7 @@ export struct PlayerPage {
         this.param.isLive !== true) {
         this.sessionAppliedResumeMs = cloudPosMs;
         this.currentMs = cloudPosMs;
+        this.dmHitBridge.setTimeMs(cloudPosMs);
         this.danmakuSeekRev += 1;
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
@@ -6227,6 +6249,7 @@ export struct PlayerPage {
       this.liveDanmakus = [];
       this.liveSuperChats = [];
       this.danmakus = [];
+      this.dmHitBridge.setItems([]);
       this.liveChatAutoScroll = true;
       this.liveChatUnread = 0;
       this.liveChatLastEndIdx = -1;
@@ -6755,6 +6778,7 @@ export struct PlayerPage {
     }
     this.playError = '';
     this.danmakus = [];
+    this.dmHitBridge.setItems([]);
     this.loadedDmSegments.clear();
     this.resetDanmakuLikeCache();
     this.sponsorSegments = [];
@@ -6770,6 +6794,12 @@ export struct PlayerPage {
     this.pickedDanmaku = null;
     this.speedLockedBySlide = false;
     this.longPressLockArmed = false;
+    if (this.longPressBoosting) {
+      this.longPressBoosting = false;
+      if (this.avCtrl !== null) {
+        this.avCtrl.setLongPressBoostActive(false);
+      }
+    }
     this.resetVideoZoom(false);
     this.viewPoints = [];
     this.hasOfficialViewPoints = false;
@@ -6784,6 +6814,7 @@ export struct PlayerPage {
     this.aiError = '';
     if (!adoptingLive && PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
       this.playbackSpeed = 1.0;
+      this.dmHitBridge.setPlaybackSpeed(1.0);
       if (this.avCtrl !== null) {
         this.avCtrl.setSpeed(1.0);
       }
@@ -6910,6 +6941,7 @@ export struct PlayerPage {
       this.sessionAppliedResumeMs = -1;
       if (!adoptingLive) {
         this.currentMs = 0;
+        this.dmHitBridge.setTimeMs(0);
         this.lastHeartbeatSec = 0;
         this.danmakuSeekRev += 1;
       }
@@ -6919,6 +6951,7 @@ export struct PlayerPage {
       this.sessionAppliedResumeMs = resumeMs > 0 ? resumeMs : -1;
       if (!adoptingLive) {
         this.currentMs = resumeMs;
+        this.dmHitBridge.setTimeMs(resumeMs);
         this.lastHeartbeatSec = Math.floor(resumeMs / 1000);
         this.danmakuSeekRev += 1;
       }
@@ -6935,6 +6968,7 @@ export struct PlayerPage {
       this.sessionAppliedResumeMs = resumeMs;
       if (resumeMs > 0 && !adoptingLive) {
         this.currentMs = resumeMs;
+        this.dmHitBridge.setTimeMs(resumeMs);
         if (paramStart > 0 && matchesInitialParam) {
           Toast.info('已从上次进度 ' + Format.durationMs(resumeMs) + ' 续播');
         }
@@ -7401,6 +7435,7 @@ export struct PlayerPage {
       const merged: DanmakuItem[] = this.danmakus.concat(segList);
       merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
       this.danmakus = merged;
+      this.dmHitBridge.setItems(merged);
       this.tryBuildLocalHighEnergy();
     }
   }
@@ -7428,9 +7463,9 @@ export struct PlayerPage {
       }
     }
 
-    // 同步当前播放上下文至鸿蒙应用接续（Continuation）状态（节流至 1Hz，消除 10Hz AppStorage 频繁分配）
+    // 节流同步当前播放上下文至鸿蒙应用接续（Continuation）状态（1.5s 一次，消除 10Hz 对象分配与 AppStorage 广播）
     const nowTickMs: number = Date.now();
-    if (this.currentBvid !== '' && (nowTickMs - this.lastContinueSyncTs) >= 1000) {
+    if (this.currentBvid !== '' && (nowTickMs - this.lastContinueSyncTs) >= 1500) {
       this.lastContinueSyncTs = nowTickMs;
       const cont: ActiveContinuePayload = {
         bvid: this.currentBvid,
@@ -7470,6 +7505,7 @@ export struct PlayerPage {
     }
     const clamped: number = Math.max(0, Math.min(this.durationMs > 0 ? this.durationMs : destMs, destMs));
     this.currentMs = clamped;
+    this.dmHitBridge.setTimeMs(clamped);
     this.syncActiveChapterIndex(clamped);
     this.danmakuSeekRev += 1;
     if (this.avCtrl !== null) {
@@ -7591,6 +7627,7 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = entry.duration > 0 ? entry.duration * 1000 : 0;
     this.currentMs = entry.resumeMs > 0 ? entry.resumeMs : 0;
+    this.dmHitBridge.setTimeMs(this.currentMs);
     this.lastHeartbeatSec = Math.floor(this.currentMs / 1000);
     this.danmakuSeekRev += 1;
     if (entry.relatedSnapshot.length > 0) {
@@ -7689,6 +7726,7 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = 0;
     this.currentMs = safeStart;
+    this.dmHitBridge.setTimeMs(safeStart);
     this.lastHeartbeatSec = Math.floor(safeStart / 1000);
     this.danmakuSeekRev += 1;
     this.controlsVisible = true;
@@ -7823,6 +7861,7 @@ export struct PlayerPage {
     this.hasPlayerDuration = false;
     this.durationMs = item.duration > 0 ? item.duration * 1000 : 0;
     this.currentMs = 0;
+    this.dmHitBridge.setTimeMs(0);
     this.lastHeartbeatSec = 0;
     this.danmakuSeekRev += 1;
     this.controlsVisible = true;
@@ -7846,6 +7885,7 @@ export struct PlayerPage {
     Haptics.tick();
     this.hasPlayerDuration = false;
     this.currentMs = 0;
+    this.dmHitBridge.setTimeMs(0);
     this.lastHeartbeatSec = 0;
     this.danmakuSeekRev += 1;
     this.durationMs = part.duration > 0 ? part.duration * 1000 : 0;
@@ -7947,6 +7987,7 @@ export struct PlayerPage {
     this.speedLockedBySlide = false;
     this.speedBeforeBoost = sp;
     this.playbackSpeed = sp;
+    this.dmHitBridge.setPlaybackSpeed(sp);
     Haptics.tick();
     if (this.avCtrl !== null) {
       this.avCtrl.setSpeed(sp);
@@ -9211,6 +9252,7 @@ export struct PlayerPage {
         const next: DanmakuItem[] = this.danmakus.concat([localDm]);
         next.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
         this.danmakus = next;
+        this.dmHitBridge.setItems(next);
         this.dmHitBridge.pushLocal(localDm);
         this.dmDraft = '';
         this.dmSheetOpen = false;
@@ -12943,16 +12985,13 @@ export struct PlayerPage {
               .opacity(this.heroPopSnapOpacity)
           }
 
-          // 原生 60/120Hz 弹幕画布层（视频 + 直播 WS 实时弹幕 / 自适应字号 / 描边阴影 / Pakku 合并 / 正则 / 发送者哈希 / 点击命中）
+          // 原生 60Hz 弹幕画布层（弹幕列表/实时进度/倍速走 hitBridge 零拷贝直通，彻底消除 10Hz @Prop 深拷贝卡顿）
           DanmakuOverlay({
-            items: this.danmakus,
             isLive: this.param.isLive === true,
             isPlaying: this.isPlaying || (this.param.isLive === true && this.liveWsConnected),
             pausedForTransition: this.heroActive || this.isOrientationTransitioning,
             dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
             seekRevision: this.danmakuSeekRev,
-            currentMs: this.param.isLive === true ? 0 : this.currentMs,
-            playbackSpeed: this.playbackSpeed,
             opacityLevel: this.danmakuOpacity,
             fontScale: this.danmakuFontScale,
             displayArea: this.effectiveDanmakuArea(),
@@ -13040,28 +13079,47 @@ export struct PlayerPage {
               const x: number = ev.touches[0].x;
               const y: number = ev.touches[0].y;
               if (ev.type === TouchType.Down) {
+                this.lastTouchX = x;
+                this.lastTouchY = y;
                 this.longPressStartX = x;
                 this.longPressStartY = y;
                 this.longPressLockArmed = false;
-              } else if (ev.type === TouchType.Move && this.longPressBoosting) {
-                const cfg: AppSettings = PrefsStore.settings();
-                if (cfg.longPressSlideUpLock) {
-                  const armed: boolean = (this.longPressStartY - y) >= 44;
-                  if (armed !== this.longPressLockArmed) {
-                    this.longPressLockArmed = armed;
-                    Haptics.tick();
-                  }
-                }
-                if (cfg.longPressSlideSpeed) {
-                  const step: number = Math.round((x - this.longPressStartX) / 48);
-                  const nextIdx: number = Math.max(0, Math.min(LONG_SLIDE_SPEEDS.length - 1, this.longPressBaseSpeedIdx + step));
-                  const nextSp: number = LONG_SLIDE_SPEEDS[nextIdx];
-                  if (nextSp !== this.playbackSpeed) {
-                    this.playbackSpeed = nextSp;
-                    if (this.avCtrl !== null) {
-                      this.avCtrl.setSpeed(nextSp);
+              } else if (ev.type === TouchType.Move) {
+                this.lastTouchX = x;
+                this.lastTouchY = y;
+                if (this.longPressBoosting) {
+                  const cfg: AppSettings = PrefsStore.settings();
+                  if (cfg.longPressSlideUpLock) {
+                    const armed: boolean = (this.longPressStartY - y) >= 44;
+                    if (armed !== this.longPressLockArmed) {
+                      this.longPressLockArmed = armed;
+                      Haptics.tick();
                     }
-                    Haptics.tick();
+                  }
+                  if (cfg.longPressSlideSpeed) {
+                    // 迟滞死区（每档中心 ±34vp 才跨档，20vp 回差），彻底杜绝手指微颤高频反复 setSpeed 导致画面卡顿
+                    const dx: number = x - this.longPressStartX;
+                    let nextIdx: number = this.longPressCurrentSpeedIdx;
+                    while (nextIdx < LONG_SLIDE_SPEEDS.length - 1 &&
+                      dx >= (nextIdx - this.longPressBaseSpeedIdx) * 48 + 34) {
+                      nextIdx += 1;
+                    }
+                    while (nextIdx > 0 &&
+                      dx <= (nextIdx - this.longPressBaseSpeedIdx) * 48 - 34) {
+                      nextIdx -= 1;
+                    }
+                    if (nextIdx !== this.longPressCurrentSpeedIdx) {
+                      this.longPressCurrentSpeedIdx = nextIdx;
+                      const nextSp: number = LONG_SLIDE_SPEEDS[nextIdx];
+                      if (nextSp !== this.playbackSpeed) {
+                        this.playbackSpeed = nextSp;
+                        this.dmHitBridge.setPlaybackSpeed(nextSp);
+                        if (this.avCtrl !== null) {
+                          this.avCtrl.setSpeed(nextSp);
+                        }
+                        Haptics.tick();
+                      }
+                    }
                   }
                 }
               }
@@ -13138,6 +13196,9 @@ export struct PlayerPage {
                       if (!this.speedLockedBySlide) {
                         this.speedBeforeBoost = this.playbackSpeed;
                       }
+                      // 长按真正生效瞬间以当前指尖位置重新锚定，避免 300~500ms 蓄力期间轻微滚动立刻误切倍速
+                      this.longPressStartX = this.lastTouchX;
+                      this.longPressStartY = this.lastTouchY;
                       this.longPressBoosting = true;
                       this.longPressLockArmed = false;
                       this.speedLockedBySlide = false;
@@ -13152,8 +13213,11 @@ export struct PlayerPage {
                         }
                       }
                       this.longPressBaseSpeedIdx = baseIdx;
+                      this.longPressCurrentSpeedIdx = baseIdx;
                       this.playbackSpeed = startSp;
+                      this.dmHitBridge.setPlaybackSpeed(startSp);
                       if (this.avCtrl !== null) {
+                        this.avCtrl.setLongPressBoostActive(true);
                         this.avCtrl.setSpeed(startSp);
                       }
                     })
@@ -13162,6 +13226,9 @@ export struct PlayerPage {
                         const lockNow: boolean = this.longPressLockArmed && PrefsStore.settings().longPressSlideUpLock;
                         this.longPressBoosting = false;
                         this.longPressLockArmed = false;
+                        if (this.avCtrl !== null) {
+                          this.avCtrl.setLongPressBoostActive(false);
+                        }
                         if (lockNow) {
                           this.speedLockedBySlide = true;
                           Haptics.success();
@@ -13169,9 +13236,14 @@ export struct PlayerPage {
                         } else {
                           this.speedLockedBySlide = false;
                           this.playbackSpeed = this.speedBeforeBoost;
+                          this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                           if (this.avCtrl !== null) {
                             this.avCtrl.setSpeed(this.speedBeforeBoost);
                           }
+                        }
+                        const liveMs: number = this.dmHitBridge.getTimeMs();
+                        if (liveMs > 0 && !this.isDraggingSlider) {
+                          this.currentMs = liveMs;
                         }
                       }
                     })
@@ -13181,8 +13253,14 @@ export struct PlayerPage {
                         this.longPressLockArmed = false;
                         this.speedLockedBySlide = false;
                         this.playbackSpeed = this.speedBeforeBoost;
+                        this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                         if (this.avCtrl !== null) {
+                          this.avCtrl.setLongPressBoostActive(false);
                           this.avCtrl.setSpeed(this.speedBeforeBoost);
+                        }
+                        const liveMs: number = this.dmHitBridge.getTimeMs();
+                        if (liveMs > 0 && !this.isDraggingSlider) {
+                          this.currentMs = liveMs;
                         }
                       }
                     }),
@@ -13772,6 +13850,7 @@ export struct PlayerPage {
                 Haptics.soft();
                 this.speedLockedBySlide = false;
                 this.playbackSpeed = this.speedBeforeBoost;
+                this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
                 if (this.avCtrl !== null) {
                   this.avCtrl.setSpeed(this.speedBeforeBoost);
                 }

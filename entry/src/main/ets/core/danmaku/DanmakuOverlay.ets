@@ -25,12 +25,63 @@ interface DensitySpec {
   gapPx: number;
 }
 
-/** 供 PlayerPage / StoryPage 点击命中屏幕上正在飘过的弹幕，并支持直播弹幕与本地刚发弹幕直推 */
+/** 供 PlayerPage / StoryPage 点击命中屏幕上正在飘过的弹幕，并通过零拷贝直通通道同步弹幕列表/进度/倍速，避免 ArkUI @Prop 高频深拷贝数千条弹幕引发卡顿 */
 export class DanmakuHitBridge {
   hitTest: (x: number, y: number) => DanmakuItem | null = () => null;
   pushLive: (item: DanmakuItem) => void = () => {};
   pushLocal: (item: DanmakuItem) => void = () => {};
   clearLive: () => void = () => {};
+
+  private latestItems: DanmakuItem[] = [];
+  private latestTimeMs: number = 0;
+  private latestSpeed: number = 1.0;
+  private itemsListener: ((items: DanmakuItem[]) => void) | null = null;
+  private speedListener: ((speed: number) => void) | null = null;
+
+  bindOverlay(
+    onItems: (items: DanmakuItem[]) => void,
+    onSpeed: (speed: number) => void
+  ): void {
+    this.itemsListener = onItems;
+    this.speedListener = onSpeed;
+    onItems(this.latestItems);
+    onSpeed(this.latestSpeed);
+  }
+
+  unbindOverlay(): void {
+    this.itemsListener = null;
+    this.speedListener = null;
+  }
+
+  setItems(items: DanmakuItem[]): void {
+    this.latestItems = items;
+    if (this.itemsListener !== null) {
+      this.itemsListener(items);
+    }
+  }
+
+  setTimeMs(ms: number): void {
+    this.latestTimeMs = Number.isFinite(ms) && ms >= 0 ? ms : 0;
+  }
+
+  getTimeMs(): number {
+    return this.latestTimeMs;
+  }
+
+  setPlaybackSpeed(speed: number): void {
+    const clean: number = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    if (Math.abs(clean - this.latestSpeed) < 0.001) {
+      return;
+    }
+    this.latestSpeed = clean;
+    if (this.speedListener !== null) {
+      this.speedListener(clean);
+    }
+  }
+
+  getPlaybackSpeed(): number {
+    return this.latestSpeed;
+  }
 }
 
 /** Pakku 风格弹幕聚类归一化：折叠重复标点、空格与长串 2333 / 哈哈哈哈 */
@@ -196,14 +247,11 @@ export function renderStyledDanmakuText(
  */
 @Component
 export struct DanmakuOverlay {
-  @Prop @Watch('onItemsChange') items: DanmakuItem[] = [];
   @Prop isLive: boolean = false;
   @Prop @Watch('onPlayingChange') isPlaying: boolean = false;
   @Prop @Watch('onTransitionPauseChange') pausedForTransition: boolean = false;
   @Prop @Watch('onEnabledChange') dmEnabled: boolean = true;
   @Prop @Watch('onSeekRevision') seekRevision: number = 0;
-  @Prop currentMs: number = 0;
-  @Prop @Watch('onStyleChanged') playbackSpeed: number = 1.0;
   @Prop @Watch('onStyleChanged') opacityLevel: number = 0.85;
   @Prop @Watch('onStyleChanged') fontScale: number = 0.9;
   @Prop @Watch('onStyleChanged') displayArea: number = 0.35;
@@ -236,6 +284,8 @@ export struct DanmakuOverlay {
   private sync: displaySync.DisplaySync | null = null;
   private canvasW: number = 0;
   private canvasH: number = 0;
+  private liveItems: DanmakuItem[] = [];
+  private livePlaybackSpeed: number = 1.0;
   private active: ActiveDanmaku[] = [];
   private recentTexts: Map<string, number> = new Map<string, number>();
   private recentCounts: Map<string, number> = new Map<string, number>();
@@ -252,10 +302,6 @@ export struct DanmakuOverlay {
 
   aboutToAppear(): void {
     this.mounted = true;
-    if (!this.isLive && this.items.length > 0) {
-      this.cursorIdx = this.findStartIndex(Math.max(0, this.currentMs - 150));
-      this.lastVideoMs = this.currentMs;
-    }
     if (this.hitBridge !== null) {
       this.boundHitTest = (tapX: number, tapY: number): DanmakuItem | null => {
         return this.findDanmakuAt(tapX, tapY);
@@ -283,7 +329,7 @@ export struct DanmakuOverlay {
           }
           return;
         }
-        const nowMs: number = this.isLive ? this.liveClockMs : this.currentMs;
+        const nowMs: number = this.isLive ? this.liveClockMs : this.effectiveCurrentMs();
         const baseFont: number = this.currentBaseFont();
         const lineHeight: number = this.currentLineHeight(baseFont);
         const maxLanes: number = this.currentMaxLanes(lineHeight);
@@ -299,10 +345,21 @@ export struct DanmakuOverlay {
         this.liveClockMs = 0;
         this.clearCanvas();
       };
+      this.hitBridge.bindOverlay(
+        (items: DanmakuItem[]) => {
+          this.onBridgeItemsChange(items);
+        },
+        (speed: number) => {
+          this.onBridgeSpeedChange(speed);
+        }
+      );
+    }
+    if (!this.isLive) {
+      this.lastVideoMs = this.effectiveCurrentMs();
     }
     this.sync = displaySync.create();
     try {
-      this.sync.setExpectedFrameRateRange({ expected: 60, min: 30, max: 120 });
+      this.sync.setExpectedFrameRateRange({ expected: 60, min: 30, max: 60 });
     } catch (_e) {
     }
     this.sync.on('frame', (info: displaySync.IntervalInfo) => {
@@ -316,6 +373,7 @@ export struct DanmakuOverlay {
   aboutToDisappear(): void {
     this.mounted = false;
     if (this.hitBridge !== null && this.boundHitTest !== null && this.hitBridge.hitTest === this.boundHitTest) {
+      this.hitBridge.unbindOverlay();
       this.hitBridge.hitTest = () => null;
       this.hitBridge.pushLive = () => {};
       this.hitBridge.pushLocal = () => {};
@@ -404,8 +462,15 @@ export struct DanmakuOverlay {
     return item.content;
   }
 
+  private effectiveCurrentMs(): number {
+    if (this.isLive || this.hitBridge === null) {
+      return 0;
+    }
+    return this.hitBridge.getTimeMs();
+  }
+
   private computeScrollSpeed(measuredW: number): number {
-    const speedFactor: number = this.isLive ? 1.0 : Math.max(0.5, this.playbackSpeed);
+    const speedFactor: number = this.isLive ? 1.0 : Math.max(0.5, this.livePlaybackSpeed);
     const spScale: number = Math.max(0.5, Math.min(2.0, Number.isFinite(this.speedScale) ? this.speedScale : 1.0));
     // 按画布宽度平滑调整过屏基准时间，避免窄竖屏太慢或宽平板过快
     const baseDurSec: number = Math.max(5.5, Math.min(9.0, 5.0 + this.canvasW / 220));
@@ -427,15 +492,34 @@ export struct DanmakuOverlay {
     return null;
   }
 
-  private onItemsChange(): void {
+  private onBridgeItemsChange(nextItems: DanmakuItem[]): void {
+    this.liveItems = nextItems;
     if (this.isLive) {
       return;
     }
-    if (this.items.length === 0) {
+    if (this.liveItems.length === 0) {
       this.cursorIdx = 0;
       return;
     }
-    this.cursorIdx = this.findStartIndex(Math.max(0, this.currentMs - 150));
+    this.cursorIdx = this.findStartIndex(Math.max(0, this.effectiveCurrentMs() - 150));
+  }
+
+  private onBridgeSpeedChange(speed: number): void {
+    const clean: number = Number.isFinite(speed) && speed > 0 ? speed : 1.0;
+    if (Math.abs(clean - this.livePlaybackSpeed) < 0.001) {
+      return;
+    }
+    this.livePlaybackSpeed = clean;
+    if (this.isLive || this.active.length === 0 || this.canvasW <= 0) {
+      return;
+    }
+    // 仅重算滚动弹幕横向速度，免去 measureText/屏蔽遍历/同步重绘，消除长按倍速瞬时主线程卡顿
+    for (let i = 0; i < this.active.length; i++) {
+      const a: ActiveDanmaku = this.active[i];
+      if (a.speedPxPerSec > 0) {
+        a.speedPxPerSec = this.computeScrollSpeed(a.width);
+      }
+    }
   }
 
   private onPlayingChange(): void {
@@ -477,12 +561,13 @@ export struct DanmakuOverlay {
   }
 
   private onSeekRevision(): void {
+    const curMs: number = this.effectiveCurrentMs();
     this.active = [];
     this.recentTexts.clear();
     this.recentCounts.clear();
     this.spawnedIds.clear();
-    this.cursorIdx = this.findStartIndex(this.currentMs);
-    this.lastVideoMs = this.currentMs;
+    this.cursorIdx = this.findStartIndex(curMs);
+    this.lastVideoMs = curMs;
     this.clearCanvas();
   }
 
@@ -545,10 +630,10 @@ export struct DanmakuOverlay {
 
   private findStartIndex(targetMs: number): number {
     let lo: number = 0;
-    let hi: number = this.items.length;
+    let hi: number = this.liveItems.length;
     while (lo < hi) {
       const mid: number = (lo + hi) >>> 1;
-      if (this.items[mid].progressMs < targetMs) {
+      if (this.liveItems[mid].progressMs < targetMs) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -627,17 +712,19 @@ export struct DanmakuOverlay {
       return;
     }
 
-    if (Math.abs(this.currentMs - this.lastVideoMs) > 2500) {
+    const curMs: number = this.effectiveCurrentMs();
+    const jumpThreshold: number = Math.max(2500, Math.round(2400 * Math.max(1.0, this.livePlaybackSpeed)));
+    if (Math.abs(curMs - this.lastVideoMs) > jumpThreshold) {
       this.active = [];
       this.recentTexts.clear();
       this.recentCounts.clear();
       this.spawnedIds.clear();
-      this.cursorIdx = this.findStartIndex(this.currentMs);
+      this.cursorIdx = this.findStartIndex(curMs);
     }
-    this.lastVideoMs = this.currentMs;
+    this.lastVideoMs = curMs;
 
-    this.spawnDueDanmakus();
-    this.stepAndRender(dtSec, this.currentMs);
+    this.spawnDueDanmakus(curMs);
+    this.stepAndRender(dtSec, curMs);
   }
 
   private spawnPendingLive(nowMs: number): void {
@@ -661,30 +748,31 @@ export struct DanmakuOverlay {
     }
   }
 
-  private spawnDueDanmakus(): void {
-    if (this.items.length === 0) {
+  private spawnDueDanmakus(curMs: number): void {
+    if (this.liveItems.length === 0) {
       return;
     }
     const baseFont: number = this.currentBaseFont();
     const lineHeight: number = this.currentLineHeight(baseFont);
     const maxLanes: number = this.currentMaxLanes(lineHeight);
     const spec: DensitySpec = this.densitySpec();
+    const staleWindowMs: number = Math.max(1200, Math.round(1100 * Math.max(1.0, this.livePlaybackSpeed)));
 
     let spawnedThisFrame: number = 0;
-    while (this.cursorIdx < this.items.length && spawnedThisFrame < spec.maxPerFrame) {
-      const item: DanmakuItem = this.items[this.cursorIdx];
-      if (item.progressMs > this.currentMs + 120) {
+    while (this.cursorIdx < this.liveItems.length && spawnedThisFrame < spec.maxPerFrame) {
+      const item: DanmakuItem = this.liveItems[this.cursorIdx];
+      if (item.progressMs > curMs + 120) {
         break;
       }
       this.cursorIdx++;
-      if (this.currentMs - item.progressMs > 1200) {
+      if (curMs - item.progressMs > staleWindowMs) {
         continue;
       }
       if (item.id !== '' && this.spawnedIds.has(item.id)) {
         continue;
       }
       this.rememberSpawnedId(item.id);
-      if (this.spawnSingleDanmaku(item, this.currentMs, baseFont, lineHeight, maxLanes, item.isSelf === true)) {
+      if (this.spawnSingleDanmaku(item, curMs, baseFont, lineHeight, maxLanes, item.isSelf === true)) {
         spawnedThisFrame++;
       }
     }
