@@ -87,6 +87,7 @@ export struct CommentPicStrip {
                 .borderRadius(8)
                 .objectFit(ImageFit.Cover)
                 .backgroundColor(Tokens.surface2)
+                .draggable(false)
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(10)
@@ -143,6 +144,11 @@ export struct CommentPicStrip {
       .scrollable(ScrollDirection.Horizontal)
       .align(Alignment.Start)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
       .width('100%')
     }
   }
@@ -158,10 +164,78 @@ export struct CommentImageStrip {
   @Prop keyPrefix: string = 'cimg';
 
   private readonly heroPrefix: string = HeroTransition.allocId('cimg');
+  private readonly stripScroller: Scroller = new Scroller();
+  @State private stripWidthVp: number = 0;
+
+  private contentWidthVp(): number {
+    const count: number = this.images.length;
+    if (count <= 0) {
+      return 0;
+    }
+    return count * this.thumbSize + (count - 1) * 6;
+  }
+
+  private canScrollHoriz(): boolean {
+    if (this.images.length <= 1) {
+      return false;
+    }
+    if (this.stripWidthVp > 1) {
+      return this.contentWidthVp() > (this.stripWidthVp + 2);
+    }
+    return this.images.length > 3;
+  }
+
+  private judgeStripPan(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    if (!current.isBuiltIn() || current.getType() !== GestureControl.GestureType.PAN_GESTURE) {
+      return GestureJudgeResult.CONTINUE;
+    }
+    if (!this.canScrollHoriz()) {
+      return GestureJudgeResult.REJECT;
+    }
+    const panEvt: PanGestureEvent = event as PanGestureEvent;
+    const dx: number = Number.isFinite(panEvt.offsetX) ? panEvt.offsetX : 0;
+    const dy: number = Number.isFinite(panEvt.offsetY) ? panEvt.offsetY : 0;
+    const vx: number = Number.isFinite(panEvt.velocityX) ? panEvt.velocityX : 0;
+    const vy: number = Number.isFinite(panEvt.velocityY) ? panEvt.velocityY : 0;
+    const absX: number = Math.abs(dx);
+    const absY: number = Math.abs(dy);
+    if (absY > 0 && absX < absY * 1.15) {
+      return GestureJudgeResult.REJECT;
+    }
+    if (absX === 0 && absY === 0 && Math.abs(vy) > 0 && Math.abs(vx) < Math.abs(vy) * 1.15) {
+      return GestureJudgeResult.REJECT;
+    }
+    let atStart: boolean = false;
+    let atEnd: boolean = false;
+    const targetInfo: EventTargetInfo = current.getEventTargetInfo();
+    if (targetInfo instanceof ScrollableTargetInfo) {
+      atStart = targetInfo.isBegin();
+      atEnd = targetInfo.isEnd();
+    } else {
+      try {
+        const curX: number = this.stripScroller.currentOffset().xOffset;
+        atStart = !Number.isFinite(curX) || curX <= 1;
+        atEnd = this.stripScroller.isAtEnd();
+      } catch (_e) {
+        atStart = true;
+      }
+    }
+    if (atStart && atEnd) {
+      return GestureJudgeResult.REJECT;
+    }
+    const dirX: number = absX > 0.5 ? dx : vx;
+    if (atStart && dirX > 0) {
+      return GestureJudgeResult.REJECT;
+    }
+    if (atEnd && dirX < 0) {
+      return GestureJudgeResult.REJECT;
+    }
+    return GestureJudgeResult.CONTINUE;
+  }
 
   build() {
     if (this.images.length > 0) {
-      Scroll() {
+      Scroll(this.stripScroller) {
         Row({ space: 6 }) {
           ForEach(this.images, (imgUrl: string, imgIdx: number) => {
             Image(imgUrl)
@@ -171,6 +245,7 @@ export struct CommentImageStrip {
               .borderRadius(8)
               .objectFit(ImageFit.Cover)
               .backgroundColor(Tokens.surface2)
+              .draggable(false)
               .onClick(() => {
                 Haptics.tap();
                 const ids: string[] = [];
@@ -190,9 +265,24 @@ export struct CommentImageStrip {
         }
       }
       .id(this.heroPrefix + '_strip')
-      .scrollable(ScrollDirection.Horizontal)
+      .scrollable(this.canScrollHoriz() ? ScrollDirection.Horizontal : ScrollDirection.None)
+      .enableScrollInteraction(this.canScrollHoriz())
       .align(Alignment.Start)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
+      .onAreaChange((_oldVal: Area, newVal: Area) => {
+        const w: number = Number(newVal.width);
+        if (Number.isFinite(w) && w > 20 && Math.abs(w - this.stripWidthVp) > 0.5) {
+          this.stripWidthVp = w;
+        }
+      })
+      .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+        return this.judgeStripPan(event, current);
+      })
       .width('100%')
       .padding({ top: 4 })
     }
