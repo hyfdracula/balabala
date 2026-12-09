@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -51,6 +52,9 @@ export struct ShellPage {
   @State private tabSwitchTick: number = -1;
   private readonly searchOrbNodeId: string = HeroTransition.allocId('search_orb');
   private readonly storyOrbNodeId: string = HeroTransition.allocId('story_orb');
+  private readonly capsuleBarModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly searchBarModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly storyBarModifier: CommonModifier = new CommonModifier().clip(false);
   private deferredPushTimer: number = -1;
 
   aboutToDisappear(): void {
@@ -148,10 +152,6 @@ export struct ShellPage {
 
   private orbSize(): number {
     return (this.dockWidth === 'mini' || this.isCompactViewport()) ? 50 : 58;
-  }
-
-  private dockBarHeight(): number {
-    return this.orbSize() + this.dockBottomMargin() + 14;
   }
 
   private tabSymbol(i: number, active: boolean): Resource {
@@ -258,7 +258,7 @@ export struct ShellPage {
   }
 
   @Builder
-  dockMainCapsule(orderFromLeft: number) {
+  dockMainCapsuleBar() {
     Row() {
       this.dockTabButton(0, '首页')
       this.dockTabButton(1, '动态')
@@ -267,8 +267,8 @@ export struct ShellPage {
       }
       this.dockTabButton(2, '我的')
     }
-    .width(this.resolvedCapsuleWidth())
-    .height(this.orbSize())
+    .width('100%')
+    .height('100%')
     .padding({ left: 5, right: 5, top: 4, bottom: 4 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
@@ -276,168 +276,20 @@ export struct ShellPage {
     .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
     .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-    .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
   }
 
+  /** 紧贴主导航胶囊尺寸的横向 Tabs BarPosition.End 承载宿主：保留原生 ImmersiveMaterial 作用域且热区严格限定于胶囊自身 */
   @Builder
-  searchOrb(orderFromLeft: number) {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.magnifyingglass'))
-        .fontSize(21)
-        .maxFontScale(1.15)
-        .fontColor([Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
-    }
-    .id(this.searchOrbNodeId)
-    .width(this.orbSize())
-    .height(this.orbSize())
-    .borderRadius(this.orbSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-    .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-    .onClick(() => {
-      this.openSearch();
-    })
-  }
-
-  @Builder
-  storyOrb(orderFromLeft: number) {
-    Stack({ alignContent: Alignment.Center }) {
-      SymbolGlyph($r('sys.symbol.play_circle_fill'))
-        .fontSize(22)
-        .maxFontScale(1.15)
-        .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-    }
-    .id(this.storyOrbNodeId)
-    .width(this.orbSize())
-    .height(this.orbSize())
-    .borderRadius(this.orbSize() / 2)
-    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
-    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
-    .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-    .onClick(() => {
-      this.openStory();
-    })
-  }
-
-  /** 横向 Tabs BarPosition.End 底部 TabBar 作用域内悬浮导航栏（100% 激活 API 26 原生 ImmersiveMaterial） */
-  @Builder
-  floatingDockBar() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Row({ space: this.dockGap() }) {
-        if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
-          // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
-          if (this.storyEntryOn) {
-            if (this.swapSearchStoryBtn) {
-              this.storyOrb(0)
-              this.searchOrb(1)
-            } else {
-              this.searchOrb(0)
-              this.storyOrb(1)
-            }
-          } else {
-            this.searchOrb(0)
-          }
-
-          if (this.dockLayout === 'split') {
-            Blank()
-              .hitTestBehavior(HitTestMode.None)
-          }
-
-          this.dockMainCapsule(2)
-        } else {
-          if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
-            this.searchOrb(0)
-          }
-
-          this.dockMainCapsule(0)
-
-          if (this.dockLayout === 'split') {
-            Blank()
-              .hitTestBehavior(HitTestMode.None)
-          }
-
-          if (this.storyEntryOn) {
-            if (this.swapSearchStoryBtn) {
-              if (this.dockLayout === 'split') {
-                this.searchOrb(1)
-              }
-              this.storyOrb(2)
-            } else {
-              this.storyOrb(1)
-              this.searchOrb(2)
-            }
-          } else {
-            this.searchOrb(1)
-          }
-        }
-      }
-      .width(this.dockLayout === 'split' ? '100%' : undefined)
-      .constraintSize(this.dockLayout === 'split' && this.winWidthVp >= BREAKPOINT_SM_END ? { maxWidth: 680 } : {})
-      .padding(this.dockLayout === 'split' ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) } : 0)
-      .margin({ bottom: this.dockBottomMargin() })
-      .alignItems(VerticalAlign.Center)
-      .hitTestBehavior(HitTestMode.Transparent)
-      .animation(this.windowRotating ? null : Motion.baseElastic())
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(Color.Transparent)
-    .hitTestBehavior(HitTestMode.Transparent)
-  }
-
-  build() {
-    Tabs({ barPosition: BarPosition.End }) {
+  dockMainCapsule(orderFromLeft: number) {
+    Tabs({ barPosition: BarPosition.End, barModifier: this.capsuleBarModifier }) {
       TabContent() {
-        // 主内容区（三页签保活切换，完全穿透底部悬浮液态玻璃导航栏）
-        Stack() {
-          Column() {
-            HomeTabPage()
-          }
+        Column()
           .width('100%')
           .height('100%')
-          .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
-
-          Column() {
-            DynamicTabPage()
-          }
-          .width('100%')
-          .height('100%')
-          .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
-
-          Column() {
-            MineTabPage()
-          }
-          .width('100%')
-          .height('100%')
-          .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
-
-          if (this.listenEntryOn) {
-            Column() {
-              ListenTabPage()
-            }
-            .width('100%')
-            .height('100%')
-            .visibility(this.tabIdx === 3 ? Visibility.Visible : Visibility.None)
-          }
-        }
-        .width('100%')
-        .height('100%')
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.None)
       }
-      .tabBar(this.floatingDockBar())
+      .tabBar(this.dockMainCapsuleBar())
     }
     .vertical(false)
     .scrollable(false)
@@ -445,8 +297,231 @@ export struct ShellPage {
     .barBackgroundColor(Color.Transparent)
     .barBackgroundBlurStyle(BlurStyle.NONE)
     .barWidth('100%')
-    .barHeight(this.dockBarHeight())
+    .barHeight('100%')
     .divider(null)
+    .width(this.resolvedCapsuleWidth())
+    .height(this.orbSize())
+    .clip(false)
+    .expandSafeArea([], [])
+    .backgroundColor(Color.Transparent)
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .hitTestBehavior(this.isDockCollapsed() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+    .enabled(!this.isDockCollapsed())
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
+  }
+
+  @Builder
+  searchOrbBar() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+        .fontSize(21)
+        .maxFontScale(1.15)
+        .fontColor([Mat.dockIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+    }
+    .id(this.searchOrbNodeId)
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.orbSize() / 2)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.openSearch();
+    })
+  }
+
+  @Builder
+  searchOrb(orderFromLeft: number) {
+    Tabs({ barPosition: BarPosition.End, barModifier: this.searchBarModifier }) {
+      TabContent() {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .tabBar(this.searchOrbBar())
+    }
+    .vertical(false)
+    .scrollable(false)
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .barWidth('100%')
+    .barHeight('100%')
+    .divider(null)
+    .width(this.orbSize())
+    .height(this.orbSize())
+    .clip(false)
+    .expandSafeArea([], [])
+    .backgroundColor(Color.Transparent)
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .hitTestBehavior(this.isDockCollapsed() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+    .enabled(!this.isDockCollapsed())
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
+  }
+
+  @Builder
+  storyOrbBar() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.play_circle_fill'))
+        .fontSize(22)
+        .maxFontScale(1.15)
+        .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+    }
+    .id(this.storyOrbNodeId)
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.orbSize() / 2)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.dockEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      this.openStory();
+    })
+  }
+
+  @Builder
+  storyOrb(orderFromLeft: number) {
+    Tabs({ barPosition: BarPosition.End, barModifier: this.storyBarModifier }) {
+      TabContent() {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .tabBar(this.storyOrbBar())
+    }
+    .vertical(false)
+    .scrollable(false)
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .barWidth('100%')
+    .barHeight('100%')
+    .divider(null)
+    .width(this.orbSize())
+    .height(this.orbSize())
+    .clip(false)
+    .expandSafeArea([], [])
+    .backgroundColor(Color.Transparent)
+    .translate({ y: this.isDockCollapsed() ? 112 : 0 })
+    .opacity(this.isDockCollapsed() ? 0 : 1)
+    .hitTestBehavior(this.isDockCollapsed() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.Default)
+    .enabled(!this.isDockCollapsed())
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
+  }
+
+  /** 底部悬浮液态玻璃导航栏浮岛行：各浮岛各自独立挂紧贴尺寸的横向 Tabs，空白边距/上下留白/浮岛间隙及自动隐藏态 100% 透传底层滑动 */
+  @Builder
+  floatingDockBar() {
+    Row({ space: this.dockGap() }) {
+      if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
+        // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
+        if (this.storyEntryOn) {
+          if (this.swapSearchStoryBtn) {
+            this.storyOrb(0)
+            this.searchOrb(1)
+          } else {
+            this.searchOrb(0)
+            this.storyOrb(1)
+          }
+        } else {
+          this.searchOrb(0)
+        }
+
+        if (this.dockLayout === 'split') {
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        this.dockMainCapsule(2)
+      } else {
+        if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
+          this.searchOrb(0)
+        }
+
+        this.dockMainCapsule(0)
+
+        if (this.dockLayout === 'split') {
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+        }
+
+        if (this.storyEntryOn) {
+          if (this.swapSearchStoryBtn) {
+            if (this.dockLayout === 'split') {
+              this.searchOrb(1)
+            }
+            this.storyOrb(2)
+          } else {
+            this.storyOrb(1)
+            this.searchOrb(2)
+          }
+        } else {
+          this.searchOrb(1)
+        }
+      }
+    }
+    .width(this.dockLayout === 'split' ? '100%' : undefined)
+    .constraintSize(this.dockLayout === 'split' && this.winWidthVp >= BREAKPOINT_SM_END ? { maxWidth: 680 } : {})
+    .padding(this.dockLayout === 'split' ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) } : 0)
+    .margin({ bottom: this.dockBottomMargin() })
+    .alignItems(VerticalAlign.Center)
+    .clip(false)
+    .hitTestBehavior(this.isDockCollapsed() ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.None)
+    .animation(this.windowRotating ? null : Motion.baseElastic())
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      // 主内容区（页签保活切换，彻底脱离整宽 Tabs TabBar 触控拦截，底部区域全屏自由滑动）
+      Stack() {
+        Column() {
+          HomeTabPage()
+        }
+        .width('100%')
+        .height('100%')
+        .visibility(this.tabIdx === 0 ? Visibility.Visible : Visibility.None)
+
+        Column() {
+          DynamicTabPage()
+        }
+        .width('100%')
+        .height('100%')
+        .visibility(this.tabIdx === 1 ? Visibility.Visible : Visibility.None)
+
+        Column() {
+          MineTabPage()
+        }
+        .width('100%')
+        .height('100%')
+        .visibility(this.tabIdx === 2 ? Visibility.Visible : Visibility.None)
+
+        if (this.listenEntryOn) {
+          Column() {
+            ListenTabPage()
+          }
+          .width('100%')
+          .height('100%')
+          .visibility(this.tabIdx === 3 ? Visibility.Visible : Visibility.None)
+        }
+      }
+      .width('100%')
+      .height('100%')
+
+      // 独立悬浮底栏浮岛层
+      this.floatingDockBar()
+    }
     .width('100%')
     .height('100%')
     .backgroundColor(this.themeBg)
