@@ -81,6 +81,37 @@ const SKIN_OPTIONS: PickOption[] = [
   { id: 'solid', label: '经典实色', desc: '零模糊纯实色卡片与清晰边框，极致省电高帧' }
 ];
 
+const PLAYER_CTRL_STYLE_OPTIONS: PickOption[] = [
+  { id: 'dark_blur', label: '原始黑色模糊', desc: '默认推荐：低功耗暗色半透控制按钮，省电稳帧' },
+  { id: 'glass', label: '沉浸光感按钮', desc: '播放页与竖屏连刷画面按钮升级为实时折射光感，增加额外渲染功耗' }
+];
+
+export function countPowerVisualSwitches(cfg: AppSettings): number {
+  let n: number = 0;
+  if (cfg.topBarGlassMask) {
+    n += 1;
+  }
+  if (cfg.searchResultImmersive) {
+    n += 1;
+  }
+  if (cfg.playerControlsImmersive) {
+    n += 1;
+  }
+  if (cfg.playerPanelImmersive) {
+    n += 1;
+  }
+  return n;
+}
+
+export function summarizeAdvancedVisual(cfg: AppSettings, hdsOn: boolean): string {
+  const extra: number = countPowerVisualSwitches(cfg);
+  if (!hdsOn || cfg.materialQuality === 'smooth') {
+    return extra > 0 ? ('实色省电 · 进阶' + extra + '项') : '经典实色 · 省电';
+  }
+  const tier: string = cfg.materialQuality === 'soft' ? '轻柔' : '精美';
+  return extra > 0 ? (tier + ' · 已开' + extra + '项') : ('光感 · ' + tier);
+}
+
 const LAYOUT_OPTIONS: PickOption[] = [
   { id: 'list', label: '长条', desc: '单列横向卡片，标题与播放量一目了然' },
   { id: 'grid2', label: '双列卡', desc: '经典双列瀑布流，一屏信息均衡' },
@@ -181,15 +212,12 @@ export struct SettingsAppearancePage {
   @StorageLink('uiScaleSupported') uiScaleSupported: boolean = true;
 
   @State private cfg: AppSettings = PrefsStore.settings();
-  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'anim' | 'material' | 'dockGlass' | 'topBarW' | 'dockW' | 'dockL'
+  @State private activeSheet: string = ''; // '' | 'theme' | 'accent' | 'fontScale' | 'uiScale' | 'layout' | 'dynLayout' | 'anim' | 'topBarW' | 'dockW' | 'dockL' | 'startTab' | 'homeTab' | 'homeSwipe' | 'upTab'
   @State private sheetOpen: boolean = false;
   @State private fontSliderPct: number = 100;
   @State private fontSliding: boolean = false;
   @State private uiSliderPct: number = 100;
   @State private uiSliding: boolean = false;
-  @State private dockGlowSlider: number = DOCK_GLASS_STRENGTH_DEFAULT;
-  @State private motionPopupOpen: boolean = false;
-  @State private skinPopupOpen: boolean = false;
   @State private entered: boolean = true;
   @State private animPreviewEntered: boolean = true;
 
@@ -258,8 +286,6 @@ export struct SettingsAppearancePage {
       const base: number = this.cfg.uiScale === UI_SCALE_SYSTEM ? this.effectiveUiScale : this.cfg.uiScale;
       this.uiSliderPct = Math.max(75, Math.min(125, Math.round(base * 100)));
       this.uiSliding = false;
-    } else if (kind === 'dockGlass') {
-      this.dockGlowSlider = normalizeDockGlassStrength(this.cfg.dockGlassStrength);
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
@@ -292,82 +318,6 @@ export struct SettingsAppearancePage {
     if (showTip) {
       Toast.ok('界面缩放已设为「' + uiScaleSummary(normalized) + '」');
     }
-  }
-
-  private commitDockGlassStrength(nextVal: number, showTip: boolean = false): void {
-    const normalized: number = normalizeDockGlassStrength(nextVal);
-    this.dockGlowSlider = normalized;
-    Mat.invalidate();
-    this.save((c: AppSettings) => {
-      c.dockGlassStrength = normalized;
-    });
-    if (showTip) {
-      Toast.ok('底部沉浸光感已设为「' + dockGlassStrengthSummary(normalized) + '」');
-    }
-  }
-
-  private dockGlowActive(): boolean {
-    return this.hdsOn && this.cfg.materialQuality !== 'smooth';
-  }
-
-  private dockGlowDescOf(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    for (let i = 0; i < DOCK_GLASS_PRESETS.length; i++) {
-      if (DOCK_GLASS_PRESETS[i].strength === s) {
-        return DOCK_GLASS_PRESETS[i].desc;
-      }
-    }
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      return '超薄通透液态玻璃，自动随下方深浅视频封面变深并智能反色';
-    }
-    return '增强半透明磨砂底衬并固定高对比前景色，优先保证图标文字清晰易读';
-  }
-
-  private dockPreviewCapsuleBg(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
-      const a: number = Math.round(0x28 + frac * (0x4D - 0x28));
-      const h: string = a.toString(16).toUpperCase().padStart(2, '0');
-      return '#' + h + '0F172A';
-    }
-    const frac: number = (DOCK_GLASS_INVERT_THRESHOLD - s) / DOCK_GLASS_INVERT_THRESHOLD;
-    const a: number = Math.round(0x75 + frac * (0xDE - 0x75));
-    const h: string = a.toString(16).toUpperCase().padStart(2, '0');
-    return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
-  }
-
-  private dockPreviewOrbBg(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
-      const a: number = Math.round(0x2E + frac * (0x54 - 0x2E));
-      const h: string = a.toString(16).toUpperCase().padStart(2, '0');
-      return '#' + h + 'FFFFFF';
-    }
-    return this.dockPreviewCapsuleBg(s);
-  }
-
-  private dockPreviewBorderColor(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      return '#8CFFFFFF';
-    }
-    return this.themeDark ? '#40FFFFFF' : '#CCFFFFFF';
-  }
-
-  private dockPreviewTabFg(strength: number): string {
-    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
-      return '#F8FAFC';
-    }
-    return this.themeDark ? '#DCE2EC' : '#262A33';
-  }
-
-  private dockPreviewOrbFg(strength: number): string {
-    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
-      return '#18191C';
-    }
-    return this.themeDark ? '#F2F4F8' : '#18191C';
   }
 
   private fontPreviewMultiplier(): number {
@@ -426,45 +376,6 @@ export struct SettingsAppearancePage {
 
   private useBloom(): boolean {
     return Motion.isFlagship(this.motionMode);
-  }
-
-  @Builder
-  motionPopupBuilder() {
-    AnchorPopupOptions({
-      options: MOTION_OPTIONS,
-      selectedId: this.cfg.motionMode,
-      onPick: (id: string) => {
-        this.motionPopupOpen = false;
-        const normalized: string = Motion.normalize(id);
-        this.save((c: AppSettings) => {
-          c.motionMode = normalized;
-          c.reduceMotion = normalized === MOTION_CLASSIC;
-        });
-        Toast.ok(normalized === MOTION_VIVID ? '已切换至「灵动」交互动效' : '已切换至「经典」交互动效');
-      }
-    })
-  }
-
-  @Builder
-  skinPopupBuilder() {
-    AnchorPopupOptions({
-      options: SKIN_OPTIONS,
-      selectedId: this.hdsOn ? 'glass' : 'solid',
-      onPick: (id: string) => {
-        this.skinPopupOpen = false;
-        Mat.invalidate();
-        const isGlass: boolean = id === 'glass';
-        this.save((c: AppSettings) => {
-          c.hdsOn = isGlass;
-          if (!isGlass) {
-            c.materialQuality = 'smooth';
-          } else if (c.materialQuality === 'smooth') {
-            c.materialQuality = 'exquisite';
-          }
-        });
-        Toast.ok(isGlass ? '已切换至「沉浸光感 · 液态玻璃」皮肤' : '已切换至「经典实色」皮肤');
-      }
-    })
   }
 
   @Builder
@@ -1186,363 +1097,6 @@ export struct SettingsAppearancePage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
-    } else if (this.activeSheet === 'material') {
-      OptionSheetContent({
-        title: '沉浸光感材质',
-        options: MATERIAL_OPTIONS,
-        selectedId: this.cfg.materialQuality,
-        onPick: (id: string) => {
-          Mat.invalidate();
-          this.save((c: AppSettings) => {
-            c.materialQuality = id;
-            c.hdsOn = id !== 'smooth';
-          });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.activeSheet === 'dockGlass') {
-      Scroll() {
-        Column({ space: 14 }) {
-          Row() {
-            Text('底部沉浸光感强度')
-              .fontSize(Tokens.fsSection)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.fg)
-              .maxFontScale(1.15)
-            Blank()
-            if (this.dockGlowSlider !== DOCK_GLASS_STRENGTH_DEFAULT) {
-              Text('恢复默认')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
-                .maxFontScale(1.15)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
-                .margin({ right: 8 })
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  Haptics.tick();
-                  this.commitDockGlassStrength(DOCK_GLASS_STRENGTH_DEFAULT, true);
-                })
-            }
-            Text(dockGlassStrengthTierLabel(this.dockGlowSlider) + ' · ' + String(this.dockGlowSlider) + '%')
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Tokens.accent)
-              .maxFontScale(1.15)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          // 实时深浅双封面底衬 + 悬浮底栏光感预览舞台
-          Stack({ alignContent: Alignment.Bottom }) {
-            Row() {
-              // 左半深色封面区（对齐左侧主胶囊范围，直观对比自动变深与反色效果）
-              Column({ space: 6 }) {
-                Row()
-                  .width('62%')
-                  .height(10)
-                  .borderRadius(5)
-                  .backgroundColor('#38FFFFFF')
-                Row()
-                  .width('42%')
-                  .height(8)
-                  .borderRadius(4)
-                  .backgroundColor('#24FFFFFF')
-              }
-              .layoutWeight(68)
-              .height('100%')
-              .padding({ left: 12, top: 34 })
-              .alignItems(HorizontalAlign.Start)
-              .linearGradient({
-                angle: 135,
-                colors: [['#0F172A', 0.0], ['#1E293B', 0.55], ['#312E81', 1.0]]
-              })
-
-              // 右侧明亮封面区（对齐右侧搜索圆钮，对比浅色底衬下的清晰度）
-              Column({ space: 6 }) {
-                Row()
-                  .width('66%')
-                  .height(10)
-                  .borderRadius(5)
-                  .backgroundColor('#4D0F172A')
-                Row()
-                  .width('46%')
-                  .height(8)
-                  .borderRadius(4)
-                  .backgroundColor('#280F172A')
-              }
-              .layoutWeight(32)
-              .height('100%')
-              .padding({ right: 12, top: 34 })
-              .alignItems(HorizontalAlign.End)
-              .linearGradient({
-                angle: 135,
-                colors: [['#DBEAFE', 0.0], ['#FCE7F3', 0.55], ['#FEF3C7', 1.0]]
-              })
-            }
-            .width('100%')
-            .height('100%')
-
-            // 左上角当前取色模式标识
-            Row() {
-              Text(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? '自动随底色变深反色' : '固定高对比磨砂')
-                .fontSize(10.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .maxFontScale(1.1)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#730F172A')
-              Blank()
-            }
-            .width('100%')
-            .position({ x: 0, y: 8 })
-            .padding({ left: 10, right: 10 })
-
-            // 悬浮微缩底部导航胶囊 + 搜索圆钮实时预览
-            Row({ space: 8 }) {
-              Row() {
-                Column({ space: 2 }) {
-                  SymbolGlyph($r('sys.symbol.house_fill'))
-                    .fontSize(15)
-                    .maxFontScale(1.1)
-                    .fontColor([Tokens.accent])
-                  Text('首页')
-                    .fontSize(9.5)
-                    .maxFontScale(1.1)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.accent)
-                }
-                .layoutWeight(1)
-                .height('100%')
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  SymbolGlyph($r('sys.symbol.bolt'))
-                    .fontSize(15)
-                    .maxFontScale(1.1)
-                    .fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
-                  Text('动态')
-                    .fontSize(9.5)
-                    .maxFontScale(1.1)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
-                }
-                .layoutWeight(1)
-                .height('100%')
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  SymbolGlyph($r('sys.symbol.person'))
-                    .fontSize(15)
-                    .maxFontScale(1.1)
-                    .fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
-                  Text('我的')
-                    .fontSize(9.5)
-                    .maxFontScale(1.1)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
-                }
-                .layoutWeight(1)
-                .height('100%')
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-              }
-              .width(196)
-              .height(44)
-              .padding({ left: 4, right: 4, top: 3, bottom: 3 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.dockPreviewCapsuleBg(this.dockGlowSlider))
-              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
-              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                  .fontSize(16)
-                  .maxFontScale(1.1)
-                  .fontColor([this.dockPreviewOrbFg(this.dockGlowSlider)])
-              }
-              .width(44)
-              .height(44)
-              .borderRadius(22)
-              .backgroundColor(this.dockPreviewOrbBg(this.dockGlowSlider))
-              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
-              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
-            }
-            .margin({ bottom: 12 })
-            .alignItems(VerticalAlign.Center)
-          }
-          .width('100%')
-          .height(116)
-          .borderRadius(Tokens.rCard)
-          .border({ width: 0.5, color: Tokens.line })
-          .clip(true)
-
-          Text(this.dockGlowDescOf(this.dockGlowSlider))
-            .fontSize(11.5)
-            .lineHeight(17)
-            .fontColor(Tokens.dim)
-            .maxFontScale(1.15)
-            .width('100%')
-
-          if (!this.dockGlowActive()) {
-            Row({ space: 10 }) {
-              Text('当前为经典实色 / 流畅档，切换为「沉浸光感」皮肤后即时生效。')
-                .fontSize(11.5)
-                .lineHeight(16)
-                .fontColor(Tokens.warn)
-                .maxFontScale(1.15)
-                .layoutWeight(1)
-              Text('立即启用')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Tokens.accentInk)
-                .maxFontScale(1.15)
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accent)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                .onClick(() => {
-                  Haptics.tick();
-                  Mat.invalidate();
-                  this.save((c: AppSettings) => {
-                    c.hdsOn = true;
-                    c.materialQuality = 'exquisite';
-                  });
-                  Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
-                })
-            }
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rMd)
-            .backgroundColor(Tokens.surface2)
-            .alignItems(VerticalAlign.Center)
-          }
-
-          // 自由调节滑条 + 步进按钮（0%~100%，步进 5%）
-          Column({ space: 6 }) {
-            Row({ space: 8 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.minus'))
-                  .fontSize(15)
-                  .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
-              }
-              .width(34)
-              .height(34)
-              .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-              .onClick(() => {
-                Haptics.tick();
-                const nextVal: number = Math.max(DOCK_GLASS_STRENGTH_MIN, this.dockGlowSlider - 5);
-                this.commitDockGlassStrength(nextVal, false);
-              })
-
-              Slider({
-                value: this.dockGlowSlider,
-                min: DOCK_GLASS_STRENGTH_MIN,
-                max: DOCK_GLASS_STRENGTH_MAX,
-                step: 5,
-                style: SliderStyle.OutSet
-              })
-                .layoutWeight(1)
-                .selectedColor(Tokens.accent)
-                .blockColor('#FFFFFF')
-                .trackColor(Tokens.surface3)
-                .onChange((v: number, mode: SliderChangeMode) => {
-                  const snapped: number = Math.max(
-                    DOCK_GLASS_STRENGTH_MIN,
-                    Math.min(DOCK_GLASS_STRENGTH_MAX, Math.round(v / 5) * 5)
-                  );
-                  this.dockGlowSlider = snapped;
-                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-                    Haptics.tick();
-                    this.commitDockGlassStrength(snapped, false);
-                  } else if (mode === SliderChangeMode.Moving) {
-                    // 拖动中同步即时更新底栏渲染，确保松手前后零跳变
-                    AppStorage.setOrCreate('dockGlassStrength', snapped);
-                  }
-                })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.plus'))
-                  .fontSize(15)
-                  .maxFontScale(1.1)
-                  .fontColor([Tokens.fg])
-              }
-              .width(34)
-              .height(34)
-              .borderRadius(17)
-              .backgroundColor(Tokens.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-              .onClick(() => {
-                Haptics.tick();
-                const nextVal: number = Math.min(DOCK_GLASS_STRENGTH_MAX, this.dockGlowSlider + 5);
-                this.commitDockGlassStrength(nextVal, false);
-              })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Row() {
-              Text('0% 磨砂')
-                .fontSize(11)
-                .fontColor(Tokens.dim2)
-                .maxFontScale(1.1)
-              Blank()
-              Text('60% 开启自动反色')
-                .fontSize(11)
-                .fontColor(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? Tokens.accent : Tokens.dim2)
-                .maxFontScale(1.1)
-              Blank()
-              Text('100% 极致')
-                .fontSize(11)
-                .fontColor(Tokens.dim2)
-                .maxFontScale(1.1)
-            }
-            .width('100%')
-            .padding({ left: 42, right: 42 })
-          }
-          .width('100%')
-
-          // 5 档快捷预设胶囊
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(DOCK_GLASS_PRESETS, (p: DockGlassPreset) => {
-              Text(p.label + ' ' + p.shortLabel)
-                .fontSize(Tokens.fsCaption)
-                .maxFontScale(1.15)
-                .fontWeight(this.dockGlowSlider === p.strength ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor(this.dockGlowSlider === p.strength ? Tokens.accentInk : Tokens.fg)
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                .margin({ right: 8, bottom: 8 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.dockGlowSlider === p.strength ? Tokens.accent : Tokens.surface2)
-                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                .onClick(() => {
-                  Haptics.tick();
-                  this.commitDockGlassStrength(p.strength, false);
-                })
-            }, (p: DockGlassPreset) => 'dg_' + p.shortLabel)
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
-      }
-      .width('100%')
-      .constraintSize({ maxHeight: 580 })
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'topBarW') {
       OptionSheetContent({
         title: '顶部导航栏宽度',
@@ -1770,155 +1324,44 @@ export struct SettingsAppearancePage {
                 : null)
               .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_scale', n); })
 
-              if (!this.simpleSettingsMode) {
-                SettingsGroupTitle({
-                  label: '动效与皮肤',
-                  entered: this.entered,
-                  distanceVp: this.cardDist('g_motion', 140)
-                })
-                  .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_motion', n); })
+              SettingsGroupTitle({
+                label: '高级视觉与光感（功耗相关）',
+                entered: this.entered,
+                distanceVp: this.cardDist('g_motion', 140)
+              })
+                .onAreaChange((_o: Area, n: Area) => { this.wave.record('g_motion', n); })
 
-                // 独立圆角卡：交互动效（灵动/经典 锚点玻璃下拉实时零重启切换）
-                Column() {
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.wand_and_stars'),
-                    title: '交互动效',
-                    subtitle: '灵动（瀑布绽放/180°旋正/顶栏横扫） / 经典',
-                    valueText: this.optionLabel(MOTION_OPTIONS, this.cfg.motionMode),
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onTap: () => { this.motionPopupOpen = true; }
-                  })
-                    .bindPopup(
-                      this.motionPopupOpen,
-                      Mat.popupOpts(
-                        this.hdsOn,
-                        () => { this.motionPopupBuilder(); },
-                        Placement.BottomRight,
-                        { x: -12, y: 2 },
-                        (visible: boolean) => { this.motionPopupOpen = visible; },
-                        18,
-                        Motion.popupMenuTransition(this.motionMode, true)
-                      )
-                    )
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
-                    title: '一镜到底转场',
-                    subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位（关闭则保留默认转场）',
-                    isOn: this.cfg.longTakeTransitionOn,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
-                      Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.rectangle_stack'),
-                    title: '视觉皮肤',
-                    subtitle: '沉浸光感（液态玻璃） / 经典实色',
-                    valueText: this.hdsOn ? '沉浸光感' : '经典实色',
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onTap: () => { this.skinPopupOpen = true; }
-                  })
-                    .bindPopup(
-                      this.skinPopupOpen,
-                      Mat.popupOpts(
-                        this.hdsOn,
-                        () => { this.skinPopupBuilder(); },
-                        Placement.BottomRight,
-                        { x: -12, y: 2 },
-                        (visible: boolean) => { this.skinPopupOpen = visible; },
-                        18,
-                        Motion.popupMenuTransition(this.motionMode, true)
-                      )
-                    )
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.paintbrush'),
-                    title: '沉浸光感材质',
-                    subtitle: '精美 / 轻柔 / 流畅',
-                    valueText: this.optionLabel(MATERIAL_OPTIONS, this.cfg.materialQuality),
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onTap: () => { this.openSheet('material'); }
-                  })
-                  SettingsDivider()
-                  SettingsLinkRow({
-                    icon: $r('sys.symbol.sun_max'),
-                    title: '底部沉浸光感强度',
-                    subtitle: '自由调节底栏液态玻璃通透度与随底色变深反色强度',
-                    valueText: this.dockGlowActive()
-                      ? dockGlassStrengthSummary(this.cfg.dockGlassStrength)
-                      : '实色模式未启用',
-                    showArrow: false,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onTap: () => { this.openSheet('dockGlass'); }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.rectangle_stack'),
-                    title: '顶部栏渐变玻璃遮罩',
-                    subtitle: '可选在顶部导航背后叠加渐变玻璃衬底（默认关闭，不遮挡控件与内容）',
-                    isOn: this.cfg.topBarGlassMask,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => {
-                        c.topBarGlassMask = v;
-                        c.topBarGlassMaskMigratedV2 = true;
-                      });
-                      Toast.ok(v ? '已开启顶部栏渐变玻璃遮罩' : '已关闭顶部栏渐变玻璃遮罩');
-                    }
-                  })
-                  SettingsDivider()
-                  SettingsToggleRow({
-                    icon: $r('sys.symbol.sun_max'),
-                    title: '播放页按钮沉浸光感',
-                    subtitle: '为播放页标签栏、评论筛选区与右下发布按钮适配一级界面同款实时折射光感（默认关闭，开启即认可额外渲染功耗增加）',
-                    isOn: this.cfg.playerPanelImmersive,
-                    entered: this.entered,
-                    cardDelay: this.cardDelayOf('c_motion', 180),
-                    onChanged: (v: boolean) => {
-                      this.save((c: AppSettings) => { c.playerPanelImmersive = v; });
-                      if (v) {
-                        if (!this.hdsOn || this.cfg.materialQuality === 'smooth') {
-                          Toast.info('已开启播放页按钮沉浸光感（需视觉皮肤为「沉浸光感」且非流畅档生效，将增加额外功耗）');
-                        } else {
-                          Toast.info('已开启播放页按钮沉浸光感（将增加额外渲染功耗）');
-                        }
-                      } else {
-                        Toast.ok('已关闭播放页按钮沉浸光感');
-                      }
-                    }
-                  })
-                }
-                .width('100%')
-                .borderRadius(Tokens.rLg)
-                .backgroundColor(Mat.cardBg(this.hdsOn))
-                .border(Mat.cardBorder(this.hdsOn))
-                .shadow(Mat.cardShadow(this.hdsOn))
-                .clip(true)
-                .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomOpacityAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .scale({
-                  x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
-                  y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              Column() {
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.sun_max'),
+                  title: '高级视觉与光感',
+                  subtitle: '统一管理沉浸光感皮肤、材质档位、顶部羽化模糊、搜索与播放页光感及动效转场',
+                  valueText: summarizeAdvancedVisual(this.cfg, this.hdsOn),
+                  entered: this.entered,
+                  cardDelay: this.cardDelayOf('c_motion', 180),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_advanced_visual', null);
+                  }
                 })
-                .animation(this.useBloom() && this.entered
-                  ? Motion.bloomTransformAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
-                  : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_motion', n); })
               }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .shadow(Mat.cardShadow(this.hdsOn))
+              .clip(true)
+              .opacity(this.useBloom() ? (this.entered ? 1 : 0) : 1)
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomOpacityAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .scale({
+                x: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1,
+                y: this.useBloom() && !this.entered ? Motion.CARD_AXIS_SCALE_START : 1
+              })
+              .animation(this.useBloom() && this.entered
+                ? Motion.bloomTransformAnimByDist(this.cardDist('c_motion', 180), this.motionMode, Motion.BASE_DELAY_SECONDARY)
+                : null)
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('c_motion', n); })
 
               SettingsGroupTitle({
                 label: '首页与卡片',
@@ -1937,17 +1380,6 @@ export struct SettingsAppearancePage {
                   entered: this.entered,
                   cardDelay: this.cardDelayOf('c_ui', 380),
                   onTap: () => { this.openSheet('layout'); }
-                })
-                SettingsDivider()
-                SettingsLinkRow({
-                  icon: $r('sys.symbol.bolt_fill'),
-                  title: '条目入场动效',
-                  subtitle: '缩放展开 / 微亮落位 / 上浮 / 关闭',
-                  valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
-                  showArrow: false,
-                  entered: this.entered,
-                  cardDelay: this.cardDelayOf('c_ui', 380),
-                  onTap: () => { this.openSheet('anim'); }
                 })
                 if (!this.simpleSettingsMode) {
                   SettingsDivider()
@@ -2178,6 +1610,898 @@ export struct SettingsAppearancePage {
         .edgeEffect(EdgeEffect.Spring)
 
         // 独立 0x0 锚点挂载 bindSheet，杜绝同节点冲突
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.sheetOpen, this.pickerSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.sheetOpen = false;
+          }))
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+  }
+}
+
+/**
+ * 高级视觉与光感（功耗相关）独立统一大类页：
+ * - 将全站所有涉及实时光学折射、离屏羽化模糊与高帧共享转场的功耗敏感高级视觉选项收归同一大类，便于按需平衡观感与续航；
+ * - 涵盖：皮肤与光感档位 / 顶部羽化模糊与搜索沉浸 / 播放画面控制按钮样式（原始黑色模糊 vs 光感按钮）与播放页信息区光感 / 交互动效与一镜到底。
+ */
+@Component
+export struct SettingsAdvancedVisualPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass'
+  @State private sheetOpen: boolean = false;
+  @State private dockGlowSlider: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @State private motionPopupOpen: boolean = false;
+  @State private skinPopupOpen: boolean = false;
+  @State private playerCtrlPopupOpen: boolean = false;
+  @State private entered: boolean = true;
+
+  private wave: BloomWaveTracker = new BloomWaveTracker();
+  private enterTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.cfg = PrefsStore.settings();
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.wave.reset();
+      this.entered = false;
+      this.enterTimer = setTimeout(() => {
+        this.enterTimer = -1;
+        this.entered = true;
+      }, 36);
+    } else {
+      this.entered = true;
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+  }
+
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    PrefsStore.saveSettings(s);
+    this.cfg = PrefsStore.settings();
+  }
+
+  private optionLabel(list: PickOption[], id: string): string {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        return list[i].label;
+      }
+    }
+    return list.length > 0 ? list[0].label : '';
+  }
+
+  private useBloom(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private cardDist(key: string, fallback: number): number {
+    return this.wave.distanceOf(key, fallback);
+  }
+
+  private cardDelayOf(key: string, fallback: number): number {
+    return Motion.bloomDelayByDistance(this.cardDist(key, fallback), Motion.BASE_DELAY_SECONDARY);
+  }
+
+  private dockGlowActive(): boolean {
+    return this.hdsOn && this.cfg.materialQuality !== 'smooth';
+  }
+
+  private openSheet(kind: string): void {
+    if (kind === 'dockGlass') {
+      this.dockGlowSlider = normalizeDockGlassStrength(this.cfg.dockGlassStrength);
+    }
+    this.activeSheet = kind;
+    this.sheetOpen = true;
+  }
+
+  private commitDockGlassStrength(nextVal: number, showTip: boolean = false): void {
+    const normalized: number = normalizeDockGlassStrength(nextVal);
+    this.dockGlowSlider = normalized;
+    Mat.invalidate();
+    this.save((c: AppSettings) => {
+      c.dockGlassStrength = normalized;
+    });
+    if (showTip) {
+      Toast.ok('底部沉浸光感已设为「' + dockGlassStrengthSummary(normalized) + '」');
+    }
+  }
+
+  private dockGlowDescOf(strength: number): string {
+    const s: number = normalizeDockGlassStrength(strength);
+    for (let i = 0; i < DOCK_GLASS_PRESETS.length; i++) {
+      if (DOCK_GLASS_PRESETS[i].strength === s) {
+        return DOCK_GLASS_PRESETS[i].desc;
+      }
+    }
+    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+      return '超薄通透液态玻璃，自动随下方深浅视频封面变深并智能反色';
+    }
+    return '增强半透明磨砂底衬并固定高对比前景色，优先保证图标文字清晰易读';
+  }
+
+  private dockPreviewCapsuleBg(strength: number): string {
+    const s: number = normalizeDockGlassStrength(strength);
+    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
+      const a: number = Math.round(0x28 + frac * (0x4D - 0x28));
+      const h: string = a.toString(16).toUpperCase().padStart(2, '0');
+      return '#' + h + '0F172A';
+    }
+    const frac: number = (DOCK_GLASS_INVERT_THRESHOLD - s) / DOCK_GLASS_INVERT_THRESHOLD;
+    const a: number = Math.round(0x75 + frac * (0xDE - 0x75));
+    const h: string = a.toString(16).toUpperCase().padStart(2, '0');
+    return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
+  }
+
+  private dockPreviewOrbBg(strength: number): string {
+    const s: number = normalizeDockGlassStrength(strength);
+    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
+      const a: number = Math.round(0x2E + frac * (0x54 - 0x2E));
+      const h: string = a.toString(16).toUpperCase().padStart(2, '0');
+      return '#' + h + 'FFFFFF';
+    }
+    return this.dockPreviewCapsuleBg(s);
+  }
+
+  private dockPreviewBorderColor(strength: number): string {
+    const s: number = normalizeDockGlassStrength(strength);
+    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+      return '#8CFFFFFF';
+    }
+    return this.themeDark ? '#40FFFFFF' : '#CCFFFFFF';
+  }
+
+  private dockPreviewTabFg(strength: number): string {
+    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
+      return '#F8FAFC';
+    }
+    return this.themeDark ? '#DCE2EC' : '#262A33';
+  }
+
+  private dockPreviewOrbFg(strength: number): string {
+    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
+      return '#18191C';
+    }
+    return this.themeDark ? '#F2F4F8' : '#18191C';
+  }
+
+  private applyPowerSavingVisuals(): void {
+    Haptics.confirm();
+    this.save((c: AppSettings) => {
+      c.topBarGlassMask = false;
+      c.topBarGlassMaskMigratedV2 = true;
+      c.searchResultImmersive = false;
+      c.playerControlsImmersive = false;
+      c.playerPanelImmersive = false;
+    });
+    Toast.ok('已关闭全部可选高耗光感与羽化模糊项（保留基础皮肤）');
+  }
+
+  @Builder
+  skinPopupBuilder() {
+    AnchorPopupOptions({
+      options: SKIN_OPTIONS,
+      selectedId: this.hdsOn ? 'glass' : 'solid',
+      onPick: (id: string) => {
+        this.skinPopupOpen = false;
+        Mat.invalidate();
+        const isGlass: boolean = id === 'glass';
+        this.save((c: AppSettings) => {
+          c.hdsOn = isGlass;
+          if (!isGlass) {
+            c.materialQuality = 'smooth';
+          } else if (c.materialQuality === 'smooth') {
+            c.materialQuality = 'exquisite';
+          }
+        });
+        Toast.ok(isGlass ? '已切换至「沉浸光感 · 液态玻璃」皮肤' : '已切换至「经典实色」省电皮肤');
+      }
+    })
+  }
+
+  @Builder
+  playerCtrlPopupBuilder() {
+    AnchorPopupOptions({
+      options: PLAYER_CTRL_STYLE_OPTIONS,
+      selectedId: this.cfg.playerControlsImmersive ? 'glass' : 'dark_blur',
+      onPick: (id: string) => {
+        this.playerCtrlPopupOpen = false;
+        const enableGlass: boolean = id === 'glass';
+        this.save((c: AppSettings) => {
+          c.playerControlsImmersive = enableGlass;
+        });
+        if (enableGlass) {
+          if (!this.hdsOn || this.cfg.materialQuality === 'smooth') {
+            Toast.info('已设为「沉浸光感」按钮（需开启沉浸光感皮肤）');
+          } else {
+            Toast.info('已切换为「沉浸光感」播放按钮（增加额外功耗）');
+          }
+        } else {
+          Toast.ok('已恢复「原始黑色模糊」播放按钮（默认省电）');
+        }
+      }
+    })
+  }
+
+  @Builder
+  motionPopupBuilder() {
+    AnchorPopupOptions({
+      options: MOTION_OPTIONS,
+      selectedId: this.cfg.motionMode,
+      onPick: (id: string) => {
+        this.motionPopupOpen = false;
+        const normalized: string = Motion.normalize(id);
+        this.save((c: AppSettings) => {
+          c.motionMode = normalized;
+          c.reduceMotion = normalized === MOTION_CLASSIC;
+        });
+        Toast.ok(normalized === MOTION_VIVID ? '已切换至「灵动」交互动效' : '已切换至「经典」交互动效');
+      }
+    })
+  }
+
+  @Builder
+  pickerSheet() {
+    if (this.activeSheet === 'material') {
+      OptionSheetContent({
+        title: '沉浸光感材质',
+        options: MATERIAL_OPTIONS,
+        selectedId: this.cfg.materialQuality,
+        onPick: (id: string) => {
+          Mat.invalidate();
+          this.save((c: AppSettings) => {
+            c.materialQuality = id;
+            c.hdsOn = id !== 'smooth';
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.activeSheet === 'anim') {
+      OptionSheetContent({
+        title: '条目入场动效',
+        options: ANIM_OPTIONS,
+        selectedId: this.cfg.itemEnterAnim,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.itemEnterAnim = id; });
+          AppStorage.setOrCreate('homeEnterAnimPreviewTick', Date.now());
+          this.sheetOpen = false;
+          Toast.info(id === ENTER_ANIM_OFF ? '已关闭条目入场动效' : ('已切换为「' + this.optionLabel(ANIM_OPTIONS, id) + '」条目入场动效'));
+        }
+      })
+    } else {
+      Scroll() {
+        Column({ space: 14 }) {
+          Row() {
+            Text('底部沉浸光感强度')
+              .fontSize(Tokens.fsSection)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .maxFontScale(1.15)
+            Blank()
+            if (this.dockGlowSlider !== DOCK_GLASS_STRENGTH_DEFAULT) {
+              Text('恢复默认')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .margin({ right: 8 })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockGlassStrength(DOCK_GLASS_STRENGTH_DEFAULT, true);
+                })
+            }
+            Text(dockGlassStrengthTierLabel(this.dockGlowSlider) + ' · ' + String(this.dockGlowSlider) + '%')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .maxFontScale(1.15)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Stack({ alignContent: Alignment.Bottom }) {
+            Row() {
+              Column({ space: 6 }) {
+                Row().width('62%').height(10).borderRadius(5).backgroundColor('#38FFFFFF')
+                Row().width('42%').height(8).borderRadius(4).backgroundColor('#24FFFFFF')
+              }
+              .layoutWeight(68)
+              .height('100%')
+              .padding({ left: 12, top: 34 })
+              .alignItems(HorizontalAlign.Start)
+              .linearGradient({
+                angle: 135,
+                colors: [['#0F172A', 0.0], ['#1E293B', 0.55], ['#312E81', 1.0]]
+              })
+
+              Column({ space: 6 }) {
+                Row().width('66%').height(10).borderRadius(5).backgroundColor('#4D0F172A')
+                Row().width('46%').height(8).borderRadius(4).backgroundColor('#280F172A')
+              }
+              .layoutWeight(32)
+              .height('100%')
+              .padding({ right: 12, top: 34 })
+              .alignItems(HorizontalAlign.End)
+              .linearGradient({
+                angle: 135,
+                colors: [['#DBEAFE', 0.0], ['#FCE7F3', 0.55], ['#FEF3C7', 1.0]]
+              })
+            }
+            .width('100%')
+            .height('100%')
+
+            Row() {
+              Text(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? '自动随底色变深反色' : '固定高对比磨砂')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .maxFontScale(1.1)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#730F172A')
+              Blank()
+            }
+            .width('100%')
+            .position({ x: 0, y: 8 })
+            .padding({ left: 10, right: 10 })
+
+            Row({ space: 8 }) {
+              Row() {
+                Column({ space: 2 }) {
+                  SymbolGlyph($r('sys.symbol.house_fill')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.accent])
+                  Text('首页').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
+                }
+                .layoutWeight(1)
+                .height('100%')
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+
+                Column({ space: 2 }) {
+                  SymbolGlyph($r('sys.symbol.bolt')).fontSize(15).maxFontScale(1.1).fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
+                  Text('动态').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Medium).fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
+                }
+                .layoutWeight(1)
+                .height('100%')
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+
+                Column({ space: 2 }) {
+                  SymbolGlyph($r('sys.symbol.person')).fontSize(15).maxFontScale(1.1).fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
+                  Text('我的').fontSize(9.5).maxFontScale(1.1).fontWeight(FontWeight.Medium).fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
+                }
+                .layoutWeight(1)
+                .height('100%')
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+              }
+              .width(196)
+              .height(44)
+              .padding({ left: 4, right: 4, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.dockPreviewCapsuleBg(this.dockGlowSlider))
+              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                  .fontSize(16)
+                  .maxFontScale(1.1)
+                  .fontColor([this.dockPreviewOrbFg(this.dockGlowSlider)])
+              }
+              .width(44)
+              .height(44)
+              .borderRadius(22)
+              .backgroundColor(this.dockPreviewOrbBg(this.dockGlowSlider))
+              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
+            }
+            .margin({ bottom: 12 })
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .height(116)
+          .borderRadius(Tokens.rCard)
+          .border({ width: 0.5, color: Tokens.line })
+          .clip(true)
+
+          Text(this.dockGlowDescOf(this.dockGlowSlider))
+            .fontSize(11.5)
+            .lineHeight(17)
+            .fontColor(Tokens.dim)
+            .maxFontScale(1.15)
+            .width('100%')
+
+          if (!this.dockGlowActive()) {
+            Row({ space: 10 }) {
+              Text('当前为经典实色 / 流畅档，切换为「沉浸光感」皮肤后即时生效。')
+                .fontSize(11.5)
+                .lineHeight(16)
+                .fontColor(Tokens.warn)
+                .maxFontScale(1.15)
+                .layoutWeight(1)
+              Text('立即启用')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+                .maxFontScale(1.15)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tick();
+                  Mat.invalidate();
+                  this.save((c: AppSettings) => {
+                    c.hdsOn = true;
+                    c.materialQuality = 'exquisite';
+                  });
+                  Toast.ok('已切换至「沉浸光感 · 液态玻璃」皮肤');
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+          }
+
+          Column({ space: 6 }) {
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.minus')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextVal: number = Math.max(DOCK_GLASS_STRENGTH_MIN, this.dockGlowSlider - 5);
+                this.commitDockGlassStrength(nextVal, false);
+              })
+
+              Slider({
+                value: this.dockGlowSlider,
+                min: DOCK_GLASS_STRENGTH_MIN,
+                max: DOCK_GLASS_STRENGTH_MAX,
+                step: 5,
+                style: SliderStyle.OutSet
+              })
+                .layoutWeight(1)
+                .selectedColor(Tokens.accent)
+                .blockColor('#FFFFFF')
+                .trackColor(Tokens.surface3)
+                .onChange((v: number, mode: SliderChangeMode) => {
+                  const snapped: number = Math.max(
+                    DOCK_GLASS_STRENGTH_MIN,
+                    Math.min(DOCK_GLASS_STRENGTH_MAX, Math.round(v / 5) * 5)
+                  );
+                  this.dockGlowSlider = snapped;
+                  if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                    Haptics.tick();
+                    this.commitDockGlassStrength(snapped, false);
+                  } else if (mode === SliderChangeMode.Moving) {
+                    AppStorage.setOrCreate('dockGlassStrength', snapped);
+                  }
+                })
+
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.plus')).fontSize(15).maxFontScale(1.1).fontColor([Tokens.fg])
+              }
+              .width(34)
+              .height(34)
+              .borderRadius(17)
+              .backgroundColor(Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                Haptics.tick();
+                const nextVal: number = Math.min(DOCK_GLASS_STRENGTH_MAX, this.dockGlowSlider + 5);
+                this.commitDockGlassStrength(nextVal, false);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text('0% 磨砂').fontSize(11).fontColor(Tokens.dim2).maxFontScale(1.1)
+              Blank()
+              Text('60% 开启自动反色')
+                .fontSize(11)
+                .fontColor(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? Tokens.accent : Tokens.dim2)
+                .maxFontScale(1.1)
+              Blank()
+              Text('100% 极致').fontSize(11).fontColor(Tokens.dim2).maxFontScale(1.1)
+            }
+            .width('100%')
+            .padding({ left: 42, right: 42 })
+          }
+          .width('100%')
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(DOCK_GLASS_PRESETS, (p: DockGlassPreset) => {
+              Text(p.label + ' ' + p.shortLabel)
+                .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .fontWeight(this.dockGlowSlider === p.strength ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.dockGlowSlider === p.strength ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.dockGlowSlider === p.strength ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  Haptics.tick();
+                  this.commitDockGlassStrength(p.strength, false);
+                })
+            }, (p: DockGlassPreset) => 'adv_dg_' + p.shortLabel)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 580 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+  }
+
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '高级视觉与光感',
+      topInset: this.topInset,
+      onBack: () => {
+        this.stack.pop();
+      }
+    })
+  }
+
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll() {
+          Column({ space: 9 }) {
+            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+            // 顶部功耗说明与一键省电快捷卡
+            Row({ space: 10 }) {
+              Column({ space: 4 }) {
+                Text('功耗与渲染说明')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.fg)
+                Text('本页集中管理实时液态玻璃折射、顶部羽化模糊与高帧动效等影响功耗的视觉特性，当前已开 ' +
+                  countPowerVisualSwitches(this.cfg) + ' / 4 项可选进阶光感。')
+                  .fontSize(11.5)
+                  .lineHeight(16.5)
+                  .fontColor(Tokens.dim2)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (countPowerVisualSwitches(this.cfg) > 0) {
+                Text('一键省电')
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.applyPowerSavingVisuals();
+                  })
+              } else {
+                Text('省电推荐')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .flexShrink(0)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .alignItems(VerticalAlign.Center)
+
+            // 1. 皮肤与光感基础
+            SettingsGroupTitle({
+              label: '皮肤与光感档位',
+              entered: this.entered,
+              distanceVp: this.cardDist('av_g_skin', 40)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_skin', n); })
+
+            Column() {
+              SettingsLinkRow({
+                icon: $r('sys.symbol.rectangle_stack'),
+                title: '视觉皮肤',
+                subtitle: '沉浸光感（液态玻璃实时折射） / 经典实色（极致省电）',
+                valueText: this.hdsOn ? '沉浸光感' : '经典实色',
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onTap: () => { this.skinPopupOpen = true; }
+              })
+                .bindPopup(
+                  this.skinPopupOpen,
+                  Mat.popupOpts(
+                    this.hdsOn,
+                    () => { this.skinPopupBuilder(); },
+                    Placement.BottomRight,
+                    { x: -12, y: 2 },
+                    (visible: boolean) => { this.skinPopupOpen = visible; },
+                    18,
+                    Motion.popupMenuTransition(this.motionMode, true)
+                  )
+                )
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.paintbrush'),
+                title: '沉浸光感材质',
+                subtitle: '精美（高饱和折射） / 轻柔 / 流畅（关闭实时 GPU 模糊）',
+                valueText: this.optionLabel(MATERIAL_OPTIONS, this.cfg.materialQuality),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onTap: () => { this.openSheet('material'); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.sun_max'),
+                title: '底部沉浸光感强度',
+                subtitle: '自由调节底栏液态玻璃通透度与随底色变深反色强度',
+                valueText: this.dockGlowActive()
+                  ? dockGlassStrengthSummary(this.cfg.dockGlassStrength)
+                  : '实色模式未启用',
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_skin', 80),
+                onTap: () => { this.openSheet('dockGlass'); }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_skin', n); })
+
+            // 2. 全局与二级界面羽化模糊（功耗相关）
+            SettingsGroupTitle({
+              label: '顶栏与二级界面羽化模糊',
+              entered: this.entered,
+              distanceVp: this.cardDist('av_g_blur', 220)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_blur', n); })
+
+            Column() {
+              SettingsToggleRow({
+                icon: $r('sys.symbol.rectangle_stack'),
+                title: '顶部栏羽化模糊遮罩',
+                subtitle: '在首页、动态、我的及收藏/追番影视/稍后再看/历史/缓存等二级界面顶部叠加渐进羽化模糊（默认关闭，开启增加离屏模糊功耗）',
+                isOn: this.cfg.topBarGlassMask,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_blur', 260),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.topBarGlassMask = v;
+                    c.topBarGlassMaskMigratedV2 = true;
+                  });
+                  Toast.ok(v ? '已开启顶部栏羽化模糊遮罩' : '已关闭顶部栏羽化模糊遮罩');
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.magnifyingglass'),
+                title: '搜索结果页沉浸效果',
+                subtitle: '在搜索后的二级结果页顶部栏目叠加增强羽化玻璃沉浸层（默认关闭，开启可能增加一定功耗）',
+                isOn: this.cfg.searchResultImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_blur', 260),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.searchResultImmersive = v; });
+                  Toast.info(v ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_blur', n); })
+
+            // 3. 播放界面沉浸光感（功耗相关）
+            SettingsGroupTitle({
+              label: '播放界面光感（功耗相关）',
+              entered: this.entered,
+              distanceVp: this.cardDist('av_g_player', 380)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_player', n); })
+
+            Column() {
+              SettingsLinkRow({
+                icon: $r('sys.symbol.play_circle_fill'),
+                title: '播放画面控制按钮样式',
+                subtitle: '原始黑色模糊（默认省电） / 沉浸光感按钮（播放页与竖屏连刷画面按钮升级为实时折射光感，增加额外功耗）',
+                valueText: this.cfg.playerControlsImmersive ? '沉浸光感' : '原始黑色模糊',
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_player', 420),
+                onTap: () => { this.playerCtrlPopupOpen = true; }
+              })
+                .bindPopup(
+                  this.playerCtrlPopupOpen,
+                  Mat.popupOpts(
+                    this.hdsOn,
+                    () => { this.playerCtrlPopupBuilder(); },
+                    Placement.BottomRight,
+                    { x: -12, y: 2 },
+                    (visible: boolean) => { this.playerCtrlPopupOpen = visible; },
+                    18,
+                    Motion.popupMenuTransition(this.motionMode, true)
+                  )
+                )
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.sun_max'),
+                title: '播放页信息区按钮沉浸光感',
+                subtitle: '为播放页标签栏、评论筛选区与右下发布按钮适配一级界面同款实时折射光感（默认关闭，开启即认可额外渲染功耗增加）',
+                isOn: this.cfg.playerPanelImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_player', 420),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.playerPanelImmersive = v; });
+                  if (v) {
+                    if (!this.hdsOn || this.cfg.materialQuality === 'smooth') {
+                      Toast.info('已开启播放页信息区沉浸光感（需视觉皮肤为「沉浸光感」且非流畅档生效，将增加额外功耗）');
+                    } else {
+                      Toast.info('已开启播放页信息区沉浸光感（将增加额外渲染功耗）');
+                    }
+                  } else {
+                    Toast.ok('已关闭播放页信息区沉浸光感');
+                  }
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_player', n); })
+
+            // 4. 动效与转场（功耗相关）
+            SettingsGroupTitle({
+              label: '动效与转场',
+              entered: this.entered,
+              distanceVp: this.cardDist('av_g_motion', 520)
+            })
+              .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_g_motion', n); })
+
+            Column() {
+              SettingsLinkRow({
+                icon: $r('sys.symbol.wand_and_stars'),
+                title: '交互动效',
+                subtitle: '灵动（瀑布绽放/180°旋正/顶栏横扫） / 经典（更省电克制）',
+                valueText: this.optionLabel(MOTION_OPTIONS, this.cfg.motionMode),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_motion', 560),
+                onTap: () => { this.motionPopupOpen = true; }
+              })
+                .bindPopup(
+                  this.motionPopupOpen,
+                  Mat.popupOpts(
+                    this.hdsOn,
+                    () => { this.motionPopupBuilder(); },
+                    Placement.BottomRight,
+                    { x: -12, y: 2 },
+                    (visible: boolean) => { this.motionPopupOpen = visible; },
+                    18,
+                    Motion.popupMenuTransition(this.motionMode, true)
+                  )
+                )
+              SettingsDivider()
+              SettingsLinkRow({
+                icon: $r('sys.symbol.bolt_fill'),
+                title: '条目入场动效',
+                subtitle: '首页卡片加载入场动画（缩放展开 / 微亮落位 / 上浮 / 关闭）',
+                valueText: this.optionLabel(ANIM_OPTIONS, this.cfg.itemEnterAnim),
+                showArrow: false,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_motion', 560),
+                onTap: () => { this.openSheet('anim'); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.arrow_up_left_and_arrow_down_right'),
+                title: '一镜到底转场',
+                subtitle: '视频卡片进播放页、搜索页弹出展开与查看大图平滑归位（涉及实时离屏快照，关闭则使用默认转场）',
+                isOn: this.cfg.longTakeTransitionOn,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_motion', 560),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.longTakeTransitionOn = v; });
+                  Toast.ok(v ? '已开启一镜到底转场' : '已关闭一镜到底，恢复默认转场');
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(Mat.cardBorder(this.hdsOn))
+            .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.wave.record('av_c_motion', n); })
+
+            Blank().height(this.bottomInset + 24)
+          }
+          .width('100%')
+          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+
         Row()
           .width(0)
           .height(0)

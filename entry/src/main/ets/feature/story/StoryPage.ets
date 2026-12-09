@@ -278,6 +278,7 @@ export struct StoryPage {
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
@@ -1768,6 +1769,19 @@ export struct StoryPage {
 
   private useNativeStoryRailGlass(idx: number): boolean {
     return Mat.useNativeGlass(this.hdsOn, true, this.materialQuality) && Math.abs(idx - this.currentIndex) <= 1;
+  }
+
+  /** 是否启用 Story 顶部/画面控制按钮沉浸光感（默认关闭即原始黑色模糊，受「播放画面控制按钮样式」统一控制） */
+  private isStoryControlsImmersiveActive(): boolean {
+    return this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private useNativeStoryCtrlGlass(): boolean {
+    return this.isStoryControlsImmersiveActive() && Mat.useNativeGlass(this.hdsOn, true, this.materialQuality);
+  }
+
+  private storyTopCtrlHostHeight(): number {
+    return (this.activeSlideVrOn && !this.pureImmersiveMode) ? 94 : 58;
   }
 
   /**
@@ -4359,6 +4373,415 @@ export struct StoryPage {
 
   /** 竖屏互动栏原生沉浸光感 TabBar 容器（置于暗色主题作用域内激活 API 26 硬件 ImmersiveMaterial 实时折射映射，确保浅色系统模式下在暗画面上图标依然明亮清晰，亮画面下自动反色） */
   @Builder
+  storyCenterPlayOrb(inScope: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.play_fill'))
+        .fontSize(38)
+        .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+    }
+    .width(72)
+    .height(72)
+    .borderRadius(36)
+    .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 1, color: '#33FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+    .onClick(() => {
+      this.resumeCurrentPlayback();
+    })
+  }
+
+  @Builder
+  storyCenterPlayTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.storyCenterPlayOrb(true)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(12)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  storySendDmPillInner(inScope: boolean) {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.message'))
+        .fontSize(12)
+        .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+      Text('发弹幕')
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
+        .maxLines(1)
+    }
+    .height(28)
+    .padding({ left: 9, right: 10 })
+    .borderRadius(14)
+    .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#2EFFFFFF'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#26FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      Haptics.tap();
+      this.dmComposeOpen = true;
+    })
+  }
+
+  @Builder
+  storySendDmPillTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.storySendDmPillInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  storyLockedSpeedPillInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.lock_fill'))
+        .fontSize(12)
+        .fontColor([Tokens.accent])
+      Text('锁定 ' + this.playbackSpeed + 'x · 恢复')
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#BF000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .onClick(() => {
+      Haptics.soft();
+      this.resetStorySpeed();
+      Toast.info('已恢复 1.0x 原速');
+    })
+  }
+
+  @Builder
+  storyLockedSpeedPillTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.storyLockedSpeedPillInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  storyTopBarInner(inScope: boolean) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(19)
+            .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+        .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+        .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+        .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+        .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+        .flexShrink(0)
+        .onClick(() => {
+          if (this.popCommitted) {
+            return;
+          }
+          Haptics.tap();
+          const hadPushInFlight: boolean = this.heroPushRunning;
+          if (hadPushInFlight) {
+            this.finishActiveHeroPushIfAny();
+          }
+          this.popCommitted = true;
+          this.pageActive = false;
+          SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+          SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
+          this.clearPendingNextPrefetch();
+          this.triggerPopWithVisualPrep(hadPushInFlight);
+        })
+
+        Blank()
+
+        if (this.pureImmersiveMode) {
+          Row({ space: 5 }) {
+            SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
+              .fontSize(12)
+              .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            Text('退出纯净')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+          }
+          .height(30)
+          .padding({ left: 11, right: 11 })
+          .borderRadius(15)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#4DFFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.setPureImmersiveMode(false);
+          })
+        } else {
+          if (this.activeSlideIsVr || this.activeSlideVrOn) {
+            Text('360°')
+              .fontSize(11.5)
+              .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.activeSlideVrOn
+                ? '#FFFFFF'
+                : Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .height(30)
+              .padding({ left: 10, right: 10 })
+              .borderRadius(15)
+              .backgroundColor(this.activeSlideVrOn
+                ? '#CCFB7299'
+                : Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+              .backgroundEffect(this.activeSlideVrOn ? undefined : Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+              .border(this.activeSlideVrOn
+                ? { width: 0.5, color: '#E6FB7299' }
+                : Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+              .shadow(this.activeSlideVrOn ? undefined : Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+              .systemMaterial(this.activeSlideVrOn ? Mat.empty() : Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+              .textAlign(TextAlign.Center)
+              .flexShrink(0)
+              .onClick(() => {
+                this.toggleCurrentVrMode();
+              })
+          }
+
+          // 二合一弹幕开关与样式设置胶囊（置于清晰度控件前方，对齐横屏全屏布局）
+          Row({ space: 0 }) {
+            Text(this.storyDanmakuOn ? '弹' : '弹关')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.storyDanmakuOn
+                ? Tokens.accent
+                : Mat.videoCtrlSubFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+              .maxLines(1)
+              .padding({ left: 9, right: 6, top: 4, bottom: 4 })
+              .onClick(() => {
+                this.toggleStoryDanmaku();
+              })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 350 })
+                  .onAction(() => {
+                    Haptics.tap();
+                    this.dmSettingsSheetOpen = true;
+                  })
+              )
+            Row()
+              .width(0.5)
+              .height(12)
+              .backgroundColor(Mat.videoCtrlDivider(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.gearshape'))
+                .fontSize(12.5)
+                .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+            }
+            .width(26)
+            .height(30)
+            .padding({ right: 2 })
+            .accessibilityText('弹幕设置')
+            .onClick(() => {
+              Haptics.tap();
+              this.dmSettingsSheetOpen = true;
+            })
+          }
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+
+          Row({ space: 4 }) {
+            Text(this.activeQuality > 0
+              ? storyQualityLabel(this.activeQuality)
+              : storyQualityLabel(this.resolveStoryQuality()))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .maxLines(1)
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(10.5)
+              .fontColor([Mat.videoCtrlSubIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF')])
+          }
+          .height(30)
+          .padding({ left: 10, right: 8 })
+          .borderRadius(15)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .flexShrink(0)
+          .onClick(() => {
+            Haptics.tap();
+            this.qualitySheetOpen = true;
+          })
+
+          // 纯净沉浸图标按钮（仅保留眼睛图标，置于清晰度后方）
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.eye_slash'))
+              .fontSize(14)
+              .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .flexShrink(0)
+          .accessibilityText('纯净沉浸模式')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.setPureImmersiveMode(true);
+          })
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
+
+      // 360° 全景快捷操控胶囊栏（仅全景模式生效，靠右收拢避免遮挡画面主体与弹幕）
+      if (this.activeSlideVrOn && !this.pureImmersiveMode) {
+        Row({ space: 6 }) {
+          Text(this.vrDragLocked ? '切视频' : '自由拖')
+            .fontSize(11)
+            .fontWeight(this.vrDragLocked ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.vrDragLocked
+              ? '#FFFFFF'
+              : Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.vrDragLocked
+              ? '#CCFB7299'
+              : Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+            .backgroundEffect(this.vrDragLocked ? undefined : Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(this.vrDragLocked
+              ? { width: 0.5, color: '#E6FB7299' }
+              : Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+            .shadow(this.vrDragLocked ? undefined : Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .systemMaterial(this.vrDragLocked ? Mat.empty() : Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .onClick(() => {
+              this.toggleVrDragLock();
+            })
+          Text(vrProjectionLabel(this.vrProjectionMode))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+            .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+            .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .onClick(() => {
+              this.setCurrentVrProjection((this.vrProjectionMode + 1) % 3);
+            })
+          Row({ space: 4 }) {
+            Circle()
+              .width(6)
+              .height(6)
+              .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
+            Text('陀螺仪')
+              .fontSize(11)
+              .fontColor(this.vrGyroOn
+                ? '#FFFFFF'
+                : Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+          }
+          .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.vrGyroOn
+            ? '#73FB7299'
+            : Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+          .backgroundEffect(this.vrGyroOn ? undefined : Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(this.vrGyroOn
+            ? { width: 0.5, color: '#99FB7299' }
+            : Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+          .shadow(this.vrGyroOn ? undefined : Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(this.vrGyroOn ? Mat.empty() : Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.toggleCurrentVrGyro();
+          })
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(11)
+              .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+            Text('回正')
+              .fontSize(11)
+              .fontColor(Mat.videoCtrlFg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+          }
+          .padding({ left: 8, right: 9, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#73000000'))
+          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.recenterCurrentVr();
+          })
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+    }
+    .width('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  @Builder
+  storyTopBarTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Column() {
+        this.storyTopBarInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .justifyContent(FlexAlign.Start)
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
   storyActionRailTabBar(item: VideoCardItem) {
     WithTheme({ colorMode: ThemeColorMode.DARK }) {
       Stack({ alignContent: Alignment.Center }) {
@@ -4375,29 +4798,31 @@ export struct StoryPage {
   @Builder
   storyActionRailHost(item: VideoCardItem, idx: number) {
     if (this.useNativeStoryRailGlass(idx)) {
-      Tabs({ barPosition: BarPosition.End }) {
-        TabContent() {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor(Color.Transparent)
-            .hitTestBehavior(HitTestMode.None)
+      WithTheme({ colorMode: ThemeColorMode.DARK }) {
+        Tabs({ barPosition: BarPosition.End }) {
+          TabContent() {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          .tabBar(this.storyActionRailTabBar(item))
         }
-        .tabBar(this.storyActionRailTabBar(item))
+        .vertical(false)
+        .scrollable(false)
+        .barOverlap(true)
+        .barBackgroundColor(Color.Transparent)
+        .barBackgroundBlurStyle(BlurStyle.NONE)
+        .barWidth('100%')
+        .barHeight('100%')
+        .divider(null)
+        .width(this.storyRailHostWidth())
+        .height(this.storyRailHostHeight())
+        .clip(false)
+        .backgroundColor(Color.Transparent)
+        .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
       }
-      .vertical(false)
-      .scrollable(false)
-      .barOverlap(true)
-      .barBackgroundColor(Color.Transparent)
-      .barBackgroundBlurStyle(BlurStyle.NONE)
-      .barWidth('100%')
-      .barHeight('100%')
-      .divider(null)
-      .width(this.storyRailHostWidth())
-      .height(this.storyRailHostHeight())
-      .clip(false)
-      .backgroundColor(Color.Transparent)
-      .transition(SmartGrip.edgeTransition(SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)))
     } else {
       Stack({ alignContent: Alignment.Center }) {
         this.storyActionRail(item, false)
@@ -5994,22 +6419,41 @@ export struct StoryPage {
 
                 // 暂停大播放按钮（跟随画面中心挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
                 if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.play_fill'))
-                      .fontSize(38)
-                      .fontColor(['#E6FFFFFF'])
+                  if (this.useNativeStoryCtrlGlass()) {
+                    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                      Tabs({ barPosition: BarPosition.End }) {
+                        TabContent() {
+                          Column()
+                            .width('100%')
+                            .height('100%')
+                            .backgroundColor(Color.Transparent)
+                            .hitTestBehavior(HitTestMode.None)
+                        }
+                        .tabBar(this.storyCenterPlayTabBar())
+                      }
+                      .vertical(false)
+                      .scrollable(false)
+                      .barOverlap(true)
+                      .barBackgroundColor(Color.Transparent)
+                      .barBackgroundBlurStyle(BlurStyle.NONE)
+                      .barWidth('100%')
+                      .barHeight('100%')
+                      .divider(null)
+                      .width(96)
+                      .height(96)
+                      .clip(false)
+                      .backgroundColor(Color.Transparent)
+                      .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
+                      .markAnchor({ x: 48, y: 48 })
+                      .hitTestBehavior(HitTestMode.Transparent)
+                    }
+                  } else {
+                    Row() {
+                      this.storyCenterPlayOrb(false)
+                    }
+                    .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
+                    .markAnchor({ x: 36, y: 36 })
                   }
-                  .width(72)
-                  .height(72)
-                  .borderRadius(36)
-                  .backgroundColor('#66000000')
-                  .border({ width: 1, color: '#33FFFFFF' })
-                  .position({ x: '50%', y: this.slideCenterY(item, this.slotVisualRev) })
-                  .markAnchor({ x: 36, y: 36 })
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-                  .onClick(() => {
-                    this.resumeCurrentPlayback();
-                  })
                 }
 
                 // 流加载失败容错面板（跟随画面中心对齐，绝不卡死转圈）
@@ -6125,30 +6569,39 @@ export struct StoryPage {
                   .alignItems(HorizontalAlign.Start)
                   .hitTestBehavior(HitTestMode.Transparent)
 
-                  // 底部单排控条（参考横屏全屏布局：发弹幕胶囊与进度条同一排，减少底部画面遮挡）
+                  // 底部单排控条（参考横屏全屏布局：发弹幕胶囊与进度条同一排，Slider 保持在 Tabs 作用域外杜绝拖动冲突）
                   Row({ space: 6 }) {
-                    Row({ space: 4 }) {
-                      SymbolGlyph($r('sys.symbol.message'))
-                        .fontSize(12)
-                        .fontColor(['#E6FFFFFF'])
-                      Text('发弹幕')
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#E6FFFFFF')
-                        .maxLines(1)
+                    if (this.useNativeStoryCtrlGlass() && Math.abs(idx - this.currentIndex) <= 1) {
+                      WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                        Tabs({ barPosition: BarPosition.End }) {
+                          TabContent() {
+                            Column()
+                              .width('100%')
+                              .height('100%')
+                              .backgroundColor(Color.Transparent)
+                              .hitTestBehavior(HitTestMode.None)
+                          }
+                          .tabBar(this.storySendDmPillTabBar())
+                        }
+                        .vertical(false)
+                        .scrollable(false)
+                        .barOverlap(true)
+                        .barBackgroundColor(Color.Transparent)
+                        .barBackgroundBlurStyle(BlurStyle.NONE)
+                        .barWidth('100%')
+                        .barHeight('100%')
+                        .divider(null)
+                        .width(76)
+                        .height(38)
+                        .margin({ top: -5, bottom: -5 })
+                        .clip(false)
+                        .flexShrink(0)
+                        .backgroundColor(Color.Transparent)
+                        .hitTestBehavior(HitTestMode.Transparent)
+                      }
+                    } else {
+                      this.storySendDmPillInner(false)
                     }
-                    .height(28)
-                    .padding({ left: 9, right: 10 })
-                    .borderRadius(14)
-                    .backgroundColor('#2EFFFFFF')
-                    .border({ width: 0.5, color: '#26FFFFFF' })
-                    .alignItems(VerticalAlign.Center)
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.dmComposeOpen = true;
-                    })
 
                     if (idx === this.currentIndex && this.durationMs > 0) {
                       Text(Format.durationMs((this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs))
@@ -6343,24 +6796,35 @@ export struct StoryPage {
           .hitTestBehavior(HitTestMode.None)
         } else if (this.speedLockedBySlide && (!this.pureImmersiveMode || !this.isPlaying)) {
           Column() {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.lock_fill'))
-                .fontSize(12)
-                .fontColor([Tokens.accent])
-              Text('锁定 ' + this.playbackSpeed + 'x · 恢复')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+            if (this.useNativeStoryCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.storyLockedSpeedPillTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(152)
+                .height(42)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.Transparent)
+              }
+            } else {
+              this.storyLockedSpeedPillInner(false)
             }
-            .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#BF000000')
-            .border({ width: 0.5, color: '#38FFFFFF' })
-            .onClick(() => {
-              Haptics.soft();
-              this.resetStorySpeed();
-              Toast.info('已恢复 1.0x 原速');
-            })
           }
           .width('100%')
           .padding({ top: this.topInset + 44 })
@@ -6396,233 +6860,44 @@ export struct StoryPage {
           .hitTestBehavior(HitTestMode.None)
         }
 
-        // 顶部返回按钮与右上角弹幕设置/清晰度/纯净沉浸控制栏（纯净沉浸播放态完全隐藏，暂停/错误态显示返回与退出纯净入口）
+        // 顶部返回按钮与右上角弹幕设置/清晰度/纯净沉浸控制栏（支持可选沉浸光感，默认原始黑色模糊）
         if (!this.pureImmersiveMode || !this.isPlaying || this.playError !== '') {
-        Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.chevron_left'))
-                .fontSize(19)
-                .fontColor(['#FFFFFF'])
-            }
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .backgroundColor('#59000000')
-            .flexShrink(0)
-            .onClick(() => {
-              if (this.popCommitted) {
-                return;
-              }
-              Haptics.tap();
-              const hadPushInFlight: boolean = this.heroPushRunning;
-              if (hadPushInFlight) {
-                this.finishActiveHeroPushIfAny();
-              }
-              this.popCommitted = true;
-              this.pageActive = false;
-              SafeArea.leaveImmersiveBars(this.immersiveBarToken);
-              SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
-              this.clearPendingNextPrefetch();
-              this.triggerPopWithVisualPrep(hadPushInFlight);
-            })
-
-            Blank()
-
-            if (this.pureImmersiveMode) {
-              Row({ space: 5 }) {
-                SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
-                  .fontSize(12)
-                  .fontColor(['#FFFFFF'])
-                Text('退出纯净')
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-              }
-              .height(30)
-              .padding({ left: 11, right: 11 })
-              .borderRadius(15)
-              .backgroundColor('#73000000')
-              .border({ width: 0.5, color: '#4DFFFFFF' })
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-              .onClick(() => {
-                this.setPureImmersiveMode(false);
-              })
-            } else {
-              if (this.activeSlideIsVr || this.activeSlideVrOn) {
-                Text('360°')
-                  .fontSize(11.5)
-                  .fontWeight(this.activeSlideVrOn ? FontWeight.Bold : FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .height(30)
-                  .padding({ left: 10, right: 10 })
-                  .borderRadius(15)
-                  .backgroundColor(this.activeSlideVrOn ? '#CCFB7299' : '#59000000')
-                  .border({ width: 0.5, color: this.activeSlideVrOn ? '#E6FB7299' : '#33FFFFFF' })
-                  .textAlign(TextAlign.Center)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    this.toggleCurrentVrMode();
-                  })
-              }
-
-              // 二合一弹幕开关与样式设置胶囊（置于清晰度控件前方，对齐横屏全屏布局）
-              Row({ space: 0 }) {
-                Text(this.storyDanmakuOn ? '弹' : '弹关')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.storyDanmakuOn ? Tokens.accent : '#CCFFFFFF')
-                  .maxLines(1)
-                  .padding({ left: 9, right: 6, top: 4, bottom: 4 })
-                  .onClick(() => {
-                    this.toggleStoryDanmaku();
-                  })
-                  .gesture(
-                    LongPressGesture({ repeat: false, duration: 350 })
-                      .onAction(() => {
-                        Haptics.tap();
-                        this.dmSettingsSheetOpen = true;
-                      })
-                  )
-                Row()
-                  .width(0.5)
-                  .height(12)
-                  .backgroundColor('#38FFFFFF')
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.gearshape'))
-                    .fontSize(12.5)
-                    .fontColor(['#E6FFFFFF'])
+          if (this.useNativeStoryCtrlGlass()) {
+            WithTheme({ colorMode: ThemeColorMode.DARK }) {
+              Tabs({ barPosition: BarPosition.End }) {
+                TabContent() {
+                  Column()
+                    .width('100%')
+                    .height('100%')
+                    .backgroundColor(Color.Transparent)
+                    .hitTestBehavior(HitTestMode.None)
                 }
-                .width(26)
-                .height(30)
-                .padding({ right: 2 })
-                .accessibilityText('弹幕设置')
-                .onClick(() => {
-                  Haptics.tap();
-                  this.dmSettingsSheetOpen = true;
-                })
+                .tabBar(this.storyTopBarTabBar())
               }
-              .height(30)
-              .borderRadius(15)
-              .backgroundColor('#59000000')
-              .border({ width: 0.5, color: '#33FFFFFF' })
-              .alignItems(VerticalAlign.Center)
-              .flexShrink(0)
-
-              Row({ space: 4 }) {
-                Text(this.activeQuality > 0
-                  ? storyQualityLabel(this.activeQuality)
-                  : storyQualityLabel(this.resolveStoryQuality()))
-                  .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .maxLines(1)
-                SymbolGlyph($r('sys.symbol.chevron_down'))
-                  .fontSize(10.5)
-                  .fontColor(['#CCFFFFFF'])
-              }
-              .height(30)
-              .padding({ left: 10, right: 8 })
-              .borderRadius(15)
-              .backgroundColor('#59000000')
-              .border({ width: 0.5, color: '#33FFFFFF' })
-              .flexShrink(0)
-              .onClick(() => {
-                Haptics.tap();
-                this.qualitySheetOpen = true;
-              })
-
-              // 纯净沉浸图标按钮（仅保留眼睛图标，置于清晰度后方）
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.eye_slash'))
-                  .fontSize(14)
-                  .fontColor(['#E6FFFFFF'])
-              }
-              .width(30)
-              .height(30)
-              .borderRadius(15)
-              .backgroundColor('#59000000')
-              .border({ width: 0.5, color: '#33FFFFFF' })
-              .flexShrink(0)
-              .accessibilityText('纯净沉浸模式')
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-              .onClick(() => {
-                this.setPureImmersiveMode(true);
-              })
+              .vertical(false)
+              .scrollable(false)
+              .barOverlap(true)
+              .barBackgroundColor(Color.Transparent)
+              .barBackgroundBlurStyle(BlurStyle.NONE)
+              .barWidth('100%')
+              .barHeight('100%')
+              .divider(null)
+              .width('100%')
+              .height(this.storyTopCtrlHostHeight())
+              .clip(false)
+              .backgroundColor(Color.Transparent)
+              .position({ x: 0, y: Math.max(0, this.topInset - 6) })
+              .hitTestBehavior(HitTestMode.Transparent)
             }
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-
-          // 360° 全景快捷操控胶囊栏（仅全景模式生效，靠右收拢避免遮挡画面主体与弹幕）
-          if (this.activeSlideVrOn && !this.pureImmersiveMode) {
-            Row({ space: 6 }) {
-              Text(this.vrDragLocked ? '切视频' : '自由拖')
-                .fontSize(11)
-                .fontWeight(this.vrDragLocked ? FontWeight.Bold : FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(this.vrDragLocked ? '#CCFB7299' : '#73000000')
-                .border({ width: 0.5, color: this.vrDragLocked ? '#E6FB7299' : '#38FFFFFF' })
-                .onClick(() => {
-                  this.toggleVrDragLock();
-                })
-              Text(vrProjectionLabel(this.vrProjectionMode))
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
-                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor('#73000000')
-                .border({ width: 0.5, color: '#38FFFFFF' })
-                .onClick(() => {
-                  this.setCurrentVrProjection((this.vrProjectionMode + 1) % 3);
-                })
-              Row({ space: 4 }) {
-                Circle()
-                  .width(6)
-                  .height(6)
-                  .fill(this.vrGyroOn ? Tokens.accent : '#80FFFFFF')
-                Text('陀螺仪')
-                  .fontSize(11)
-                  .fontColor('#FFFFFF')
-              }
-              .padding({ left: 8, right: 9, top: 4, bottom: 4 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(this.vrGyroOn ? '#73FB7299' : '#73000000')
-              .border({ width: 0.5, color: this.vrGyroOn ? '#99FB7299' : '#38FFFFFF' })
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                this.toggleCurrentVrGyro();
-              })
-              Row({ space: 3 }) {
-                SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                  .fontSize(11)
-                  .fontColor(['#FFFFFF'])
-                Text('回正')
-                  .fontSize(11)
-                  .fontColor('#FFFFFF')
-              }
-              .padding({ left: 8, right: 9, top: 4, bottom: 4 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor('#73000000')
-              .border({ width: 0.5, color: '#38FFFFFF' })
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                this.recenterCurrentVr();
-              })
+          } else {
+            Column() {
+              this.storyTopBarInner(false)
             }
             .width('100%')
-            .justifyContent(FlexAlign.End)
+            .padding({ left: 14, right: 14 })
+            .position({ x: 0, y: this.topInset + 4 })
             .hitTestBehavior(HitTestMode.Transparent)
           }
-        }
-        .width('100%')
-        .padding({ left: 14, right: 14 })
-        .position({ x: 0, y: this.topInset + 4 })
-        .hitTestBehavior(HitTestMode.Transparent)
         }
 
         // 独立 0x0 锚点挂载 Story 评论、收藏、清晰度、发弹幕与弹幕样式抽屉

@@ -70,6 +70,8 @@ export class Mat {
   private static titlePillCache: uiMaterial.Material | undefined = undefined;
   private static dockCapsuleCache: uiMaterial.Material | undefined = undefined;
   private static storyOrbCache: uiMaterial.Material | undefined = undefined;
+  private static videoCtrlCache: uiMaterial.Material | undefined = undefined;
+  private static videoCtrlStaticCache: uiMaterial.Material | undefined = undefined;
   private static overlayCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
@@ -86,6 +88,8 @@ export class Mat {
     Mat.titlePillCache = undefined;
     Mat.dockCapsuleCache = undefined;
     Mat.storyOrbCache = undefined;
+    Mat.videoCtrlCache = undefined;
+    Mat.videoCtrlStaticCache = undefined;
     Mat.overlayCache = undefined;
     Mat.thickCache = undefined;
     Mat.cachedQuality = '';
@@ -118,6 +122,8 @@ export class Mat {
       Mat.titlePillCache = undefined;
       Mat.dockCapsuleCache = undefined;
       Mat.storyOrbCache = undefined;
+      Mat.videoCtrlCache = undefined;
+      Mat.videoCtrlStaticCache = undefined;
       Mat.overlayCache = undefined;
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
@@ -390,10 +396,10 @@ export class Mat {
     return Mat.storyOrbCache as uiMaterial.Material;
   }
 
-  /** Story 浮层互动圆钮默认图标色：原生高/中算力启用系统可反色资源实现随画面明暗实时反色，回退时固定纯白 */
+  /** Story 浮层互动圆钮默认图标色：采用系统可反色高对比资源 font_on_primary（浅深色默认纯白，高光背景由原生 colorInvert 智能反色），彻底规避浅色模式下暗底/黑边图标变黑不可读 */
   static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = ''): ResourceColor {
     if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
-      return $r('sys.color.icon_primary');
+      return $r('sys.color.font_on_primary');
     }
     return '#FFFFFF';
   }
@@ -460,6 +466,178 @@ export class Mat {
       color: '#4D000000',
       offsetX: 0,
       offsetY: 5
+    };
+    return s;
+  }
+
+  /**
+   * 播放画面悬浮控制按钮与胶囊沉浸光感材质（PlayerPage / StoryPage 共用，可选开启，默认保持原始黑色模糊以控制功耗）：
+   * - 精美档（高/中算力）：零赋色 ULTRA_THIN 原生液态玻璃折射 + 实时画面底色映射与自动反色 + 触控形变与光感反馈（与 storyOrb 完全统一）；
+   * - 轻柔档：THIN 轻暗玻璃底衬，降低高对比画面折射干扰；
+   * - 低算力设备：深半透赋色并关闭反色，确保视频画面上图标与文案清晰可读。
+   */
+  static videoCtrl(
+    on: boolean,
+    interactive: boolean = true,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = ''
+  ): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
+      return uiMaterial.Material.empty;
+    }
+    const q: string = Mat.syncCache(dark, quality);
+    const isSoft: boolean = q === 'soft';
+    const lowCompute: boolean = Mat.isLowComputeLevel();
+    const tint: string | undefined = lowCompute
+      ? '#99141A26'
+      : (isSoft ? '#2E101622' : undefined);
+    const style: uiMaterial.ImmersiveStyle = isSoft
+      ? uiMaterial.ImmersiveStyle.THIN
+      : uiMaterial.ImmersiveStyle.ULTRA_THIN;
+    if (interactive) {
+      if (Mat.videoCtrlCache === undefined) {
+        Mat.videoCtrlCache = Mat.make(style, tint, true, true, '#CCFFFFFF', !lowCompute);
+      }
+      return Mat.videoCtrlCache as uiMaterial.Material;
+    }
+    if (Mat.videoCtrlStaticCache === undefined) {
+      Mat.videoCtrlStaticCache = Mat.make(style, tint, false, true, '#CCFFFFFF', !lowCompute);
+    }
+    return Mat.videoCtrlStaticCache as uiMaterial.Material;
+  }
+
+  static videoCtrlIcon(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    fallback: string = '#FFFFFF'
+  ): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+      return $r('sys.color.font_on_primary');
+    }
+    return fallback;
+  }
+
+  static videoCtrlSubIcon(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    fallback: string = '#CCFFFFFF'
+  ): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+      return $r('sys.color.font_on_primary');
+    }
+    return fallback;
+  }
+
+  static videoCtrlFg(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    fallback: string = '#FFFFFF'
+  ): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+      return $r('sys.color.font_on_primary');
+    }
+    return fallback;
+  }
+
+  static videoCtrlSubFg(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    fallback: string = '#CCFFFFFF'
+  ): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+      return $r('sys.color.font_on_primary');
+    }
+    return fallback;
+  }
+
+  static videoCtrlDivider(on: boolean, inScope: boolean = true, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return '#52FFFFFF';
+    }
+    return '#38FFFFFF';
+  }
+
+  static videoCtrlBg(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    legacyBg: string = '#66000000'
+  ): ResourceColor {
+    if (!on) {
+      return legacyBg;
+    }
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return Color.Transparent;
+    }
+    if (Mat.resolveQuality(quality) === 'smooth') {
+      return legacyBg;
+    }
+    return Color.Transparent;
+  }
+
+  static videoCtrlEffect(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = ''
+  ): BackgroundEffectOptions | undefined {
+    if (!on || Mat.useNativeGlass(on, inScope, quality)) {
+      return undefined;
+    }
+    const q: string = Mat.resolveQuality(quality);
+    if (q === 'smooth') {
+      return undefined;
+    }
+    const isSoft: boolean = q === 'soft';
+    const opts: BackgroundEffectOptions = {
+      radius: isSoft ? 14 : 22,
+      saturation: isSoft ? 1.25 : 1.5,
+      brightness: 0.96,
+      color: isSoft ? '#66141A26' : '#52141A26',
+      adaptiveColor: AdaptiveColor.AVERAGE,
+      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    };
+    return opts;
+  }
+
+  static videoCtrlBorder(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    legacyBorder?: BorderOptions
+  ): BorderOptions {
+    if (!on || Mat.resolveQuality(quality) === 'smooth') {
+      if (legacyBorder !== undefined) {
+        return legacyBorder;
+      }
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      const nativeNone: BorderOptions = { width: 0, color: Color.Transparent };
+      return nativeNone;
+    }
+    const rim: BorderOptions = { width: 0.9, color: '#6BFFFFFF' };
+    return rim;
+  }
+
+  static videoCtrlShadow(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = ''
+  ): ShadowOptions | undefined {
+    if (!on || Mat.useNativeGlass(on, inScope, quality) || Mat.resolveQuality(quality) === 'smooth') {
+      return undefined;
+    }
+    const s: ShadowOptions = {
+      radius: 14,
+      color: '#47000000',
+      offsetX: 0,
+      offsetY: 4
     };
     return s;
   }

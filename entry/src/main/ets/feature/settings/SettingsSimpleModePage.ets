@@ -40,7 +40,8 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: '外观',
     items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、交互动效、皮肤与布局' },
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体缩放、条目展示与布局' },
+      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部羽化模糊、搜索与播放页光感（功耗相关）' },
       { id: 'app_icon', title: '应用图标', subtitle: '精选预设与桌面图标样式配色自由定制' }
     ]
   },
@@ -83,8 +84,7 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'hide_search_hot', title: '隐藏搜索「热搜」' },
       { id: 'search_direct', title: '搜索按钮直达搜索页' },
       { id: 'record_search_hist', title: '记录搜索历史' },
-      { id: 'show_search_suggest', title: '显示搜索建议' },
-      { id: 'search_result_immersive', title: '搜索结果页沉浸效果', subtitle: '默认关闭，开启可能增加一定功耗' }
+      { id: 'show_search_suggest', title: '显示搜索建议' }
     ]
   },
   {

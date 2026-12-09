@@ -31,6 +31,7 @@ import {
   SettingsSplitToggleRow,
   SettingsToggleRow
 } from './SettingsWidgets';
+import { summarizeAdvancedVisual } from './SettingsAppearancePages';
 
 interface SearchableSettingItem {
   title: string;
@@ -43,9 +44,12 @@ interface SearchableSettingItem {
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/字体大小/界面缩放/应用图标/AMOLED纯黑/顶部玻璃遮罩/播放页沉浸光感/交互动效/一镜到底/入场动效/启动页/列数/顶栏/底栏/震动）', simpleTitle: '外观设置（主题 / 字体大小 / 界面缩放 / 主题色 / 应用图标 / 条目展示 / 入场动效 / 震动）', keywords: '外观 主题 字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 应用图标 桌面图标 自定义图标 纯黑 AMOLED 压暗 护眼 主题色 顶部栏 玻璃遮罩 渐变玻璃 遮罩 渐变模糊 沉浸 动效 交互动效 减弱动态效果 入场动效 条目入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素 卡片 展开 Story 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 启动页 听 听视频 音频 BiliMusic 首页子页 UP空间 返回退出 横滑 防误触 震动 三连 播放页 播放页按钮 实时反射 发布按钮 功耗', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
+  { title: '外观设置（主题/字体大小/界面缩放/应用图标/AMOLED纯黑/条目展示/启动页/列数/顶栏/底栏/震动）', simpleTitle: '外观设置（主题 / 字体大小 / 界面缩放 / 主题色 / 应用图标 / 条目展示 / 震动）', keywords: '外观 主题 字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 应用图标 桌面图标 自定义图标 纯黑 AMOLED 压暗 护眼 主题色 深色 浅色 双列 三列 长条 大封面 顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 启动页 听 听视频 音频 BiliMusic 首页子页 UP空间 返回退出 横滑 防误触 震动 三连', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
+  { title: '高级视觉与光感（皮肤/光感材质/底部强度/顶部羽化模糊/搜索沉浸/播放界面光感按钮/交互与入场动效/一镜到底/功耗）', simpleTitle: '高级视觉与光感（功耗相关视觉选项）', keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 沉浸光感 液态玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 强度 顶部栏 羽化 模糊 羽化模糊 玻璃遮罩 渐变玻璃 遮罩 渐变模糊 搜索结果页 沉浸效果 播放页 播放界面 播放画面 控制按钮 按钮 样式 黑色模糊 原始黑色模糊 光感按钮 竖屏 Story 信息区 实时反射 发布按钮 交互动效 减弱动态效果 灵动 经典 条目入场动效 入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素', group: '外观', route: 'settings_advanced_visual', basic: false, simpleId: 'advanced_visual' },
+  { title: '播放画面控制按钮样式（原始黑色模糊 / 沉浸光感按钮，默认原始黑色模糊）', keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 竖屏 Story 选集 倍速 清晰度 在看 弹幕 功耗 省电', group: '外观', route: 'settings_advanced_visual', basic: false, simpleId: 'advanced_visual' },
+  { title: '顶部栏羽化模糊遮罩（渐变玻璃遮罩 / 二级界面顶部羽化模糊）', keywords: '顶部栏 顶栏 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 遮罩 收藏 稍后再看 追番 影视 历史 缓存 功耗', group: '外观', route: 'settings_advanced_visual', basic: false, simpleId: 'advanced_visual' },
   { title: '应用图标（精选预设 / 50 款样式配色自由定制）', keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 图标', group: '外观', route: 'settings_icon', basic: true, simpleId: 'app_icon' },
-  { title: '播放设置（后台播放/自动播放/Story竖屏连刷/小窗/分辨率/HDR/BTR加速/定向流量/线路）', simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 小窗 / 分辨率）', keywords: '播放 后台 后台播放 听 听视频 音频 纯音频 后台听 音频不跟随CDN 切回前台 自动续播 前台恢复 后台暂停 竖屏 Story story 沉浸刷 连刷 自动竖屏 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 BTR btr 多线程 并发 分片 加速 预取 线程撕裂者 接续 省流 省流量 流量 定向流量 定向 免流 流量卡 哔哩哔哩卡 22卡 33卡 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 控制栏 顶栏 简洁 经典 按钮 更多 收纳 悬浮小窗 小窗 返回自动小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页 双栏 下方双栏 折叠屏 左简介右评论 沉浸光感 实时反射 发布按钮 功耗', group: '播放与手势', route: 'settings_player', basic: true, simpleId: 'play_settings' },
+  { title: '播放设置（后台播放/自动播放/Story竖屏连刷/小窗/分辨率/HDR/BTR加速/定向流量/线路）', simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 小窗 / 分辨率）', keywords: '播放 后台 后台播放 听 听视频 音频 纯音频 后台听 音频不跟随CDN 切回前台 自动续播 前台恢复 后台暂停 竖屏 Story story 沉浸刷 连刷 自动竖屏 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 BTR btr 多线程 并发 分片 加速 预取 线程撕裂者 接续 省流 省流量 流量 定向流量 定向 免流 流量卡 哔哩哔哩卡 22卡 33卡 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 控制栏 顶栏 简洁 经典 按钮 更多 收纳 悬浮小窗 小窗 返回自动小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页 双栏 下方双栏 折叠屏 左简介右评论 沉浸光感 实时反射 发布按钮 黑色模糊 光感按钮 功耗', group: '播放与手势', route: 'settings_player', basic: true, simpleId: 'play_settings' },
   { title: '弹幕与字幕（点赞互动/不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度 / 字幕）', keywords: '弹幕 弹幕点赞 点赞 弹幕列表 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku', basic: true, simpleId: 'danmaku' },
   { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条 底部进度条 播放条 竖屏全屏 贴底 避让 安全区', group: '播放与手势', route: 'settings_gesture', basic: false, simpleId: 'gesture' },
   { title: '空降助手（9 大类别独立策略、拖动自动跳过与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 手动 拖动 自动跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor', basic: false, simpleId: 'sponsor' },
@@ -59,7 +63,7 @@ const SEARCH_INDEX: SearchableSettingItem[] = [
   { title: '转写模型（语音转文字字幕兜底）', keywords: '转写 语音 ASR Whisper SenseVoice 字幕', group: '搜索与过滤', route: 'settings_asr', basic: false, simpleId: 'asr_model' },
   { title: '黑白名单与 UP 备注（本地无限黑名单/白名单/UP备注/正则词）', keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称', group: '通用', route: 'settings_blacklist', basic: false, simpleId: 'blacklist' },
   { title: 'WebDAV 云同步与配置备份（坚果云/Alist/JSON 规则导入导出）', keywords: 'WebDAV 云同步 坚果云 Alist Nextcloud 备份 恢复 规则 导入 导出 JSON 快速收藏 隐藏消息 搜索历史 搜索建议', group: '通用', route: 'settings_webdav', basic: false, simpleId: 'webdav' },
-  { title: '搜索结果页沉浸效果（顶部栏玻璃模糊沉浸层，默认关闭）', keywords: '搜索 二级 界面 沉浸 观感 玻璃 模糊 磨砂 功耗 搜索结果 筛选', group: '搜索与过滤', route: '__search_immersive__', basic: true, simpleId: 'search_result_immersive' },
+  { title: '搜索结果页沉浸效果（已归入高级视觉与光感，默认关闭）', keywords: '搜索 二级 界面 沉浸 观感 玻璃 模糊 磨砂 羽化模糊 功耗 搜索结果 筛选 高级视觉', group: '外观', route: 'settings_advanced_visual', basic: false, simpleId: 'advanced_visual' },
   { title: '我的页显示模块（自定义底部展示模块与排序）', keywords: '我的 界面 模块 自定义 稍后再看 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示', group: '通用', route: '__mine_modules__', basic: true, simpleId: 'mine_modules' },
   { title: '问题反馈与建议（应用内提交工单/截图录屏/运行日志/我的反馈）', simpleTitle: '问题反馈与建议（提交问题或功能建议）', keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系', group: '关于', route: 'settings_feedback', basic: true, simpleId: 'feedback' },
   { title: '简洁模式（一级菜单开关，隐藏未勾选界面项且不影响已配置参数）', simpleTitle: '简洁模式（一级菜单开关，隐藏未勾选界面项）', keywords: '简洁 纯净 极简 精简 简单 基础 模式 开关 隐藏 进阶 折腾 设置', group: '显示模式', route: '__simple_mode__', basic: true },
@@ -785,7 +789,7 @@ export struct SettingsPage {
                         }
                       })
                     }
-                  }, (it: SearchableSettingItem) => it.route + '_' + (this.simpleSettingsMode ? '1' : '0'))
+                  }, (it: SearchableSettingItem, idx: number) => it.route + '_' + it.title + '_' + idx + '_' + (this.simpleSettingsMode ? '1' : '0'))
                 }
                 .width('100%')
                 .borderRadius(Tokens.rLg)
@@ -837,8 +841,8 @@ export struct SettingsPage {
             Column({ space: 9 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-              // 1. 外观与动效（交互动效与一镜到底已收归「外观设置 -> 动效与皮肤」，避免主设置页重复）
-              if (this.anyRowVis(['appearance', 'app_icon'])) {
+              // 1. 外观与高级视觉（功耗相关高级视觉选项统一收归「高级视觉与光感」大类）
+              if (this.anyRowVis(['appearance', 'advanced_visual', 'app_icon'])) {
                 SettingsGroupTitle({
                   label: '外观',
                   entered: this.entered,
@@ -853,10 +857,8 @@ export struct SettingsPage {
                       title: '外观设置',
                       subtitle: this.simpleSettingsMode
                         ? '主题、主题色、条目展示与震动反馈'
-                        : '主题、主题色、交互动效、一镜到底、顶栏与底栏',
-                      valueText: this.simpleSettingsMode
-                        ? (this.themeShortLabel() + ' · ' + this.accentShortLabel())
-                        : (this.accentShortLabel() + ' · ' + this.materialShortLabel()),
+                        : '主题、主题色、字体缩放、条目展示、顶栏与底栏',
+                      valueText: this.themeShortLabel() + ' · ' + this.accentShortLabel(),
                       entered: this.entered,
                       cardDelay: this.cardDelayOf('sc_appear', 36),
                       onTap: () => {
@@ -864,8 +866,24 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('app_icon')) {
+                  if (this.isRowVis('advanced_visual')) {
                     if (this.anyRowVis(['appearance'])) {
+                      SettingsDivider()
+                    }
+                    SettingsLinkRow({
+                      icon: $r('sys.symbol.sun_max'),
+                      title: '高级视觉与光感',
+                      subtitle: '光感皮肤、材质档位、顶部羽化模糊、搜索与播放页光感、动效转场（功耗相关）',
+                      valueText: summarizeAdvancedVisual(this.cfg, this.hdsOn),
+                      entered: this.entered,
+                      cardDelay: this.cardDelayOf('sc_appear', 36),
+                      onTap: () => {
+                        this.stack.pushPathByName('settings_advanced_visual', null);
+                      }
+                    })
+                  }
+                  if (this.isRowVis('app_icon')) {
+                    if (this.anyRowVis(['appearance', 'advanced_visual'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
@@ -1274,10 +1292,10 @@ export struct SettingsPage {
                 })
               }
 
-              // 4. 搜索与过滤
+              // 4. 搜索与过滤（功耗相关的「搜索结果页沉浸效果」已统一收归「高级视觉与光感」）
               if (this.anyRowVis([
                 'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
-                'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive'
+                'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest'
               ])) {
                 SettingsGroupTitle({ label: '搜索与过滤' })
                 Column() {
@@ -1410,21 +1428,6 @@ export struct SettingsPage {
                       isOn: this.cfg.showSearchSuggest,
                       onChanged: (v: boolean) => {
                         this.save((c: AppSettings) => { c.showSearchSuggest = v; });
-                      }
-                    })
-                  }
-                  if (this.isRowVis('search_result_immersive')) {
-                    if (this.anyRowVis(['dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model', 'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest'])) {
-                      SettingsDivider()
-                    }
-                    SettingsToggleRow({
-                      icon: $r('sys.symbol.wand_and_stars'),
-                      title: '搜索结果页沉浸效果',
-                      subtitle: '在搜索后的二级结果页顶部栏目叠加实时玻璃模糊沉浸层（默认关闭，开启可能增加一定功耗）',
-                      isOn: this.cfg.searchResultImmersive,
-                      onChanged: (v: boolean) => {
-                        this.save((c: AppSettings) => { c.searchResultImmersive = v; });
-                        Toast.info(v ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
                       }
                     })
                   }

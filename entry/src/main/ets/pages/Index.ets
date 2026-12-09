@@ -50,7 +50,11 @@ import {
 import { WhisperChatPage } from '../feature/mine/WhisperChatPage';
 import { PlayerPage } from '../feature/player/PlayerPage';
 import { SearchPage } from '../feature/search/SearchPage';
-import { SettingsAppIconPage, SettingsAppearancePage } from '../feature/settings/SettingsAppearancePages';
+import {
+  SettingsAdvancedVisualPage,
+  SettingsAppIconPage,
+  SettingsAppearancePage
+} from '../feature/settings/SettingsAppearancePages';
 import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
 import {
   SettingsAiSummaryPage,
@@ -1883,6 +1887,8 @@ struct Index {
       SettingsPage()
     } else if (name === 'settings_appearance') {
       SettingsAppearancePage()
+    } else if (name === 'settings_advanced_visual') {
+      SettingsAdvancedVisualPage()
     } else if (name === 'settings_icon') {
       SettingsAppIconPage()
     } else if (name === 'settings_player') {

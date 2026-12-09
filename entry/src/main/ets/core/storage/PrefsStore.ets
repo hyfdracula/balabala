@@ -55,13 +55,13 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
 ];
 
 export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
-  'appearance', 'app_icon',
+  'appearance', 'advanced_visual', 'app_icon',
   'play_settings', 'danmaku', 'gesture', 'sponsor',
   'home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist',
   'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
   'story_entry', 'swap_search_story', 'listen_entry',
   'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
-  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest', 'search_result_immersive',
+  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest',
   'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
   'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge',
   'about', 'feedback', 'qq_group'
@@ -219,6 +219,7 @@ export interface AppSettings {
   topBarGlassMask: boolean; // 顶部栏目渐变玻璃遮罩（可选，默认关闭）
   topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
+  playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
   haptics: boolean;
   likeHaptics: boolean;
   tripleHoldHaptics: boolean;
@@ -502,6 +503,7 @@ export function defaultAppSettings(): AppSettings {
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
     playerPanelImmersive: false,
+    playerControlsImmersive: false,
     haptics: true,
     likeHaptics: true,
     tripleHoldHaptics: true,
@@ -1431,6 +1433,7 @@ export class PrefsStore {
           out.topBarGlassMaskMigratedV2 = true;
         }
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
+        out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
         out.haptics = mergeBool('haptics', def.haptics);
         out.likeHaptics = mergeBool('likeHaptics', def.likeHaptics);
         out.tripleHoldHaptics = mergeBool('tripleHoldHaptics', def.tripleHoldHaptics);
@@ -1813,7 +1816,8 @@ export class PrefsStore {
         if (Array.isArray(rawSimpleSettings)) {
           const cleanIds: string[] = [];
           for (let i = 0; i < rawSimpleSettings.length; i++) {
-            const idStr: string = String(rawSimpleSettings[i] ?? '').trim();
+            const rawIdStr: string = String(rawSimpleSettings[i] ?? '').trim();
+            const idStr: string = rawIdStr === 'search_result_immersive' ? 'advanced_visual' : rawIdStr;
             if (idStr !== '' && ALL_SIMPLE_SETTINGS_ITEMS.indexOf(idStr) >= 0 && cleanIds.indexOf(idStr) < 0) {
               cleanIds.push(idStr);
             }
@@ -2029,6 +2033,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
+    AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
