@@ -309,7 +309,7 @@ export class Adaptive {
     const prevW: number = Adaptive.widthVp;
     const prevH: number = Adaptive.heightVp;
     Adaptive.updateFromPx(size.width, size.height, false);
-    if (!SafeArea.isFullscreenActive() && !SafeArea.isRotationInProgress() &&
+    if (!SafeArea.shouldHideSystemBars() && !SafeArea.isRotationInProgress() &&
       (Math.abs(Adaptive.widthVp - prevW) > 20 || Math.abs(Adaptive.heightVp - prevH) > 20)) {
       SafeArea.refreshCurrentInsets();
     }

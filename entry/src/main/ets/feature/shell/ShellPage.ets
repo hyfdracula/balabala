@@ -26,6 +26,7 @@ export struct ShellPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') dockGlassStrength: number = DOCK_GLASS_STRENGTH_DEFAULT;
@@ -275,7 +276,7 @@ export struct ShellPage {
     .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.dockPartAnim(orderFromLeft))
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
   }
 
   @Builder
@@ -297,7 +298,7 @@ export struct ShellPage {
     .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.dockPartAnim(orderFromLeft))
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openSearch();
@@ -323,7 +324,7 @@ export struct ShellPage {
     .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.dockGlassStrength))
     .translate({ y: this.isDockCollapsed() ? 112 : 0 })
     .opacity(this.isDockCollapsed() ? 0 : 1)
-    .animation(this.dockPartAnim(orderFromLeft))
+    .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {
       this.openStory();
@@ -388,7 +389,7 @@ export struct ShellPage {
       .margin({ bottom: this.dockBottomMargin() })
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
-      .animation(Motion.baseElastic())
+      .animation(this.windowRotating ? null : Motion.baseElastic())
     }
     .width('100%')
     .height('100%')

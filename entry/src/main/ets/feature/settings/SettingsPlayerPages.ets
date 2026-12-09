@@ -269,6 +269,11 @@ const PORTRAIT_FS_PROGRESS_POS_OPTS: PickOption[] = [
   { id: 'safe', label: '避让底部安全区（原样式）', desc: '竖屏全屏隐藏控件时，细进度线上移避开底部手势区与屏幕圆角' }
 ];
 
+const PLAYER_CTRL_BAR_STYLE_OPTS: PickOption[] = [
+  { id: 'clean', label: '简洁顶栏（默认）', desc: '全屏与宽屏顶栏仅保留返回、长标题与「更多」，弹幕开关与发弹幕合并至底栏，倍速/清晰度置底栏并收纳进「更多」' },
+  { id: 'classic', label: '经典顶栏（原样式）', desc: '保留原版视频顶栏全部弹幕、画质、倍速、比例与投屏快捷按钮' }
+];
+
 const SPONSOR_ACTION_OPTS: PickOption[] = [
   { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
   { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
@@ -692,6 +697,16 @@ export struct SettingsPlayerPage {
         selectedId: this.cfg.fullscreenOrientation,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.fullscreenOrientation = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'ctrlBarStyle') {
+      OptionSheetContent({
+        title: '视频控制栏布局',
+        options: PLAYER_CTRL_BAR_STYLE_OPTS,
+        selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean'; });
           this.sheetOpen = false;
         }
       })
@@ -1252,6 +1267,14 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.fullscreenRightLock,
                   disabled: !this.cfg.showFullscreenLockBtn,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '视频控制栏布局',
+                  subtitle: '选择简洁顶栏（长标题+收纳进更多）或经典原样式',
+                  valueText: this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏',
+                  showArrow: false,
+                  onTap: () => { this.openSheet('ctrlBarStyle'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({

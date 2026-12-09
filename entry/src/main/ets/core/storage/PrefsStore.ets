@@ -304,6 +304,7 @@ export interface AppSettings {
   centerPlayBtn: boolean;
   hiddenBottomProgress: boolean;
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
+  playerControlBarStyle: string; // 'clean' | 'classic'（播放页控制栏样式：简洁顶栏 / 经典顶栏原样式）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -582,6 +583,7 @@ export function defaultAppSettings(): AppSettings {
     centerPlayBtn: true,
     hiddenBottomProgress: true,
     portraitFsProgressPos: 'bottom',
+    playerControlBarStyle: 'clean',
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -1536,6 +1538,8 @@ export class PrefsStore {
         out.hiddenBottomProgress = mergeBool('hiddenBottomProgress', def.hiddenBottomProgress);
         const rawPortraitFsProgPos: string = mergeStr('portraitFsProgressPos', def.portraitFsProgressPos);
         out.portraitFsProgressPos = rawPortraitFsProgPos === 'safe' ? 'safe' : 'bottom';
+        const rawCtrlBarStyle: string = mergeStr('playerControlBarStyle', def.playerControlBarStyle);
+        out.playerControlBarStyle = rawCtrlBarStyle === 'classic' ? 'classic' : 'clean';
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -2023,6 +2027,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
+    AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);

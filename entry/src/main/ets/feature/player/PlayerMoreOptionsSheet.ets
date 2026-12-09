@@ -13,6 +13,7 @@ import {
   AUTO_ROTATE_MODES,
   LOOP_MODES,
   SLEEP_MINUTES,
+  SPEED_LIST,
   VIDEO_SCALE_PRESETS,
   aspectLabelOf,
   autoRotateModeLabel,
@@ -26,6 +27,9 @@ import { PlayerMoreToolTile } from './PlayerWidgets';
 @Component
 export struct PlayerMoreOptionsSheetView {
   @Prop isLive: boolean = false;
+  @Prop currentQualityLabel: string = '1080P';
+  @Prop isHdrActive: boolean = false;
+  @Prop playbackSpeed: number = 1.0;
   @Prop videoW: number = 0;
   @Prop videoH: number = 0;
   @Prop aspectMode: string = 'contain';
@@ -60,6 +64,8 @@ export struct PlayerMoreOptionsSheetView {
   @Prop sleepCustomInput: string = '';
   @Prop bottomInset: number = 0;
 
+  onOpenQualitySheet: () => void = () => {};
+  onApplySpeed: (sp: number) => void = () => {};
   onApplyAspectMode: (mode: string) => void = () => {};
   onApplyVideoScalePreset: (scale: number) => void = () => {};
   onOpenCast: () => void = () => {};
@@ -115,6 +121,73 @@ export struct PlayerMoreOptionsSheetView {
 
   build() {
     Column({ space: 16 }) {
+      // 0. 画质清晰度与播放倍速快捷区（配合简洁顶栏收纳至「更多」，一键直达分辨率与倍速调节）
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.play_video'))
+              .fontSize(15)
+              .fontColor([this.isHdrActive ? '#D97706' : Tokens.accent])
+            Text('画质清晰度')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+          }
+          .alignItems(VerticalAlign.Center)
+          Blank()
+          Row({ space: 4 }) {
+            Text(this.currentQualityLabel)
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isHdrActive ? '#D97706' : Tokens.accent)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(12)
+              .fontColor([Tokens.dim2])
+          }
+          .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+        .borderRadius(Tokens.rCard)
+        .backgroundColor(Tokens.surface)
+        .border({ width: 0.5, color: Tokens.lineSoft })
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          this.onOpenQualitySheet();
+        })
+
+        if (!this.isLive) {
+          Column({ space: 7 }) {
+            Row() {
+              Text('播放倍速').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+              Blank()
+              Text(this.playbackSpeed + 'x')
+                .fontSize(11)
+                .fontColor(Math.abs(this.playbackSpeed - 1.0) > 0.01 ? Tokens.accent : Tokens.dim2)
+            }.width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(SPEED_LIST, (sp: number) => {
+                Text(sp + 'x')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(Math.abs(this.playbackSpeed - sp) < 0.01 ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(Math.abs(this.playbackSpeed - sp) < 0.01 ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Math.abs(this.playbackSpeed - sp) < 0.01 ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onApplySpeed(sp);
+                  })
+              }, (sp: number) => 'msp_' + sp + '_' + (Math.abs(this.playbackSpeed - sp) < 0.01 ? '1' : '0'))
+            }.width('100%')
+          }.width('100%')
+        }
+      }.width('100%')
+
       // 1. 画面比例（6 档无拉伸适配）
       Column({ space: 8 }) {
         Row() {

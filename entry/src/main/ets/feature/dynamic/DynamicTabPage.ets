@@ -62,7 +62,8 @@ export struct DynamicTabPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
-  @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
+  @StorageLink('playerRouteActive') @Watch('onDynVisibilityDepChange') playerRouteActive: boolean = false;
+  @StorageLink('navStackDepth') @Watch('onDynVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -174,6 +175,7 @@ export struct DynamicTabPage {
     this.syncTopBarState();
     void this.initLoad();
     if (this.shellTab === 1) {
+      this.onDynVisibilityDepChange();
       this.triggerHeaderSweep();
     }
   }
@@ -440,8 +442,12 @@ export struct DynamicTabPage {
     }
   }
 
-  private onPlayerRouteActiveChange(): void {
-    if (!this.playerRouteActive && this.pendingWinWidthSync) {
+  private isDynForegroundVisible(): boolean {
+    return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 1;
+  }
+
+  private onDynVisibilityDepChange(): void {
+    if (this.isDynForegroundVisible() && this.pendingWinWidthSync) {
       this.pendingWinWidthSync = false;
       if (Math.abs(this.winWidthVp - this.lastAppliedWinW) > 1) {
         this.onWinWidthChange();
@@ -450,8 +456,8 @@ export struct DynamicTabPage {
   }
 
   private onWinWidthChange(): void {
-    // 播放页位于栈顶时（含横竖屏切换）跳过后台动态瀑布流重排分桶，返回后再按需对齐
-    if (this.playerRouteActive) {
+    // 非当前前台可见（非动态页签或栈顶覆盖播放页/Story/二级页）时跳过后台动态瀑布流重排分桶，返回后再按需对齐
+    if (!this.isDynForegroundVisible()) {
       this.pendingWinWidthSync = true;
       return;
     }
@@ -799,6 +805,7 @@ export struct DynamicTabPage {
       return;
     }
     if (this.shellTab === 1) {
+      this.onDynVisibilityDepChange();
       this.triggerHeaderSweep();
       const nowLogged: boolean = BiliHttp.hasLoginCookie();
       const authChanged: boolean = nowLogged !== this.loggedIn;

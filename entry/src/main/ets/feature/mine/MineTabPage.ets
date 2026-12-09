@@ -42,7 +42,8 @@ export struct MineTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('navStackDepth') @Watch('onMineVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -84,6 +85,7 @@ export struct MineTabPage {
   @State private profileSheetOpen: boolean = false;
   @State private hdrEntered: boolean = true;
   @State private entered: boolean = true;
+  @State private appliedWinWidthVp: number = 390;
 
   private wave: BloomWaveTracker = new BloomWaveTracker();
   private scroller: Scroller = new Scroller();
@@ -91,6 +93,31 @@ export struct MineTabPage {
   private profileNeedsRetry: boolean = false;
   private reloadSeq: number = 0;
   private pendingAssetsReload: boolean = false;
+  private pendingWinWidthSync: boolean = false;
+
+  private isMineForegroundVisible(): boolean {
+    return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 2;
+  }
+
+  private onMineVisibilityDepChange(): void {
+    if (this.isMineForegroundVisible() && this.pendingWinWidthSync) {
+      this.pendingWinWidthSync = false;
+      if (Math.abs(this.winWidthVp - this.appliedWinWidthVp) > 1) {
+        this.appliedWinWidthVp = this.winWidthVp;
+      }
+    }
+  }
+
+  private onWinWidthChange(): void {
+    if (!this.isMineForegroundVisible()) {
+      this.pendingWinWidthSync = true;
+      return;
+    }
+    this.pendingWinWidthSync = false;
+    if (Math.abs(this.winWidthVp - this.appliedWinWidthVp) > 1) {
+      this.appliedWinWidthVp = this.winWidthVp;
+    }
+  }
 
   private buildHydratedLocalProfile(): AccountProfile | null {
     if (!BiliHttp.hasLoginCookie()) {
@@ -123,6 +150,7 @@ export struct MineTabPage {
   }
 
   aboutToAppear(): void {
+    this.appliedWinWidthVp = this.winWidthVp;
     const hydrated: AccountProfile | null = this.buildHydratedLocalProfile();
     if (hydrated !== null) {
       this.profile = hydrated;
@@ -144,6 +172,7 @@ export struct MineTabPage {
 
   private onShellTabChange(): void {
     if (this.shellTab === 2) {
+      this.onMineVisibilityDepChange();
       this.triggerEntrance();
       if (this.pendingAssetsReload && !this.playerRouteActive) {
         this.pendingAssetsReload = false;
@@ -159,6 +188,7 @@ export struct MineTabPage {
   }
 
   private onPlayerRouteActiveChange(): void {
+    this.onMineVisibilityDepChange();
     if (!this.playerRouteActive && this.shellTab === 2 && this.pendingAssetsReload) {
       this.pendingAssetsReload = false;
       this.reloadLocalCounts();
@@ -1981,7 +2011,7 @@ export struct MineTabPage {
 
             // 2. 首屏高频快捷区（支持简洁模式动态按可见项无空洞重排）
             if (this.visibleBentoIds().length > 0) {
-              if (this.winWidthVp >= BREAKPOINT_SM_END) {
+              if (this.appliedWinWidthVp >= BREAKPOINT_SM_END) {
                 Row({ space: 10 }) {
                   ForEach(this.visibleBentoIds(), (tileId: string) => {
                     this.bentoTileWide(tileId)
@@ -2036,8 +2066,8 @@ export struct MineTabPage {
             Blank().height(this.bottomInset + Tokens.dockReserve + 22)
           }
           .width('100%')
-          .constraintSize(this.winWidthVp >= 1080 ? { maxWidth: 960 } : {})
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .constraintSize(this.appliedWinWidthVp >= 1080 ? { maxWidth: 960 } : {})
+          .padding({ left: resolvePagePad(this.appliedWinWidthVp), right: resolvePagePad(this.appliedWinWidthVp) })
         }
         .width('100%')
         .height('100%')

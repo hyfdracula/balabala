@@ -190,6 +190,7 @@ export struct TopGradientBlurBackdrop {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('windowRotating') windowRotating: boolean = false;
 
   private outerBlurEffect(): BackgroundEffectOptions | undefined {
     return FloatingBarSpec.topMaskBlurEffect(
@@ -228,8 +229,8 @@ export struct TopGradientBlurBackdrop {
         .hitTestBehavior(HitTestMode.None)
       }
 
-      // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次）
-      if (this.coreBlurEffect() !== undefined) {
+      // 第二层：状态栏上沿深柔焦核心带（强柔焦向胶囊中段平滑衰减，构筑由深至浅的光学景深层次；旋转动画期暂缓双层离屏模糊重分配）
+      if (!this.windowRotating && this.coreBlurEffect() !== undefined) {
         Stack() {
           Column()
             .width('100%')
@@ -541,6 +542,7 @@ export struct SubPageHeader {
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
+  @StorageLink('windowRotating') windowRotating: boolean = false;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 

@@ -193,11 +193,13 @@ export struct PlayerPage {
   @StorageLink('playerWinWidthVp') winWidthVp: number = Adaptive.currentWidthVp();
   @StorageLink('playerWinHeightVp') winHeightVp: number = Adaptive.currentHeightVp();
   @StorageLink('playerWinMetricsRev') @Watch('onWindowMetricsChange') winMetricsRev: number = 0;
+  @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
+  @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -1014,12 +1016,18 @@ export struct PlayerPage {
         this.dmHitBridge.setTimeMs(ms);
         this.latestTimeUpdateMs = ms;
         // 转场与横竖屏旋转窗口内跳过 10Hz @State currentMs 刷新与 Canvas 重绘，过渡落定后自动补齐
-        if (this.heroActive || this.isOrientationTransitioning) {
+        if (this.heroActive || this.isOrientationTransitioning || this.windowRotating || SafeArea.isRotationInProgress()) {
           return;
         }
         if (!this.isDraggingSlider) {
           const nowTs: number = Date.now();
-          if (!this.longPressBoosting || (nowTs - this.lastUiTimeSyncTs) >= 250) {
+          let minGapMs: number = 0;
+          if (!this.controlsVisible) {
+            minGapMs = PrefsStore.settings().hiddenBottomProgress ? 250 : 500;
+          } else if (this.longPressBoosting) {
+            minGapMs = 250;
+          }
+          if (minGapMs <= 0 || (nowTs - this.lastUiTimeSyncTs) >= minGapMs) {
             this.lastUiTimeSyncTs = nowTs;
             this.currentMs = ms;
           }
@@ -3376,6 +3384,37 @@ export struct PlayerPage {
     return this.isFullscreen || this.stageW >= 520 || this.param.isLive === true;
   }
 
+  private isCleanControlBar(): boolean {
+    return this.playerControlBarStyle !== 'classic';
+  }
+
+  private isCleanTitleBarMode(): boolean {
+    return this.isCleanControlBar() && (this.isFullscreen || this.isWideSplitLayout());
+  }
+
+  private useTwoRowBottomBar(): boolean {
+    return this.canSwitchEpisodeList() ||
+      (this.isCleanControlBar() && (this.isFullscreen || this.isWideSplitLayout()) && this.param.isLive !== true);
+  }
+
+  private showQualityPillInBottomBar(): boolean {
+    return this.isCleanTitleBarMode() && (this.stageW >= 460 || !this.canSwitchEpisodeList());
+  }
+
+  private toggleDanmakuQuick(): void {
+    this.danmakuOn = !this.danmakuOn;
+    Haptics.toggle(this.danmakuOn);
+    this.saveDanmakuPrefs();
+    if (this.danmakuOn && this.currentCid > 0) {
+      const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
+      if (!this.loadedDmSegments.has(curSeg)) {
+        void this.loadDanmakuSegment(this.currentCid, curSeg);
+      }
+    }
+    Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
+    this.scheduleAutoHideControls();
+  }
+
   private showWideFullscreenPills(): boolean {
     return this.isFullscreen && this.stageW >= 520;
   }
@@ -3511,6 +3550,10 @@ export struct PlayerPage {
 
   private showOnlinePillInlineInTopBar(): boolean {
     if (!this.shouldShowOnlineWatching()) {
+      return false;
+    }
+    // 简洁顶栏下将「同时在看」轻置标题下方第二行，释放顶部完整标题空间
+    if (this.isCleanTitleBarMode()) {
       return false;
     }
     const extraLeft: number = this.shouldShowHomeButton() ? 64 : 0;
@@ -8839,6 +8882,28 @@ export struct PlayerPage {
     }
   }
 
+  private onWindowRotatingChange(): void {
+    if (this.pageDisposed || !this.pageActive) {
+      return;
+    }
+    if (this.windowRotating) {
+      // 在 WINDOW_WILL_ROTATE 首帧即刻冻结弹幕画布与 10Hz 进度刷新，杜绝首帧与系统旋转争抢主线程
+      this.beginOrientationTransition(480);
+      return;
+    }
+    const nextW: number = this.effectiveStageW();
+    const nextH: number = this.effectiveStageH();
+    if (Math.abs(nextW - this.stageW) >= 1) {
+      this.stageW = nextW;
+    }
+    if (Math.abs(nextH - this.stageH) >= 1) {
+      this.stageH = nextH;
+    }
+    if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
+      this.currentMs = this.latestTimeUpdateMs;
+    }
+  }
+
   private beginOrientationTransition(durationMs: number = 380): void {
     this.isOrientationTransitioning = true;
     if (this.orientationSettleTimer >= 0) {
@@ -8848,8 +8913,18 @@ export struct PlayerPage {
     this.orientationSettleTimer = setTimeout(() => {
       this.orientationSettleTimer = -1;
       this.isOrientationTransitioning = false;
-      if (!this.pageDisposed && !this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
-        this.currentMs = this.latestTimeUpdateMs;
+      if (!this.pageDisposed) {
+        const nextW: number = this.effectiveStageW();
+        const nextH: number = this.effectiveStageH();
+        if (Math.abs(nextW - this.stageW) >= 1) {
+          this.stageW = nextW;
+        }
+        if (Math.abs(nextH - this.stageH) >= 1) {
+          this.stageH = nextH;
+        }
+        if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
+          this.currentMs = this.latestTimeUpdateMs;
+        }
       }
     }, durationMs);
   }
@@ -9026,12 +9101,22 @@ export struct PlayerPage {
       this.finishPendingExitFullscreen();
       return;
     }
-    this.syncPanelViewportIfVisible();
-    this.stageW = this.effectiveStageW();
-    this.stageH = this.effectiveStageH();
-    // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），优先对齐折叠态旋转策略
+    // 窗口尺寸变化可能早于 foldStatusChange 反映外屏<->内屏切换（如 PXM 459x672 -> 939x664），
+    // 先对齐折叠态与横屏自动全屏策略，确认仍处于非全屏态后再同步详情面板视口，彻底消除手机物理横屏瞬间
+    // 先按横屏宽重排隐藏详情区（销毁重建 20+ 相关视频卡）随即被切入全屏隐藏的无效重排掉帧
     this.reconcileFoldOrientation(false);
     this.syncAutoFullscreenFromWindow(false);
+    if (!this.isFullscreen) {
+      this.syncPanelViewportIfVisible();
+    }
+    const targetStageW: number = this.effectiveStageW();
+    const targetStageH: number = this.effectiveStageH();
+    if (Math.abs(targetStageW - this.stageW) >= 1) {
+      this.stageW = targetStageW;
+    }
+    if (Math.abs(targetStageH - this.stageH) >= 1) {
+      this.stageH = targetStageH;
+    }
     this.syncPlayerBottomFabState(false);
   }
 
@@ -11100,6 +11185,11 @@ export struct PlayerPage {
   moreOptionsSheet() {
     PlayerMoreOptionsSheetView({
       isLive: this.param.isLive === true,
+      currentQualityLabel: this.param.isLive === true
+        ? this.liveQualityBadgeText()
+        : (this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality)),
+      isHdrActive: this.isHdrActive,
+      playbackSpeed: this.playbackSpeed,
       videoW: this.videoW,
       videoH: this.videoH,
       aspectMode: this.aspectMode,
@@ -11133,6 +11223,15 @@ export struct PlayerPage {
       sleepCustomEditorOpen: this.sleepCustomEditorOpen,
       sleepCustomInput: this.sleepCustomInput,
       bottomInset: this.bottomInset,
+      onOpenQualitySheet: () => {
+        Haptics.tap();
+        this.moreSheetOpen = false;
+        this.qualitySheetOpen = true;
+      },
+      onApplySpeed: (sp: number) => {
+        this.moreSheetOpen = false;
+        this.applySpeed(sp);
+      },
       onApplyAspectMode: (m: string) => {
         this.applyAspectMode(m);
       },
@@ -11311,6 +11410,87 @@ export struct PlayerPage {
     .alignItems(VerticalAlign.Center)
     .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 152 : 112 })
     .flexShrink(allowShrink ? 1 : 0)
+  }
+
+  /** 底栏二合一弹幕控制胶囊：将原顶栏「弹幕开关 + 样式设置」与底栏「发弹幕」合并为一处，彻底释放顶部标题空间 */
+  @Builder
+  mergedBottomDanmakuPill() {
+    Row({ space: 0 }) {
+      Text(this.danmakuOn ? '弹' : '弹关')
+        .fontSize(this.ctrlBotPillFont())
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
+        .maxLines(1)
+        .padding({
+          left: this.isWideFullscreenBar() ? 11 : 9,
+          right: this.isWideFullscreenBar() ? 8 : 6,
+          top: this.ctrlBotPillPadV(),
+          bottom: this.ctrlBotPillPadV()
+        })
+        .onClick(() => {
+          this.toggleDanmakuQuick();
+        })
+        .gesture(
+          LongPressGesture({ repeat: false, duration: 350 })
+            .onAction(() => {
+              Haptics.tap();
+              this.dmSettingsSheetOpen = true;
+            })
+        )
+
+      Row()
+        .width(0.5)
+        .height(this.isWideFullscreenBar() ? 15 : 12)
+        .backgroundColor('#38FFFFFF')
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.gearshape'))
+          .fontSize(this.ctrlTopGearIcon())
+          .fontColor(['#E6FFFFFF'])
+      }
+      .width(this.isWideFullscreenBar() ? 32 : 26)
+      .height(this.isWideFullscreenBar() ? 34 : 28)
+      .accessibilityText('弹幕设置')
+      .onClick(() => {
+        Haptics.tap();
+        this.dmSettingsSheetOpen = true;
+      })
+
+      Row()
+        .width(0.5)
+        .height(this.isWideFullscreenBar() ? 15 : 12)
+        .backgroundColor('#38FFFFFF')
+
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.message'))
+          .fontSize(this.ctrlBotPillIcon())
+          .fontColor(['#E6FFFFFF'])
+        if (this.stageW >= 540) {
+          Text('发弹幕')
+            .fontSize(this.ctrlBotPillFont())
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#E6FFFFFF')
+            .maxLines(1)
+        }
+      }
+      .padding({
+        left: this.isWideFullscreenBar() ? 10 : 8,
+        right: this.isWideFullscreenBar() ? 12 : 9,
+        top: this.ctrlBotPillPadV(),
+        bottom: this.ctrlBotPillPadV()
+      })
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('发送弹幕')
+      .onClick(() => {
+        Haptics.tap();
+        this.dmSheetOpen = true;
+      })
+    }
+    .borderRadius(Tokens.rPill)
+    .backgroundColor('#66000000')
+    .border({ width: 0.5, color: '#29FFFFFF' })
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
   }
 
   @Builder
@@ -12395,7 +12575,7 @@ export struct PlayerPage {
                   y: this.videoScale
                 })
                 .translate({ x: this.videoPanX, y: this.videoPanY })
-                .animation((this.isZoomInteracting || this.isOrientationTransitioning) ? null : Motion.flagshipSpring())
+                .animation((this.isZoomInteracting || this.isOrientationTransitioning || this.windowRotating) ? null : Motion.flagshipSpring())
                 .width(this.renderVideoBox().w)
                 .height(this.renderVideoBox().h)
                 .hdrBrightness(this.isHdrActive ? 1.0 : 0.0)
@@ -12441,7 +12621,7 @@ export struct PlayerPage {
           DanmakuOverlay({
             isLive: this.param.isLive === true,
             isPlaying: this.isPlaying || (this.param.isLive === true && this.liveWsConnected),
-            pausedForTransition: this.heroActive || this.isOrientationTransitioning,
+            pausedForTransition: this.heroActive || this.isOrientationTransitioning || this.windowRotating,
             dmEnabled: this.danmakuOn && !this.audioOnlyMode && !this.dataSaverHold && !this.isVideoCollapsedActive(),
             seekRevision: this.danmakuSeekRev,
             opacityLevel: this.danmakuOpacity,
@@ -12512,7 +12692,7 @@ export struct PlayerPage {
               bottom: this.controlsVisible
                 ? ((this.isFullscreen
                   ? (this.shouldShowHighEnergyBar() ? 80 : 70)
-                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + (this.canSwitchEpisodeList() ? 24 : 0))
+                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + (this.useTwoRowBottomBar() ? 24 : 0))
                 : 14
             })
             .alignItems(HorizontalAlign.Center)
@@ -13815,9 +13995,15 @@ export struct PlayerPage {
                 .height(2.5)
                 .backgroundColor('#3DFFFFFF')
               Row()
-                .width(Math.min(100, Math.max(0, (this.currentMs / this.durationMs) * 100)).toFixed(2) + '%')
+                .width('100%')
                 .height(2.5)
                 .backgroundColor(Tokens.accent)
+                .scale({
+                  x: Math.min(1, Math.max(0, this.currentMs / this.durationMs)),
+                  y: 1,
+                  centerX: 0,
+                  centerY: 0
+                })
               ForEach(this.sponsorSegments, (seg: SponsorSegment) => {
                 Row()
                   .width(this.sponsorBarWidthPct(seg))
@@ -13939,7 +14125,7 @@ export struct PlayerPage {
                     Blank()
                   }
 
-                  if (this.showWideFullscreenPills() && this.param.isLive !== true && this.danmakus.length > 0) {
+                  if (!this.isCleanControlBar() && this.showWideFullscreenPills() && this.param.isLive !== true && this.danmakus.length > 0) {
                     Text(Format.count(this.danmakus.length) + ' 弹幕')
                       .fontSize(13)
                       .fontColor('#E6FFFFFF')
@@ -13969,75 +14155,69 @@ export struct PlayerPage {
                       })
                   }
 
-                  // 二合一弹幕开关 + 直达样式设置胶囊（点击「弹」开关，点击设置图标直开自定义面板）
-                  Row({ space: 0 }) {
-                    Text(this.danmakuOn ? '弹' : '弹关')
-                      .fontSize(this.ctrlTopPillFont())
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
-                      .maxLines(1)
-                      .padding({
-                        left: this.ctrlTopPillPadH() + 1,
-                        right: this.isWideFullscreenBar() ? 9 : 6,
-                        top: this.ctrlTopPillPadV(),
-                        bottom: this.ctrlTopPillPadV()
-                      })
-                      .onClick(() => {
-                        this.danmakuOn = !this.danmakuOn;
-                        Haptics.toggle(this.danmakuOn);
-                        this.saveDanmakuPrefs();
-                        if (this.danmakuOn && this.currentCid > 0) {
-                          const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
-                          if (!this.loadedDmSegments.has(curSeg)) {
-                            void this.loadDanmakuSegment(this.currentCid, curSeg);
-                          }
-                        }
-                        Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
-                        this.scheduleAutoHideControls();
-                      })
-                      .gesture(
-                        LongPressGesture({ repeat: false, duration: 350 })
-                          .onAction(() => {
-                            Haptics.tap();
-                            this.dmSettingsSheetOpen = true;
-                          })
-                      )
-                    Row()
-                      .width(0.5)
-                      .height(this.isWideFullscreenBar() ? 16 : 12)
-                      .backgroundColor('#38FFFFFF')
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.gearshape'))
-                        .fontSize(this.ctrlTopGearIcon())
-                        .fontColor(['#E6FFFFFF'])
-                    }
-                    .width(this.ctrlTopGearSize())
-                    .height(this.ctrlTopGearSize())
-                    .padding({ right: 2 })
-                    .onClick(() => {
-                      Haptics.tap();
-                      this.dmSettingsSheetOpen = true;
-                    })
-                  }
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#66000000')
-                  .alignItems(VerticalAlign.Center)
-                  .flexShrink(0)
-
-                  if (this.param.isLive === true) {
-                    Text(this.liveQualityBadgeText())
-                      .fontSize(this.ctrlTopPillFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#66000000')
-                      .flexShrink(0)
+                  // 二合一弹幕开关 + 直达样式设置胶囊（简洁顶栏模式下全屏/宽屏已合并至底栏弹幕胶囊）
+                  if (!this.isCleanTitleBarMode()) {
+                    Row({ space: 0 }) {
+                      Text(this.danmakuOn ? '弹' : '弹关')
+                        .fontSize(this.ctrlTopPillFont())
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.danmakuOn ? Tokens.accent : '#CCFFFFFF')
+                        .maxLines(1)
+                        .padding({
+                          left: this.ctrlTopPillPadH() + 1,
+                          right: this.isWideFullscreenBar() ? 9 : 6,
+                          top: this.ctrlTopPillPadV(),
+                          bottom: this.ctrlTopPillPadV()
+                        })
+                        .onClick(() => {
+                          this.toggleDanmakuQuick();
+                        })
+                        .gesture(
+                          LongPressGesture({ repeat: false, duration: 350 })
+                            .onAction(() => {
+                              Haptics.tap();
+                              this.dmSettingsSheetOpen = true;
+                            })
+                        )
+                      Row()
+                        .width(0.5)
+                        .height(this.isWideFullscreenBar() ? 16 : 12)
+                        .backgroundColor('#38FFFFFF')
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.gearshape'))
+                          .fontSize(this.ctrlTopGearIcon())
+                          .fontColor(['#E6FFFFFF'])
+                      }
+                      .width(this.ctrlTopGearSize())
+                      .height(this.ctrlTopGearSize())
+                      .padding({ right: 2 })
                       .onClick(() => {
                         Haptics.tap();
-                        this.qualitySheetOpen = true;
+                        this.dmSettingsSheetOpen = true;
                       })
+                    }
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor('#66000000')
+                    .alignItems(VerticalAlign.Center)
+                    .flexShrink(0)
+                  }
+
+                  if (this.param.isLive === true) {
+                    if (!this.isCleanTitleBarMode()) {
+                      Text(this.liveQualityBadgeText())
+                        .fontSize(this.ctrlTopPillFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#66000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.qualitySheetOpen = true;
+                        })
+                    }
                   } else {
                     if (this.isVrVideo || this.vrModeActive) {
                       Text('360°')
@@ -14054,74 +14234,78 @@ export struct PlayerPage {
                         })
                     }
 
-                    Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
-                      .fontSize(this.ctrlTopPillFont())
-                      .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
-                      .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
-                      .maxLines(1)
-                      .padding({
-                        left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                        right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                        top: this.ctrlTopPillPadV(),
-                        bottom: this.ctrlTopPillPadV()
-                      })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#66000000')
-                      .flexShrink(0)
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.qualitySheetOpen = true;
-                      })
-
-                    Text(this.playbackSpeed + 'x')
-                      .fontSize(this.ctrlTopPillFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .padding({
-                        left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                        right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
-                        top: this.ctrlTopPillPadV(),
-                        bottom: this.ctrlTopPillPadV()
-                      })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor('#66000000')
-                      .flexShrink(0)
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.speedSheetOpen = true;
-                      })
-
-                    if (this.showWideFullscreenPills() && !this.vrModeActive) {
-                      Text(this.aspectLabel())
+                    if (!this.isCleanTitleBarMode()) {
+                      Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
                         .fontSize(this.ctrlTopPillFont())
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor('#FFFFFF')
+                        .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
+                        .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
                         .maxLines(1)
-                        .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                        .padding({
+                          left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                          right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                          top: this.ctrlTopPillPadV(),
+                          bottom: this.ctrlTopPillPadV()
+                        })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor('#66000000')
                         .flexShrink(0)
                         .onClick(() => {
-                          this.cycleAspectRatio();
+                          Haptics.tap();
+                          this.qualitySheetOpen = true;
                         })
+
+                      Text(this.playbackSpeed + 'x')
+                        .fontSize(this.ctrlTopPillFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .padding({
+                          left: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                          right: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                          top: this.ctrlTopPillPadV(),
+                          bottom: this.ctrlTopPillPadV()
+                        })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#66000000')
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.speedSheetOpen = true;
+                        })
+
+                      if (this.showWideFullscreenPills() && !this.vrModeActive) {
+                        Text(this.aspectLabel())
+                          .fontSize(this.ctrlTopPillFont())
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .maxLines(1)
+                          .padding({ left: this.ctrlTopPillPadH(), right: this.ctrlTopPillPadH(), top: this.ctrlTopPillPadV(), bottom: this.ctrlTopPillPadV() })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#66000000')
+                          .flexShrink(0)
+                          .onClick(() => {
+                            this.cycleAspectRatio();
+                          })
+                      }
                     }
                   }
 
-                  // 顶栏投屏按钮
-                  Stack({ alignContent: Alignment.Center }) {
-                    SymbolGlyph($r('sys.symbol.TV_tv'))
-                      .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
-                      .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : '#FFFFFF'])
+                  // 顶栏投屏按钮（简洁顶栏模式下收纳进「更多」工具箱，仅在已连接投屏时常显提示）
+                  if (!this.isCleanControlBar() || this.castState.protocol !== 'none') {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.TV_tv'))
+                        .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
+                        .fontColor([this.castState.protocol !== 'none' ? Tokens.accent : '#FFFFFF'])
+                    }
+                    .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                    .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
+                    .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
+                    .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : '#55000000')
+                    .flexShrink(0)
+                    .onClick(() => {
+                      this.openCastSheet();
+                    })
                   }
-                  .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-                  .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
-                  .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
-                  .backgroundColor(this.castState.protocol !== 'none' ? '#801F0F16' : '#55000000')
-                  .flexShrink(0)
-                  .onClick(() => {
-                    this.openCastSheet();
-                  })
 
                   // 播放器「更多工具箱」
                   Stack({ alignContent: Alignment.Center }) {
@@ -14129,6 +14313,8 @@ export struct PlayerPage {
                       .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : (this.stageW < 360 ? 15 : 16)))
                       .fontColor(['#FFFFFF'])
                   }
+                  .id('player_more_btn')
+                  .accessibilityText('更多播放选项')
                   .width((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
                   .height((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize())
                   .borderRadius(((!this.isFullscreen && this.stageW < 360) ? 28 : this.ctrlTopActionSize()) / 2)
@@ -14144,7 +14330,14 @@ export struct PlayerPage {
                 .alignItems(VerticalAlign.Center)
 
                 if (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) {
-                  this.onlineWatchingPill(false)
+                  Row() {
+                    this.onlineWatchingPill(false)
+                  }
+                  .padding({
+                    left: this.isCleanTitleBarMode()
+                      ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? 38 : 0) + (this.isWideFullscreenBar() ? 10 : 6))
+                      : 0
+                  })
                 }
 
                 // 360° 全景快捷操控条（切换投影 / 陀螺仪 / 视角回正，紧凑玻璃胶囊不遮挡画面中心）
@@ -14212,8 +14405,8 @@ export struct PlayerPage {
               })
               .hitTestBehavior(HitTestMode.Transparent)
 
-              // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐；多分 P / 合集剧集自动升级为双行控条，提供上一 P / 下一 P 与直达选集入口）
-              Column({ space: this.isFullscreen && this.canSwitchEpisodeList() ? 4 : 0 }) {
+              // 底部控制区（高能折线与 Slider 共用同一 layoutWeight(1) 轨道容器精确对齐；全屏简洁布局或多分 P / 合集剧集自动升级为双行控条）
+              Column({ space: this.isFullscreen && this.useTwoRowBottomBar() ? 4 : 0 }) {
                 if (this.hasChapters() && !this.audioOnlyMode) {
                   Row({ space: 6 }) {
                     Row({ space: 5 }) {
@@ -14275,7 +14468,7 @@ export struct PlayerPage {
                   .alignItems(VerticalAlign.Center)
                 }
 
-                if (this.canSwitchEpisodeList()) {
+                if (this.useTwoRowBottomBar()) {
                   // Row 1：全宽进度条与时间轴（含高能波形与章节分段节点标记）
                   Row({ space: this.isFullscreen ? 10 : 8 }) {
                     Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
@@ -14350,8 +14543,8 @@ export struct PlayerPage {
                   .width('100%')
                   .alignItems(VerticalAlign.Center)
 
-                  // Row 2：播放/暂停 + 上一P + 下一P + 全屏发弹幕 + 选集胶囊 + 全屏切换
-                  Row({ space: this.isWideFullscreenBar() ? 10 : 6 }) {
+                  // Row 2：播放/暂停 + (上一P/下一P) + 合并弹幕胶囊(弹开关+设置+发弹幕) + 选集/倍速/清晰度 + 全屏切换
+                  Row({ space: (this.isWideFullscreenBar() && this.stageW >= 660) ? 10 : 6 }) {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
                         .fontSize(this.ctrlBotPlayIcon())
@@ -14366,37 +14559,41 @@ export struct PlayerPage {
                       this.scheduleAutoHideControls();
                     })
 
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.backward_end_fill'))
-                        .fontSize(this.ctrlBotEpIcon())
-                        .fontColor([this.hasPrevPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
-                    }
-                    .width(this.ctrlBotEpBtnSize())
-                    .height(this.ctrlBotEpBtnSize())
-                    .borderRadius(this.ctrlBotEpBtnSize() / 2)
-                    .backgroundColor('#38000000')
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-                    .onClick(() => {
-                      this.switchPrevPartOrEp();
-                    })
+                    if (this.canSwitchEpisodeList()) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.backward_end_fill'))
+                          .fontSize(this.ctrlBotEpIcon())
+                          .fontColor([this.hasPrevPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
+                      }
+                      .width(this.ctrlBotEpBtnSize())
+                      .height(this.ctrlBotEpBtnSize())
+                      .borderRadius(this.ctrlBotEpBtnSize() / 2)
+                      .backgroundColor('#38000000')
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .onClick(() => {
+                        this.switchPrevPartOrEp();
+                      })
 
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                        .fontSize(this.ctrlBotEpIcon())
-                        .fontColor([this.hasNextPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+                          .fontSize(this.ctrlBotEpIcon())
+                          .fontColor([this.hasNextPartOrEp() ? '#FFFFFF' : '#55FFFFFF'])
+                      }
+                      .width(this.ctrlBotEpBtnSize())
+                      .height(this.ctrlBotEpBtnSize())
+                      .borderRadius(this.ctrlBotEpBtnSize() / 2)
+                      .backgroundColor('#38000000')
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+                      .onClick(() => {
+                        this.switchNextPartOrEp();
+                      })
                     }
-                    .width(this.ctrlBotEpBtnSize())
-                    .height(this.ctrlBotEpBtnSize())
-                    .borderRadius(this.ctrlBotEpBtnSize() / 2)
-                    .backgroundColor('#38000000')
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
-                    .onClick(() => {
-                      this.switchNextPartOrEp();
-                    })
 
-                    if (this.isFullscreen) {
+                    if (this.isCleanTitleBarMode()) {
+                      this.mergedBottomDanmakuPill()
+                    } else if (this.isFullscreen) {
                       Row({ space: 6 }) {
                         SymbolGlyph($r('sys.symbol.message'))
                           .fontSize(this.ctrlBotPillIcon())
@@ -14421,25 +14618,71 @@ export struct PlayerPage {
 
                     Blank()
 
-                    Row({ space: this.isFullscreen ? 6 : 4 }) {
-                      SymbolGlyph($r('sys.symbol.rectangle_stack'))
-                        .fontSize(this.ctrlBotPillIcon())
-                        .fontColor(['#FFFFFF'])
-                      Text(this.episodePickerBadgeText())
+                    if (this.canSwitchEpisodeList()) {
+                      Row({ space: this.isFullscreen ? 5 : 4 }) {
+                        SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                          .fontSize(this.ctrlBotPillIcon())
+                          .fontColor(['#FFFFFF'])
+                        Text(this.episodePickerBadgeText())
+                          .fontSize(this.ctrlBotPillFont())
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .maxLines(1)
+                      }
+                      .padding({ left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9, right: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9, top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor('#66000000')
+                      .border({ width: 0.5, color: '#33FFFFFF' })
+                      .flexShrink(0)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+                      .onClick(() => {
+                        this.openEpisodePicker(this.hasMultiParts() ? 'parts' : 'season');
+                      })
+                    }
+
+                    if (this.isCleanTitleBarMode() && this.param.isLive !== true) {
+                      Text(Math.abs(this.playbackSpeed - 1.0) < 0.01 ? '倍速' : (this.playbackSpeed + 'x'))
                         .fontSize(this.ctrlBotPillFont())
                         .fontWeight(FontWeight.Medium)
-                        .fontColor('#FFFFFF')
+                        .fontColor(Math.abs(this.playbackSpeed - 1.0) > 0.01 ? Tokens.accent : '#FFFFFF')
                         .maxLines(1)
+                        .padding({
+                          left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+                          right: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+                          top: this.ctrlBotPillPadV(),
+                          bottom: this.ctrlBotPillPadV()
+                        })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor('#66000000')
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.speedSheetOpen = true;
+                        })
+
+                      if (this.showQualityPillInBottomBar()) {
+                        Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
+                          .fontSize(this.ctrlBotPillFont())
+                          .fontWeight(this.isHdrActive ? FontWeight.Bold : FontWeight.Medium)
+                          .fontColor(this.isHdrActive ? '#FFD666' : '#FFFFFF')
+                          .maxLines(1)
+                          .padding({
+                            left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+                            right: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+                            top: this.ctrlBotPillPadV(),
+                            bottom: this.ctrlBotPillPadV()
+                          })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#66000000')
+                          .flexShrink(0)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.qualitySheetOpen = true;
+                          })
+                      }
                     }
-                    .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor('#66000000')
-                    .border({ width: 0.5, color: '#33FFFFFF' })
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
-                    .onClick(() => {
-                      this.openEpisodePicker(this.hasMultiParts() ? 'parts' : 'season');
-                    })
 
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isFullscreen
@@ -14448,6 +14691,7 @@ export struct PlayerPage {
                         .fontSize(this.ctrlBotFsIcon())
                         .fontColor(['#FFFFFF'])
                     }
+                    .id('player_fs_toggle_btn')
                     .width(this.ctrlBotFsSize())
                     .height(this.isFullscreen ? 42 : 34)
                     .borderRadius(this.isFullscreen ? 21 : 17)
@@ -14501,7 +14745,9 @@ export struct PlayerPage {
                             void this.startLivePlayback(rid, true, true);
                           }
                         })
-                      if (this.isFullscreen) {
+                      if (this.isCleanTitleBarMode()) {
+                        this.mergedBottomDanmakuPill()
+                      } else if (this.isFullscreen) {
                         Row({ space: 6 }) {
                           SymbolGlyph($r('sys.symbol.message'))
                             .fontSize(this.ctrlBotPillIcon())
@@ -14522,6 +14768,21 @@ export struct PlayerPage {
                         })
                       }
                       Blank()
+                      if (this.isCleanTitleBarMode()) {
+                        Text(this.liveQualityBadgeText())
+                          .fontSize(this.ctrlBotPillFont())
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor('#FFFFFF')
+                          .maxLines(1)
+                          .padding({ left: this.ctrlBotPillPadH(), right: this.ctrlBotPillPadH(), top: this.ctrlBotPillPadV(), bottom: this.ctrlBotPillPadV() })
+                          .borderRadius(Tokens.rPill)
+                          .backgroundColor('#66000000')
+                          .flexShrink(0)
+                          .onClick(() => {
+                            Haptics.tap();
+                            this.qualitySheetOpen = true;
+                          })
+                      }
                     } else {
                       if (this.isFullscreen) {
                         Row({ space: 6 }) {
@@ -14623,6 +14884,7 @@ export struct PlayerPage {
                         .fontSize(this.ctrlBotFsIcon())
                         .fontColor(['#FFFFFF'])
                     }
+                    .id('player_fs_toggle_btn_classic')
                     .width(this.ctrlBotFsSize())
                     .height(this.ctrlBotFsSize())
                     .borderRadius(this.ctrlBotFsSize() / 2)
@@ -14639,7 +14901,7 @@ export struct PlayerPage {
               .padding({
                 left: this.isLandscapeFullscreen() ? 22 : 10,
                 right: this.isLandscapeFullscreen() ? 22 : 10,
-                top: this.canSwitchEpisodeList() ? 10 : 14,
+                top: this.useTwoRowBottomBar() ? 10 : 14,
                 bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 10) : (this.isLandscapeFullscreen() ? 14 : 8)
               })
               .linearGradient({
@@ -14799,7 +15061,7 @@ export struct PlayerPage {
         .backgroundColor('#000000')
         .clip(true)
         .onAreaChange((_o: Area, n: Area) => {
-          if (this.isVideoCollapsedActive()) {
+          if (this.isVideoCollapsedActive() || this.windowRotating || this.isOrientationTransitioning) {
             return;
           }
           const nw: number = Math.max(100, Number(n.width));

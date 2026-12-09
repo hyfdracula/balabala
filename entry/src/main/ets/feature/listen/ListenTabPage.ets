@@ -53,7 +53,9 @@ export struct ListenTabPage {
 
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winWidthVp') @Watch('onWinWidthChanged') winWidthVp: number = 390;
+  @StorageLink('playerRouteActive') @Watch('onListenVisibilityDepChange') playerRouteActive: boolean = false;
+  @StorageLink('navStackDepth') @Watch('onListenVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -115,6 +117,7 @@ export struct ListenTabPage {
   @State private radioError: string = '';
 
   // 半模态弹窗（创建歌单 / 单曲操作）
+  @State private appliedWinWidthVp: number = 390;
   @State private sheetKind: string = ''; // '' | 'create_pl' | 'track_menu' | 'sleep'
   @State private sheetOpen: boolean = false;
   @State private newPlDraft: string = '';
@@ -127,7 +130,34 @@ export struct ListenTabPage {
   private wlLoadedOnce: boolean = false;
   private radioLoadedOnce: boolean = false;
 
+  private pendingWinWidthSync: boolean = false;
+
+  private isListenForegroundVisible(): boolean {
+    return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 3;
+  }
+
+  private onListenVisibilityDepChange(): void {
+    if (this.isListenForegroundVisible() && this.pendingWinWidthSync) {
+      this.pendingWinWidthSync = false;
+      if (Math.abs(this.winWidthVp - this.appliedWinWidthVp) > 1) {
+        this.appliedWinWidthVp = this.winWidthVp;
+      }
+    }
+  }
+
+  private onWinWidthChanged(): void {
+    if (!this.isListenForegroundVisible()) {
+      this.pendingWinWidthSync = true;
+      return;
+    }
+    this.pendingWinWidthSync = false;
+    if (Math.abs(this.winWidthVp - this.appliedWinWidthVp) > 1) {
+      this.appliedWinWidthVp = this.winWidthVp;
+    }
+  }
+
   aboutToAppear(): void {
+    this.appliedWinWidthVp = this.winWidthVp;
     this.isLoggedIn = BiliHttp.hasLoginCookie();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
     this.offlineCaches = PrefsStore.loadOfflineCaches();
@@ -142,6 +172,7 @@ export struct ListenTabPage {
 
   private onShellTabChanged(): void {
     if (this.shellTab === 3) {
+      this.onListenVisibilityDepChange();
       this.isLoggedIn = BiliHttp.hasLoginCookie();
       this.reloadLocalPlaylists();
       this.recentTracks = PrefsStore.loadRecentAudioTracks();
@@ -822,7 +853,7 @@ export struct ListenTabPage {
             }
           }, (item: VideoCardItem) => 'm_' + item.id)
         }
-        .columnsTemplate(columnsTemplateOf(resolveListColumns(this.winWidthVp, 640)))
+        .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
         .columnsGap(10)
         .rowsGap(8)
         .width('100%')
@@ -910,7 +941,7 @@ export struct ListenTabPage {
               }
             }, (item: VideoCardItem) => 'fv_' + item.id)
           }
-          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.winWidthVp, 640)))
+          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
           .columnsGap(10)
           .rowsGap(8)
           .width('100%')
@@ -1103,7 +1134,7 @@ export struct ListenTabPage {
                 }
               }, (folder: FavFolderItem) => 'ff_' + String(folder.id))
             }
-            .columnsTemplate(columnsTemplateOf(resolveFolderColumns(this.winWidthVp)))
+            .columnsTemplate(columnsTemplateOf(resolveFolderColumns(this.appliedWinWidthVp)))
             .columnsGap(10)
             .rowsGap(10)
             .width('100%')
@@ -1414,7 +1445,7 @@ export struct ListenTabPage {
               }
             }, (item: VideoCardItem) => 'sr_' + item.id)
           }
-          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.winWidthVp, 640)))
+          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
           .columnsGap(10)
           .rowsGap(8)
           .width('100%')
@@ -1507,7 +1538,7 @@ export struct ListenTabPage {
               }
             }, (item: VideoCardItem) => 'wla_' + item.id)
           }
-          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.winWidthVp, 640)))
+          .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
           .columnsGap(10)
           .rowsGap(8)
           .width('100%')
@@ -1625,7 +1656,7 @@ export struct ListenTabPage {
             }
           }, (item: VideoCardItem) => 'rd_' + item.id)
         }
-        .columnsTemplate(columnsTemplateOf(resolveListColumns(this.winWidthVp, 640)))
+        .columnsTemplate(columnsTemplateOf(resolveListColumns(this.appliedWinWidthVp, 640)))
         .columnsGap(10)
         .rowsGap(8)
         .width('100%')
@@ -1852,8 +1883,8 @@ export struct ListenTabPage {
           }
           .width('100%')
           .padding({
-            left: resolvePagePad(this.winWidthVp),
-            right: resolvePagePad(this.winWidthVp),
+            left: resolvePagePad(this.appliedWinWidthVp),
+            right: resolvePagePad(this.appliedWinWidthVp),
             top: FloatingBarSpec.contentTopPad(this.topInset, false),
             bottom: this.bottomSafePadding()
           })

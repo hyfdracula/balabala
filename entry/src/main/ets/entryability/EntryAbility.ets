@@ -93,8 +93,11 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('pipBgCurtainActive', false);
     AppStorage.setOrCreate('appForegroundResumeTick', Date.now());
     SafeArea.syncWindowBackground(Tokens.bg, true);
-    if (SafeArea.isFullscreenActive()) {
+    if (SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);
+    }
+    if (SafeArea.shouldHideSystemBars()) {
+      SafeArea.syncImmersiveBarsNow();
     }
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg, true);
     SafeArea.refreshCurrentInsets();

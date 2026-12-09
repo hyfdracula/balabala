@@ -3,21 +3,36 @@ import { Tokens } from '../../common/Tokens';
 /** B 站同款平滑高能曲线 Canvas：紧贴进度条轨道上方绘制连续渐变波峰，并按精确播放比例无级分色 */
 @Component
 export struct HighEnergyWaveView {
-  @Prop @Watch('redraw') samples: number[] = [];
-  @Prop @Watch('redraw') progressRatio: number = 0;
-  @Prop @Watch('redraw') accentColor: string = '#FB7299';
+  @Prop @Watch('onPropChange') samples: number[] = [];
+  @Prop @Watch('onPropChange') progressRatio: number = 0;
+  @Prop @Watch('onPropChange') accentColor: string = '#FB7299';
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
   private ready: boolean = false;
   private drawW: number = 0;
   private drawH: number = 0;
+  private cachedW: number = -1;
+  private cachedH: number = -1;
+  private cachedSamplesRef: number[] = [];
+  private cachedXs: number[] = [];
+  private cachedYs: number[] = [];
+  private lastSplitX: number = -999;
+  private lastAccent: string = '';
 
-  private buildCurvePath(w: number, baseY: number, maxAmp: number, minAmp: number): void {
+  private onPropChange(): void {
+    this.redraw(false);
+  }
+
+  private ensureCurvePoints(w: number, baseY: number, maxAmp: number, minAmp: number): boolean {
     const pts: number[] = this.samples;
     const n: number = pts.length;
     if (n < 2) {
-      return;
+      return false;
+    }
+    if (this.cachedSamplesRef === pts && Math.abs(this.cachedW - w) < 0.5 && Math.abs(this.cachedH - baseY) < 0.5 &&
+      this.cachedXs.length === n) {
+      return true;
     }
     const stepX: number = w / (n - 1);
     const xs: number[] = [];
@@ -28,6 +43,21 @@ export struct HighEnergyWaveView {
       xs.push(i * stepX);
       ys.push(Math.max(1.2, baseY - amp));
     }
+    this.cachedSamplesRef = pts;
+    this.cachedW = w;
+    this.cachedH = baseY;
+    this.cachedXs = xs;
+    this.cachedYs = ys;
+    return true;
+  }
+
+  private buildCurvePath(w: number, baseY: number, maxAmp: number, minAmp: number): void {
+    if (!this.ensureCurvePoints(w, baseY, maxAmp, minAmp)) {
+      return;
+    }
+    const xs: number[] = this.cachedXs;
+    const ys: number[] = this.cachedYs;
+    const n: number = xs.length;
     this.ctx.beginPath();
     this.ctx.moveTo(0, baseY);
     this.ctx.lineTo(xs[0], ys[0]);
@@ -42,20 +72,12 @@ export struct HighEnergyWaveView {
   }
 
   private buildTopStrokePath(w: number, baseY: number, maxAmp: number, minAmp: number): void {
-    const pts: number[] = this.samples;
-    const n: number = pts.length;
-    if (n < 2) {
+    if (!this.ensureCurvePoints(w, baseY, maxAmp, minAmp)) {
       return;
     }
-    const stepX: number = w / (n - 1);
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (let i = 0; i < n; i++) {
-      const v: number = Number.isFinite(pts[i]) ? Math.max(0, Math.min(1, pts[i])) : 0;
-      const amp: number = minAmp + v * (maxAmp - minAmp);
-      xs.push(i * stepX);
-      ys.push(Math.max(1.2, baseY - amp));
-    }
+    const xs: number[] = this.cachedXs;
+    const ys: number[] = this.cachedYs;
+    const n: number = xs.length;
     this.ctx.beginPath();
     this.ctx.moveTo(xs[0], ys[0]);
     for (let i = 1; i < n - 1; i++) {
@@ -66,7 +88,7 @@ export struct HighEnergyWaveView {
     this.ctx.lineTo(xs[n - 1], ys[n - 1]);
   }
 
-  private redraw(): void {
+  private redraw(force: boolean = false): void {
     if (!this.ready) {
       return;
     }
@@ -75,15 +97,24 @@ export struct HighEnergyWaveView {
     if (w <= 4 || h <= 4) {
       return;
     }
+    const baseY: number = h - 0.5;
+    const ratio: number = Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
+    const splitX: number = w * ratio;
+    const geomSame: boolean = this.cachedSamplesRef === this.samples &&
+      Math.abs(this.cachedW - w) < 0.5 &&
+      Math.abs(this.cachedH - baseY) < 0.5 &&
+      this.lastAccent === this.accentColor;
+    if (!force && geomSame && Math.abs(splitX - this.lastSplitX) < 0.8) {
+      return;
+    }
+    this.lastSplitX = splitX;
+    this.lastAccent = this.accentColor;
     this.ctx.clearRect(0, 0, w, h);
     if (this.samples.length < 2) {
       return;
     }
-    const baseY: number = h - 0.5;
     const maxAmp: number = Math.max(6, h - 2.5);
     const minAmp: number = 1.6;
-    const ratio: number = Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
-    const splitX: number = w * ratio;
 
     if (splitX < w) {
       this.ctx.save();
@@ -143,19 +174,22 @@ export struct HighEnergyWaveView {
       .hitTestBehavior(HitTestMode.None)
       .onReady(() => {
         this.ready = true;
-        this.redraw();
+        this.redraw(true);
       })
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const nw: number = Number(newArea.width);
         const nh: number = Number(newArea.height);
-        if (Number.isFinite(nw) && nw > 0) {
+        let changed: boolean = false;
+        if (Number.isFinite(nw) && nw > 0 && Math.abs(nw - this.drawW) >= 0.5) {
           this.drawW = nw;
+          changed = true;
         }
-        if (Number.isFinite(nh) && nh > 0) {
+        if (Number.isFinite(nh) && nh > 0 && Math.abs(nh - this.drawH) >= 0.5) {
           this.drawH = nh;
+          changed = true;
         }
-        if (this.ready) {
-          this.redraw();
+        if (this.ready && changed) {
+          this.redraw(true);
         }
       })
   }
@@ -164,16 +198,25 @@ export struct HighEnergyWaveView {
 /** 进度条章节分段节点刻度层：与 Slider 轨道严格对齐，绘制高对比度分段刻度标记（零触控拦截） */
 @Component
 export struct ChapterTrackMarkersView {
-  @Prop @Watch('redraw') markerRatios: number[] = [];
-  @Prop @Watch('redraw') progressRatio: number = 0;
-  @Prop @Watch('redraw') activeChapterRatio: number = -1;
-  @Prop @Watch('redraw') accentColor: string = '#FB7299';
+  @Prop @Watch('onPropChange') markerRatios: number[] = [];
+  @Prop @Watch('onPropChange') progressRatio: number = 0;
+  @Prop @Watch('onPropChange') activeChapterRatio: number = -1;
+  @Prop @Watch('onPropChange') accentColor: string = '#FB7299';
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
   private ready: boolean = false;
   private drawW: number = 0;
   private drawH: number = 0;
+  private lastW: number = -1;
+  private lastH: number = -1;
+  private lastThumbX: number = -999;
+  private lastActiveRatio: number = -999;
+  private lastMarkersRef: number[] = [];
+
+  private onPropChange(): void {
+    this.redraw(false);
+  }
 
   private drawRoundRect(x: number, y: number, w: number, h: number, r: number): void {
     const rad: number = Math.min(r, w * 0.5, h * 0.5);
@@ -190,7 +233,7 @@ export struct ChapterTrackMarkersView {
     this.ctx.closePath();
   }
 
-  private redraw(): void {
+  private redraw(force: boolean = false): void {
     if (!this.ready) {
       return;
     }
@@ -199,12 +242,24 @@ export struct ChapterTrackMarkersView {
     if (w <= 8 || h <= 4) {
       return;
     }
+    const thumbX: number = w * Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
+    const sameState: boolean = this.lastMarkersRef === this.markerRatios &&
+      Math.abs(this.lastW - w) < 0.5 &&
+      Math.abs(this.lastH - h) < 0.5 &&
+      Math.abs(this.lastActiveRatio - this.activeChapterRatio) < 0.001;
+    if (!force && sameState && Math.abs(thumbX - this.lastThumbX) < 1.0) {
+      return;
+    }
+    this.lastMarkersRef = this.markerRatios;
+    this.lastW = w;
+    this.lastH = h;
+    this.lastThumbX = thumbX;
+    this.lastActiveRatio = this.activeChapterRatio;
     this.ctx.clearRect(0, 0, w, h);
     if (this.markerRatios.length === 0) {
       return;
     }
     const midY: number = h * 0.5;
-    const thumbX: number = w * Math.max(0, Math.min(1, Number.isFinite(this.progressRatio) ? this.progressRatio : 0));
     for (let i = 0; i < this.markerRatios.length; i++) {
       const r: number = this.markerRatios[i];
       if (!Number.isFinite(r) || r <= 0.005 || r >= 0.995) {
@@ -233,19 +288,22 @@ export struct ChapterTrackMarkersView {
       .hitTestBehavior(HitTestMode.None)
       .onReady(() => {
         this.ready = true;
-        this.redraw();
+        this.redraw(true);
       })
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const nw: number = Number(newArea.width);
         const nh: number = Number(newArea.height);
-        if (Number.isFinite(nw) && nw > 0) {
+        let changed: boolean = false;
+        if (Number.isFinite(nw) && nw > 0 && Math.abs(nw - this.drawW) >= 0.5) {
           this.drawW = nw;
+          changed = true;
         }
-        if (Number.isFinite(nh) && nh > 0) {
+        if (Number.isFinite(nh) && nh > 0 && Math.abs(nh - this.drawH) >= 0.5) {
           this.drawH = nh;
+          changed = true;
         }
-        if (this.ready) {
-          this.redraw();
+        if (this.ready && changed) {
+          this.redraw(true);
         }
       })
   }

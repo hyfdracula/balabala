@@ -37,6 +37,7 @@ export class SafeArea {
   private static appliedBarBg: string = '';
   private static darkTokenSeq: number = 0;
   private static activeDarkTokens: Set<string> = new Set<string>();
+  private static immersiveBarTokens: Set<string> = new Set<string>();
   private static wideGamutActive: boolean = false;
   private static wideGamutTokens: Set<string> = new Set<string>();
   private static keepScreenOnTokens: Set<string> = new Set<string>();
@@ -419,6 +420,51 @@ export class SafeArea {
     return SafeArea.activeDarkTokens.size > 0;
   }
 
+  static shouldHideSystemBars(): boolean {
+    return SafeArea.fullscreenActive || SafeArea.immersiveBarTokens.size > 0;
+  }
+
+  /** 进入纯净沉浸系统栏隐藏作用域（如 Story 纯净沉浸模式）：彻底隐藏状态栏与手势条，跨横竖屏旋转保持生效 */
+  static enterImmersiveBars(token: string): void {
+    if (token !== '') {
+      SafeArea.immersiveBarTokens.add(token);
+    }
+    if (AppStorage.get<boolean>('immersiveBarsActive') !== true) {
+      AppStorage.setOrCreate('immersiveBarsActive', true);
+    }
+    if (SafeArea.mainWin !== null) {
+      SafeArea.syncWindowBackground('#000000', false);
+      void SafeArea.setFullscreenSystemBars(SafeArea.mainWin, true, false);
+    }
+  }
+
+  /** 退出纯净沉浸系统栏隐藏作用域：仅当全屏播放与其他沉浸作用域均已退出时恢复状态栏 */
+  static leaveImmersiveBars(token: string): void {
+    if (token !== '') {
+      SafeArea.immersiveBarTokens.delete(token);
+    }
+    const stillHidden: boolean = SafeArea.shouldHideSystemBars();
+    if (AppStorage.get<boolean>('immersiveBarsActive') !== (SafeArea.immersiveBarTokens.size > 0)) {
+      AppStorage.setOrCreate('immersiveBarsActive', SafeArea.immersiveBarTokens.size > 0);
+    }
+    if (!stillHidden && SafeArea.mainWin !== null) {
+      const win: window.Window = SafeArea.mainWin;
+      void SafeArea.setFullscreenSystemBars(win, false, false).then(() => {
+        if (!SafeArea.shouldHideSystemBars() && SafeArea.mainWin === win) {
+          SafeArea.refreshInsets(win, true);
+          void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+        }
+      });
+    }
+  }
+
+  /** 旋转落定或回前台时补同步隐藏态，防止系统在横竖屏切换后重新拉出状态栏 */
+  static syncImmersiveBarsNow(): void {
+    if (SafeArea.mainWin !== null && SafeArea.shouldHideSystemBars()) {
+      void SafeArea.setFullscreenSystemBars(SafeArea.mainWin, true, false);
+    }
+  }
+
   static enterDarkSurface(token: string): void {
     if (token !== '') {
       SafeArea.activeDarkTokens.add(token);
@@ -507,20 +553,26 @@ export class SafeArea {
 
   private static markRotationStarted(): void {
     SafeArea.rotationInProgress = true;
+    if (AppStorage.get<boolean>('windowRotating') !== true) {
+      AppStorage.setOrCreate('windowRotating', true);
+    }
     SafeArea.clearRotationGuardTimer();
     SafeArea.clearPostRotateOrientTimer();
-    if (SafeArea.isPlayerOrientationManaged() || SafeArea.fullscreenActive) {
+    if (SafeArea.isPlayerOrientationManaged() || SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) {
       SafeArea.syncWindowBackground('#000000', false);
     }
     SafeArea.rotationGuardTimer = setTimeout(() => {
       SafeArea.rotationGuardTimer = -1;
       SafeArea.markRotationFinished();
-    }, 900);
+    }, 650);
   }
 
   private static markRotationFinished(): void {
     const wasRotating: boolean = SafeArea.rotationInProgress;
     SafeArea.rotationInProgress = false;
+    if (AppStorage.get<boolean>('windowRotating') !== false) {
+      AppStorage.setOrCreate('windowRotating', false);
+    }
     SafeArea.clearRotationGuardTimer();
     const win: window.Window | null = SafeArea.mainWin;
     if (win === null) {
@@ -530,14 +582,20 @@ export class SafeArea {
     }
     if (SafeArea.pendingPostRotateExitRestore) {
       SafeArea.pendingPostRotateExitRestore = false;
-      if (!SafeArea.fullscreenActive) {
-        SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
+      if (!SafeArea.shouldHideSystemBars()) {
+        SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
         SafeArea.refreshInsets(win, true);
         void SafeArea.syncSystemBarAsync(SafeArea.lastDark, SafeArea.lastBg, true);
+      } else {
+        SafeArea.syncWindowBackground('#000000', false);
+        void SafeArea.setFullscreenSystemBars(win, true, false);
       }
-    } else if (wasRotating && !SafeArea.fullscreenActive) {
-      SafeArea.syncWindowBackground(SafeArea.appThemeBg, false);
+    } else if (wasRotating && !SafeArea.shouldHideSystemBars()) {
+      SafeArea.syncWindowBackground(SafeArea.isInDarkSurface() ? '#000000' : SafeArea.appThemeBg, false);
       SafeArea.refreshInsets(win, true);
+    } else if (wasRotating && SafeArea.shouldHideSystemBars()) {
+      SafeArea.syncWindowBackground('#000000', false);
+      void SafeArea.setFullscreenSystemBars(win, true, false);
     }
     if (SafeArea.pendingPostRotateOrient !== null) {
       const target: window.Orientation = SafeArea.pendingPostRotateOrient;
@@ -576,7 +634,7 @@ export class SafeArea {
       if (SafeArea.mainWin === null) {
         return;
       }
-      if (SafeArea.fullscreenActive || SafeArea.rotationInProgress) {
+      if (SafeArea.shouldHideSystemBars() || SafeArea.rotationInProgress) {
         return;
       }
       if (opts.type === window.AvoidAreaType.TYPE_SYSTEM ||
@@ -655,21 +713,21 @@ export class SafeArea {
     SafeArea.clearSettledInsetsTimers();
     SafeArea.settledInsetsTimer1 = setTimeout(() => {
       SafeArea.settledInsetsTimer1 = -1;
-      if (SafeArea.mainWin !== null && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
+      if (SafeArea.mainWin !== null && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
         SafeArea.refreshInsets(SafeArea.mainWin);
       }
     }, 180);
     SafeArea.settledInsetsTimer2 = setTimeout(() => {
       SafeArea.settledInsetsTimer2 = -1;
-      if (SafeArea.mainWin !== null && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
+      if (SafeArea.mainWin !== null && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
         SafeArea.refreshInsets(SafeArea.mainWin);
       }
     }, 450);
   }
 
   static refreshInsets(win: window.Window, forceWrite: boolean = false): void {
-    // 全屏态系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
-    if (!forceWrite && (SafeArea.fullscreenActive || SafeArea.rotationInProgress)) {
+    // 全屏态/纯净沉浸系统栏已隐藏或旋转在途时跳过避让区抖动回写，避免横竖屏旋转期间触发全站 40+ topInset/bottomInset 订阅者无谓重排
+    if (!forceWrite && (SafeArea.shouldHideSystemBars() || SafeArea.rotationInProgress)) {
       return;
     }
     // 系统画中画退后台/还原动画过渡中主窗口会被挂在负 Y 离屏位置，此时避让区坐标失真，延后待主窗口归位后再采
@@ -712,7 +770,7 @@ export class SafeArea {
     if (prevBot !== botVp) {
       AppStorage.setOrCreate('bottomInset', botVp);
     }
-    if ((rawTop > 0 || rawBot > 0) && !SafeArea.fullscreenActive && !SafeArea.rotationInProgress) {
+    if ((rawTop > 0 || rawBot > 0) && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp);
     }
   }
@@ -804,7 +862,10 @@ export class SafeArea {
     if (SafeArea.hasPendingBar) {
       SafeArea.syncSystemBar(SafeArea.lastDark, SafeArea.lastBg);
     }
-    SafeArea.syncWindowBackground(SafeArea.fullscreenActive ? '#000000' : SafeArea.appThemeBg, false);
+    SafeArea.syncWindowBackground((SafeArea.shouldHideSystemBars() || SafeArea.isInDarkSurface()) ? '#000000' : SafeArea.appThemeBg, false);
+    if (SafeArea.shouldHideSystemBars()) {
+      void SafeArea.setFullscreenSystemBars(win, true, false);
+    }
     if (SafeArea.wideGamutTokens.size > 0) {
       void SafeArea.syncWideGamutAsync();
     }
@@ -833,10 +894,13 @@ export class SafeArea {
     SafeArea.clearRotationGuardTimer();
     SafeArea.clearPostRotateOrientTimer();
     SafeArea.rotationInProgress = false;
+    AppStorage.setOrCreate('windowRotating', false);
     SafeArea.pendingPostRotateExitRestore = false;
     SafeArea.pendingPostRotateOrient = null;
     SafeArea.barApplied = false;
     SafeArea.fullscreenActive = false;
+    SafeArea.immersiveBarTokens.clear();
+    AppStorage.setOrCreate('immersiveBarsActive', false);
     AppStorage.setOrCreate('playerFullscreenActive', false);
     SafeArea.wideGamutActive = false;
     SafeArea.keepScreenOnApplied = false;
@@ -1440,8 +1504,9 @@ export class SafeArea {
       SafeArea.markRotationStarted();
     }
 
+    const hideBarsNow: boolean = fullscreen || SafeArea.immersiveBarTokens.size > 0;
     const fsTasks: Array<Promise<void>> = [
-      SafeArea.setFullscreenSystemBars(win, fullscreen, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
+      SafeArea.setFullscreenSystemBars(win, hideBarsNow, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
     ];
     if (targetOrient !== null) {
       fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));

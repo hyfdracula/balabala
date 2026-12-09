@@ -39,6 +39,7 @@ export struct SlidingSegment {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('windowRotating') windowRotating: boolean = false;
 
   @State private thumbX: number = 0;
   @State private thumbW: number = 0;
@@ -51,7 +52,7 @@ export struct SlidingSegment {
   private viewportW: number = 0;
 
   private isThumbInstant(): boolean {
-    return this.dragProgress >= 0 && !this.scrollable;
+    return this.windowRotating || (this.dragProgress >= 0 && !this.scrollable);
   }
 
   private thumbAnimParam(): AnimateParam {
@@ -283,7 +284,7 @@ export struct SlidingSegment {
               x: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1,
               y: this.pressingId === opt.id && this.visualSelectedId() !== opt.id ? 0.93 : 1
             })
-            .animation(this.thumbAnimParam())
+            .animation(this.windowRotating ? null : this.thumbAnimParam())
             .onAreaChange((_oldVal: Area, newVal: Area) => {
               const x: number = Number(newVal.position.x);
               const w: number = Number(newVal.width);

@@ -273,8 +273,9 @@ export struct StoryPage {
   @Prop param: StoryRouteParam = {};
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('winWidthVp') winWidthVp: number = 390;
-  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('playerWinWidthVp') winWidthVp: number = 390;
+  @StorageLink('playerWinHeightVp') winHeightVp: number = 844;
+  @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -448,6 +449,22 @@ export struct StoryPage {
   private readonly darkBarToken: string = SafeArea.newDarkToken('story');
   private readonly wideGamutToken: string = SafeArea.newDarkToken('story_hdr');
   private readonly keepScreenOnToken: string = SafeArea.newDarkToken('story_kso');
+  private readonly immersiveBarToken: string = SafeArea.newDarkToken('story_immersive');
+  private readonly storyOrientToken: string = SafeArea.newDarkToken('story_orient');
+  private lastAreaLandscape: boolean = false;
+
+  private onWindowRotatingChange(): void {
+    if (this.pageDisposed || this.windowRotating) {
+      return;
+    }
+    if (this.pureImmersiveMode && this.pageActive && !this.appBackgrounded) {
+      SafeArea.syncImmersiveBarsNow();
+    }
+    const active: StoryPlayerSlot | null = this.activeSlot();
+    if (active !== null && !this.isSeeking && !this.isPanSeeking && active.currentMs > 0 && active.currentMs !== this.currentMs) {
+      this.currentMs = active.currentMs;
+    }
+  }
 
   private syncKeepScreenOnState(force: boolean = false): void {
     const keepOn: boolean = !this.pageDisposed &&
@@ -1046,9 +1063,14 @@ export struct StoryPage {
         slot.currentMs = ms;
         if (this.activeSlotId === itemId) {
           this.dmHitBridge.setTimeMs(ms);
+          // 旋转或一镜到底转场窗口内暂停 10Hz @State currentMs 刷新，避免与系统旋转动画抢占主线程；落定后自动补齐
+          if (this.heroActive || this.windowRotating || SafeArea.isRotationInProgress()) {
+            return;
+          }
           if (!this.isSeeking && !this.isPanSeeking) {
             const nowTs: number = Date.now();
-            if (!this.longPressBoosting || (nowTs - this.lastUiTimeSyncTs) >= 250) {
+            const minGapMs: number = this.pureImmersiveMode ? 500 : (this.longPressBoosting ? 250 : 0);
+            if (minGapMs <= 0 || (nowTs - this.lastUiTimeSyncTs) >= minGapMs) {
               this.lastUiTimeSyncTs = nowTs;
               this.currentMs = ms;
             }
@@ -1653,8 +1675,10 @@ export struct StoryPage {
       this.dmComposeOpen = false;
       this.dmSettingsSheetOpen = false;
       this.qualitySheetOpen = false;
+      SafeArea.enterImmersiveBars(this.immersiveBarToken);
       Toast.info('纯净沉浸模式：暂停或按返回键退出');
     } else {
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       Toast.info('已退出纯净沉浸模式');
     }
   }
@@ -3151,6 +3175,7 @@ export struct StoryPage {
       InAppPipManager.close();
     }
     SafeArea.enterDarkSurface(this.darkBarToken);
+    SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
     this.syncKeepScreenOnState(true);
     this.storyDanmakuOn = PrefsStore.settings().storyDanmakuOn;
     this.syncDanmakuFromPrefs();
@@ -3232,6 +3257,8 @@ export struct StoryPage {
     this.clearVrFovHudTimer();
     this.clearCommentScrollRestoreTimer();
     this.sessionSeq += 1;
+    SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+    SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
     SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
     SafeArea.leaveWideGamut(this.wideGamutToken);
     SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
@@ -5570,7 +5597,7 @@ export struct StoryPage {
                 if (idx === this.currentIndex && this.storyDanmakuOn && !this.pureImmersiveMode && !this.heroPopFrozen && this.danmakus.length > 0) {
                   DanmakuOverlay({
                     isPlaying: this.isPlaying,
-                    pausedForTransition: this.heroActive,
+                    pausedForTransition: this.heroActive || this.windowRotating,
                     dmEnabled: this.storyDanmakuOn && !this.isBuffering && this.playError === '',
                     seekRevision: this.danmakuSeekRev,
                     opacityLevel: this.dmOpacity,
@@ -6394,6 +6421,7 @@ export struct StoryPage {
               }
               this.popCommitted = true;
               this.pageActive = false;
+              SafeArea.leaveImmersiveBars(this.immersiveBarToken);
               SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
               this.clearPendingNextPrefetch();
               this.triggerPopWithVisualPrep(hadPushInFlight);
@@ -6629,9 +6657,20 @@ export struct StoryPage {
         const w: number = Number(n.width);
         const h: number = Number(n.height);
         if (Number.isFinite(w) && w > 100 && Number.isFinite(h) && h > 100) {
-          this.stageW = w;
-          this.stageH = h;
+          if (Math.abs(w - this.stageW) >= 1) {
+            this.stageW = w;
+          }
+          if (Math.abs(h - this.stageH) >= 1) {
+            this.stageH = h;
+          }
           this.stageMeasured = true;
+          const nowLand: boolean = w > h;
+          if (nowLand !== this.lastAreaLandscape) {
+            this.lastAreaLandscape = nowLand;
+            if (this.pureImmersiveMode && this.pageActive && !this.appBackgrounded) {
+              SafeArea.syncImmersiveBarsNow();
+            }
+          }
         }
       })
 
@@ -6716,6 +6755,10 @@ export struct StoryPage {
         InAppPipManager.close();
       }
       SafeArea.enterDarkSurface(this.darkBarToken);
+      SafeArea.enterPlayerOrientationScope(this.storyOrientToken);
+      if (this.pureImmersiveMode) {
+        SafeArea.enterImmersiveBars(this.immersiveBarToken);
+      }
       this.syncKeepScreenOnState(true);
       if (this.isHdrActive) {
         SafeArea.enterWideGamut(this.wideGamutToken);
@@ -6777,6 +6820,7 @@ export struct StoryPage {
         }
         this.popCommitted = true;
         this.pageActive = false;
+        SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearPendingNextPrefetch();
         if (this.canHeroPopToOrb()) {
@@ -6812,6 +6856,7 @@ export struct StoryPage {
         (reason === undefined && !navWillHide && !this.willDisappearPending);
       if (isAppBackground) {
         this.appBackgrounded = true;
+        SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearSingleTapTimer();
         this.clearStallWatchdog();
@@ -6847,6 +6892,8 @@ export struct StoryPage {
         return;
       }
       this.pageActive = false;
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
+      SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearSingleTapTimer();
       this.clearStallWatchdog();
@@ -6903,6 +6950,7 @@ export struct StoryPage {
       }
       this.popCommitted = true;
       this.pageActive = false;
+      SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearPendingNextPrefetch();
       if (this.canHeroPopToOrb()) {

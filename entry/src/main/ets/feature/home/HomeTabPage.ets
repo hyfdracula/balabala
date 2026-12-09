@@ -6,6 +6,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -140,10 +141,12 @@ struct HomeFeedCanvas {
 
   @Consume('stack') stack: NavPathStack;
   @Consume('homeLayoutMode') layoutMode: string;
-  @Consume('homeFeedWidth') feedWidthVp: number;
-  @Consume('homeWinWidth') feedWinWidthVp: number;
+  @Consume('homeRootFeedWidth') @Watch('onUpstreamViewportChange') upstreamFeedWidthVp: number;
+  @Consume('homeRootWinWidth') @Watch('onUpstreamViewportChange') upstreamWinWidthVp: number;
 
-  // 每频道独立提供局部形态/绽放/索引版本，避免切页或子频道加载串扰相邻画布
+  // 每频道独立提供局部几何参数与形态/绽放/索引版本：非激活频道在横竖屏旋转时零重排，切入时瞬间对齐
+  @Provide('homeFeedWidth') feedWidthVp: number = 362;
+  @Provide('homeWinWidth') feedWinWidthVp: number = 390;
   @Provide('homeMorphActive') morphActive: boolean = false;
   @Provide('homeMorphArmed') morphArmed: boolean = false;
   @Provide('homeMorphAnchor') morphAnchorIdx: number = 0;
@@ -209,10 +212,30 @@ struct HomeFeedCanvas {
   private pendingResizeHasAnchor: boolean = false;
   private pendingResizeAnchorIdx: number = 0;
   private pendingResizeDeltaInside: number = 0;
+  private pendingViewportSync: boolean = false;
+
+  private syncViewportFromUpstream(): void {
+    this.pendingViewportSync = false;
+    if (this.feedWinWidthVp !== this.upstreamWinWidthVp) {
+      this.feedWinWidthVp = this.upstreamWinWidthVp;
+    }
+    if (this.feedWidthVp !== this.upstreamFeedWidthVp) {
+      this.feedWidthVp = this.upstreamFeedWidthVp;
+    }
+  }
+
+  private onUpstreamViewportChange(): void {
+    if (!this.isActive) {
+      this.pendingViewportSync = true;
+      return;
+    }
+    this.syncViewportFromUpstream();
+  }
 
   aboutToAppear(): void {
     this.subIdStr = this.initialSubStr;
     this.subIdNum = this.initialSubNum;
+    this.syncViewportFromUpstream();
     this.bindBridge();
     if (this.isActive) {
       this.ensureLoaded(true);
@@ -221,6 +244,9 @@ struct HomeFeedCanvas {
 
   private onActiveChange(): void {
     if (this.isActive) {
+      if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
+        this.syncViewportFromUpstream();
+      }
       this.ensureLoaded(false);
     } else {
       HomeRcmdCache.setScrollActive(false);
@@ -252,6 +278,9 @@ struct HomeFeedCanvas {
 
   private bindBridge(): void {
     this.bridge.ensureLoaded = (triggerBloom: boolean) => {
+      if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
+        this.syncViewportFromUpstream();
+      }
       this.ensureLoaded(triggerBloom);
     };
     this.bridge.scrollToTop = (andRefresh: boolean) => {
@@ -2158,7 +2187,8 @@ struct HomeChannelPane {
 export struct HomeTabPage {
   @Consume('stack') stack: NavPathStack;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
-  @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
+  @StorageLink('playerRouteActive') @Watch('onHomeVisibilityDepChange') playerRouteActive: boolean = false;
+  @StorageLink('navStackDepth') @Watch('onHomeVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('homeColumns') homeColumns: number = 2;
   @StorageLink('homeLayout') @Watch('onExternalLayoutChange') homeLayout: string = 'grid2';
   @StorageLink('homeSwipeMode') homeSwipeMode: string = 'anti';
@@ -2177,10 +2207,10 @@ export struct HomeTabPage {
   @StorageLink('homeLiveAreaId') @Watch('onExternalLiveArea') syncedLiveAreaId: number = 0;
   @StorageLink('homeCycleLayoutTick') @Watch('onCycleLayoutTick') homeCycleLayoutTick: number = 0;
 
-  // 通过 @Provide 向各频道常驻 MorphVideoCard 广播实时全局布局与容器几何参数
+  // 通过 @Provide 向各频道根画布广播全局布局与容器几何参数（非激活子画布按需懒同步；属性名与子画布 @Provide 错开避免 ArkUI 140114 冲突）
   @Provide('homeLayoutMode') layoutMode: string = 'grid2';
-  @Provide('homeFeedWidth') feedWidthVp: number = 362;
-  @Provide('homeWinWidth') feedWinWidthVp: number = 390;
+  @Provide('homeRootFeedWidth') rootFeedWidthVp: number = 362;
+  @Provide('homeRootWinWidth') rootWinWidthVp: number = 390;
 
   @State private activeTab: string = 'rcmd';
 
@@ -2205,8 +2235,8 @@ export struct HomeTabPage {
 
   aboutToAppear(): void {
     this.layoutMode = this.homeLayout;
-    this.feedWinWidthVp = this.winWidthVp;
-    this.feedWidthVp = Math.max(240, this.winWidthVp - resolvePagePad(this.winWidthVp) * 2);
+    this.rootWinWidthVp = this.winWidthVp;
+    this.rootFeedWidthVp = Math.max(240, this.winWidthVp - resolvePagePad(this.winWidthVp) * 2);
     this.homeSwipeMode = PrefsStore.settings().homeSwipeMode;
 
     for (let i = 0; i < HOME_TABS.length; i++) {
@@ -2380,24 +2410,28 @@ export struct HomeTabPage {
     }
   }
 
-  private onPlayerRouteActiveChange(): void {
-    if (!this.playerRouteActive && this.pendingWinWidthSync) {
+  private isHomeForegroundVisible(): boolean {
+    return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 0;
+  }
+
+  private onHomeVisibilityDepChange(): void {
+    if (this.isHomeForegroundVisible() && this.pendingWinWidthSync) {
       this.pendingWinWidthSync = false;
-      if (Math.abs(this.winWidthVp - this.feedWinWidthVp) > 1) {
+      if (Math.abs(this.winWidthVp - this.rootWinWidthVp) > 1) {
         this.onWinWidthChange();
       }
     }
   }
 
   private onWinWidthChange(): void {
-    // 播放页在栈顶覆盖首页时（含全屏横竖屏旋转），暂缓后台 5 个频道与百张 MorphVideoCard 重排，彻底消除旋转掉帧
-    if (this.playerRouteActive) {
+    // 首页非当前可见（位于后台页签或被播放页/Story/设置等二级页覆盖）时暂缓重排，回显后再对齐，彻底消除横竖屏旋转掉帧
+    if (!this.isHomeForegroundVisible()) {
       this.pendingWinWidthSync = true;
       return;
     }
     this.pendingWinWidthSync = false;
-    const prevWinW: number = this.feedWinWidthVp;
-    const prevFeedW: number = this.feedWidthVp;
+    const prevWinW: number = this.rootWinWidthVp;
+    const prevFeedW: number = this.rootFeedWidthVp;
     const nextWinW: number = this.winWidthVp;
     const nextFeedW: number = Math.max(240, nextWinW - resolvePagePad(nextWinW) * 2);
 
@@ -2409,9 +2443,9 @@ export struct HomeTabPage {
       b.disarmMorph();
     });
 
-    this.feedWinWidthVp = nextWinW;
-    if (Math.abs(nextFeedW - this.feedWidthVp) > 1) {
-      this.feedWidthVp = nextFeedW;
+    this.rootWinWidthVp = nextWinW;
+    if (Math.abs(nextFeedW - this.rootFeedWidthVp) > 1) {
+      this.rootFeedWidthVp = nextFeedW;
     }
 
     if (activeBridge !== undefined) {
@@ -2451,6 +2485,7 @@ export struct HomeTabPage {
 
   private onShellTabChange(): void {
     if (this.shellTab === 0) {
+      this.onHomeVisibilityDepChange();
       this.consumePendingEnterPreview();
     }
   }
@@ -2593,12 +2628,12 @@ export struct HomeTabPage {
               this.lastHeroTouchAt = at;
             },
             onFeedWidthMeasure: (w: number) => {
-              if (this.playerRouteActive) {
+              if (!this.isHomeForegroundVisible() || SafeArea.isRotationInProgress()) {
                 this.pendingWinWidthSync = true;
                 return;
               }
-              if (Number.isFinite(w) && w > 180 && Math.abs(w - this.feedWidthVp) > 1) {
-                this.feedWidthVp = w;
+              if (Number.isFinite(w) && w > 180 && Math.abs(w - this.rootFeedWidthVp) > 2) {
+                this.rootFeedWidthVp = w;
               }
             }
           })
