@@ -239,6 +239,10 @@ export struct PlayerSubReplySheetView {
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
               .maxLines(1)
+              .onClick(() => {
+                Haptics.tap();
+                this.onCloseDialog();
+              })
             Text(this.subDialogReplies.length > 0
               ? ('共 ' + this.subDialogReplies.length + (this.subDialogHasMore ? '+' : '') + ' 条对话 · 按时间正序')
               : '楼中楼完整对话')

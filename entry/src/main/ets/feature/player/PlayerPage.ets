@@ -3404,7 +3404,19 @@ export struct PlayerPage {
       return true;
     }
     if (this.subSheetOpen) {
+      if (this.subEmoteOpen) {
+        Haptics.tick();
+        this.subEmoteOpen = false;
+        return true;
+      }
+      if (this.subDialogOpen) {
+        Haptics.tick();
+        this.resetSubDialogState();
+        return true;
+      }
+      this.reopenSubSheetOnReturn = false;
       this.subSheetOpen = false;
+      this.resetSubDialogState();
       return true;
     }
     if (this.moreSheetOpen) {
@@ -11106,6 +11118,7 @@ export struct PlayerPage {
       onClose: () => {
         this.reopenSubSheetOnReturn = false;
         this.subSheetOpen = false;
+        this.subEmoteOpen = false;
         this.resetSubDialogState();
       },
       onUnfoldAi: (key: string) => {
@@ -11286,6 +11299,32 @@ export struct PlayerPage {
     } else {
       opts.preferType = SheetType.BOTTOM;
     }
+    return opts;
+  }
+
+  /** 楼中楼半模态配置：查看对话态侧滑/返回键优先退回楼中楼列表，而非直接关闭整个抽屉 */
+  private subReplySheetOpts(): SheetOptions {
+    const opts: SheetOptions = this.listSheetOpts(() => {
+      this.subSheetOpen = false;
+      this.subEmoteOpen = false;
+      if (!this.reopenSubSheetOnReturn) {
+        this.resetSubDialogState();
+      }
+    }, 0.74);
+    opts.onWillDismiss = (action: DismissSheetAction) => {
+      const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
+      if (isBackGesture && this.subEmoteOpen) {
+        Haptics.tick();
+        this.subEmoteOpen = false;
+        return;
+      }
+      if (isBackGesture && this.subDialogOpen) {
+        Haptics.tick();
+        this.resetSubDialogState();
+        return;
+      }
+      action.dismiss();
+    };
     return opts;
   }
 
@@ -16182,12 +16221,7 @@ export struct PlayerPage {
             this.favSheetOpen = false;
           })))
         Row().width(0).height(0)
-          .bindSheet($$this.subSheetOpen, this.subReplySheet(), this.cachedSheetOpts('sub', this.subSheetOpen, () => this.listSheetOpts(() => {
-            this.subSheetOpen = false;
-            if (!this.reopenSubSheetOnReturn) {
-              this.resetSubDialogState();
-            }
-          }, 0.74)))
+          .bindSheet($$this.subSheetOpen, this.subReplySheet(), this.cachedSheetOpts('sub', this.subSheetOpen, () => this.subReplySheetOpts()))
         Row().width(0).height(0)
           .bindSheet($$this.episodeSheetOpen, this.episodeListSheet(), this.cachedSheetOpts('episode', this.episodeSheetOpen, () => this.listSheetOpts(() => {
             this.episodeSheetOpen = false;
