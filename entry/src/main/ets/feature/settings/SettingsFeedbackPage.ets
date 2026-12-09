@@ -707,11 +707,13 @@ export struct SettingsFeedbackPage {
           .width('100%')
           .constraintSize({ minHeight: 132, maxHeight: 240 })
           .fontSize(Tokens.fsBody)
+          .placeholderFont({ size: Tokens.fsBody })
           .fontColor(Tokens.fg)
           .placeholderColor(Tokens.dim2)
           .lineHeight(21)
           .backgroundColor(Color.Transparent)
-          .padding(0)
+          .borderRadius(0)
+          .padding({ left: 2, right: 2, top: 2, bottom: 2 })
           .onChange((v: string) => {
             this.bodyText = v;
           })
@@ -723,9 +725,10 @@ export struct SettingsFeedbackPage {
             .fontColor(this.bodyText.length > MAX_FEEDBACK_BODY ? Tokens.err : Tokens.dim2)
         }
         .width('100%')
+        .padding({ left: 2, right: 2 })
       }
       .width('100%')
-      .padding({ left: 14, right: 14, top: 12, bottom: 10 })
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .borderRadius(Tokens.rLg)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
@@ -936,9 +939,11 @@ export struct SettingsFeedbackPage {
           .width('100%')
           .height(42)
           .fontSize(Tokens.fsBody)
+          .placeholderFont({ size: Tokens.fsBody })
           .fontColor(Tokens.fg)
           .placeholderColor(Tokens.dim2)
           .backgroundColor(Color.Transparent)
+          .borderRadius(0)
           .padding({ left: 4, right: 4 })
           .maxLength(80)
           .onChange((v: string) => {
