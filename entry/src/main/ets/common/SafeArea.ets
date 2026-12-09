@@ -1494,7 +1494,6 @@ export class SafeArea {
     const keepBlackDuringRotation: boolean = fullscreen || expectsRotation || SafeArea.rotationInProgress;
 
     SafeArea.fullscreenActive = fullscreen;
-    AppStorage.setOrCreate('playerFullscreenActive', fullscreen);
     SafeArea.clearPostRotateOrientTimer();
     SafeArea.pendingPostRotateOrient = deferredOrientAlign;
     SafeArea.pendingPostRotateExitRestore = !fullscreen && (expectsRotation || SafeArea.rotationInProgress);
@@ -1504,12 +1503,17 @@ export class SafeArea {
       SafeArea.markRotationStarted();
     }
 
+    // 优先派发窗口方向切换 IPC，再同步系统栏与 AppStorage 广播，避免首页宿主重排抢占旋转首帧
     const hideBarsNow: boolean = fullscreen || SafeArea.immersiveBarTokens.size > 0;
-    const fsTasks: Array<Promise<void>> = [
-      SafeArea.setFullscreenSystemBars(win, hideBarsNow, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
-    ];
+    const fsTasks: Array<Promise<void>> = [];
     if (targetOrient !== null) {
       fsTasks.push(SafeArea.applyOrientationIfNeeded(win, targetOrient).catch(() => {}));
+    }
+    fsTasks.push(
+      SafeArea.setFullscreenSystemBars(win, hideBarsNow, !expectsRotation && !SafeArea.rotationInProgress).catch(() => {})
+    );
+    if (AppStorage.get<boolean>('playerFullscreenActive') !== fullscreen) {
+      AppStorage.setOrCreate('playerFullscreenActive', fullscreen);
     }
     await Promise.all(fsTasks);
     if (reqSeq !== SafeArea.fullscreenReqSeq || SafeArea.mainWin !== win) {

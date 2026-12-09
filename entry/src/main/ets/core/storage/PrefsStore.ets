@@ -238,6 +238,7 @@ export interface AppSettings {
   autoRotatePlayerMigratedV2: boolean; // 一次性将历史未生效的默认 false 迁移为默认开启横屏自动全屏
   autoRotateIgnoreSysLock: boolean; // 忽略系统旋转锁定，通过重力感应随横竖屏自动进退全屏
   autoRotateLargeScreenFullscreen: boolean; // 平板/折叠屏展开态也支持横置旋转自动全屏（关闭保留现有左右分栏效果）
+  playerBottomDualColumn: boolean; // 折叠屏/大屏展开态视频下方启用双栏排版：左简介与推荐、右评论区（默认关闭）
   autoRotateReturnComments: boolean; // 旋转竖置退出全屏时自动切换至评论区（关闭保留原详情页签）
   autoSystemPipOnBackground: boolean; // 视频播放时退至后台自动触发系统画中画浮窗
   autoFullscreenOnEnter: boolean; // 进入视频页自动全屏
@@ -519,6 +520,7 @@ export function defaultAppSettings(): AppSettings {
     autoRotatePlayerMigratedV2: true,
     autoRotateIgnoreSysLock: false,
     autoRotateLargeScreenFullscreen: false,
+    playerBottomDualColumn: false,
     autoRotateReturnComments: false,
     autoSystemPipOnBackground: false,
     autoFullscreenOnEnter: false,
@@ -1466,6 +1468,7 @@ export class PrefsStore {
           'autoRotateLargeScreenFullscreen',
           def.autoRotateLargeScreenFullscreen
         );
+        out.playerBottomDualColumn = mergeBool('playerBottomDualColumn', def.playerBottomDualColumn);
         out.autoRotateReturnComments = mergeBool('autoRotateReturnComments', def.autoRotateReturnComments);
         out.autoSystemPipOnBackground = mergeBool('autoSystemPipOnBackground', def.autoSystemPipOnBackground);
         out.autoFullscreenOnEnter = mergeBool('autoFullscreenOnEnter', def.autoFullscreenOnEnter);
@@ -2026,6 +2029,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
+    AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);

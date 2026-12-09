@@ -43,13 +43,14 @@ interface SearchableSettingItem {
 }
 
 const SEARCH_INDEX: SearchableSettingItem[] = [
-  { title: '外观设置（主题/字体大小/界面缩放/应用图标/AMOLED纯黑/顶部玻璃遮罩/播放页沉浸光感/交互动效/一镜到底/入场动效/启动页/列数/顶栏/底栏/震动）', simpleTitle: '外观设置（主题 / 字体大小 / 界面缩放 / 主题色 / 应用图标 / 条目展示 / 入场动效 / 震动）', keywords: '外观 主题 字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 应用图标 桌面图标 自定义图标 纯黑 AMOLED 压暗 护眼 主题色 顶部栏 玻璃遮罩 渐变玻璃 遮罩 渐变模糊 沉浸 动效 交互动效 减弱动态效果 入场动效 条目入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素 卡片 展开 Story 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 首页子页 UP空间 返回退出 横滑 防误触 震动 三连 播放页 播放页按钮 实时反射 发布按钮 功耗', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
+  { title: '外观设置（主题/字体大小/界面缩放/应用图标/AMOLED纯黑/顶部玻璃遮罩/播放页沉浸光感/交互动效/一镜到底/入场动效/启动页/列数/顶栏/底栏/震动）', simpleTitle: '外观设置（主题 / 字体大小 / 界面缩放 / 主题色 / 应用图标 / 条目展示 / 入场动效 / 震动）', keywords: '外观 主题 字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老 应用图标 桌面图标 自定义图标 纯黑 AMOLED 压暗 护眼 主题色 顶部栏 玻璃遮罩 渐变玻璃 遮罩 渐变模糊 沉浸 动效 交互动效 减弱动态效果 入场动效 条目入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素 卡片 展开 Story 图片 灵动 经典 皮肤 沉浸光感 实色 深色 浅色 双列 三列 长条 大封面 液态玻璃 顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 启动页 听 听视频 音频 BiliMusic 首页子页 UP空间 返回退出 横滑 防误触 震动 三连 播放页 播放页按钮 实时反射 发布按钮 功耗', group: '外观', route: 'settings_appearance', basic: true, simpleId: 'appearance' },
   { title: '应用图标（精选预设 / 50 款样式配色自由定制）', keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 图标', group: '外观', route: 'settings_icon', basic: true, simpleId: 'app_icon' },
-  { title: '播放设置（后台播放/自动播放/Story竖屏连刷/小窗/分辨率/HDR/BTR加速/定向流量/线路）', simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 小窗 / 分辨率）', keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 竖屏 Story story 沉浸刷 连刷 自动竖屏 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 BTR btr 多线程 并发 分片 加速 预取 线程撕裂者 接续 省流 省流量 流量 定向流量 定向 免流 流量卡 哔哩哔哩卡 22卡 33卡 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 控制栏 顶栏 简洁 经典 按钮 更多 收纳 悬浮小窗 小窗 返回自动小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页 沉浸光感 实时反射 发布按钮 功耗', group: '播放与手势', route: 'settings_player', basic: true, simpleId: 'play_settings' },
+  { title: '播放设置（后台播放/自动播放/Story竖屏连刷/小窗/分辨率/HDR/BTR加速/定向流量/线路）', simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 小窗 / 分辨率）', keywords: '播放 后台 后台播放 听 听视频 音频 纯音频 后台听 音频不跟随CDN 切回前台 自动续播 前台恢复 后台暂停 竖屏 Story story 沉浸刷 连刷 自动竖屏 分辨率 HDR 真彩 杜比视界 8K 广色域 高动态 4K 1080P 画质 音质 192K 直播画质 解码 HEVC AV1 AVC 缓冲 CDN 线路 引擎 BTR btr 多线程 并发 分片 加速 预取 线程撕裂者 接续 省流 省流量 流量 定向流量 定向 免流 流量卡 哔哩哔哩卡 22卡 33卡 自动播放 WiFi 倍速 默认倍速 自动全屏 全屏方向 简介 相关推荐 锁屏 在看人数 控件时长 控制栏 顶栏 简洁 经典 按钮 更多 收纳 悬浮小窗 小窗 返回自动小窗 旋转 画面比例 拉伸 循环 番剧 片头 标签页 双栏 下方双栏 折叠屏 左简介右评论 沉浸光感 实时反射 发布按钮 功耗', group: '播放与手势', route: 'settings_player', basic: true, simpleId: 'play_settings' },
   { title: '弹幕与字幕（点赞互动/不透明度/字号/行高/高能进度条/Pakku/屏蔽词/双语字幕）', simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度 / 字幕）', keywords: '弹幕 弹幕点赞 点赞 弹幕列表 字幕 双语 行高 透明度 字号 速度 区域 高能 进度条 高斯 Pakku 合并 彩色 滚动 顶部 底部 屏蔽词 正则 点击弹幕 小窗 副字幕 行距', group: '播放与手势', route: 'settings_danmaku', basic: true, simpleId: 'danmaku' },
   { title: '手势操控（9套预设/三区累加/中区全屏/长按调速锁速/上滑取消/单手握持）', keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 握感 进度条 底部进度条 播放条 竖屏全屏 贴底 避让 安全区', group: '播放与手势', route: 'settings_gesture', basic: false, simpleId: 'gesture' },
   { title: '空降助手（9 大类别独立策略、拖动自动跳过与服务器状态）', keywords: '空降助手 恰饭 赞助 跳过 手动 拖动 自动跳过 片头 片尾 bsbsb', group: '播放与手势', route: 'settings_sponsor', basic: false, simpleId: 'sponsor' },
   { title: '首页筛选（全局屏蔽/质量档位/正则/充电专属/白名单）', keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 播放数 赞率 时长 正则 充电专属 分区 关键词 白名单 方案 混合推荐 游客推荐 保留上次推荐 重复点击回顶', group: '首页', route: 'settings_home_filter', basic: false, simpleId: 'home_filter' },
+  { title: '底部独立「听」音频入口（底栏独立「听」页签 / BiliMusic 歌单与纯音频连播）', simpleTitle: '底部独立「听」音频入口', keywords: '听 听视频 听歌 音频 纯音频 音频入口 听视频入口 独立听 听页签 底部 底栏 导航栏 BiliMusic bilimusic 歌单 音乐 连播 锁屏切歌 后台听 开关 显示 隐藏', group: '首页', route: '__listen_entry__', basic: true, simpleId: 'listen_entry' },
   { title: '搜索显示与历史（关闭搜索发现 / 关闭B站热搜 / 搜索历史 / 搜索建议）', keywords: '搜索 搜索发现 发现 B站热搜 热搜 榜单 关闭 隐藏 历史 建议 联想 直达', group: '搜索与过滤', route: '__search_display__', basic: true },
   { title: '打击大肥鱼 Pro（智能评分 / 规则四档小杯·标准·杀戮 / 仅标AI标签 / 完全隐藏 / 浮窗开关）', keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 辨识 标签 仅标标签 评论 净化 浮窗 悬浮 悬浮条 关闭浮窗 挡视野 统计条 快捷条 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 完全隐藏 不显示 拉黑', group: '搜索与过滤', route: 'settings_dafeiyu', basic: false, simpleId: 'dafeiyu' },
   { title: '显示 AI 内容辨识标签（视频播放页 / 竖屏连刷 / 动态与卡片官方 AI 生成标识）', simpleTitle: '显示 AI 内容辨识标签', keywords: 'AI ai 辨识 标签 标识 AI生成 含AI生成内容 AIGC 合成 内容提示 虚构演绎 疑似AI', group: '首页', route: '__ai_content_label__', basic: true, simpleId: 'ai_content_label' },
@@ -116,6 +117,8 @@ export struct SettingsPage {
   private enterTimer: number = -1;
   private scrollBottomTimer: number = -1;
   private searchFilterGroupY: number = 0;
+  private homeCardY: number = 0;
+  private listenEntryRelY: number = 0;
 
   aboutToAppear(): void {
     this.syncFromStore();
@@ -283,37 +286,66 @@ export struct SettingsPage {
     return it.title;
   }
 
+  private normalizeSearchText(raw: string): string {
+    return raw.toLowerCase().replace(/[「」『』""''【】（）()\[\]\/·•]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  private searchMatchRank(it: SearchableSettingItem, rawQuery: string, respectSimpleTitle: boolean): number {
+    const normQ: string = this.normalizeSearchText(rawQuery);
+    if (normQ === '') {
+      return 1;
+    }
+    const tokens: string[] = normQ.split(' ').filter((tok: string) => tok !== '');
+    if (tokens.length === 0) {
+      return 1;
+    }
+    const displayTitle: string = respectSimpleTitle ? this.searchItemTitle(it) : it.title;
+    const titleNorm: string = this.normalizeSearchText(displayTitle);
+    const fullTitleNorm: string = this.normalizeSearchText(it.title);
+    const haystack: string = titleNorm + ' ' + fullTitleNorm + ' ' +
+      this.normalizeSearchText(it.keywords) + ' ' + this.normalizeSearchText(it.group);
+    let allInTitle: boolean = true;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok: string = tokens[i];
+      if (haystack.indexOf(tok) < 0) {
+        return 0;
+      }
+      if (titleNorm.indexOf(tok) < 0 && fullTitleNorm.indexOf(tok) < 0) {
+        allInTitle = false;
+      }
+    }
+    return allInTitle ? 2 : 1;
+  }
+
   private filteredSearchItems(): SearchableSettingItem[] {
-    const q: string = this.searchQuery.trim().toLowerCase();
-    const out: SearchableSettingItem[] = [];
+    const titleHits: SearchableSettingItem[] = [];
+    const kwHits: SearchableSettingItem[] = [];
     for (let i = 0; i < SEARCH_INDEX.length; i++) {
       const it: SearchableSettingItem = SEARCH_INDEX[i];
       if (!this.isSearchItemVisible(it)) {
         continue;
       }
-      if (q === '' ||
-        this.searchItemTitle(it).toLowerCase().indexOf(q) >= 0 ||
-        it.keywords.toLowerCase().indexOf(q) >= 0 ||
-        it.group.toLowerCase().indexOf(q) >= 0) {
-        out.push(it);
+      const rank: number = this.searchMatchRank(it, this.searchQuery, true);
+      if (rank >= 2) {
+        titleHits.push(it);
+      } else if (rank === 1) {
+        kwHits.push(it);
       }
     }
-    return out;
+    return titleHits.concat(kwHits);
   }
 
   private hasHiddenAdvancedSearchMatches(): boolean {
     if (!this.simpleSettingsMode) {
       return false;
     }
-    const q: string = this.searchQuery.trim().toLowerCase();
-    if (q === '') {
+    const normQ: string = this.normalizeSearchText(this.searchQuery);
+    if (normQ === '') {
       return false;
     }
     for (let i = 0; i < SEARCH_INDEX.length; i++) {
       const it: SearchableSettingItem = SEARCH_INDEX[i];
-      if (!this.isSearchItemVisible(it) && (it.title.toLowerCase().indexOf(q) >= 0 ||
-        it.keywords.toLowerCase().indexOf(q) >= 0 ||
-        it.group.toLowerCase().indexOf(q) >= 0)) {
+      if (!this.isSearchItemVisible(it) && this.searchMatchRank(it, this.searchQuery, false) > 0) {
         return true;
       }
     }
@@ -684,47 +716,75 @@ export struct SettingsPage {
                     if (idx > 0) {
                       SettingsDivider()
                     }
-                    SettingsLinkRow({
-                      icon: $r('sys.symbol.magnifyingglass'),
-                      title: this.searchItemTitle(it),
-                      subtitle: '分组：' + it.group,
-                      onTap: () => {
-                        this.searchOpen = false;
-                        this.searchQuery = '';
-                        if (it.route === '__search_immersive__') {
-                          const nextVal: boolean = !this.cfg.searchResultImmersive;
-                          this.save((c: AppSettings) => { c.searchResultImmersive = nextVal; });
-                          Toast.info(nextVal ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
-                        } else if (it.route === '__ai_content_label__') {
-                          const nextVal: boolean = !this.cfg.showAiContentLabel;
-                          this.save((c: AppSettings) => { c.showAiContentLabel = nextVal; });
-                          Toast.info(nextVal ? '已开启 AI 内容辨识标签' : '已关闭 AI 内容辨识标签');
-                        } else if (it.route === '__mine_modules__') {
-                          this.mineModulesSheetOpen = true;
-                        } else if (it.route === '__search_display__') {
+                    if (it.route === '__listen_entry__') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.headphones'),
+                        title: '底部独立「听」音频入口',
+                        subtitle: '分组：首页 · 底栏独立「听」页签，融合 BiliMusic 歌单、纯音频连播与后台锁屏切歌',
+                        isOn: this.cfg.listenEntryOn,
+                        onTap: () => {
+                          this.searchOpen = false;
+                          this.searchQuery = '';
                           if (this.scrollBottomTimer >= 0) {
                             clearTimeout(this.scrollBottomTimer);
                           }
                           this.scrollBottomTimer = setTimeout(() => {
                             this.scrollBottomTimer = -1;
-                            const targetY: number = this.searchFilterGroupY > 0
-                              ? Math.max(0, this.searchFilterGroupY - FloatingBarSpec.contentTopPad(this.topInset, false))
-                              : 900;
+                            const rawY: number = this.homeCardY + this.listenEntryRelY;
+                            const targetY: number = rawY > 0
+                              ? Math.max(0, rawY - FloatingBarSpec.contentTopPad(this.topInset, false) - 24)
+                              : 780;
                             this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
                           }, 60);
-                        } else if (it.route === '__simple_mode__') {
-                          if (this.scrollBottomTimer >= 0) {
-                            clearTimeout(this.scrollBottomTimer);
-                          }
-                          this.scrollBottomTimer = setTimeout(() => {
-                            this.scrollBottomTimer = -1;
-                            this.scroller.scrollEdge(Edge.Bottom);
-                          }, 60);
-                        } else {
-                          this.stack.pushPathByName(it.route, null);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.listenEntryOn = v; });
+                          Toast.ok(v ? '已开启独立「听」音频入口' : '已隐藏底部「听」入口');
                         }
-                      }
-                    })
+                      })
+                    } else {
+                      SettingsLinkRow({
+                        icon: $r('sys.symbol.magnifyingglass'),
+                        title: this.searchItemTitle(it),
+                        subtitle: '分组：' + it.group,
+                        onTap: () => {
+                          this.searchOpen = false;
+                          this.searchQuery = '';
+                          if (it.route === '__search_immersive__') {
+                            const nextVal: boolean = !this.cfg.searchResultImmersive;
+                            this.save((c: AppSettings) => { c.searchResultImmersive = nextVal; });
+                            Toast.info(nextVal ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
+                          } else if (it.route === '__ai_content_label__') {
+                            const nextVal: boolean = !this.cfg.showAiContentLabel;
+                            this.save((c: AppSettings) => { c.showAiContentLabel = nextVal; });
+                            Toast.info(nextVal ? '已开启 AI 内容辨识标签' : '已关闭 AI 内容辨识标签');
+                          } else if (it.route === '__mine_modules__') {
+                            this.mineModulesSheetOpen = true;
+                          } else if (it.route === '__search_display__') {
+                            if (this.scrollBottomTimer >= 0) {
+                              clearTimeout(this.scrollBottomTimer);
+                            }
+                            this.scrollBottomTimer = setTimeout(() => {
+                              this.scrollBottomTimer = -1;
+                              const targetY: number = this.searchFilterGroupY > 0
+                                ? Math.max(0, this.searchFilterGroupY - FloatingBarSpec.contentTopPad(this.topInset, false))
+                                : 900;
+                              this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+                            }, 60);
+                          } else if (it.route === '__simple_mode__') {
+                            if (this.scrollBottomTimer >= 0) {
+                              clearTimeout(this.scrollBottomTimer);
+                            }
+                            this.scrollBottomTimer = setTimeout(() => {
+                              this.scrollBottomTimer = -1;
+                              this.scroller.scrollEdge(Edge.Bottom);
+                            }, 60);
+                          } else {
+                            this.stack.pushPathByName(it.route, null);
+                          }
+                        }
+                      })
+                    }
                   }, (it: SearchableSettingItem) => it.route + '_' + (this.simpleSettingsMode ? '1' : '0'))
                 }
                 .width('100%')
@@ -1180,6 +1240,12 @@ export struct SettingsPage {
                         Toast.ok(v ? '已开启独立「听」音频入口' : '已隐藏底部「听」入口');
                       }
                     })
+                      .onAreaChange((_o: Area, n: Area) => {
+                        const y: number = Number(n.position.y);
+                        if (Number.isFinite(y) && y >= 0) {
+                          this.listenEntryRelY = y;
+                        }
+                      })
                   }
                 }
                 .width('100%')
@@ -1199,7 +1265,13 @@ export struct SettingsPage {
                 .animation(this.useBloom() && this.entered
                   ? Motion.bloomTransformAnimByDist(this.cardDist('sc_home', 600), this.motionMode, Motion.BASE_DELAY_SECONDARY)
                   : null)
-                .onAreaChange((_o: Area, n: Area) => { this.wave.record('sc_home', n); })
+                .onAreaChange((_o: Area, n: Area) => {
+                  this.wave.record('sc_home', n);
+                  const cy: number = Number(n.position.y);
+                  if (Number.isFinite(cy) && cy > 0) {
+                    this.homeCardY = cy;
+                  }
+                })
               }
 
               // 4. 搜索与过滤

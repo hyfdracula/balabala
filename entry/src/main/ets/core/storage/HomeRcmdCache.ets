@@ -171,6 +171,8 @@ export class HomeRcmdCache {
   private static persistPending: boolean = false;
   private static persistDeferredByScroll: boolean = false;
   private static refillDeferredByScroll: boolean = false;
+  private static persistDeferredByPlayer: boolean = false;
+  private static refillDeferredByPlayer: boolean = false;
   private static userScrolling: boolean = false;
   private static scrollIdleTimer: number = -1;
 
@@ -213,6 +215,25 @@ export class HomeRcmdCache {
 
   static isUserScrolling(): boolean {
     return HomeRcmdCache.userScrolling;
+  }
+
+  private static isPlayerRouteActive(): boolean {
+    return AppStorage.get<boolean>('playerRouteActive') === true;
+  }
+
+  /** 离开视频播放页后恢复被暂缓的首页预缓存池补齐与索引落盘 */
+  static onPlayerRouteExited(): void {
+    if (HomeRcmdCache.isPlayerRouteActive()) {
+      return;
+    }
+    if (HomeRcmdCache.persistDeferredByPlayer) {
+      HomeRcmdCache.persistDeferredByPlayer = false;
+      HomeRcmdCache.schedulePersistAndPrune();
+    }
+    if (HomeRcmdCache.refillDeferredByPlayer) {
+      HomeRcmdCache.refillDeferredByPlayer = false;
+      HomeRcmdCache.scheduleRefill(HomeRcmdCache.refillPageSize);
+    }
   }
 
   static init(ctx: common.UIAbilityContext): void {
@@ -376,6 +397,10 @@ export class HomeRcmdCache {
       HomeRcmdCache.persistDeferredByScroll = true;
       return;
     }
+    if (HomeRcmdCache.isPlayerRouteActive()) {
+      HomeRcmdCache.persistDeferredByPlayer = true;
+      return;
+    }
     if (HomeRcmdCache.persistPending) {
       return;
     }
@@ -388,6 +413,10 @@ export class HomeRcmdCache {
       }
       if (HomeRcmdCache.userScrolling) {
         HomeRcmdCache.persistDeferredByScroll = true;
+        return;
+      }
+      if (HomeRcmdCache.isPlayerRouteActive()) {
+        HomeRcmdCache.persistDeferredByPlayer = true;
         return;
       }
       void HomeRcmdCache.pruneOrphanCoverFilesAsync(gen).then(() => {
@@ -1126,6 +1155,10 @@ export class HomeRcmdCache {
         HomeRcmdCache.refillDeferredByScroll = true;
         return;
       }
+      if (HomeRcmdCache.isPlayerRouteActive()) {
+        HomeRcmdCache.refillDeferredByPlayer = true;
+        return;
+      }
       void HomeRcmdCache.runRefillLoop();
     }, delay);
   }
@@ -1167,6 +1200,10 @@ export class HomeRcmdCache {
           }
           if (HomeRcmdCache.userScrolling) {
             HomeRcmdCache.refillDeferredByScroll = true;
+            break;
+          }
+          if (HomeRcmdCache.isPlayerRouteActive()) {
+            HomeRcmdCache.refillDeferredByPlayer = true;
             break;
           }
           attempts += 1;

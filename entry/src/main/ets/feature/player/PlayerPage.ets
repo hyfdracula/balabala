@@ -2,7 +2,7 @@ import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
-import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, resolveListColumns } from '../../common/Adaptive';
+import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolveListColumns } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { FloatingBarSpec } from '../../common/Chrome';
@@ -198,6 +198,7 @@ export struct PlayerPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
+  @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -209,7 +210,6 @@ export struct PlayerPage {
   @StorageLink('smartGripSide') smartGripSide: string = 'right';
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') appForegroundResumeTick: number = 0;
-  @StorageLink('pipBgCurtainActive') pipBgCurtainActive: boolean = false;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
@@ -265,7 +265,6 @@ export struct PlayerPage {
   @State private heroPopSnap: image.PixelMap | null = null;
   @State private heroPopSnapOpacity: number = 1;
   @State private heroPopPanelHidden: boolean = false;
-  @State private pipEnteringCurtain: boolean = false;
   @State private isOrientationTransitioning: boolean = false;
 
   private navDestId: string = '';
@@ -288,6 +287,12 @@ export struct PlayerPage {
   private pendingDetailCidAfterHero: number = 0;
   private pendingDetailSeqAfterHero: number = 0;
   private pendingWideGamutAfterHero: boolean = false;
+  private deferredPipSyncAfterTransition: boolean = false;
+  private pendingRelatedAfterTransition: VideoCardItem[] | null = null;
+  private pendingRelatedBvidAfterTransition: string = '';
+  private pendingRelatedSeqAfterTransition: number = 0;
+  private pendingDanmakuSegAfterTransition: DanmakuItem[] | null = null;
+  private pendingDanmakuCidAfterTransition: number = 0;
   private latestTimeUpdateMs: number = 0;
   private lastContinueSyncTs: number = 0;
   private progressPersistedOnExit: boolean = false;
@@ -295,6 +300,7 @@ export struct PlayerPage {
   private deferredFsQualityTimer: number = -1;
   private lastNonFullscreenRelatedCols: number = 1;
   private lastNonFullscreenCompactPanel: boolean = false;
+  private lastNonFullscreenBottomDual: boolean = false;
   private exitingToMiniWindow: boolean = false;
   private heroPopTargetPip: boolean = false;
   private popCommitted: boolean = false;
@@ -359,6 +365,11 @@ export struct PlayerPage {
     { id: 'comments', label: '评论' },
     { id: 'ai', label: 'AI 总结' }
   ];
+  @State private dualRightTabDisplay: SegmentOption[] = [
+    { id: 'comments', label: '评论' },
+    { id: 'ai', label: 'AI 总结' }
+  ];
+  @State @Watch('onPlayerBottomFabDepsChange') private dualRightTab: string = 'comments';
   @State private tripleCharging: boolean = false;
   @State private cachingOffline: boolean = false;
 
@@ -765,6 +776,8 @@ export struct PlayerPage {
   private castUnsub: (() => void) | null = null;
   private panelSwiperCtrl: SwiperController = new SwiperController();
   private panelSwiperInitIdx: number = 0;
+  private dualRightSwiperCtrl: SwiperController = new SwiperController();
+  private dualRightSwiperInitIdx: number = 0;
   private initialSessionBooted: boolean = false;
   private pendingSecondaryLoad: (() => void) | null = null;
   private secondaryFallbackTimer: number = -1;
@@ -781,6 +794,16 @@ export struct PlayerPage {
     this.pendingDetailAfterHero = null;
     this.pendingDetailCidAfterHero = 0;
     this.pendingDetailSeqAfterHero = 0;
+    this.deferredPipSyncAfterTransition = false;
+    this.pendingRelatedAfterTransition = null;
+    this.pendingRelatedBvidAfterTransition = '';
+    this.pendingRelatedSeqAfterTransition = 0;
+    this.pendingDanmakuSegAfterTransition = null;
+    this.pendingDanmakuCidAfterTransition = 0;
+    if (this.deferredVolumeInitTimer >= 0) {
+      clearTimeout(this.deferredVolumeInitTimer);
+      this.deferredVolumeInitTimer = -1;
+    }
     if (this.secondaryFallbackTimer >= 0) {
       clearTimeout(this.secondaryFallbackTimer);
       this.secondaryFallbackTimer = -1;
@@ -827,21 +850,37 @@ export struct PlayerPage {
   }
 
   private deferredServicesBooted: boolean = false;
+  private deferredVolumeInitTimer: number = -1;
+
+  private isFullscreenTransitionBusy(): boolean {
+    return this.pendingEnterFsToLandscape || this.pendingExitFsToPortrait || this.isOrientationTransitioning || this.windowRotating;
+  }
 
   private ensureDeferredPlayerServices(): void {
-    if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
+    if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed || this.deferredVolumeInitTimer >= 0) {
       return;
     }
-    this.deferredServicesBooted = true;
-    this.initSystemVolume();
+    // 延后错峰初始化 AudioKit 音量监听，避开首次开播与下滑全屏旋转关键帧，实际音量手势时仍按需立即就绪
+    this.deferredVolumeInitTimer = setTimeout(() => {
+      this.deferredVolumeInitTimer = -1;
+      if (this.deferredServicesBooted || !this.pageActive || this.pageDisposed) {
+        return;
+      }
+      if (this.heroPushRunning || this.isFullscreenTransitionBusy()) {
+        this.ensureDeferredPlayerServices();
+        return;
+      }
+      this.deferredServicesBooted = true;
+      this.initSystemVolume();
+    }, 900);
   }
 
   private flushPendingSecondaryLoads(): void {
     if (!this.pageActive || this.pageDisposed) {
       return;
     }
-    // 一镜到底进场动画在途时延后释放次要请求与音量监听 IPC，避免动画中段突发 6+ 路重排/解析导致掉帧
-    if (this.heroPushRunning) {
+    // 一镜到底进场或全屏旋转在途时延后释放次要请求，避免关键帧突发 6+ 路重排/解析导致首帧与全屏卡顿
+    if (this.heroPushRunning || this.isFullscreenTransitionBusy()) {
       this.secondaryDeferredForHero = true;
       return;
     }
@@ -870,7 +909,7 @@ export struct PlayerPage {
     sessionSeq: number
   ): void {
     this.clearPendingSecondaryLoads();
-    if ((immediate || this.firstFrameReady) && !this.heroPushRunning) {
+    if ((immediate || this.firstFrameReady) && !this.heroPushRunning && !this.isFullscreenTransitionBusy()) {
       this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg, sessionSeq);
       return;
     }
@@ -898,6 +937,108 @@ export struct PlayerPage {
     return 0;
   }
 
+  private dualRightTabIndexOf(id: string): number {
+    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
+      if (this.dualRightTabDisplay[i].id === id) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private effectiveDualRightTab(): string {
+    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
+      if (this.dualRightTabDisplay[i].id === this.dualRightTab) {
+        return this.dualRightTab;
+      }
+    }
+    for (let i = 0; i < this.dualRightTabDisplay.length; i++) {
+      if (this.dualRightTabDisplay[i].id === 'comments') {
+        return 'comments';
+      }
+    }
+    return this.dualRightTabDisplay.length > 0 ? this.dualRightTabDisplay[0].id : 'comments';
+  }
+
+  private applyDualRightTab(nextId: string, animateStage: boolean = true): void {
+    const prevTab: string = this.dualRightTab;
+    const willExpandCollapsed: boolean = nextId !== 'comments' && this.videoCollapsed;
+    const applyRight = (): void => {
+      this.dualRightTab = nextId;
+      this.activeTab = nextId;
+      this.panelSwiperInitIdx = this.panelTabIndexOf(nextId);
+      if (willExpandCollapsed) {
+        this.videoCollapsed = false;
+        this.videoCollapsedKeepWhilePlaying = false;
+        this.controlsVisible = true;
+        this.stageH = this.effectiveStageH();
+        this.clampVideoPan();
+      }
+    };
+    if (prevTab === nextId && !willExpandCollapsed) {
+      if (this.activeTab !== nextId) {
+        this.activeTab = nextId;
+        this.panelSwiperInitIdx = this.panelTabIndexOf(nextId);
+      }
+      return;
+    }
+    if (animateStage && willExpandCollapsed) {
+      try {
+        this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, applyRight);
+        return;
+      } catch (_e) {
+      }
+    }
+    applyRight();
+  }
+
+  private selectDualRightTab(id: string, animate: boolean = true): void {
+    const idx: number = this.dualRightTabIndexOf(id);
+    if (idx < 0 || idx >= this.dualRightTabDisplay.length) {
+      return;
+    }
+    const targetId: string = this.dualRightTabDisplay[idx].id;
+    this.dualRightSwiperInitIdx = idx;
+    this.applyDualRightTab(targetId, animate);
+    if (this.dualRightTabDisplay.length > 1) {
+      try {
+        this.dualRightSwiperCtrl.changeIndex(idx, animate);
+      } catch (_e) {
+      }
+    }
+    if (targetId === 'comments' && this.pendingSecondaryLoad !== null) {
+      this.flushPendingSecondaryLoads();
+    }
+    if (targetId === 'related' && this.related.length > 0) {
+      this.triggerRelatedEnterAnim(60);
+    }
+    if (targetId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+      void this.loadAiSummary();
+    }
+  }
+
+  private syncDualColumnLayoutState(): void {
+    const validRight: string = this.effectiveDualRightTab();
+    if (this.dualRightTab !== validRight) {
+      this.dualRightTab = validRight;
+    }
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(validRight);
+    this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    if (this.isBottomDualColumnPanel()) {
+      if (this.pendingSecondaryLoad !== null) {
+        this.flushPendingSecondaryLoads();
+      }
+      if (validRight === 'ai' && this.aiSummary === null && !this.aiLoading) {
+        void this.loadAiSummary();
+      }
+    }
+    this.syncPlayerBottomFabState(false);
+  }
+
+  private onBottomDualColumnChange(): void {
+    this.syncDualColumnLayoutState();
+  }
+
   private applyActivePanelTab(nextId: string, animateStage: boolean = true): void {
     const prevTab: string = this.activeTab;
     if (prevTab === nextId) {
@@ -910,6 +1051,8 @@ export struct PlayerPage {
         this.videoCollapsed = false;
         this.videoCollapsedKeepWhilePlaying = false;
         this.controlsVisible = true;
+        this.stageH = this.effectiveStageH();
+        this.clampVideoPan();
       }
     };
     if (animateStage && willExpandCollapsed) {
@@ -923,6 +1066,19 @@ export struct PlayerPage {
   }
 
   private selectPanelTab(id: string, animate: boolean = true): void {
+    if (this.isBottomDualColumnPanel()) {
+      if (id === 'intro') {
+        this.activeTab = 'intro';
+        this.panelSwiperInitIdx = this.panelTabIndexOf('intro');
+        try {
+          this.introScroller.scrollEdge(Edge.Top);
+        } catch (_e) {
+        }
+        return;
+      }
+      this.selectDualRightTab(id, animate);
+      return;
+    }
     const idx: number = this.panelTabIndexOf(id);
     if (idx >= 0 && idx < this.panelTabs.length) {
       this.panelSwiperInitIdx = idx;
@@ -1140,8 +1296,6 @@ export struct PlayerPage {
     this.pageActive = true;
     this.pageDisposed = false;
     this.enteringPip = false;
-    this.pipEnteringCurtain = false;
-    AppStorage.setOrCreate('pipBgCurtainActive', false);
     this.openingInAppPip = false;
     this.adoptedFromInAppPip = false;
     const cfg: AppSettings = PrefsStore.settings();
@@ -1223,6 +1377,9 @@ export struct PlayerPage {
       this.vrCtrl.setGyroEnabled(this.vrGyroOn);
     }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.dualRightTab = this.activeTab !== 'intro' ? this.activeTab : 'comments';
+    this.dualRightTab = this.effectiveDualRightTab();
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.dualRightTab);
     this.lastLargeScreen = SafeArea.isLargeScreenFormFactor();
     this.lastFoldDisplayMode = AppStorage.get<number>('foldDisplayMode') ?? 0;
     this.lastFoldState = AppStorage.get<string>('foldState') ?? 'folded';
@@ -1610,8 +1767,6 @@ export struct PlayerPage {
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
-    this.pipEnteringCurtain = false;
-    AppStorage.setOrCreate('pipBgCurtainActive', false);
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearHeroTimers();
@@ -1678,6 +1833,9 @@ export struct PlayerPage {
     }
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+    if (!SafeArea.isPlayerOrientationManaged()) {
+      HomeRcmdCache.onPlayerRouteExited();
+    }
     if (this.isFullscreen) {
       void SafeArea.setFullscreenPlayer(false, false, false, true);
     } else {
@@ -1943,7 +2101,7 @@ export struct PlayerPage {
   }
 
   private flushPostHeroDeferredWork(): void {
-    if (this.pageDisposed || !this.pageActive || this.heroActive || this.heroPushRunning) {
+    if (this.pageDisposed || !this.pageActive || this.heroActive || this.heroPushRunning || this.isFullscreenTransitionBusy()) {
       return;
     }
     if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
@@ -1964,15 +2122,42 @@ export struct PlayerPage {
     if (deferredDetail !== null && deferredSeq === this.videoSessionSeq && deferredDetail.bvid === this.currentBvid) {
       this.applyLoadedDetail(deferredDetail, deferredCid);
     }
+    const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
+    const deferredRelBvid: string = this.pendingRelatedBvidAfterTransition;
+    const deferredRelSeq: number = this.pendingRelatedSeqAfterTransition;
+    this.pendingRelatedAfterTransition = null;
+    this.pendingRelatedBvidAfterTransition = '';
+    this.pendingRelatedSeqAfterTransition = 0;
+    if (deferredRelated !== null && deferredRelSeq === this.videoSessionSeq && deferredRelBvid === this.currentBvid) {
+      this.related = deferredRelated;
+      if (deferredRelated.length > 0 && !this.isFullscreen) {
+        this.triggerRelatedEnterAnim(72);
+      }
+    }
+    const deferredDm: DanmakuItem[] | null = this.pendingDanmakuSegAfterTransition;
+    const deferredDmCid: number = this.pendingDanmakuCidAfterTransition;
+    this.pendingDanmakuSegAfterTransition = null;
+    this.pendingDanmakuCidAfterTransition = 0;
+    if (deferredDm !== null && deferredDm.length > 0 && deferredDmCid === this.currentCid) {
+      const merged: DanmakuItem[] = this.danmakus.concat(deferredDm);
+      merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+      this.danmakus = merged;
+      this.dmHitBridge.setItems(merged);
+      this.tryBuildLocalHighEnergy();
+    }
     if (this.secondaryDeferredForHero) {
       this.secondaryDeferredForHero = false;
       this.flushPendingSecondaryLoads();
+    }
+    if (this.deferredPipSyncAfterTransition) {
+      this.deferredPipSyncAfterTransition = false;
+      this.syncAutoSystemPiP();
     }
   }
 
   private stageCoverFit(): ImageFit {
     const w: number = this.rootBoxW > 100 ? this.rootBoxW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
-    const h: number = this.portraitStageHeight();
+    const h: number = this.activePortraitStageHeight();
     if (this.heroPopTargetPip) {
       return ImageFit.Contain;
     }
@@ -2007,8 +2192,10 @@ export struct PlayerPage {
     this.heroPanelOpacity = 1;
     this.heroOverlayOpacity = 1;
     this.heroShellOpacity = 1;
-    if (!this.pageDisposed && !this.popCommitted &&
+    if (!this.pageDisposed && !this.popCommitted && !this.isFullscreenTransitionBusy() &&
       (this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero || this.pendingWideGamutAfterHero ||
+        this.pendingRelatedAfterTransition !== null || this.pendingDanmakuSegAfterTransition !== null ||
+        this.deferredPipSyncAfterTransition ||
         (this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs))) {
       this.heroPostSettleTimer = setTimeout(() => {
         this.heroPostSettleTimer = -1;
@@ -2337,8 +2524,8 @@ export struct PlayerPage {
       (PrefsStore.settings().hdrPlayEnabled || isHdrQuality(this.currentQuality));
     this.isHdrActive = allowBoost;
     if (allowBoost && this.pageActive && !this.appBackgrounded) {
-      if (this.heroPushRunning) {
-        // 延后至进场一镜到底落定后再切换窗口广色域，避免动画中段触发 RenderService 全屏色域重配掉帧
+      if (this.heroPushRunning || this.isFullscreenTransitionBusy()) {
+        // 延后至进场一镜到底或全屏旋转落定后再切换窗口广色域，避免动画中段触发 RenderService 全屏色域重配掉帧
         this.pendingWideGamutAfterHero = true;
         return;
       }
@@ -2509,11 +2696,14 @@ export struct PlayerPage {
     return winW;
   }
 
-  /** 同步计算当前舞台逻辑高度（与 Flex 舞台尺寸表达式严格对齐，消除旋转首帧 XComponent 越界与二次补动画） */
+  /** 同步计算当前舞台逻辑高度（与 Flex 舞台尺寸表达式严格对齐，消除旋转首帧及短屏评论态 XComponent 越界裁切） */
   private effectiveStageH(): number {
     const winH: number = this.winHeightVp > 100 ? this.winHeightVp : (this.stageH > 100 ? this.stageH : 844);
     if (this.isFullscreen || this.isWideSplitLayout()) {
       return winH;
+    }
+    if (!this.isVideoCollapsedActive()) {
+      return this.activePortraitStageHeight();
     }
     return this.portraitStageHeight();
   }
@@ -2858,6 +3048,53 @@ export struct PlayerPage {
       this.isPortraitSplitLayout();
   }
 
+  /**
+   * 折叠屏/大屏展开态视频下方双栏布局（左简介与推荐、右评论区）：
+   * - 由设置项 `playerBottomDualColumn` 控制（默认关闭，不影响单屏直板机与横屏左右分栏）；
+   * - 全屏期间复用退出前状态，避免隐藏保活子树在旋转首帧销毁重建。
+   */
+  private isBottomDualColumnPanel(): boolean {
+    if (this.isFullscreen) {
+      return this.lastNonFullscreenBottomDual;
+    }
+    const hasHeightRoom: boolean = !isCompactHeight(this.panelWinH) ||
+      (this.panelWinH >= 420 && isSquareOrWideScreen(this.panelWinW, this.panelWinH));
+    const dual: boolean = this.playerBottomDualColumn &&
+      !this.isWideSplitLayout() &&
+      this.param.isLive !== true &&
+      this.hasPanelTab('comments') &&
+      this.panelWinW >= BREAKPOINT_SM_END &&
+      hasHeightRoom;
+    this.lastNonFullscreenBottomDual = dual;
+    return dual;
+  }
+
+  private bottomDualLeftWidth(): number {
+    const w: number = this.panelWinW > 100 ? this.panelWinW : 664;
+    return Math.round(w * 0.48);
+  }
+
+  private bottomDualRightWidth(): number {
+    const w: number = this.panelWinW > 100 ? this.panelWinW : 664;
+    return Math.max(260, w - this.bottomDualLeftWidth());
+  }
+
+  private isCompactDualLeft(): boolean {
+    return this.bottomDualLeftWidth() < 360;
+  }
+
+  private isCompactDualRight(): boolean {
+    return this.bottomDualRightWidth() < 360;
+  }
+
+  private showDualRightDanmakuLabel(): boolean {
+    return this.bottomDualRightWidth() >= 380 || this.dualRightTabDisplay.length <= 1;
+  }
+
+  private isFabAnchoredLeft(): boolean {
+    return !this.isBottomDualColumnPanel() && this.isGripLeft();
+  }
+
   private splitStageWidth(): number {
     const w: number = this.winWidthVp > 100 ? this.winWidthVp : 840;
     if (this.isPortraitSplitLayout()) {
@@ -2913,7 +3150,9 @@ export struct PlayerPage {
     if (this.isFullscreen) {
       return this.lastNonFullscreenRelatedCols;
     }
-    const cols: number = this.isWideSplitLayout() ? 1 : resolveListColumns(this.panelWinW);
+    const cols: number = (this.isWideSplitLayout() || this.isBottomDualColumnPanel())
+      ? 1
+      : resolveListColumns(this.panelWinW);
     this.lastNonFullscreenRelatedCols = cols;
     return cols;
   }
@@ -2955,12 +3194,15 @@ export struct PlayerPage {
   }
 
   private canCollapseVideoForComments(): boolean {
+    const commentsVisible: boolean = this.isBottomDualColumnPanel()
+      ? this.effectiveDualRightTab() === 'comments'
+      : this.activeTab === 'comments';
     return !this.isFullscreen &&
       !this.isWideSplitLayout() &&
       !this.heroActive &&
       !this.heroPushRunning &&
       this.param.isLive !== true &&
-      this.activeTab === 'comments' &&
+      commentsVisible &&
       this.isVideoIdleForCommentCollapse();
   }
 
@@ -3368,7 +3610,10 @@ export struct PlayerPage {
       return this.handlePlayerShortcutAction(action);
     });
     KeyboardShortcuts.registerRefreshHandler(this.shortcutId, (): boolean => {
-      if (this.activeTab === 'comments' && !this.commentsLoading) {
+      const commentsVisible: boolean = this.isBottomDualColumnPanel()
+        ? this.effectiveDualRightTab() === 'comments'
+        : this.activeTab === 'comments';
+      if (commentsVisible && !this.commentsLoading) {
         Haptics.soft();
         void this.reloadComments(this.commentSortMode);
         return true;
@@ -4096,7 +4341,7 @@ export struct PlayerPage {
     if (cfg.autoRotatePlayer) {
       this.syncAutoFullscreenFromWindow(true);
     }
-    this.syncPlayerBottomFabState(false);
+    this.syncDualColumnLayoutState();
   }
 
   private onAppForegroundResume(): void {
@@ -4104,11 +4349,14 @@ export struct PlayerPage {
       return;
     }
     this.appBackgrounded = false;
-    this.pipEnteringCurtain = false;
-    AppStorage.setOrCreate('pipBgCurtainActive', false);
+    if (!this.heroActive && (this.heroPanelOpacity < 1 || this.heroPopPanelHidden)) {
+      this.heroPanelOpacity = 1;
+      this.heroPopPanelHidden = false;
+    }
     if (this.avCtrl !== null && !this.avCtrl.isPipActive()) {
       this.enteringPip = false;
     }
+    SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
     SafeArea.scheduleSettledInsetsRefresh();
     this.syncKeepScreenOnState(true);
     this.syncGravitySensorWatch();
@@ -7564,7 +7812,7 @@ export struct PlayerPage {
       resolvedCidNow,
       cmtOid,
       cfg,
-      !willAutoPlay || this.playError !== '' || this.activeTab === 'comments',
+      !willAutoPlay || this.playError !== '' || this.activeTab === 'comments' || this.isBottomDualColumnPanel(),
       sessionSeq
     );
   }
@@ -7580,8 +7828,8 @@ export struct PlayerPage {
     if (this.avCtrl !== null && this.param.isLive !== true) {
       this.avCtrl.setMetadata(detail.title !== '' ? detail.title : this.resolveAvSessionTitle(), detail.ownerName, detail.cover, this.durationMs);
     }
-    // 进场一镜到底动画在途时延后提交重型简介/合集/分P 节点与本地历史落盘，避免动画中段突发大规模重建掉帧
-    if (this.heroPushRunning && !this.pageDisposed) {
+    // 进场一镜到底或全屏旋转在途时延后提交重型简介/合集/分P 节点与本地历史落盘，避免动画中段突发大规模重建与磁盘 IO 掉帧
+    if ((this.heroPushRunning || this.isFullscreenTransitionBusy()) && !this.pageDisposed) {
       this.pendingDetailAfterHero = detail;
       this.pendingDetailCidAfterHero = nextCid;
       this.pendingDetailSeqAfterHero = this.videoSessionSeq;
@@ -7693,8 +7941,14 @@ export struct PlayerPage {
       this.restoredRelatedBvid = '';
       void BiliVideoApi.fetchRelated(bvid).then((list: VideoCardItem[]) => {
         if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+          if (this.isFullscreenTransitionBusy()) {
+            this.pendingRelatedAfterTransition = list;
+            this.pendingRelatedBvidAfterTransition = bvid;
+            this.pendingRelatedSeqAfterTransition = sessionSeq;
+            return;
+          }
           this.related = list;
-          if (list.length > 0) {
+          if (list.length > 0 && !this.isFullscreen) {
             this.triggerRelatedEnterAnim(72);
           }
         }
@@ -7714,7 +7968,10 @@ export struct PlayerPage {
         ? this.detail.aid
         : (bvid === this.param.bvid ? this.param.aid : 0));
     void this.loadAuxiliaryMeta(bvid, activeCid, aidForMeta);
-    if (this.activeTab === 'ai' && cfg.aiSummaryOn && this.aiSummary === null) {
+    const aiActiveNow: boolean = this.isBottomDualColumnPanel()
+      ? this.effectiveDualRightTab() === 'ai'
+      : this.activeTab === 'ai';
+    if (aiActiveNow && cfg.aiSummaryOn && this.aiSummary === null) {
       void this.loadAiSummary();
     }
     if (this.danmakuOn || cfg.danmakuHighEnergyMode === 'gaussian' ||
@@ -7976,6 +8233,15 @@ export struct PlayerPage {
     this.loadedDmSegments.add(segIdx);
     const segList: DanmakuItem[] = await BiliDanmakuApi.fetchSegment(cid, segIdx);
     if (segList.length > 0 && cid === this.currentCid) {
+      if (this.isFullscreenTransitionBusy()) {
+        if (this.pendingDanmakuCidAfterTransition === cid && this.pendingDanmakuSegAfterTransition !== null) {
+          this.pendingDanmakuSegAfterTransition = this.pendingDanmakuSegAfterTransition.concat(segList);
+        } else {
+          this.pendingDanmakuCidAfterTransition = cid;
+          this.pendingDanmakuSegAfterTransition = segList;
+        }
+        return;
+      }
       const merged: DanmakuItem[] = this.danmakus.concat(segList);
       merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
       this.danmakus = merged;
@@ -8779,7 +9045,7 @@ export struct PlayerPage {
       return;
     }
     this.reconcileFoldOrientation(false);
-    this.syncPlayerBottomFabState(false);
+    this.syncDualColumnLayoutState();
   }
 
   private reconcileFoldOrientation(fromLifecycle: boolean): void {
@@ -8906,6 +9172,7 @@ export struct PlayerPage {
     if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
       this.currentMs = this.latestTimeUpdateMs;
     }
+    this.flushPostHeroDeferredWork();
   }
 
   private beginOrientationTransition(durationMs: number = 380): void {
@@ -8929,6 +9196,7 @@ export struct PlayerPage {
         if (!this.isDraggingSlider && this.latestTimeUpdateMs > 0 && this.latestTimeUpdateMs !== this.currentMs) {
           this.currentMs = this.latestTimeUpdateMs;
         }
+        this.flushPostHeroDeferredWork();
       }
     }, durationMs);
   }
@@ -9028,6 +9296,7 @@ export struct PlayerPage {
     this.resetTransientGestureState();
     this.dismissPickedDanmaku();
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.effectiveDualRightTab());
     this.infoPanelMounted = true;
     this.isFullscreen = false;
     this.screenLocked = false;
@@ -9035,9 +9304,9 @@ export struct PlayerPage {
     this.stageW = this.effectiveStageW();
     this.stageH = this.effectiveStageH();
     this.syncKeepScreenOnState(true);
-    this.syncPlayerBottomFabState(false);
+    this.syncDualColumnLayoutState();
     this.resetVideoZoom(false);
-    if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
+    if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
       this.flushPendingSecondaryLoads();
     }
     if (this.param.isLive === true) {
@@ -9121,7 +9390,7 @@ export struct PlayerPage {
     if (Math.abs(targetStageH - this.stageH) >= 1) {
       this.stageH = targetStageH;
     }
-    this.syncPlayerBottomFabState(false);
+    this.syncDualColumnLayoutState();
   }
 
   private syncAutoFullscreenFromWindow(isInitial: boolean): void {
@@ -9210,6 +9479,7 @@ export struct PlayerPage {
       this.videoCollapsedKeepWhilePlaying = false;
     }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.effectiveDualRightTab());
     this.settleHeroIfActiveForRotation();
     const cfg: AppSettings = PrefsStore.settings();
     const isPortFs: boolean = (fromRotation && targetFullscreen)
@@ -9293,7 +9563,7 @@ export struct PlayerPage {
       if (fromRotation && cfg.autoRotateReturnComments && this.param.isLive !== true && this.hasPanelTab('comments')) {
         this.selectPanelTab('comments', false);
       }
-      if (this.activeTab === 'comments' && this.pendingSecondaryLoad !== null) {
+      if ((this.activeTab === 'comments' || this.isBottomDualColumnPanel()) && this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
       }
       if (this.param.isLive === true) {
@@ -9460,10 +9730,6 @@ export struct PlayerPage {
     });
   }
 
-  private isPipCurtainActive(): boolean {
-    return this.pipEnteringCurtain || this.pipBgCurtainActive;
-  }
-
   private bindAvPipStateListener(): void {
     if (this.avCtrl === null) {
       return;
@@ -9473,12 +9739,9 @@ export struct PlayerPage {
         return;
       }
       this.enteringPip = active;
-      this.pipEnteringCurtain = active;
       if (active) {
-        SafeArea.syncWindowBackground('#000000', false);
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
       } else {
-        AppStorage.setOrCreate('pipBgCurtainActive', false);
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
         SafeArea.scheduleSettledInsetsRefresh();
         if (this.pageActive && !this.appBackgrounded && !this.popCommitted) {
@@ -9508,6 +9771,11 @@ export struct PlayerPage {
       return;
     }
     const enable: boolean = this.shouldArmAutoSystemPiP();
+    if (enable && this.isFullscreenTransitionBusy()) {
+      this.deferredPipSyncAfterTransition = true;
+      return;
+    }
+    this.deferredPipSyncAfterTransition = false;
     void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, 'balabala_nav_root');
   }
 
@@ -9537,8 +9805,6 @@ export struct PlayerPage {
       return;
     }
     this.enteringPip = true;
-    this.pipEnteringCurtain = true;
-    SafeArea.syncWindowBackground('#000000', false);
     SafeArea.stopGravityRotationWatch(this.playerOrientToken);
     void this.avCtrl.startPiP(this.xController, 'balabala_nav_root').then((ok: boolean) => {
       if (this.pageDisposed) {
@@ -9546,8 +9812,6 @@ export struct PlayerPage {
       }
       if (!ok) {
         this.enteringPip = false;
-        this.pipEnteringCurtain = false;
-        AppStorage.setOrCreate('pipBgCurtainActive', false);
         SafeArea.syncWindowBackground(this.isFullscreen ? '#000000' : Tokens.bg, false);
         if (PrefsStore.settings().inAppPipEnabled && this.canOpenInAppMiniWindow()) {
           void this.openInAppMiniWindow(false, '当前窗口暂不支持系统画中画，已切入应用内小窗');
@@ -11604,7 +11868,14 @@ export struct PlayerPage {
 
   private syncCommentTabLabel(): void {
     const label: string = this.commentTabLabel();
-    let changed: boolean = this.panelTabDisplay.length !== this.panelTabs.length;
+    let expectedDualRightCount: number = 0;
+    for (let i = 0; i < this.panelTabs.length; i++) {
+      if (this.panelTabs[i].id !== 'intro') {
+        expectedDualRightCount += 1;
+      }
+    }
+    let changed: boolean = this.panelTabDisplay.length !== this.panelTabs.length ||
+      this.dualRightTabDisplay.length !== expectedDualRightCount;
     if (!changed) {
       for (let i = 0; i < this.panelTabs.length; i++) {
         const expectedLabel: string = this.panelTabs[i].id === 'comments' ? label : this.panelTabs[i].label;
@@ -11618,22 +11889,35 @@ export struct PlayerPage {
       return;
     }
     const next: SegmentOption[] = [];
+    const nextDualRight: SegmentOption[] = [];
     for (let i = 0; i < this.panelTabs.length; i++) {
       const t: SegmentOption = this.panelTabs[i];
-      if (t.id === 'comments') {
-        next.push({ id: t.id, label: label });
-      } else {
-        next.push(t);
+      const item: SegmentOption = t.id === 'comments' ? { id: t.id, label: label } : t;
+      next.push(item);
+      if (item.id !== 'intro') {
+        nextDualRight.push(item);
       }
     }
     this.panelTabDisplay = next;
+    this.dualRightTabDisplay = nextDualRight;
+    const validRight: string = this.effectiveDualRightTab();
+    if (this.dualRightTab !== validRight) {
+      this.dualRightTab = validRight;
+    }
+    this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(validRight);
   }
 
   private isCommentComposeFabVisible(): boolean {
-    return this.activeTab === 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight();
+    const commentsVisible: boolean = this.isBottomDualColumnPanel()
+      ? this.effectiveDualRightTab() === 'comments'
+      : this.activeTab === 'comments';
+    return commentsVisible && this.param.isLive !== true && !this.isCompactPanelHeight();
   }
 
   private isQuickCommentsFabVisible(): boolean {
+    if (this.isBottomDualColumnPanel()) {
+      return false;
+    }
     return this.activeTab !== 'comments' && this.param.isLive !== true && !this.isCompactPanelHeight() && this.smartGripOn && this.introScrolled;
   }
 
@@ -11754,10 +12038,11 @@ export struct PlayerPage {
 
   private playerPanelHeaderHeight(): number {
     const topPad: number = this.playerPanelHeaderTopPad();
-    if (this.activeTab === 'comments') {
+    const effTab: string = this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() : this.activeTab;
+    if (effTab === 'comments') {
       return this.isShortCommentViewport() ? (topPad + 48) : (topPad + 98);
     }
-    if (this.activeTab === 'ai') {
+    if (effTab === 'ai') {
       return topPad + 98;
     }
     return topPad + 54;
@@ -11797,243 +12082,29 @@ export struct PlayerPage {
       }
 
       Column({ space: 8 }) {
-        // 第一行：简介 / 评论（附数量） / AI 总结 分段胶囊 + 下载圆钮 + 发弹幕胶囊
-        Row({ space: 6 }) {
+        // 第一行：单栏为完整分页胶囊，下方双栏时左 48% 展示「简介」悬浮胶囊、右 52% 展示「评论/AI」胶囊 + 下载/发弹幕
+        if (this.isBottomDualColumnPanel()) {
           Row() {
-            SlidingSegment({
-              options: this.panelTabDisplay,
-              selected: this.activeTab,
-              compact: true,
-              floatingGlass: true,
-              inMaterialScope: true,
-              scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
-              sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
-              onSelect: (id: string) => {
-                this.selectPanelTab(id, true);
-              }
-            })
-          }
-          .layoutWeight(1)
-          .hitTestBehavior(HitTestMode.Transparent)
-
-          if (this.param.isLive !== true) {
-            Row({ space: 6 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                if (this.cachingOffline) {
-                  LoadingProgress().width(15).height(15).color(Tokens.accent)
-                } else {
-                  SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                    .fontSize(17)
-                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                }
-              }
-              .width(36)
-              .height(36)
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .accessibilityText('下载缓存')
-              .onClick(() => {
-                this.openDownloadSheet();
-              })
-
-              Row({ space: 4 }) {
-                SymbolGlyph($r('sys.symbol.message'))
-                  .fontSize(14)
-                  .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                if (!this.isCompactSplitPanel()) {
-                  Text('发弹幕')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            Row() {
+              Row({ space: 5 }) {
+                Row()
+                  .width(3)
+                  .height(12)
+                  .borderRadius(1.5)
+                  .backgroundColor(Tokens.accent)
+                Text('简介')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .maxLines(1)
+                if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
+                  Text('· 推荐')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
                     .maxLines(1)
                 }
               }
-              .width(this.isCompactSplitPanel() ? 36 : undefined)
               .height(36)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-              .padding(this.isCompactSplitPanel() ? 0 : { left: 11, right: 11 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-              .accessibilityText('发送弹幕')
-              .onClick(() => {
-                Haptics.tap();
-                this.dmSheetOpen = true;
-              })
-            }
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.Transparent)
-          }
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-        .hitTestBehavior(HitTestMode.Transparent)
-
-        // 评论页第二行：按热度/按时间分段胶囊 + 记笔记胶囊（外屏/短屏模式纳入列表首项随正文滚动，释放悬浮顶栏高度）
-        if (this.activeTab === 'comments' && !this.isShortCommentViewport()) {
-          Row({ space: 8 }) {
-            SlidingSegment({
-              options: COMMENT_SORT_TABS,
-              selected: String(this.commentSortMode),
-              compact: true,
-              floatingGlass: true,
-              inMaterialScope: true,
-              sizePreset: 'compact',
-              onSelect: (id: string) => {
-                const mode: number = id === '2' ? 2 : 3;
-                if (this.commentSortMode !== mode) {
-                  void this.reloadComments(mode);
-                }
-              }
-            })
-
-            Blank()
-              .hitTestBehavior(HitTestMode.None)
-
-            if (this.param.isLive !== true || this.isCompactPanelHeight()) {
-              Row({ space: 6 }) {
-                if (this.canManualToggleVideoCollapse()) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph(this.isVideoCollapsedActive() ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
-                      .fontSize(13)
-                      .fontColor([this.isVideoCollapsedActive()
-                        ? Tokens.accent
-                        : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                    if (!this.isCompactSplitPanel()) {
-                      Text(this.isVideoCollapsedActive() ? '展开视频' : '收起视频')
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.isVideoCollapsedActive()
-                          ? Tokens.accent
-                          : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                        .maxLines(1)
-                    }
-                  }
-                  .id('player_comment_toggle_video_btn')
-                  .width(this.isCompactSplitPanel() ? 33 : undefined)
-                  .height(33)
-                  .justifyContent(FlexAlign.Center)
-                  .alignItems(VerticalAlign.Center)
-                  .padding(this.isCompactSplitPanel() ? 0 : { left: 10, right: 10 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                  .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .accessibilityText(this.isVideoCollapsedActive() ? '展开视频窗口' : '收起视频增大评论区')
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.setVideoCollapsed(!this.videoCollapsed, true, true);
-                  })
-                }
-
-                if (this.param.isLive !== true) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                      .fontSize(13.5)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                    if (!this.isCompactSplitPanel()) {
-                      Text('记笔记')
-                        .fontSize(Tokens.fsCaption)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                        .maxLines(1)
-                    }
-                  }
-                  .width(this.isCompactSplitPanel() ? 33 : undefined)
-                  .height(33)
-                  .justifyContent(FlexAlign.Center)
-                  .alignItems(VerticalAlign.Center)
-                  .padding(this.isCompactSplitPanel() ? 0 : { left: 10, right: 10 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                  .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .flexShrink(0)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .accessibilityText('记笔记')
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.noteSheetOpen = true;
-                  })
-                }
-
-                if (this.isCompactPanelHeight()) {
-                  Row({ space: 3 }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                      .fontSize(12)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                    Text('写评论')
-                      .fontSize(11.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                      .maxLines(1)
-                  }
-                  .height(33)
-                  .padding({ left: 10, right: 10 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                  .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .alignItems(VerticalAlign.Center)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.commentComposeOpen = true;
-                  })
-                }
-              }
-              .alignItems(VerticalAlign.Center)
-              .hitTestBehavior(HitTestMode.Transparent)
-            }
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-          .hitTestBehavior(HitTestMode.Transparent)
-        } else if (this.activeTab === 'ai') {
-          // AI 页第二行：AI 总结 / AI 字幕问答 悬浮胶囊 + 重新总结胶囊
-          Row({ space: 8 }) {
-            SlidingSegment({
-              options: AI_SUB_TABS,
-              selected: this.aiSubMode,
-              compact: true,
-              floatingGlass: true,
-              inMaterialScope: true,
-              sizePreset: 'compact',
-              onSelect: (id: string) => {
-                this.aiSubMode = id;
-              }
-            })
-
-            Blank()
-              .hitTestBehavior(HitTestMode.None)
-
-            if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
-              Row() {
-                Text('重新总结')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                  .maxLines(1)
-              }
-              .height(33)
               .padding({ left: 12, right: 12 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
@@ -12044,10 +12115,375 @@ export struct PlayerPage {
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
-                Haptics.tap();
-                void this.loadAiSummary();
+                Haptics.tick();
+                try {
+                  this.introScroller.scrollEdge(Edge.Top);
+                } catch (_e) {
+                }
               })
             }
+            .layoutWeight(48)
+            .padding({ right: 8 })
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
+
+            Row({ space: 6 }) {
+              Row() {
+                SlidingSegment({
+                  options: this.dualRightTabDisplay,
+                  selected: this.effectiveDualRightTab(),
+                  compact: true,
+                  floatingGlass: true,
+                  inMaterialScope: true,
+                  scrollable: this.isCompactDualRight() || this.dualRightTabDisplay.length >= 3,
+                  sizePreset: this.isCompactDualRight() ? 'compact' : '',
+                  onSelect: (id: string) => {
+                    this.selectDualRightTab(id, true);
+                  }
+                })
+              }
+              .layoutWeight(1)
+              .hitTestBehavior(HitTestMode.Transparent)
+
+              Row({ space: 6 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  if (this.cachingOffline) {
+                    LoadingProgress().width(15).height(15).color(Tokens.accent)
+                  } else {
+                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                      .fontSize(17)
+                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                  }
+                }
+                .width(36)
+                .height(36)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .accessibilityText('下载缓存')
+                .onClick(() => {
+                  this.openDownloadSheet();
+                })
+
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.message'))
+                    .fontSize(14)
+                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                  if (this.showDualRightDanmakuLabel()) {
+                    Text('发弹幕')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                      .maxLines(1)
+                  }
+                }
+                .width(this.showDualRightDanmakuLabel() ? undefined : 36)
+                .height(36)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .padding(this.showDualRightDanmakuLabel() ? { left: 11, right: 11 } : 0)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .accessibilityText('发送弹幕')
+                .onClick(() => {
+                  Haptics.tap();
+                  this.dmSheetOpen = true;
+                })
+              }
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.Transparent)
+            }
+            .layoutWeight(52)
+            .padding({ left: 10 })
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+        } else {
+          Row({ space: 6 }) {
+            Row() {
+              SlidingSegment({
+                options: this.panelTabDisplay,
+                selected: this.activeTab,
+                compact: true,
+                floatingGlass: true,
+                inMaterialScope: true,
+                scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
+                sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
+                onSelect: (id: string) => {
+                  this.selectPanelTab(id, true);
+                }
+              })
+            }
+            .layoutWeight(1)
+            .hitTestBehavior(HitTestMode.Transparent)
+
+            if (this.param.isLive !== true) {
+              Row({ space: 6 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  if (this.cachingOffline) {
+                    LoadingProgress().width(15).height(15).color(Tokens.accent)
+                  } else {
+                    SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                      .fontSize(17)
+                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                  }
+                }
+                .width(36)
+                .height(36)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .accessibilityText('下载缓存')
+                .onClick(() => {
+                  this.openDownloadSheet();
+                })
+
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.message'))
+                    .fontSize(14)
+                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                  if (!this.isCompactSplitPanel()) {
+                    Text('发弹幕')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                      .maxLines(1)
+                  }
+                }
+                .width(this.isCompactSplitPanel() ? 36 : undefined)
+                .height(36)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .padding(this.isCompactSplitPanel() ? 0 : { left: 11, right: 11 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .accessibilityText('发送弹幕')
+                .onClick(() => {
+                  Haptics.tap();
+                  this.dmSheetOpen = true;
+                })
+              }
+              .alignItems(VerticalAlign.Center)
+              .hitTestBehavior(HitTestMode.Transparent)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
+
+        // 评论页第二行：按热度/按时间分段胶囊 + 记笔记胶囊（双栏模式下精准对齐右栏，左栏透传触摸）
+        if ((this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'comments' : this.activeTab === 'comments') && !this.isShortCommentViewport()) {
+          Row() {
+            if (this.isBottomDualColumnPanel()) {
+              Blank()
+                .layoutWeight(48)
+                .hitTestBehavior(HitTestMode.None)
+            }
+            Row({ space: 8 }) {
+              SlidingSegment({
+                options: COMMENT_SORT_TABS,
+                selected: String(this.commentSortMode),
+                compact: true,
+                floatingGlass: true,
+                inMaterialScope: true,
+                sizePreset: 'compact',
+                onSelect: (id: string) => {
+                  const mode: number = id === '2' ? 2 : 3;
+                  if (this.commentSortMode !== mode) {
+                    void this.reloadComments(mode);
+                  }
+                }
+              })
+
+              Blank()
+                .hitTestBehavior(HitTestMode.None)
+
+              if (this.param.isLive !== true || this.isCompactPanelHeight()) {
+                Row({ space: 6 }) {
+                  if (this.canManualToggleVideoCollapse()) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph(this.isVideoCollapsedActive() ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+                        .fontSize(13)
+                        .fontColor([this.isVideoCollapsedActive()
+                          ? Tokens.accent
+                          : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                      if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
+                        Text(this.isVideoCollapsedActive() ? '展开视频' : '收起视频')
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.isVideoCollapsedActive()
+                            ? Tokens.accent
+                            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                          .maxLines(1)
+                      }
+                    }
+                    .id('player_comment_toggle_video_btn')
+                    .width((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 33 : undefined)
+                    .height(33)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .accessibilityText(this.isVideoCollapsedActive() ? '展开视频窗口' : '收起视频增大评论区')
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.setVideoCollapsed(!this.videoCollapsed, true, true);
+                    })
+                  }
+
+                  if (this.param.isLive !== true) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                        .fontSize(13.5)
+                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                      if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
+                        Text('记笔记')
+                          .fontSize(Tokens.fsCaption)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                          .maxLines(1)
+                      }
+                    }
+                    .width((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 33 : undefined)
+                    .height(33)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .flexShrink(0)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .accessibilityText('记笔记')
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.noteSheetOpen = true;
+                    })
+                  }
+
+                  if (this.isCompactPanelHeight()) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+                        .fontSize(12)
+                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                      Text('写评论')
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                        .maxLines(1)
+                    }
+                    .height(33)
+                    .padding({ left: 10, right: 10 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.commentComposeOpen = true;
+                    })
+                  }
+                }
+                .alignItems(VerticalAlign.Center)
+                .hitTestBehavior(HitTestMode.Transparent)
+              }
+            }
+            .layoutWeight(this.isBottomDualColumnPanel() ? 52 : 1)
+            .padding(this.isBottomDualColumnPanel() ? { left: 10 } : 0)
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+        } else if (this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'ai' : this.activeTab === 'ai') {
+          // AI 页第二行：AI 总结 / AI 字幕问答 悬浮胶囊 + 重新总结胶囊
+          Row() {
+            if (this.isBottomDualColumnPanel()) {
+              Blank()
+                .layoutWeight(48)
+                .hitTestBehavior(HitTestMode.None)
+            }
+            Row({ space: 8 }) {
+              SlidingSegment({
+                options: AI_SUB_TABS,
+                selected: this.aiSubMode,
+                compact: true,
+                floatingGlass: true,
+                inMaterialScope: true,
+                sizePreset: 'compact',
+                onSelect: (id: string) => {
+                  this.aiSubMode = id;
+                }
+              })
+
+              Blank()
+                .hitTestBehavior(HitTestMode.None)
+
+              if (this.aiSubMode === 'summary' && this.aiSummary !== null && !this.aiLoading) {
+                Row() {
+                  Text('重新总结')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .maxLines(1)
+                }
+                .height(33)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  void this.loadAiSummary();
+                })
+              }
+            }
+            .layoutWeight(this.isBottomDualColumnPanel() ? 52 : 1)
+            .padding(this.isBottomDualColumnPanel() ? { left: 10 } : 0)
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -12138,7 +12574,7 @@ export struct PlayerPage {
     }
     .width('100%')
     .height('100%')
-    .padding(this.isGripLeft()
+    .padding(this.isFabAnchoredLeft()
       ? { left: 16, right: 14, top: 14, bottom: 16 }
       : { left: 14, right: 16, top: 14, bottom: 16 })
     .clip(false)
@@ -12147,379 +12583,617 @@ export struct PlayerPage {
   }
 
   @Builder
-  playerPanelSwiper(fillHeight: boolean) {
-            Swiper(this.panelSwiperCtrl) {
-              ForEach(this.panelTabs, (tab: SegmentOption) => {
-                if (tab.id === 'intro') {
-              PlayerIntroTabView({
-                hasDetail: this.detail !== null,
-                isLive: this.param.isLive === true,
-                isBangumi: this.detail !== null && this.detail.isBangumi === true,
-                ownerMid: this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
-                ownerName: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
-                ownerFace: this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace,
-                ownerSubtitle: this.ownerSubtitleText(),
-                ownerFollowed: this.ownerFollowed,
-                bangumiFollowed: this.bangumiFollowed,
-                title: this.detail !== null ? this.detail.title : this.param.title,
-                desc: this.detail !== null ? this.detail.desc : '',
-                argueMsg: this.detail !== null && this.detail.argueMsg !== undefined
-                  ? this.detail.argueMsg
-                  : (this.param.argueMsg ?? ''),
-                argueLink: this.detail !== null && this.detail.argueLink !== undefined
-                  ? this.detail.argueLink
-                  : (this.param.argueLink ?? ''),
-                isAigc: this.detail !== null && this.detail.isAigc === true,
-                descExpanded: this.descExpanded,
-                viewCount: this.detail !== null ? this.detail.viewCount : 0,
-                danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,
-                pubdate: this.detail !== null ? this.detail.pubdate : 0,
-                liked: this.liked,
-                coined: this.coined,
-                faved: this.faved,
-                tripleCharging: this.tripleCharging,
-                likeCount: this.likeCount,
-                coinCount: this.detail !== null ? this.detail.coinCount : 0,
-                favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
-                currentBvid: this.currentBvid,
-                currentCid: this.currentCid,
-                currentQuality: this.currentQuality,
-                pages: this.detail !== null ? this.detail.pages : [],
-                currentPartIdx: this.currentPartIndex(),
-                viewPoints: this.viewPoints,
-                activeChapterIdx: this.activeChapterIdx,
-                seasonTitle: this.detail !== null && this.detail.seasonTitle !== undefined ? this.detail.seasonTitle : '',
-                seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
-                currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
-                seasonHasCover: this.seasonEpisodesHaveCover(),
-                videoTags: this.videoTags,
-                related: this.related,
-                relatedCols: this.relatedGridCols(),
-                relatedEntered: this.relatedEntered,
-                panelWinW: this.panelWinW,
-                isCompactSplit: this.isCompactSplitPanel(),
-                isWideSplit: this.isWideSplitLayout(),
-                contentTopPad: this.playerPanelContentTopPadFor('intro'),
-                bottomInset: this.bottomInset,
-                scroller: this.introScroller,
-                onOpenOwnerSpace: () => {
-                  const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
-                  if (mid > 0) {
-                    Haptics.tap();
-                    const p: UpSpaceRouteParam = {
-                      mid: mid,
-                      name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
-                      face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
-                    };
-                    this.stack.pushPathByName('up_space', p);
-                  }
-                },
-                onToggleOwnerFollow: () => {
-                  this.toggleOwnerFollow();
-                },
-                onOpenDanmakuList: () => {
-                  this.openDanmakuListSheet();
-                },
-                onOpenNoticeLink: (url: string) => {
-                  void BiliLinkNavigator.open({
-                    stack: this.stack,
-                    rawUrl: url,
-                    titleHint: '内容说明'
-                  });
-                },
-                onToggleDescExpanded: () => {
-                  Haptics.tick();
-                  this.getUIContext().animateTo(Motion.readingOpts(), () => {
-                    this.descExpanded = !this.descExpanded;
-                  });
-                },
-                onStartTripleCharge: () => {
-                  this.startTripleCharge();
-                },
-                onStopTripleCharge: () => {
-                  this.stopTripleCharge();
-                },
-                onLike: () => {
-                  this.handleLike();
-                },
-                onCoin: () => {
-                  this.handleCoin();
-                },
-                onOpenFavSheet: () => {
-                  this.openFavSheet();
-                },
-                onTriple: () => {
-                  this.handleTriple();
-                },
-                onAddWatchLater: () => {
-                  if (!BiliHttp.hasLoginCookie()) {
-                    Toast.info('登录后即可加入稍后再看');
-                    return;
-                  }
-                  void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
-                    if (ok) {
-                      Haptics.success();
-                      Toast.ok('已加入稍后再看');
-                      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-                    }
-                  });
-                },
-                onOpenEpisodePicker: (kind: string) => {
-                  this.openEpisodePicker(kind);
-                },
-                onSwitchPart: (pt: VideoPagePart) => {
-                  this.switchPart(pt);
-                },
-                onJumpViewPoint: (vp: VideoViewPoint) => {
-                  Haptics.tick();
-                  this.seekAndSync(vp.fromSec * 1000);
-                  Toast.info('跳转分段：' + vp.content);
-                },
-                onSeekToChapter: (vp: VideoViewPoint) => {
-                  this.seekToChapter(vp, false);
-                },
-                onSwitchSeasonEpisode: (ep: VideoSeasonEpisode) => {
-                  this.switchSeasonEpisode(ep);
-                },
-                onOpenTagSearch: (tag: string) => {
-                  HeroTransition.clearPendingSearchSource();
-                  const sp: SearchRouteParam = { initialKeyword: tag };
-                  this.stack.pushPathByName('search', sp);
-                },
-                onOpenRelatedVideo: (v: VideoCardItem) => {
-                  this.switchToVideo(v);
-                },
-                onBlockRelatedUp: (v: VideoCardItem) => {
-                  this.handleRelatedBlockUp(v);
-                },
-                onNotInterestedRelated: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                  this.handleRelatedNotInterested(v, reason);
-                },
-                onIntroScroll: (yOffset: number) => {
-                  const sc: boolean = yOffset > 140;
-                  if (sc !== this.introScrolled) {
-                    this.introScrolled = sc;
-                  }
-                }
-              })
-            } else if (tab.id === 'comments') {
-              PlayerCommentTabView({
-                isLive: this.param.isLive === true,
-                isCompactSplit: this.isCompactSplitPanel(),
-                isCompactHeight: this.isCompactPanelHeight(),
-                isShortPanel: this.isShortCommentViewport(),
-                isPanelImmersive: this.isPlayerPanelImmersiveActive(),
-                videoCollapsed: this.isVideoCollapsedActive(),
-                canToggleVideoCollapse: this.canManualToggleVideoCollapse(),
-                contentTopPad: this.playerPanelContentTopPadFor('comments'),
-                bottomInset: this.bottomInset,
-                commentSortMode: this.commentSortMode,
-                commentsLoading: this.commentsLoading,
-                comments: this.comments,
-                commentClosed: this.commentClosed,
-                commentLoadError: this.commentLoadError,
-                commentFilteredOutCount: this.commentFilteredOutCount,
-                commentHasMore: this.commentHasMore,
-                commentLoadingMore: this.commentLoadingMore,
-                detailReplyCount: this.detail !== null ? this.detail.replyCount : 0,
-                highlightMainRpid: this.highlightMainRpid,
-                expandedCommentIds: this.expandedCommentIds,
-                unfoldedAiCommentIds: this.unfoldedAiCommentIds,
-                aiCommentFilterMode: this.aiCommentFilterMode,
-                aiCommentThreshold: this.aiCommentThreshold,
-                ownerMid: this.resolveCurrentOwnerMid(),
-                scroller: this.commentListScroller,
-                isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
-                onSelectSort: (mode: number) => {
-                  void this.reloadComments(mode);
-                },
-                onOpenNoteSheet: () => {
-                  this.noteSheetOpen = true;
-                },
-                onOpenCommentCompose: () => {
-                  this.commentComposeOpen = true;
-                },
-                onToggleVideoCollapse: () => {
-                  this.setVideoCollapsed(!this.videoCollapsed, true, true);
-                },
-                onReloadComments: () => {
-                  void this.reloadComments(this.commentSortMode);
-                },
-                onLoadMoreComments: () => {
-                  void this.loadMoreComments();
-                },
-                onOpenFilterSettings: () => {
-                  this.stack.pushPathByName('settings_dyn_comment', null);
-                },
-                onUnfoldAiComment: (rpid: string) => {
-                  this.unfoldAiComment(rpid);
-                },
-                onBlockAiCommentUser: (c: CommentItem) => {
-                  this.blockAiCommentUser(c);
-                },
-                onOpenUpSpace: (c: CommentItem) => {
-                  const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
-                  this.stack.pushPathByName('up_space', up);
-                },
-                onOpenCommentLink: (link: CommentJumpLink) => {
-                  this.openCommentLink(link, false);
-                },
-                onToggleCommentExpanded: (rpid: string) => {
-                  this.toggleCommentExpanded(rpid);
-                },
-                onJumpTimestamp: (ts: number) => {
-                  Haptics.tick();
-                  if (this.videoCollapsed) {
-                    this.setVideoCollapsed(false, true);
-                  }
-                  this.seekAndSync(ts * 1000);
-                  Toast.info('已跳转至 ' + Format.duration(ts));
-                },
-                onLikeComment: (c: CommentItem, cIdx: number) => {
-                  this.toggleMainCommentLike(c, cIdx);
-                },
-                onDislikeComment: (c: CommentItem, cIdx: number) => {
-                  this.toggleMainCommentDislike(c, cIdx);
-                },
-                onOpenSubReplies: (c: CommentItem) => {
-                  this.openSubReplies(c);
-                },
-                onTapCommentCard: (c: CommentItem) => {
-                  const now: number = Date.now();
-                  if ((now - this.lastCommentLinkTapAt) < 280 || (now - this.lastCommentLongPressAt) < 450) {
-                    return;
-                  }
-                  this.openSubReplies(c);
-                },
-                onLongPressCopyComment: (c: CommentItem) => {
-                  this.lastCommentLongPressAt = Date.now();
-                  if (Format.copyText(c.content)) {
-                    Haptics.success();
-                    Toast.ok('已复制评论内容');
-                  }
-                },
-                onListTouch: (ev: TouchEvent) => {
-                  this.handleCommentTouch(ev);
-                },
-                onListWillScroll: (scrollOffset: number, scrollSource: ScrollSource) => {
-                  this.handleCommentWillScroll(scrollOffset, scrollSource);
-                },
-                onListReachStart: () => {
-                  this.handleCommentReachStart();
-                },
-                onListScrollStop: () => {
-                  this.commentCollapseDragAccum = 0;
-                  this.commentExpandPullAccum = 0;
-                }
-              })
-            } else if (tab.id === 'related') {
-              PlayerRelatedTabView({
-                related: this.related,
-                isCompactSplit: this.isCompactSplitPanel(),
-                relatedEntered: this.relatedEntered,
-                contentTopPad: this.playerPanelContentTopPadFor('related'),
-                bottomInset: this.bottomInset,
-                onOpenVideo: (v: VideoCardItem) => {
-                  this.switchToVideo(v);
-                },
-                onBlockUp: (v: VideoCardItem) => {
-                  this.handleRelatedBlockUp(v);
-                },
-                onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                  this.handleRelatedNotInterested(v, reason);
-                }
-              })
+  playerIntroTabContent(isDual: boolean) {
+    PlayerIntroTabView({
+      hasDetail: this.detail !== null,
+      isLive: this.param.isLive === true,
+      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      ownerMid: this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
+      ownerName: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+      ownerFace: this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace,
+      ownerSubtitle: this.ownerSubtitleText(),
+      ownerFollowed: this.ownerFollowed,
+      bangumiFollowed: this.bangumiFollowed,
+      title: this.detail !== null ? this.detail.title : this.param.title,
+      desc: this.detail !== null ? this.detail.desc : '',
+      argueMsg: this.detail !== null && this.detail.argueMsg !== undefined
+        ? this.detail.argueMsg
+        : (this.param.argueMsg ?? ''),
+      argueLink: this.detail !== null && this.detail.argueLink !== undefined
+        ? this.detail.argueLink
+        : (this.param.argueLink ?? ''),
+      isAigc: this.detail !== null && this.detail.isAigc === true,
+      descExpanded: this.descExpanded,
+      viewCount: this.detail !== null ? this.detail.viewCount : 0,
+      danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,
+      pubdate: this.detail !== null ? this.detail.pubdate : 0,
+      liked: this.liked,
+      coined: this.coined,
+      faved: this.faved,
+      tripleCharging: this.tripleCharging,
+      likeCount: this.likeCount,
+      coinCount: this.detail !== null ? this.detail.coinCount : 0,
+      favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
+      currentBvid: this.currentBvid,
+      currentCid: this.currentCid,
+      currentQuality: this.currentQuality,
+      pages: this.detail !== null ? this.detail.pages : [],
+      currentPartIdx: this.currentPartIndex(),
+      viewPoints: this.viewPoints,
+      activeChapterIdx: this.activeChapterIdx,
+      seasonTitle: this.detail !== null && this.detail.seasonTitle !== undefined ? this.detail.seasonTitle : '',
+      seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
+      currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
+      seasonHasCover: this.seasonEpisodesHaveCover(),
+      videoTags: this.videoTags,
+      related: this.related,
+      relatedCols: isDual ? 1 : this.relatedGridCols(),
+      relatedEntered: this.relatedEntered,
+      panelWinW: this.panelWinW,
+      isCompactSplit: isDual ? this.isCompactDualLeft() : this.isCompactSplitPanel(),
+      isWideSplit: isDual ? true : this.isWideSplitLayout(),
+      contentTopPad: this.playerPanelContentTopPadFor('intro'),
+      bottomInset: this.bottomInset,
+      scroller: this.introScroller,
+      onOpenOwnerSpace: () => {
+        const mid: number = this.detail !== null ? this.detail.ownerMid : this.param.ownerMid;
+        if (mid > 0) {
+          Haptics.tap();
+          const p: UpSpaceRouteParam = {
+            mid: mid,
+            name: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
+            face: this.detail !== null ? this.detail.ownerFace : this.param.ownerFace
+          };
+          this.stack.pushPathByName('up_space', p);
+        }
+      },
+      onToggleOwnerFollow: () => {
+        this.toggleOwnerFollow();
+      },
+      onOpenDanmakuList: () => {
+        this.openDanmakuListSheet();
+      },
+      onOpenNoticeLink: (url: string) => {
+        void BiliLinkNavigator.open({
+          stack: this.stack,
+          rawUrl: url,
+          titleHint: '内容说明'
+        });
+      },
+      onToggleDescExpanded: () => {
+        Haptics.tick();
+        this.getUIContext().animateTo(Motion.readingOpts(), () => {
+          this.descExpanded = !this.descExpanded;
+        });
+      },
+      onStartTripleCharge: () => {
+        this.startTripleCharge();
+      },
+      onStopTripleCharge: () => {
+        this.stopTripleCharge();
+      },
+      onLike: () => {
+        this.handleLike();
+      },
+      onCoin: () => {
+        this.handleCoin();
+      },
+      onOpenFavSheet: () => {
+        this.openFavSheet();
+      },
+      onTriple: () => {
+        this.handleTriple();
+      },
+      onAddWatchLater: () => {
+        if (!BiliHttp.hasLoginCookie()) {
+          Toast.info('登录后即可加入稍后再看');
+          return;
+        }
+        void BiliVideoApi.addWatchLater(this.currentBvid).then((ok: boolean) => {
+          if (ok) {
+            Haptics.success();
+            Toast.ok('已加入稍后再看');
+            AppStorage.setOrCreate('mineAssetsTick', Date.now());
+          }
+        });
+      },
+      onOpenEpisodePicker: (kind: string) => {
+        this.openEpisodePicker(kind);
+      },
+      onSwitchPart: (pt: VideoPagePart) => {
+        this.switchPart(pt);
+      },
+      onJumpViewPoint: (vp: VideoViewPoint) => {
+        Haptics.tick();
+        this.seekAndSync(vp.fromSec * 1000);
+        Toast.info('跳转分段：' + vp.content);
+      },
+      onSeekToChapter: (vp: VideoViewPoint) => {
+        this.seekToChapter(vp, false);
+      },
+      onSwitchSeasonEpisode: (ep: VideoSeasonEpisode) => {
+        this.switchSeasonEpisode(ep);
+      },
+      onOpenTagSearch: (tag: string) => {
+        HeroTransition.clearPendingSearchSource();
+        const sp: SearchRouteParam = { initialKeyword: tag };
+        this.stack.pushPathByName('search', sp);
+      },
+      onOpenRelatedVideo: (v: VideoCardItem) => {
+        this.switchToVideo(v);
+      },
+      onBlockRelatedUp: (v: VideoCardItem) => {
+        this.handleRelatedBlockUp(v);
+      },
+      onNotInterestedRelated: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+        this.handleRelatedNotInterested(v, reason);
+      },
+      onIntroScroll: (yOffset: number) => {
+        const sc: boolean = yOffset > 140;
+        if (sc !== this.introScrolled) {
+          this.introScrolled = sc;
+        }
+      }
+    })
+  }
+
+  @Builder
+  playerCommentTabContent(isDual: boolean) {
+    PlayerCommentTabView({
+      isLive: this.param.isLive === true,
+      isCompactSplit: isDual ? this.isCompactDualRight() : this.isCompactSplitPanel(),
+      isCompactHeight: this.isCompactPanelHeight(),
+      isShortPanel: this.isShortCommentViewport(),
+      isPanelImmersive: this.isPlayerPanelImmersiveActive(),
+      videoCollapsed: this.isVideoCollapsedActive(),
+      canToggleVideoCollapse: this.canManualToggleVideoCollapse(),
+      contentTopPad: this.playerPanelContentTopPadFor('comments'),
+      bottomInset: this.bottomInset,
+      commentSortMode: this.commentSortMode,
+      commentsLoading: this.commentsLoading,
+      comments: this.comments,
+      commentClosed: this.commentClosed,
+      commentLoadError: this.commentLoadError,
+      commentFilteredOutCount: this.commentFilteredOutCount,
+      commentHasMore: this.commentHasMore,
+      commentLoadingMore: this.commentLoadingMore,
+      detailReplyCount: this.detail !== null ? this.detail.replyCount : 0,
+      highlightMainRpid: this.highlightMainRpid,
+      expandedCommentIds: this.expandedCommentIds,
+      unfoldedAiCommentIds: this.unfoldedAiCommentIds,
+      aiCommentFilterMode: this.aiCommentFilterMode,
+      aiCommentThreshold: this.aiCommentThreshold,
+      ownerMid: this.resolveCurrentOwnerMid(),
+      scroller: this.commentListScroller,
+      isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
+      onSelectSort: (mode: number) => {
+        void this.reloadComments(mode);
+      },
+      onOpenNoteSheet: () => {
+        this.noteSheetOpen = true;
+      },
+      onOpenCommentCompose: () => {
+        this.commentComposeOpen = true;
+      },
+      onToggleVideoCollapse: () => {
+        this.setVideoCollapsed(!this.videoCollapsed, true, true);
+      },
+      onReloadComments: () => {
+        void this.reloadComments(this.commentSortMode);
+      },
+      onLoadMoreComments: () => {
+        void this.loadMoreComments();
+      },
+      onOpenFilterSettings: () => {
+        this.stack.pushPathByName('settings_dyn_comment', null);
+      },
+      onUnfoldAiComment: (rpid: string) => {
+        this.unfoldAiComment(rpid);
+      },
+      onBlockAiCommentUser: (c: CommentItem) => {
+        this.blockAiCommentUser(c);
+      },
+      onOpenUpSpace: (c: CommentItem) => {
+        const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+        this.stack.pushPathByName('up_space', up);
+      },
+      onOpenCommentLink: (link: CommentJumpLink) => {
+        this.openCommentLink(link, false);
+      },
+      onToggleCommentExpanded: (rpid: string) => {
+        this.toggleCommentExpanded(rpid);
+      },
+      onJumpTimestamp: (ts: number) => {
+        Haptics.tick();
+        if (this.videoCollapsed) {
+          this.setVideoCollapsed(false, true);
+        }
+        this.seekAndSync(ts * 1000);
+        Toast.info('已跳转至 ' + Format.duration(ts));
+      },
+      onLikeComment: (c: CommentItem, cIdx: number) => {
+        this.toggleMainCommentLike(c, cIdx);
+      },
+      onDislikeComment: (c: CommentItem, cIdx: number) => {
+        this.toggleMainCommentDislike(c, cIdx);
+      },
+      onOpenSubReplies: (c: CommentItem) => {
+        this.openSubReplies(c);
+      },
+      onTapCommentCard: (c: CommentItem) => {
+        const now: number = Date.now();
+        if ((now - this.lastCommentLinkTapAt) < 280 || (now - this.lastCommentLongPressAt) < 450) {
+          return;
+        }
+        this.openSubReplies(c);
+      },
+      onLongPressCopyComment: (c: CommentItem) => {
+        this.lastCommentLongPressAt = Date.now();
+        if (Format.copyText(c.content)) {
+          Haptics.success();
+          Toast.ok('已复制评论内容');
+        }
+      },
+      onListTouch: (ev: TouchEvent) => {
+        this.handleCommentTouch(ev);
+      },
+      onListWillScroll: (scrollOffset: number, scrollSource: ScrollSource) => {
+        this.handleCommentWillScroll(scrollOffset, scrollSource);
+      },
+      onListReachStart: () => {
+        this.handleCommentReachStart();
+      },
+      onListScrollStop: () => {
+        this.commentCollapseDragAccum = 0;
+        this.commentExpandPullAccum = 0;
+      }
+    })
+  }
+
+  @Builder
+  playerRelatedTabContent(isDual: boolean) {
+    PlayerRelatedTabView({
+      related: this.related,
+      isCompactSplit: isDual ? this.isCompactDualRight() : this.isCompactSplitPanel(),
+      relatedEntered: this.relatedEntered,
+      contentTopPad: this.playerPanelContentTopPadFor('related'),
+      bottomInset: this.bottomInset,
+      onOpenVideo: (v: VideoCardItem) => {
+        this.switchToVideo(v);
+      },
+      onBlockUp: (v: VideoCardItem) => {
+        this.handleRelatedBlockUp(v);
+      },
+      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+        this.handleRelatedNotInterested(v, reason);
+      }
+    })
+  }
+
+  @Builder
+  playerAiTabContent() {
+    PlayerAiTabView({
+      isPanelImmersive: this.isPlayerPanelImmersiveActive(),
+      isCompactHeight: this.isCompactPanelHeight(),
+      contentTopPad: this.playerPanelContentTopPadFor('ai'),
+      bottomInset: this.bottomInset,
+      aiSubMode: this.aiSubMode,
+      hasAiSummary: this.aiSummary !== null,
+      aiSummaryText: this.aiSummary !== null ? this.aiSummary.summary : '',
+      aiSummaryOutline: this.aiSummary !== null ? this.aiSummary.outline : [],
+      aiSummarySource: this.aiSummary !== null && this.aiSummary.source !== undefined ? this.aiSummary.source : '',
+      hasCustomAiApi: this.hasCustomAiApi(),
+      aiLoading: this.aiLoading,
+      aiLoadingHint: this.aiLoadingHint,
+      aiError: this.aiError,
+      currentBvid: this.currentBvid,
+      videoTitle: this.detail !== null ? this.detail.title : this.param.title,
+      videoDesc: this.detail !== null ? this.detail.desc : '',
+      subtitleCues: this.subtitleCues,
+      onSelectSubMode: (id: string) => {
+        this.aiSubMode = id;
+      },
+      onLoadAiSummary: () => {
+        void this.loadAiSummary(false);
+      },
+      onUseCustomAiSummary: () => {
+        void this.loadAiSummary(true);
+      },
+      onSeekSecFromChat: (sec: number) => {
+        this.seekAndSync(sec * 1000, false);
+        Toast.info('已跳转至 ' + Format.duration(sec));
+      },
+      onSeekSecFromOutline: (sec: number) => {
+        this.seekAndSync(sec * 1000);
+        Toast.info('已跳转至 ' + Format.duration(sec));
+      },
+      onOpenAiSettings: () => {
+        this.stack.pushPathByName('settings_ai', null);
+      }
+    })
+  }
+
+  /** 下方双栏顶栏（非沉浸模式）：左 48% 简介与推荐标题胶囊，右 52% 评论/AI 切换与缓存/发弹幕 */
+  @Builder
+  playerDualBottomHeader() {
+    Row() {
+      Row({ space: 6 }) {
+        Row({ space: 5 }) {
+          Row()
+            .width(3)
+            .height(12)
+            .borderRadius(1.5)
+            .backgroundColor(Tokens.accent)
+          Text('简介')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+          if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
+            Text('· 相关推荐')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+          }
+        }
+        .padding({ left: 10, right: 10, top: 5.5, bottom: 5.5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.surface2)
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tick();
+          try {
+            this.introScroller.scrollEdge(Edge.Top);
+          } catch (_e) {
+          }
+        })
+      }
+      .layoutWeight(48)
+      .padding({
+        left: this.isCompactDualLeft() ? 10 : Tokens.pagePad,
+        right: 8,
+        top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
+        bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
+      })
+      .alignItems(VerticalAlign.Center)
+
+      Row()
+        .width(0.5)
+        .height(22)
+        .backgroundColor(Tokens.lineSoft)
+
+      Row({ space: 6 }) {
+        Row() {
+          SlidingSegment({
+            options: this.dualRightTabDisplay,
+            selected: this.effectiveDualRightTab(),
+            compact: true,
+            scrollable: this.isCompactDualRight() || this.dualRightTabDisplay.length >= 3,
+            sizePreset: this.isCompactDualRight() ? 'compact' : '',
+            onSelect: (id: string) => {
+              this.selectDualRightTab(id, true);
+            }
+          })
+        }
+        .layoutWeight(1)
+
+        Row({ space: 6 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.cachingOffline) {
+              LoadingProgress().width(14).height(14).color(Tokens.accent)
             } else {
-              // AI 总结 + AI 字幕流式多轮问答（对齐 PiliNara）
-              PlayerAiTabView({
-                isPanelImmersive: this.isPlayerPanelImmersiveActive(),
-                isCompactHeight: this.isCompactPanelHeight(),
-                contentTopPad: this.playerPanelContentTopPadFor('ai'),
-                bottomInset: this.bottomInset,
-                aiSubMode: this.aiSubMode,
-                hasAiSummary: this.aiSummary !== null,
-                aiSummaryText: this.aiSummary !== null ? this.aiSummary.summary : '',
-                aiSummaryOutline: this.aiSummary !== null ? this.aiSummary.outline : [],
-                aiSummarySource: this.aiSummary !== null && this.aiSummary.source !== undefined ? this.aiSummary.source : '',
-                hasCustomAiApi: this.hasCustomAiApi(),
-                aiLoading: this.aiLoading,
-                aiLoadingHint: this.aiLoadingHint,
-                aiError: this.aiError,
-                currentBvid: this.currentBvid,
-                videoTitle: this.detail !== null ? this.detail.title : this.param.title,
-                videoDesc: this.detail !== null ? this.detail.desc : '',
-                subtitleCues: this.subtitleCues,
-                onSelectSubMode: (id: string) => {
-                  this.aiSubMode = id;
-                },
-                onLoadAiSummary: () => {
-                  void this.loadAiSummary(false);
-                },
-                onUseCustomAiSummary: () => {
-                  void this.loadAiSummary(true);
-                },
-                onSeekSecFromChat: (sec: number) => {
-                  this.seekAndSync(sec * 1000, false);
-                  Toast.info('已跳转至 ' + Format.duration(sec));
-                },
-                onSeekSecFromOutline: (sec: number) => {
-                  this.seekAndSync(sec * 1000);
-                  Toast.info('已跳转至 ' + Format.duration(sec));
-                },
-                onOpenAiSettings: () => {
-                  this.stack.pushPathByName('settings_ai', null);
+              SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                .fontSize(15)
+                .fontColor([Tokens.accent])
+            }
+          }
+          .width(28)
+          .height(28)
+          .borderRadius(14)
+          .backgroundColor(Tokens.accentSoft)
+          .accessibilityText('离线缓存')
+          .onClick(() => {
+            this.openDownloadSheet();
+          })
+
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.message'))
+              .fontSize(14)
+              .fontColor([Tokens.accent])
+            if (this.showDualRightDanmakuLabel()) {
+              Text('发弹幕')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .maxLines(1)
+            }
+          }
+          .width(this.showDualRightDanmakuLabel() ? undefined : 28)
+          .height(this.showDualRightDanmakuLabel() ? undefined : 28)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .padding(this.showDualRightDanmakuLabel()
+            ? { left: 10, right: 10, top: 6, bottom: 6 }
+            : { left: 0, right: 0, top: 0, bottom: 0 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .accessibilityText('发送弹幕')
+          .onClick(() => {
+            Haptics.tap();
+            this.dmSheetOpen = true;
+          })
+        }
+        .flexShrink(0)
+      }
+      .layoutWeight(52)
+      .padding({
+        left: this.isCompactDualRight() ? 10 : Tokens.pagePad,
+        right: this.isCompactDualRight() ? 10 : Tokens.pagePad,
+        top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
+        bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
+      })
+      .alignItems(VerticalAlign.Center)
+    }
+    .id('player_dual_bottom_header')
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+  }
+
+  /** 下方双栏内容区（左 48% 简介+相关推荐，右 52% 评论区/其余页签，各自独立滚动） */
+  @Builder
+  playerDualBottomContent(fillHeight: boolean) {
+    Row() {
+      Column() {
+        this.playerIntroTabContent(true)
+      }
+      .id('player_dual_left_col')
+      .layoutWeight(48)
+      .height('100%')
+
+      Row()
+        .width(0.5)
+        .height('100%')
+        .backgroundColor(Tokens.lineSoft)
+
+      Column() {
+        if (this.dualRightTabDisplay.length <= 1) {
+          this.playerCommentTabContent(true)
+        } else {
+          Swiper(this.dualRightSwiperCtrl) {
+            ForEach(this.dualRightTabDisplay, (tab: SegmentOption) => {
+              if (tab.id === 'comments') {
+                this.playerCommentTabContent(true)
+              } else if (tab.id === 'related') {
+                this.playerRelatedTabContent(true)
+              } else {
+                this.playerAiTabContent()
+              }
+            }, (tab: SegmentOption) => 'dtab_' + tab.id)
+          }
+          .index(this.dualRightSwiperInitIdx)
+          .loop(false)
+          .indicator(false)
+          .cachedCount(this.heroActive ? 0 : 1)
+          .effectMode(EdgeEffect.Spring)
+          .duration(260)
+          .curve(Curve.FastOutSlowIn)
+          .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+            if (targetIdx >= 0 && targetIdx < this.dualRightTabDisplay.length) {
+              this.dualRightSwiperInitIdx = targetIdx;
+              const nextId: string = this.dualRightTabDisplay[targetIdx].id;
+              if (this.dualRightTab !== nextId) {
+                this.applyDualRightTab(nextId, true);
+                if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                  this.flushPendingSecondaryLoads();
                 }
-              })
-            }
-              }, (tab: SegmentOption) => 'ptab_' + tab.id)
-            }
-            .index(this.panelSwiperInitIdx)
-            .loop(false)
-            .indicator(false)
-            .cachedCount(this.heroActive ? 0 : 2)
-            .effectMode(EdgeEffect.Spring)
-            .duration(260)
-            .curve(Curve.FastOutSlowIn)
-            .onAnimationStart((_fromIdx: number, targetIdx: number) => {
-              if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
-                this.panelSwiperInitIdx = targetIdx;
-                const nextId: string = this.panelTabs[targetIdx].id;
-                if (this.activeTab !== nextId) {
-                  this.applyActivePanelTab(nextId, true);
-                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
-                    this.flushPendingSecondaryLoads();
-                  }
-                  if (nextId === 'related' && this.related.length > 0) {
-                    this.triggerRelatedEnterAnim(60);
-                  }
-                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                    void this.loadAiSummary();
-                  }
+                if (nextId === 'related' && this.related.length > 0) {
+                  this.triggerRelatedEnterAnim(60);
+                }
+                if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+                  void this.loadAiSummary();
                 }
               }
-            })
-            .onChange((idx: number) => {
-              if (idx >= 0 && idx < this.panelTabs.length) {
-                this.panelSwiperInitIdx = idx;
-                const nextId: string = this.panelTabs[idx].id;
-                if (this.activeTab !== nextId) {
-                  Haptics.tick();
-                  this.applyActivePanelTab(nextId, true);
-                  if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
-                    this.flushPendingSecondaryLoads();
-                  }
-                  if (nextId === 'related' && this.related.length > 0) {
-                    this.triggerRelatedEnterAnim(60);
-                  }
-                  if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                    void this.loadAiSummary();
-                  }
+            }
+          })
+          .onChange((idx: number) => {
+            if (idx >= 0 && idx < this.dualRightTabDisplay.length) {
+              this.dualRightSwiperInitIdx = idx;
+              const nextId: string = this.dualRightTabDisplay[idx].id;
+              if (this.dualRightTab !== nextId) {
+                Haptics.tick();
+                this.applyDualRightTab(nextId, true);
+                if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+                  this.flushPendingSecondaryLoads();
+                }
+                if (nextId === 'related' && this.related.length > 0) {
+                  this.triggerRelatedEnterAnim(60);
+                }
+                if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+                  void this.loadAiSummary();
                 }
               }
-            })
-            .layoutWeight(fillHeight ? 0 : 1)
-            .height(fillHeight ? '100%' : undefined)
-            .width('100%')
+            }
+          })
+          .width('100%')
+          .height('100%')
+        }
+      }
+      .id('player_dual_right_col')
+      .layoutWeight(52)
+      .height('100%')
+    }
+    .id('player_dual_bottom_body')
+    .width('100%')
+    .layoutWeight(fillHeight ? 0 : 1)
+    .height(fillHeight ? '100%' : undefined)
+  }
+
+  @Builder
+  playerPanelSwiper(fillHeight: boolean) {
+    Swiper(this.panelSwiperCtrl) {
+      ForEach(this.panelTabs, (tab: SegmentOption) => {
+        if (tab.id === 'intro') {
+          this.playerIntroTabContent(false)
+        } else if (tab.id === 'comments') {
+          this.playerCommentTabContent(false)
+        } else if (tab.id === 'related') {
+          this.playerRelatedTabContent(false)
+        } else {
+          // AI 总结 + AI 字幕流式多轮问答（对齐 PiliNara）
+          this.playerAiTabContent()
+        }
+      }, (tab: SegmentOption) => 'ptab_' + tab.id)
+    }
+    .index(this.panelSwiperInitIdx)
+    .loop(false)
+    .indicator(false)
+    .cachedCount(this.heroActive ? 0 : 2)
+    .effectMode(EdgeEffect.Spring)
+    .duration(260)
+    .curve(Curve.FastOutSlowIn)
+    .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+      if (targetIdx >= 0 && targetIdx < this.panelTabs.length) {
+        this.panelSwiperInitIdx = targetIdx;
+        const nextId: string = this.panelTabs[targetIdx].id;
+        if (this.activeTab !== nextId) {
+          this.applyActivePanelTab(nextId, true);
+          if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+            this.flushPendingSecondaryLoads();
+          }
+          if (nextId === 'related' && this.related.length > 0) {
+            this.triggerRelatedEnterAnim(60);
+          }
+          if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+            void this.loadAiSummary();
+          }
+        }
+      }
+    })
+    .onChange((idx: number) => {
+      if (idx >= 0 && idx < this.panelTabs.length) {
+        this.panelSwiperInitIdx = idx;
+        const nextId: string = this.panelTabs[idx].id;
+        if (this.activeTab !== nextId) {
+          Haptics.tick();
+          this.applyActivePanelTab(nextId, true);
+          if (nextId === 'comments' && this.pendingSecondaryLoad !== null) {
+            this.flushPendingSecondaryLoads();
+          }
+          if (nextId === 'related' && this.related.length > 0) {
+            this.triggerRelatedEnterAnim(60);
+          }
+          if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
+            void this.loadAiSummary();
+          }
+        }
+      }
+    })
+    .layoutWeight(fillHeight ? 0 : 1)
+    .height(fillHeight ? '100%' : undefined)
+    .width('100%')
   }
 
   build() {
@@ -15268,14 +15942,18 @@ export struct PlayerPage {
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .backgroundColor(Tokens.bg)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
+            .opacity(this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
         } else if (!this.isFullscreen || this.infoPanelMounted) {
           if (this.isPlayerPanelImmersiveActive()) {
-            Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
+            Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Navigation(this.panelNavStack) {
-                this.playerPanelSwiper(true)
+                if (this.isBottomDualColumnPanel()) {
+                  this.playerDualBottomContent(true)
+                } else {
+                  this.playerPanelSwiper(true)
+                }
               }
               .mode(NavigationMode.Stack)
               .title(
@@ -15329,11 +16007,11 @@ export struct PlayerPage {
             .width('100%')
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
+            .opacity(this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
           } else {
-            Stack({ alignContent: this.isGripLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
+            Stack({ alignContent: this.isFabAnchoredLeft() ? Alignment.BottomStart : Alignment.BottomEnd }) {
               Column() {
                 if (this.isWideSplitLayout()) {
                   Row()
@@ -15343,81 +16021,86 @@ export struct PlayerPage {
                       ? { direction: GradientDirection.Bottom, colors: [[Tokens.bg, 0.0], [Tokens.bg, 1.0]] }
                       : { direction: GradientDirection.Bottom, colors: [['#1A000000', 0.0], ['#00000000', 1.0]] })
                 }
-                Row({ space: 6 }) {
-                  Row() {
-                    SlidingSegment({
-                      options: this.panelTabDisplay,
-                      selected: this.activeTab,
-                      compact: true,
-                      scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
-                      sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
-                      onSelect: (id: string) => {
-                        this.selectPanelTab(id, true);
-                      }
-                    })
-                  }
-                  .layoutWeight(1)
-                  if (this.param.isLive !== true) {
-                    Row({ space: 6 }) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        if (this.cachingOffline) {
-                          LoadingProgress().width(14).height(14).color(Tokens.accent)
-                        } else {
-                          SymbolGlyph($r('sys.symbol.arrow_down_circle'))
-                            .fontSize(15)
-                            .fontColor([Tokens.accent])
+                if (this.isBottomDualColumnPanel()) {
+                  this.playerDualBottomHeader()
+                  this.playerDualBottomContent(false)
+                } else {
+                  Row({ space: 6 }) {
+                    Row() {
+                      SlidingSegment({
+                        options: this.panelTabDisplay,
+                        selected: this.activeTab,
+                        compact: true,
+                        scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
+                        sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
+                        onSelect: (id: string) => {
+                          this.selectPanelTab(id, true);
                         }
-                      }
-                      .width(28)
-                      .height(28)
-                      .borderRadius(14)
-                      .backgroundColor(Tokens.accentSoft)
-                      .accessibilityText('离线缓存')
-                      .onClick(() => {
-                        this.openDownloadSheet();
-                      })
-
-                      Row({ space: 4 }) {
-                        SymbolGlyph($r('sys.symbol.message'))
-                          .fontSize(14)
-                          .fontColor([Tokens.accent])
-                        if (!this.isCompactSplitPanel()) {
-                          Text('发弹幕')
-                            .fontSize(Tokens.fsCaption)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.accent)
-                            .maxLines(1)
-                        }
-                      }
-                      .width(this.isCompactSplitPanel() ? 28 : undefined)
-                      .height(this.isCompactSplitPanel() ? 28 : undefined)
-                      .justifyContent(FlexAlign.Center)
-                      .alignItems(VerticalAlign.Center)
-                      .padding(this.isCompactSplitPanel()
-                        ? { left: 0, right: 0, top: 0, bottom: 0 }
-                        : { left: 10, right: 10, top: 6, bottom: 6 })
-                      .borderRadius(Tokens.rPill)
-                      .backgroundColor(Tokens.accentSoft)
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                      .accessibilityText('发送弹幕')
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.dmSheetOpen = true;
                       })
                     }
-                    .flexShrink(0)
-                  }
-                }
-                .width('100%')
-                .padding({
-                  left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                  right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
-                  top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
-                  bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
-                })
-                .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+                    .layoutWeight(1)
+                    if (this.param.isLive !== true) {
+                      Row({ space: 6 }) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          if (this.cachingOffline) {
+                            LoadingProgress().width(14).height(14).color(Tokens.accent)
+                          } else {
+                            SymbolGlyph($r('sys.symbol.arrow_down_circle'))
+                              .fontSize(15)
+                              .fontColor([Tokens.accent])
+                          }
+                        }
+                        .width(28)
+                        .height(28)
+                        .borderRadius(14)
+                        .backgroundColor(Tokens.accentSoft)
+                        .accessibilityText('离线缓存')
+                        .onClick(() => {
+                          this.openDownloadSheet();
+                        })
 
-                this.playerPanelSwiper(false)
+                        Row({ space: 4 }) {
+                          SymbolGlyph($r('sys.symbol.message'))
+                            .fontSize(14)
+                            .fontColor([Tokens.accent])
+                          if (!this.isCompactSplitPanel()) {
+                            Text('发弹幕')
+                              .fontSize(Tokens.fsCaption)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                              .maxLines(1)
+                          }
+                        }
+                        .width(this.isCompactSplitPanel() ? 28 : undefined)
+                        .height(this.isCompactSplitPanel() ? 28 : undefined)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .padding(this.isCompactSplitPanel()
+                          ? { left: 0, right: 0, top: 0, bottom: 0 }
+                          : { left: 10, right: 10, top: 6, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(Tokens.accentSoft)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                        .accessibilityText('发送弹幕')
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.dmSheetOpen = true;
+                        })
+                      }
+                      .flexShrink(0)
+                    }
+                  }
+                  .width('100%')
+                  .padding({
+                    left: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    right: this.isCompactSplitPanel() ? 10 : Tokens.pagePad,
+                    top: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 6 : 10,
+                    bottom: (this.isCompactPanelHeight() || this.isShortCommentViewport()) ? 5 : 8
+                  })
+                  .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+                  this.playerPanelSwiper(false)
+                }
               }
               .width('100%')
               .height('100%')
@@ -15433,7 +16116,7 @@ export struct PlayerPage {
                 .hitTestBehavior(this.fabVisualVisible ? HitTestMode.Transparent : HitTestMode.None)
                 .enabled(this.fabVisualVisible)
                 .transition(TransitionEffect.IDENTITY)
-                .margin(this.isGripLeft()
+                .margin(this.isFabAnchoredLeft()
                   ? { left: this.isShortCommentViewport() ? 12 : 16, bottom: this.bottomInset + (this.isShortCommentViewport() ? 10 : 16) }
                   : { right: this.isShortCommentViewport() ? 12 : 16, bottom: this.bottomInset + (this.isShortCommentViewport() ? 10 : 16) })
               }
@@ -15442,7 +16125,7 @@ export struct PlayerPage {
             .width('100%')
             .height(this.isWideSplitLayout() ? '100%' : undefined)
             .border({ width: { left: this.isWideSplitLayout() ? 0.5 : 0 }, color: Tokens.lineSoft })
-            .opacity(this.isPipCurtainActive() ? 0 : this.heroPanelOpacity)
+            .opacity(this.heroPanelOpacity)
             .renderGroup(this.heroActive)
             .visibility((this.isFullscreen || this.heroPopPanelHidden) ? Visibility.None : Visibility.Visible)
           }
@@ -15454,7 +16137,7 @@ export struct PlayerPage {
         .width(this.heroActive ? this.heroWinW : '100%')
         .height(this.heroActive ? this.heroWinH : '100%')
         .translate(this.heroActive ? { x: this.heroInnerX, y: this.heroInnerY } : { x: 0, y: 0 })
-        .backgroundColor((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg)
+        .backgroundColor(this.isFullscreen ? '#000000' : Tokens.bg)
         }
         .width(this.heroActive ? this.heroClipW : '100%')
         .height(this.heroActive ? this.heroClipH : '100%')
@@ -15552,7 +16235,7 @@ export struct PlayerPage {
       .onKeyEvent((ev: KeyEvent): boolean => {
         return this.handlePlayerKeyEvent(ev);
       })
-      .backgroundColor(this.heroActive ? Color.Transparent : ((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg))
+      .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
       .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
       .onAreaChange((_o: Area, n: Area) => {
         const w: number = Number(n.width);
@@ -15571,7 +16254,7 @@ export struct PlayerPage {
       [LayoutSafeAreaType.SYSTEM],
       [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
     )
-    .backgroundColor(this.heroActive ? Color.Transparent : ((this.isFullscreen || this.isPipCurtainActive()) ? '#000000' : Tokens.bg))
+    .backgroundColor(this.heroActive ? Color.Transparent : (this.isFullscreen ? '#000000' : Tokens.bg))
     .onReady((ctx: NavDestinationContext) => {
       const sz: number = this.stack.size();
       this.ownStackIndex = sz > 0 ? sz - 1 : -1;
@@ -15606,8 +16289,6 @@ export struct PlayerPage {
       this.appBackgrounded = false;
       this.pageActive = true;
       this.enteringPip = false;
-      this.pipEnteringCurtain = false;
-      AppStorage.setOrCreate('pipBgCurtainActive', false);
       this.openingInAppPip = false;
       this.resetTransientGestureState();
       if (this.heroPopFrozen || this.exitingToMiniWindow || this.heroPopTargetPip || this.popCommitted) {
@@ -15689,7 +16370,9 @@ export struct PlayerPage {
       this.autoSystemPipEnabled = shownCfg.autoSystemPipOnBackground;
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
       Adaptive.refreshFromWindow(true);
+      this.syncPanelViewportIfVisible();
       this.reconcileFoldOrientation(true);
+      this.syncDualColumnLayoutState();
       void SafeArea.syncPlayerAutoRotatePolicy(
         PrefsStore.settings().autoRotatePlayer,
         this.isFullscreen,
@@ -15752,14 +16435,13 @@ export struct PlayerPage {
         this.vrCtrl.setPaused(true);
       }
       SafeArea.leavePlayerOrientationScope(this.playerOrientToken);
+      if (!SafeArea.isPlayerOrientationManaged()) {
+        HomeRcmdCache.onPlayerRouteExited();
+      }
       void SafeArea.releasePlayerPortraitLock();
       // 一镜到底退场动画期间延后至 aboutToDisappear 再切回默认色域，避免 HDR 视频退场中途触发全屏色域重配掉帧
       if (!(this.popCommitted && this.heroActive)) {
         SafeArea.leaveWideGamut(this.wideGamutToken);
-      }
-      if (!this.enteringPip) {
-        this.pipEnteringCurtain = false;
-        AppStorage.setOrCreate('pipBgCurtainActive', false);
       }
       SafeArea.leaveDarkSurface(this.darkBarToken, Tokens.isDark, Tokens.bg);
       const coveredByChild: boolean = !this.willDisappearPending &&

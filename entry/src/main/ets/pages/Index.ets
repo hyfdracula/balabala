@@ -93,7 +93,6 @@ struct Index {
   @Provide('stack') stack: NavPathStack = new NavPathStack();
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('playerFullscreenActive') playerFullscreenActive: boolean = false;
-  @StorageLink('pipBgCurtainActive') pipBgCurtainActive: boolean = false;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('themeRev') themeRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -2119,7 +2118,7 @@ struct Index {
         [LayoutSafeAreaType.SYSTEM],
         [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END]
       )
-      .backgroundColor((this.playerFullscreenActive || this.pipBgCurtainActive) ? '#000000' : this.themeBg)
+      .backgroundColor(this.playerFullscreenActive ? '#000000' : this.themeBg)
       .width('100%')
       .height('100%')
 
@@ -2237,7 +2236,7 @@ struct Index {
     .id('balabala_theme_root')
     .width('100%')
     .height('100%')
-    .backgroundColor((this.playerFullscreenActive || this.pipBgCurtainActive) ? '#000000' : this.themeBg)
+    .backgroundColor(this.playerFullscreenActive ? '#000000' : this.themeBg)
     .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END])
     .keyboardShortcut(FunctionKey.ESC, [], () => {
       this.handleShortcutBack(false);

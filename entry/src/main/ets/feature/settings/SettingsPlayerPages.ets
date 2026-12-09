@@ -1316,6 +1316,16 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  title: '大屏 / 折叠屏下方双栏布局',
+                  subtitle: '展开屏或宽视口下视频区下方采用双栏：左简介与推荐、右评论区（默认关闭，单屏窄视口与横屏左右分栏不受影响）',
+                  isOn: this.cfg.playerBottomDualColumn,
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => { c.playerBottomDualColumn = v; });
+                    Toast.ok(v ? '已开启大屏/折叠屏下方双栏布局' : '已恢复单栏标签切换布局');
+                  }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
                   title: '播放页按钮沉浸光感',
                   subtitle: '标签栏、评论筛选与右下发布键适配一级界面实时折射光感（默认关闭，开启即认可额外功耗增加）',
                   isOn: this.cfg.playerPanelImmersive,

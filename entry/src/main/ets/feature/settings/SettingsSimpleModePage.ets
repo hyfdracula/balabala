@@ -68,7 +68,8 @@ const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'immersive_cover', title: '首页沉浸封面推荐' },
       { id: 'immersive_autoplay', title: '沉浸封面自动轮播' },
       { id: 'story_entry', title: '首页 Story 快捷入口' },
-      { id: 'swap_search_story', title: '搜索与 Story 按钮互换' }
+      { id: 'swap_search_story', title: '搜索与 Story 按钮互换' },
+      { id: 'listen_entry', title: '底部独立「听」音频入口', subtitle: '底栏独立「听」页签、BiliMusic 歌单与纯音频连播' }
     ]
   },
   {
