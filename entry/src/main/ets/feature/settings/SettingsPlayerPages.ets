@@ -274,6 +274,12 @@ const PLAYER_CTRL_BAR_STYLE_OPTS: PickOption[] = [
   { id: 'classic', label: '经典顶栏（原样式）', desc: '保留原版视频顶栏全部弹幕、画质、倍速、比例与投屏快捷按钮' }
 ];
 
+const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
+  { id: 'always', label: '常显底部细条（默认）', desc: '隐藏播放控件时底边保留极细进度线，唤出控制栏时显示完整进度条' },
+  { id: 'controls_only', label: '仅唤出控条显示', desc: '观看画面隐藏控件时不显示底部进度线，轻点唤出控制栏后可查看与拖动进度条' },
+  { id: 'hidden', label: '完全隐藏播放进度条', desc: '观看与唤出控制栏时均隐藏播放进度条与进度时间（全屏画面更纯净，仍支持横滑调进度）' }
+];
+
 const SPONSOR_ACTION_OPTS: PickOption[] = [
   { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
   { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
@@ -316,6 +322,7 @@ export struct SettingsPlayerPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
@@ -333,7 +340,30 @@ export struct SettingsPlayerPage {
   private opWallSeq: number = 0;
 
   aboutToAppear(): void {
+    this.cfg = PrefsStore.settings();
     this.refreshNetworkStatus();
+  }
+
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
+
+  private progressBarModeId(): string {
+    if (this.cfg.hidePlayerProgressBar) {
+      return 'hidden';
+    }
+    return this.cfg.hiddenBottomProgress ? 'always' : 'controls_only';
+  }
+
+  private progressBarModeValueText(): string {
+    const mode: string = this.progressBarModeId();
+    if (mode === 'hidden') {
+      return '完全隐藏';
+    }
+    if (mode === 'controls_only') {
+      return '仅控条显示';
+    }
+    return '常显底部细条';
   }
 
   private refreshNetworkStatus(): void {
@@ -720,6 +750,27 @@ export struct SettingsPlayerPage {
         selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean'; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'progressBarMode') {
+      OptionSheetContent({
+        title: '播放进度条显示',
+        options: PLAYER_PROGRESS_BAR_MODE_OPTS,
+        selectedId: this.progressBarModeId(),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => {
+            if (id === 'hidden') {
+              c.hidePlayerProgressBar = true;
+              c.hiddenBottomProgress = false;
+            } else if (id === 'controls_only') {
+              c.hidePlayerProgressBar = false;
+              c.hiddenBottomProgress = false;
+            } else {
+              c.hidePlayerProgressBar = false;
+              c.hiddenBottomProgress = true;
+            }
+          });
           this.sheetOpen = false;
         }
       })
@@ -1205,6 +1256,15 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.skipBangumiOpEd,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.skipBangumiOpEd = v; }); }
                 })
+              } else {
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放进度条显示',
+                  subtitle: '可隐藏底部常驻细进度线，或观看与唤出控制栏时一并隐藏播放进度条',
+                  valueText: this.progressBarModeValueText(),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('progressBarMode'); }
+                })
               }
             }
             .width('100%')
@@ -1288,6 +1348,14 @@ export struct SettingsPlayerPage {
                   valueText: this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏',
                   showArrow: false,
                   onTap: () => { this.openSheet('ctrlBarStyle'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放进度条显示',
+                  subtitle: '可隐藏底部常驻细进度线，或观看与唤出控制栏时一并隐藏播放进度条',
+                  valueText: this.progressBarModeValueText(),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('progressBarMode'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
@@ -1673,10 +1741,15 @@ export struct SettingsGesturePage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripStatus') smartGripStatus: string = '';
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private sheetKind: string = '';
   @State private sheetOpen: boolean = false;
+
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
 
   private save(mutator: (c: AppSettings) => void, markCustom: boolean = true): void {
     const s: AppSettings = PrefsStore.settings();
@@ -1935,9 +2008,18 @@ export struct SettingsGesturePage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '隐藏时底部进度条',
-                subtitle: '隐藏播放控件时，屏幕底部保留一条细进度线',
-                isOn: this.cfg.hiddenBottomProgress,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hiddenBottomProgress = v; }); }
+                subtitle: this.cfg.hidePlayerProgressBar
+                  ? '当前已开启「完全隐藏播放进度条」，开启此项将恢复显示底部细进度线'
+                  : '隐藏播放控件时，屏幕底部保留一条细进度线',
+                isOn: !this.cfg.hidePlayerProgressBar && this.cfg.hiddenBottomProgress,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.hiddenBottomProgress = v;
+                    if (v) {
+                      c.hidePlayerProgressBar = false;
+                    }
+                  });
+                }
               })
               SettingsDivider()
               SettingsLinkRow({
@@ -1945,7 +2027,7 @@ export struct SettingsGesturePage {
                 subtitle: '隐藏控件时，选择贴紧屏幕最底边或避让底部安全区',
                 valueText: this.cfg.portraitFsProgressPos === 'safe' ? '避让安全区' : '贴紧最底边',
                 showArrow: false,
-                disabled: !this.cfg.hiddenBottomProgress,
+                disabled: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress,
                 onTap: () => { this.openSheet('portraitFsProgressPos'); }
               })
             }

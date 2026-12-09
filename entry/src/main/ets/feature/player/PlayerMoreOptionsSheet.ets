@@ -12,6 +12,7 @@ import {
   ASPECT_MODES,
   AUTO_ROTATE_MODES,
   LOOP_MODES,
+  PROGRESS_BAR_MODES,
   SLEEP_MINUTES,
   SPEED_LIST,
   VIDEO_SCALE_PRESETS,
@@ -19,6 +20,7 @@ import {
   autoRotateModeLabel,
   formatVideoScale,
   loopModeLabel,
+  progressBarModeLabel,
   sleepLabelOf
 } from './PlayerModels';
 import { PlayerMoreToolTile } from './PlayerWidgets';
@@ -57,6 +59,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop autoRotateMode: string = 'off';
   @Prop autoRotateLargeScreenFs: boolean = false;
   @Prop autoRotateReturnComments: boolean = false;
+  @Prop progressBarMode: string = 'always';
   @Prop playLoopMode: string = 'next';
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
@@ -94,6 +97,8 @@ export struct PlayerMoreOptionsSheetView {
   onSetAutoRotateMode: (rm: string) => void = () => {};
   onToggleAutoRotateLargeScreenFs: () => void = () => {};
   onToggleAutoRotateReturnComments: () => void = () => {};
+  onToggleHideProgressBar: () => void = () => {};
+  onSetProgressBarMode: (pm: string) => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
@@ -296,6 +301,16 @@ export struct PlayerMoreOptionsSheetView {
               }
             })
           } else {
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.eye_slash'),
+              label: this.progressBarMode === 'hidden'
+                ? '已隐进度条'
+                : (this.progressBarMode === 'controls_only' ? '已隐底条' : '隐藏进度条'),
+              active: this.progressBarMode !== 'always',
+              onTap: () => {
+                this.onToggleHideProgressBar();
+              }
+            })
             PlayerMoreToolTile({
               sym: $r('sys.symbol.message'),
               label: '弹幕列表',
@@ -583,6 +598,37 @@ export struct PlayerMoreOptionsSheetView {
           }
         }.width('100%')
       }.width('100%')
+
+      // 4.5 播放进度条显示（常显底条 / 仅控条显示 / 完全隐藏）
+      if (!this.isLive) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('播放进度条').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+            Blank()
+            Text(this.progressBarMode === 'hidden'
+              ? '隐藏底条与控制栏进度条'
+              : (this.progressBarMode === 'controls_only' ? '隐藏底部常驻细进度线' : '隐藏控条时保留底边细线'))
+              .fontSize(11)
+              .fontColor(this.progressBarMode !== 'always' ? Tokens.accent : Tokens.dim2)
+          }.width('100%')
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(PROGRESS_BAR_MODES, (pm: string) => {
+              Text(progressBarModeLabel(pm))
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(this.progressBarMode === pm ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.progressBarMode === pm ? Tokens.accentInk : Tokens.fg)
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.progressBarMode === pm ? Tokens.accent : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onSetProgressBarMode(pm);
+                })
+            }, (pm: string) => 'pbm_' + pm + '_' + (this.progressBarMode === pm ? '1' : '0'))
+          }.width('100%')
+        }.width('100%')
+      }
 
       // 5. 播放循环模式
       Column({ space: 8 }) {

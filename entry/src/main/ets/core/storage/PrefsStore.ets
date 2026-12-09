@@ -307,6 +307,7 @@ export interface AppSettings {
   swipeFullscreenOnRelease: boolean; // PiliNara 松手触发全屏切换（拉回取消）
   centerPlayBtn: boolean;
   hiddenBottomProgress: boolean;
+  hidePlayerProgressBar: boolean; // 隐藏播放进度条（含底部常驻细进度线与控制栏进度条，仍支持横滑调进度）
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
   playerControlBarStyle: string; // 'clean' | 'classic'（播放页控制栏样式：简洁顶栏 / 经典顶栏原样式）
   longPressBoostOn: boolean;
@@ -591,6 +592,7 @@ export function defaultAppSettings(): AppSettings {
     swipeFullscreenOnRelease: true,
     centerPlayBtn: true,
     hiddenBottomProgress: true,
+    hidePlayerProgressBar: false,
     portraitFsProgressPos: 'bottom',
     playerControlBarStyle: 'clean',
     longPressBoostOn: true,
@@ -1554,6 +1556,7 @@ export class PrefsStore {
         out.swipeFullscreenOnRelease = mergeBool('swipeFullscreenOnRelease', def.swipeFullscreenOnRelease);
         out.centerPlayBtn = mergeBool('centerPlayBtn', def.centerPlayBtn);
         out.hiddenBottomProgress = mergeBool('hiddenBottomProgress', def.hiddenBottomProgress);
+        out.hidePlayerProgressBar = mergeBool('hidePlayerProgressBar', def.hidePlayerProgressBar);
         const rawPortraitFsProgPos: string = mergeStr('portraitFsProgressPos', def.portraitFsProgressPos);
         out.portraitFsProgressPos = rawPortraitFsProgPos === 'safe' ? 'safe' : 'bottom';
         const rawCtrlBarStyle: string = mergeStr('playerControlBarStyle', def.playerControlBarStyle);
@@ -2061,6 +2064,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
+    AppStorage.setOrCreate('hiddenBottomProgress', cfg.hiddenBottomProgress);
+    AppStorage.setOrCreate('hidePlayerProgressBar', cfg.hidePlayerProgressBar);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);

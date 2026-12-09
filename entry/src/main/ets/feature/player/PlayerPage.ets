@@ -202,6 +202,8 @@ export struct PlayerPage {
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
+  @StorageLink('hiddenBottomProgress') hiddenBottomProgress: boolean = PrefsStore.settings().hiddenBottomProgress;
+  @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -1188,7 +1190,7 @@ export struct PlayerPage {
           const nowTs: number = Date.now();
           let minGapMs: number = 0;
           if (!this.controlsVisible) {
-            minGapMs = PrefsStore.settings().hiddenBottomProgress ? 250 : 500;
+            minGapMs = this.shouldShowHiddenBottomProgress() ? 250 : 500;
           } else if (this.longPressBoosting) {
             minGapMs = 250;
           }
@@ -4201,6 +4203,56 @@ export struct PlayerPage {
     Toast.info('播放模式：' + loopModeLabel(mode));
   }
 
+  private currentProgressBarMode(): string {
+    if (this.hidePlayerProgressBar) {
+      return 'hidden';
+    }
+    return this.hiddenBottomProgress ? 'always' : 'controls_only';
+  }
+
+  private shouldShowHiddenBottomProgress(): boolean {
+    return !this.hidePlayerProgressBar && this.hiddenBottomProgress;
+  }
+
+  private setProgressBarMode(mode: string): void {
+    const normalized: string = (mode === 'hidden' || mode === 'controls_only') ? mode : 'always';
+    if (normalized === this.currentProgressBarMode()) {
+      return;
+    }
+    Haptics.tick();
+    if (normalized === 'hidden') {
+      this.isDraggingSlider = false;
+      this.sliderBarTouchActive = false;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (normalized === 'hidden') {
+      cfg.hidePlayerProgressBar = true;
+      cfg.hiddenBottomProgress = false;
+    } else if (normalized === 'controls_only') {
+      cfg.hidePlayerProgressBar = false;
+      cfg.hiddenBottomProgress = false;
+    } else {
+      cfg.hidePlayerProgressBar = false;
+      cfg.hiddenBottomProgress = true;
+    }
+    PrefsStore.saveSettings(cfg);
+    if (normalized === 'hidden') {
+      Toast.ok('已隐藏播放进度条（仍支持横滑调进度）');
+    } else if (normalized === 'controls_only') {
+      Toast.ok('已隐藏底部常驻细进度条（唤出控制栏时显示）');
+    } else {
+      Toast.ok('已恢复显示播放进度条');
+    }
+  }
+
+  private toggleHideProgressBarQuick(): void {
+    if (this.currentProgressBarMode() === 'hidden') {
+      this.setProgressBarMode('always');
+    } else {
+      this.setProgressBarMode('hidden');
+    }
+  }
+
   private clearSleepTimer(): void {
     if (this.sleepInterval >= 0) {
       clearInterval(this.sleepInterval);
@@ -5906,6 +5958,7 @@ export struct PlayerPage {
 
   private shouldShowHighEnergyBar(): boolean {
     return this.settingsRev >= 0 &&
+      !this.hidePlayerProgressBar &&
       (this.controlsVisible || this.isDraggingSlider) &&
       PrefsStore.settings().danmakuHighEnergyMode !== 'off' &&
       this.highEnergyBars.length >= 2 &&
@@ -11824,6 +11877,7 @@ export struct PlayerPage {
       autoRotateMode: this.autoRotateMode,
       autoRotateLargeScreenFs: this.autoRotateLargeScreenFs,
       autoRotateReturnComments: this.autoRotateReturnComments,
+      progressBarMode: this.currentProgressBarMode(),
       playLoopMode: this.playLoopMode,
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
@@ -11957,6 +12011,12 @@ export struct PlayerPage {
       },
       onToggleAutoRotateReturnComments: () => {
         this.toggleAutoRotateReturnComments();
+      },
+      onToggleHideProgressBar: () => {
+        this.toggleHideProgressBarQuick();
+      },
+      onSetProgressBarMode: (pm: string) => {
+        this.setProgressBarMode(pm);
       },
       onSetLoopMode: (lm: string) => {
         this.setLoopMode(lm);
@@ -14781,7 +14841,7 @@ export struct PlayerPage {
               bottom: this.controlsVisible
                 ? ((this.isFullscreen
                   ? (this.shouldShowHighEnergyBar() ? 80 : 70)
-                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + (this.useTwoRowBottomBar() ? 24 : 0))
+                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + ((this.useTwoRowBottomBar() && !this.hidePlayerProgressBar) ? 24 : 0))
                 : 14
             })
             .alignItems(HorizontalAlign.Center)
@@ -16131,7 +16191,7 @@ export struct PlayerPage {
           }
 
           // 隐藏控条时的底部极细进度线 + 空降助手彩色片段标记（竖屏全屏支持在设置中切换「贴紧屏幕最底边」或「避让底部安全区」）
-          if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 && PrefsStore.settings().hiddenBottomProgress) {
+          if (!this.controlsVisible && this.param.isLive !== true && this.durationMs > 0 && this.shouldShowHiddenBottomProgress()) {
             Stack({ alignContent: Alignment.Start }) {
               Row()
                 .width('100%')
@@ -16222,8 +16282,8 @@ export struct PlayerPage {
                 .hitTestBehavior(HitTestMode.Transparent)
               }
 
-              // 底部控制区（Slider 始终保持在 Tabs 作用域外杜绝拖动冲突；底部功能胶囊行按需挂接原生光感 TabBar 作用域）
-              Column({ space: this.isFullscreen && this.useTwoRowBottomBar() ? 4 : 0 }) {
+              // 底部控制区（Slider 始终保持在 Tabs 作用域外杜绝拖动冲突；底部功能胶囊行按需挂接原生光感 TabBar 作用域；隐藏进度条时取消双行间距）
+              Column({ space: (this.isFullscreen && this.useTwoRowBottomBar() && !this.hidePlayerProgressBar) ? 4 : 0 }) {
                 if (this.hasChapters() && !this.audioOnlyMode) {
                   if (this.useNativeVideoCtrlGlass()) {
                     WithTheme({ colorMode: ThemeColorMode.DARK }) {
@@ -16263,79 +16323,81 @@ export struct PlayerPage {
                 }
 
                 if (this.useTwoRowBottomBar()) {
-                  // Row 1：全宽进度条与时间轴（含高能波形与章节分段节点标记）
-                  Row({ space: this.isFullscreen ? 10 : 8 }) {
-                    Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
-                      .fontSize(this.ctrlBotTimeFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .flexShrink(0)
+                  // Row 1：全宽进度条与时间轴（含高能波形与章节分段节点标记；开启隐藏进度条后整行收起）
+                  if (!this.hidePlayerProgressBar) {
+                    Row({ space: this.isFullscreen ? 10 : 8 }) {
+                      Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
 
-                    Stack({ alignContent: Alignment.Center }) {
-                      if (this.shouldShowHighEnergyBar()) {
-                        Row() {
-                          HighEnergyWaveView({
-                            samples: this.highEnergyBars,
-                            progressRatio: this.currentProgressRatio(),
-                            accentColor: Tokens.accent
-                          })
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (this.shouldShowHighEnergyBar()) {
+                          Row() {
+                            HighEnergyWaveView({
+                              samples: this.highEnergyBars,
+                              progressRatio: this.currentProgressRatio(),
+                              accentColor: Tokens.accent
+                            })
+                          }
+                          .width('100%')
+                          .height(this.isFullscreen ? 21 : 19)
+                          .padding({ left: 6, right: 6 })
+                          .position({ x: 0, y: 0 })
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
-                        .width('100%')
-                        .height(this.isFullscreen ? 21 : 19)
-                        .padding({ left: 6, right: 6 })
-                        .position({ x: 0, y: 0 })
-                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
-                      }
 
-                      Slider({
-                        value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
-                        min: 0,
-                        max: Math.max(1000, this.durationMs),
-                        style: SliderStyle.OutSet
-                      })
-                        .width('100%')
-                        .trackColor('#59FFFFFF')
-                        .selectedColor(Tokens.accent)
-                        .blockColor('#FFFFFF')
-                        .trackThickness(this.isFullscreen ? 4 : 3)
-                        .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
-                        .onChange((val: number, mode: SliderChangeMode) => {
-                          this.handleSliderChange(val, mode);
+                        Slider({
+                          value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
+                          min: 0,
+                          max: Math.max(1000, this.durationMs),
+                          style: SliderStyle.OutSet
                         })
-                        .onTouch((ev: TouchEvent) => {
-                          this.handleSliderTouch(ev);
-                        })
-
-                      if (this.chapterRatios.length > 0) {
-                        Row() {
-                          ChapterTrackMarkersView({
-                            markerRatios: this.chapterRatios,
-                            progressRatio: this.currentProgressRatio(),
-                            activeChapterRatio: this.activeChapterStartRatio(),
-                            accentColor: Tokens.accent
+                          .width('100%')
+                          .trackColor('#59FFFFFF')
+                          .selectedColor(Tokens.accent)
+                          .blockColor('#FFFFFF')
+                          .trackThickness(this.isFullscreen ? 4 : 3)
+                          .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
+                          .onChange((val: number, mode: SliderChangeMode) => {
+                            this.handleSliderChange(val, mode);
                           })
+                          .onTouch((ev: TouchEvent) => {
+                            this.handleSliderTouch(ev);
+                          })
+
+                        if (this.chapterRatios.length > 0) {
+                          Row() {
+                            ChapterTrackMarkersView({
+                              markerRatios: this.chapterRatios,
+                              progressRatio: this.currentProgressRatio(),
+                              activeChapterRatio: this.activeChapterStartRatio(),
+                              accentColor: Tokens.accent
+                            })
+                          }
+                          .width('100%')
+                          .height(12)
+                          .padding({ left: 6, right: 6 })
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
-                        .width('100%')
-                        .height(12)
-                        .padding({ left: 6, right: 6 })
-                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                       }
+                      .layoutWeight(1)
+                      .height(this.isFullscreen ? (this.shouldShowHighEnergyBar() ? 46 : 34) : (this.shouldShowHighEnergyBar() ? 40 : 28))
+                      .clip(false)
+                      .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+
+                      Text(Format.durationMs(this.durationMs))
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#CCFFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
                     }
-                    .layoutWeight(1)
-                    .height(this.isFullscreen ? (this.shouldShowHighEnergyBar() ? 46 : 34) : (this.shouldShowHighEnergyBar() ? 40 : 28))
-                    .clip(false)
-                    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
-
-                    Text(Format.durationMs(this.durationMs))
-                      .fontSize(this.ctrlBotTimeFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#CCFFFFFF')
-                      .maxLines(1)
-                      .flexShrink(0)
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
                   }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center)
 
                   // Row 2：播放/暂停 + (上一P/下一P) + 合并弹幕胶囊(弹开关+设置+发弹幕) + 选集/倍速/清晰度 + 全屏切换
                   if (this.useNativeVideoCtrlGlass()) {
@@ -16448,75 +16510,79 @@ export struct PlayerPage {
                       }
                     }
 
-                    Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
-                      .fontSize(this.ctrlBotTimeFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .flexShrink(0)
+                    if (!this.hidePlayerProgressBar) {
+                      Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#FFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
 
-                    Stack({ alignContent: Alignment.Center }) {
-                      // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿，左右 6vp 缩进与滑轨严格同宽
-                      if (this.shouldShowHighEnergyBar()) {
-                        Row() {
-                          HighEnergyWaveView({
-                            samples: this.highEnergyBars,
-                            progressRatio: this.currentProgressRatio(),
-                            accentColor: Tokens.accent
-                          })
+                      Stack({ alignContent: Alignment.Center }) {
+                        // B 站同款平滑高能进度条曲线：底边紧贴 Slider 滑轨顶沿，左右 6vp 缩进与滑轨严格同宽
+                        if (this.shouldShowHighEnergyBar()) {
+                          Row() {
+                            HighEnergyWaveView({
+                              samples: this.highEnergyBars,
+                              progressRatio: this.currentProgressRatio(),
+                              accentColor: Tokens.accent
+                            })
+                          }
+                          .width('100%')
+                          .height(this.isFullscreen ? 21 : 19)
+                          .padding({ left: 6, right: 6 })
+                          .position({ x: 0, y: 0 })
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
-                        .width('100%')
-                        .height(this.isFullscreen ? 21 : 19)
-                        .padding({ left: 6, right: 6 })
-                        .position({ x: 0, y: 0 })
-                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
-                      }
 
-                      Slider({
-                        value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
-                        min: 0,
-                        max: Math.max(1000, this.durationMs),
-                        style: SliderStyle.OutSet
-                      })
-                        .width('100%')
-                        .trackColor('#59FFFFFF')
-                        .selectedColor(Tokens.accent)
-                        .blockColor('#FFFFFF')
-                        .trackThickness(this.isFullscreen ? 4 : 3)
-                        .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
-                        .onChange((val: number, mode: SliderChangeMode) => {
-                          this.handleSliderChange(val, mode);
+                        Slider({
+                          value: this.isDraggingSlider ? this.dragPreviewMs : this.currentMs,
+                          min: 0,
+                          max: Math.max(1000, this.durationMs),
+                          style: SliderStyle.OutSet
                         })
-                        .onTouch((ev: TouchEvent) => {
-                          this.handleSliderTouch(ev);
-                        })
-
-                      if (this.chapterRatios.length > 0) {
-                        Row() {
-                          ChapterTrackMarkersView({
-                            markerRatios: this.chapterRatios,
-                            progressRatio: this.currentProgressRatio(),
-                            activeChapterRatio: this.activeChapterStartRatio(),
-                            accentColor: Tokens.accent
+                          .width('100%')
+                          .trackColor('#59FFFFFF')
+                          .selectedColor(Tokens.accent)
+                          .blockColor('#FFFFFF')
+                          .trackThickness(this.isFullscreen ? 4 : 3)
+                          .blockSize(this.isFullscreen ? { width: 16, height: 16 } : { width: 12, height: 12 })
+                          .onChange((val: number, mode: SliderChangeMode) => {
+                            this.handleSliderChange(val, mode);
                           })
+                          .onTouch((ev: TouchEvent) => {
+                            this.handleSliderTouch(ev);
+                          })
+
+                        if (this.chapterRatios.length > 0) {
+                          Row() {
+                            ChapterTrackMarkersView({
+                              markerRatios: this.chapterRatios,
+                              progressRatio: this.currentProgressRatio(),
+                              activeChapterRatio: this.activeChapterStartRatio(),
+                              accentColor: Tokens.accent
+                            })
+                          }
+                          .width('100%')
+                          .height(12)
+                          .padding({ left: 6, right: 6 })
+                          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                         }
-                        .width('100%')
-                        .height(12)
-                        .padding({ left: 6, right: 6 })
-                        .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
                       }
+                      .layoutWeight(1)
+                      .height(this.isFullscreen ? 46 : 40)
+                      .clip(false)
+                      .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+
+                      Text(Format.durationMs(this.durationMs))
+                        .fontSize(this.ctrlBotTimeFont())
+                        .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor('#CCFFFFFF')
+                        .maxLines(1)
+                        .flexShrink(0)
+                    } else {
+                      Blank()
                     }
-                    .layoutWeight(1)
-                    .height(this.isFullscreen ? 46 : 40)
-                    .clip(false)
-                    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
-
-                    Text(Format.durationMs(this.durationMs))
-                      .fontSize(this.ctrlBotTimeFont())
-                      .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor('#CCFFFFFF')
-                      .maxLines(1)
-                      .flexShrink(0)
 
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isFullscreen
@@ -16542,7 +16608,7 @@ export struct PlayerPage {
               .padding({
                 left: this.isLandscapeFullscreen() ? 22 : 10,
                 right: this.isLandscapeFullscreen() ? 22 : 10,
-                top: this.useTwoRowBottomBar() ? 10 : 14,
+                top: (this.useTwoRowBottomBar() && !this.hidePlayerProgressBar) ? 10 : 14,
                 bottom: (this.isPortraitFullscreen() || this.isWideSplitLayout()) ? (this.bottomInset + 10) : (this.isLandscapeFullscreen() ? 14 : 8)
               })
               .linearGradient({

@@ -15,6 +15,7 @@ export const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
 export const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', '1:1'];
 export const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
 export const AUTO_ROTATE_MODES: string[] = ['off', 'system', 'gravity'];
+export const PROGRESS_BAR_MODES: string[] = ['always', 'controls_only', 'hidden'];
 export const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60, 120];
 export const VIDEO_SCALE_MIN: number = 0.25;
 export const VIDEO_SCALE_MAX: number = 4.0;
@@ -400,4 +401,21 @@ export function autoRotateModeLabel(mode: string): string {
     return '重力感应（无视系统锁）';
   }
   return '跟随系统旋转';
+}
+
+export function resolveProgressBarMode(cfg: AppSettings): string {
+  if (cfg.hidePlayerProgressBar) {
+    return 'hidden';
+  }
+  return cfg.hiddenBottomProgress ? 'always' : 'controls_only';
+}
+
+export function progressBarModeLabel(mode: string): string {
+  if (mode === 'hidden') {
+    return '完全隐藏';
+  }
+  if (mode === 'controls_only') {
+    return '仅控条显示';
+  }
+  return '常显底条';
 }

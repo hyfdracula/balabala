@@ -289,6 +289,7 @@ export struct StoryPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   @State private items: VideoCardItem[] = [];
@@ -6806,7 +6807,7 @@ export struct StoryPage {
                       this.storySendDmPillInner(false)
                     }
 
-                    if (idx === this.currentIndex && this.durationMs > 0) {
+                    if (!this.hidePlayerProgressBar && idx === this.currentIndex && this.durationMs > 0) {
                       Text(Format.durationMs((this.isSeeking || this.isPanSeeking) ? this.seekPreviewMs : this.currentMs))
                         .fontSize(10.5)
                         .fontColor('#CCFFFFFF')
