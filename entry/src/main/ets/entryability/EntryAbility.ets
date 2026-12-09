@@ -15,7 +15,13 @@ import { DisplayScale } from '../common/DisplayScale';
 import { Haptics } from '../common/Haptics';
 import { InAppPipManager } from '../common/InAppPip';
 import { SafeArea } from '../common/SafeArea';
-import { applyAccentColor, applyTheme, isApplyingColorMode, THEME_AUTO } from '../common/Theme';
+import {
+  applyAccentColor,
+  applyTheme,
+  isApplyingColorMode,
+  syncStartWindowBackgroundForTheme,
+  THEME_AUTO
+} from '../common/Theme';
 import { Tokens } from '../common/Tokens';
 import { ActiveContinuePayload } from '../common/Types';
 import { BiliHttp } from '../core/net/BiliHttp';
@@ -156,6 +162,7 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('sysDark', isDark);
       AppStorage.setOrCreate('sysConfigTick', Date.now());
       SafeArea.syncSystemBar(isDark, Tokens.bg, true);
+      syncStartWindowBackgroundForTheme(mode, isDark, AppStorage.get<boolean>('pureBlackDark') === true);
     }
   }
 
