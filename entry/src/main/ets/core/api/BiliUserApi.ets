@@ -411,8 +411,9 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
           for (let i = 0; i < items.length && images.length < 9; i++) {
             const p: Record<string, Object> | null = asObj(items[i] as Object);
             if (p !== null) {
-              const src: string = Format.imgUrl(asStr(p['src']), 640);
-              if (src !== '') {
+              const rawSrc: string = asStr(p['src']) !== '' ? asStr(p['src']) : asStr(p['url']);
+              const src: string = Format.imgUrl(rawSrc, 640);
+              if (src !== '' && images.indexOf(src) < 0) {
                 images.push(src);
               }
             }
@@ -437,8 +438,9 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
           for (let i = 0; i < pics.length && images.length < 9; i++) {
             const p: Record<string, Object> | null = asObj(pics[i] as Object);
             if (p !== null) {
-              const src: string = Format.imgUrl(asStr(p['url']), 640);
-              if (src !== '') {
+              const rawUrl: string = asStr(p['url']) !== '' ? asStr(p['url']) : asStr(p['src']);
+              const src: string = Format.imgUrl(rawUrl, 640);
+              if (src !== '' && images.indexOf(src) < 0) {
                 images.push(src);
               }
             }

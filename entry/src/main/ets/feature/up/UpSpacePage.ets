@@ -825,7 +825,7 @@ export struct UpSpacePage {
                         .width('100%')
                       }
 
-                      if (d.origAuthorName !== '' || d.origText !== '' || d.origVideoTitle !== '') {
+                      if (d.origAuthorName !== '' || d.origText !== '' || d.origVideoTitle !== '' || d.origItem !== undefined) {
                         Column({ space: 6 }) {
                           if (d.origAuthorName !== '' || this.canOpenOrigDetail(d)) {
                             Row({ space: 4 }) {
@@ -894,6 +894,115 @@ export struct UpSpacePage {
                                 d.origItem !== undefined ? d.origItem.authorFace : ''
                               );
                             })
+                          } else if (d.origItem !== undefined && (d.origItem.liveRoomId ?? 0) > 0) {
+                            Row({ space: 8 }) {
+                              Image((d.origItem.liveCover !== undefined && d.origItem.liveCover !== '')
+                                ? d.origItem.liveCover
+                                : d.origItem.authorFace)
+                                .width(92)
+                                .height(54)
+                                .borderRadius(Tokens.rSm)
+                                .objectFit(ImageFit.Cover)
+                                .backgroundColor(Tokens.surface3)
+                              Column({ space: 3 }) {
+                                Text((d.origItem.liveStatus ?? 1) === 1 ? '直播中' : '未开播')
+                                  .fontSize(9.5)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor('#FFFFFF')
+                                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                  .borderRadius(Tokens.rPill)
+                                  .backgroundColor((d.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                                Text((d.origItem.liveTitle !== undefined && d.origItem.liveTitle !== '')
+                                  ? d.origItem.liveTitle
+                                  : (d.origAuthorName + ' 的直播间'))
+                                  .fontSize(Tokens.fsFoot)
+                                  .fontColor(Tokens.fg)
+                                  .maxLines(2)
+                                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              }
+                              .layoutWeight(1)
+                              .alignItems(HorizontalAlign.Start)
+                            }
+                            .width('100%')
+                            .onClick(() => {
+                              if (d.origItem !== undefined) {
+                                this.openDynLive(
+                                  d.origItem.liveRoomId ?? 0,
+                                  d.origItem.liveTitle ?? '',
+                                  d.origItem.liveCover ?? '',
+                                  d.origItem.authorName !== '' ? d.origItem.authorName : d.origAuthorName,
+                                  d.origItem.authorMid,
+                                  d.origItem.authorFace
+                                );
+                              }
+                            })
+                          } else if (d.origItem !== undefined && d.origItem.images.length === 1) {
+                            Image(d.origItem.images[0])
+                              .id('hl_up_oimg_' + d.id + '_0')
+                              .width('100%')
+                              .constraintSize({ maxHeight: 190 })
+                              .borderRadius(Tokens.rSm)
+                              .objectFit(ImageFit.Cover)
+                              .backgroundColor(Tokens.surface3)
+                              .onClick(() => {
+                                if (d.origItem !== undefined && d.origItem.images.length > 0) {
+                                  Haptics.tap();
+                                  HeroTransition.openBigImage(
+                                    this.getUIContext(),
+                                    d.origItem.images[0],
+                                    'hl_up_oimg_' + d.id + '_0',
+                                    Tokens.rSm
+                                  );
+                                }
+                              })
+                          } else if (d.origItem !== undefined && d.origItem.images.length > 1) {
+                            Row({ space: 6 }) {
+                              ForEach(d.origItem.images.slice(0, 3), (img: string, idx: number) => {
+                                Stack({ alignContent: Alignment.Center }) {
+                                  Image(img)
+                                    .id('hl_up_oimg_' + d.id + '_' + idx)
+                                    .width('100%')
+                                    .aspectRatio(1)
+                                    .borderRadius(Tokens.rSm)
+                                    .objectFit(ImageFit.Cover)
+                                    .backgroundColor(Tokens.surface3)
+                                  if (d.origItem !== undefined && d.origItem.images.length > 3 && idx === 2) {
+                                    Stack({ alignContent: Alignment.Center }) {
+                                      Text('+' + (d.origItem.images.length - 3))
+                                        .fontSize(13)
+                                        .fontWeight(FontWeight.Bold)
+                                        .fontColor('#FFFFFF')
+                                    }
+                                    .width('100%')
+                                    .aspectRatio(1)
+                                    .borderRadius(Tokens.rSm)
+                                    .backgroundColor('#80000000')
+                                  }
+                                }
+                                .layoutWeight(1)
+                                .onClick(() => {
+                                  if (d.origItem !== undefined && d.origItem.images.length > 0) {
+                                    Haptics.tap();
+                                    const nodeIds: string[] = [];
+                                    const maxShown: number = Math.min(3, d.origItem.images.length);
+                                    for (let k = 0; k < maxShown; k++) {
+                                      nodeIds.push('hl_up_oimg_' + d.id + '_' + k);
+                                    }
+                                    HeroTransition.openBigImageGallery(
+                                      this.getUIContext(),
+                                      d.origItem.images,
+                                      idx,
+                                      nodeIds,
+                                      Tokens.rSm
+                                    );
+                                  }
+                                })
+                              }, (img: string, idx: number) => d.id + '_uoimg_' + idx + '_' + img)
+                              if (d.origItem.images.length === 2) {
+                                Blank().layoutWeight(1)
+                              }
+                            }
+                            .width('100%')
                           }
                         }
                         .width('100%')

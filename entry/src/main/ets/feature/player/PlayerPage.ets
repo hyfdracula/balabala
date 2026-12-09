@@ -788,22 +788,24 @@ export struct PlayerPage {
   private loadedCommentOid: string = '';
   private loadingCommentOid: string = '';
 
-  private clearPendingSecondaryLoads(): void {
+  private clearPendingSecondaryLoads(clearDeferredDetail: boolean = true): void {
     this.pendingSecondaryLoad = null;
     this.secondaryDeferredForHero = false;
-    this.pendingDetailAfterHero = null;
-    this.pendingDetailCidAfterHero = 0;
-    this.pendingDetailSeqAfterHero = 0;
-    this.deferredPipSyncAfterTransition = false;
+    if (clearDeferredDetail) {
+      this.pendingDetailAfterHero = null;
+      this.pendingDetailCidAfterHero = 0;
+      this.pendingDetailSeqAfterHero = 0;
+      this.deferredPipSyncAfterTransition = false;
+      if (this.deferredVolumeInitTimer >= 0) {
+        clearTimeout(this.deferredVolumeInitTimer);
+        this.deferredVolumeInitTimer = -1;
+      }
+    }
     this.pendingRelatedAfterTransition = null;
     this.pendingRelatedBvidAfterTransition = '';
     this.pendingRelatedSeqAfterTransition = 0;
     this.pendingDanmakuSegAfterTransition = null;
     this.pendingDanmakuCidAfterTransition = 0;
-    if (this.deferredVolumeInitTimer >= 0) {
-      clearTimeout(this.deferredVolumeInitTimer);
-      this.deferredVolumeInitTimer = -1;
-    }
     if (this.secondaryFallbackTimer >= 0) {
       clearTimeout(this.secondaryFallbackTimer);
       this.secondaryFallbackTimer = -1;
@@ -908,7 +910,8 @@ export struct PlayerPage {
     immediate: boolean,
     sessionSeq: number
   ): void {
-    this.clearPendingSecondaryLoads();
+    // 同一视频会话内排期次要加载时，严禁清空已由并发 fetchDetail 暂存的 pendingDetailAfterHero
+    this.clearPendingSecondaryLoads(false);
     if ((immediate || this.firstFrameReady) && !this.heroPushRunning && !this.isFullscreenTransitionBusy()) {
       this.triggerSecondaryLoads(bvid, activeCid, cmtOid, cfg, sessionSeq);
       return;
@@ -2119,7 +2122,9 @@ export struct PlayerPage {
     this.pendingDetailAfterHero = null;
     this.pendingDetailCidAfterHero = 0;
     this.pendingDetailSeqAfterHero = 0;
-    if (deferredDetail !== null && deferredSeq === this.videoSessionSeq && deferredDetail.bvid === this.currentBvid) {
+    if (deferredDetail !== null && deferredSeq === this.videoSessionSeq &&
+      (deferredDetail.bvid === this.currentBvid ||
+        (deferredDetail.aid > 0 && deferredDetail.aid === this.currentAid))) {
       this.applyLoadedDetail(deferredDetail, deferredCid);
     }
     const deferredRelated: VideoCardItem[] | null = this.pendingRelatedAfterTransition;
@@ -7468,11 +7473,7 @@ export struct PlayerPage {
         if (fastCid > 0) {
           this.currentCid = fastCid;
         }
-        void dt.then((d: VideoDetailModel | null) => {
-          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
-            this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
-          }
-        });
+        this.attachParallelDetailTask(dt, bvid, fastCid, sessionSeq);
       } else {
         detail = await dt;
       }
@@ -7490,11 +7491,7 @@ export struct PlayerPage {
           ? warmHit.detailTask
           : BiliVideoApi.fetchDetail(bvid);
         detailTaskInFlight = dtWarm;
-        void dtWarm.then((d: VideoDetailModel | null) => {
-          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
-            this.applyLoadedDetail(d, fastCid > 0 ? fastCid : d.cid);
-          }
-        });
+        this.attachParallelDetailTask(dtWarm, bvid, fastCid, sessionSeq);
       } else if (preferredCid > 0) {
         // cid 已知时，详情与播放流完全并行拉取，拿到流瞬间立即预热首段字节
         const reqQn: number = this.currentQuality;
@@ -7508,11 +7505,7 @@ export struct PlayerPage {
         const dt: Promise<VideoDetailModel | null> = BiliVideoApi.fetchDetail(bvid);
         detailTaskInFlight = dt;
         this.currentCid = preferredCid;
-        void dt.then((d: VideoDetailModel | null) => {
-          if (d !== null && !this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
-            this.applyLoadedDetail(d, preferredCid);
-          }
-        });
+        this.attachParallelDetailTask(dt, bvid, preferredCid, sessionSeq);
       } else {
         detail = await BiliVideoApi.fetchDetail(bvid);
       }
@@ -7827,6 +7820,42 @@ export struct PlayerPage {
       !willAutoPlay || this.playError !== '' || this.activeTab === 'comments' || this.isBottomDualColumnPanel(),
       sessionSeq
     );
+  }
+
+  private attachParallelDetailTask(
+    dt: Promise<VideoDetailModel | null>,
+    bvid: string,
+    fallbackCid: number,
+    sessionSeq: number
+  ): void {
+    void dt.then((d: VideoDetailModel | null) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || this.currentBvid !== bvid) {
+        return;
+      }
+      if (d !== null) {
+        this.applyLoadedDetail(d, fallbackCid > 0 ? fallbackCid : d.cid);
+        return;
+      }
+      // 并发预取 detail 偶发失败时静默补拉一次，避免简介页信息与合集组件永久空白
+      if (this.detail === null && this.pendingDetailAfterHero === null) {
+        void BiliVideoApi.fetchDetail(bvid).then((retryDetail: VideoDetailModel | null) => {
+          if (retryDetail !== null && !this.pageDisposed &&
+            sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+            this.applyLoadedDetail(retryDetail, fallbackCid > 0 ? fallbackCid : retryDetail.cid);
+          }
+        }).catch(() => {});
+      }
+    }).catch(() => {
+      if (!this.pageDisposed && sessionSeq === this.videoSessionSeq && this.currentBvid === bvid &&
+        this.detail === null && this.pendingDetailAfterHero === null) {
+        void BiliVideoApi.fetchDetail(bvid).then((retryDetail: VideoDetailModel | null) => {
+          if (retryDetail !== null && !this.pageDisposed &&
+            sessionSeq === this.videoSessionSeq && this.currentBvid === bvid) {
+            this.applyLoadedDetail(retryDetail, fallbackCid > 0 ? fallbackCid : retryDetail.cid);
+          }
+        }).catch(() => {});
+      }
+    });
   }
 
   private applyLoadedDetail(detail: VideoDetailModel, resolvedCid: number): void {
@@ -16385,6 +16414,12 @@ export struct PlayerPage {
             this.subSheetOpen = true;
           }
         }, 80);
+      }
+      if ((this.pendingDetailAfterHero !== null || this.secondaryDeferredForHero || this.pendingWideGamutAfterHero ||
+        this.pendingRelatedAfterTransition !== null || this.pendingDanmakuSegAfterTransition !== null ||
+        this.deferredPipSyncAfterTransition) &&
+        !this.heroActive && !this.heroPushRunning && !this.isFullscreenTransitionBusy()) {
+        this.flushPostHeroDeferredWork();
       }
       if (this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
