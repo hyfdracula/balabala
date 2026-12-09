@@ -254,7 +254,9 @@ export interface AppSettings {
   doubleTapSeekSec: number; // 5 | 10 | 15 | 30
   inAppPipEnabled: boolean; // 启用应用内悬浮小窗入口
   lockAspectRatio: boolean;
-  savedAspectRatio: string; // 'fit' | 'fill' | 'stretch'
+  savedAspectRatio: string; // 兼容旧字段（同步横屏视频默认画面比例）
+  landscapeAspectRatio: string; // 横屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
+  portraitAspectRatio: string; // 竖屏视频默认画面比例：'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   autoPlayNext: boolean;
   autoPip: boolean;
   reduceMotion: boolean;
@@ -539,6 +541,8 @@ export function defaultAppSettings(): AppSettings {
     inAppPipEnabled: true,
     lockAspectRatio: false,
     savedAspectRatio: 'fit',
+    landscapeAspectRatio: 'fit',
+    portraitAspectRatio: 'fit',
     autoPlayNext: true,
     autoPip: false,
     reduceMotion: false,
@@ -1488,7 +1492,13 @@ export class PrefsStore {
         out.doubleTapSeekSec = Math.max(5, Math.min(60, Math.floor(mergeNum('doubleTapSeekSec', def.doubleTapSeekSec))));
         out.inAppPipEnabled = mergeBool('inAppPipEnabled', def.inAppPipEnabled);
         out.lockAspectRatio = mergeBool('lockAspectRatio', def.lockAspectRatio);
-        out.savedAspectRatio = mergeStr('savedAspectRatio', def.savedAspectRatio);
+        const validAspect = (v: string, fb: string): string => {
+          return (v === 'fit' || v === 'fill' || v === 'stretch' || v === '16:9' || v === '4:3' || v === '1:1') ? v : fb;
+        };
+        const legacyAspect: string = validAspect(mergeStr('savedAspectRatio', def.savedAspectRatio), def.savedAspectRatio);
+        out.savedAspectRatio = legacyAspect;
+        out.landscapeAspectRatio = validAspect(mergeStr('landscapeAspectRatio', legacyAspect), legacyAspect);
+        out.portraitAspectRatio = validAspect(mergeStr('portraitAspectRatio', legacyAspect), legacyAspect);
         out.autoPlayNext = mergeBool('autoPlayNext', def.autoPlayNext);
         out.autoPip = mergeBool('autoPip', def.autoPip);
         out.appContinueOn = mergeBool('appContinueOn', def.appContinueOn);

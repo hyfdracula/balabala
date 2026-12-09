@@ -276,6 +276,7 @@ export struct InAppPipOverlay {
   @StorageLink('inAppPipRev') @Watch('onPayloadChanged') rev: number = 0;
   @StorageLink('inAppPipHeroHidden') @Watch('onHeroHiddenChanged') heroHidden: boolean = false;
   @StorageLink('appForegroundResumeTick') @Watch('onAppForegroundResume') fgResumeTick: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
   @StorageLink('topInset') @Watch('onViewportChanged') topInset: number = 40;
   @StorageLink('bottomInset') @Watch('onViewportChanged') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onViewportChanged') winWidthVp: number = 412;
@@ -292,6 +293,7 @@ export struct InAppPipOverlay {
   @State private durationMs: number = 0;
   @State private controlsShown: boolean = true;
   @State private isHdrActive: boolean = false;
+  @State private systemPipActive: boolean = false;
   @State private suppressEnterAnim: boolean = false;
   @State private heroControlsOpacity: number = 1;
 
@@ -360,6 +362,7 @@ export struct InAppPipOverlay {
         this.heroControlsOpacity = 1;
       }
     }
+    this.syncAutoSystemPiP();
   }
 
   private pipTransition(): TransitionEffect {
@@ -411,6 +414,11 @@ export struct InAppPipOverlay {
     if (this.payload === undefined || this.avCtrl === null) {
       return;
     }
+    if (this.avCtrl.isPipActive()) {
+      this.systemPipActive = true;
+      return;
+    }
+    this.systemPipActive = false;
     let liveSid: string = this.surfaceId;
     try {
       const queried: string = this.xController.getXComponentSurfaceId();
@@ -421,6 +429,50 @@ export struct InAppPipOverlay {
     } catch (_se) {
     }
     void this.avCtrl.handleForegroundReturn(liveSid);
+    this.syncAutoSystemPiP();
+  }
+
+  private onSettingsRev(): void {
+    this.syncAutoSystemPiP();
+  }
+
+  private bindAvPipStateListener(ctrl: AvPlayerController, seq: number): void {
+    ctrl.setPipStateListener((active: boolean, _reason: string) => {
+      if (seq !== this.playSeq || this.avCtrl !== ctrl) {
+        return;
+      }
+      this.systemPipActive = active;
+      if (active) {
+        this.clearHideTimer();
+      } else {
+        SafeArea.scheduleSettledInsetsRefresh();
+        if (this.payload !== undefined && !this.expanding) {
+          this.syncAutoSystemPiP();
+        }
+      }
+    });
+  }
+
+  private shouldArmAutoSystemPiP(): boolean {
+    const cfg: AppSettings = PrefsStore.settings();
+    return cfg.autoSystemPipOnBackground &&
+      this.payload !== undefined &&
+      !this.expanding &&
+      this.avCtrl !== null &&
+      !this.avCtrl.isDisposed() &&
+      this.surfaceId !== '' &&
+      this.isPlaying;
+  }
+
+  private syncAutoSystemPiP(): void {
+    if (this.avCtrl === null || this.avCtrl.isDisposed()) {
+      return;
+    }
+    if (this.systemPipActive) {
+      return;
+    }
+    const enable: boolean = this.shouldArmAutoSystemPiP();
+    void this.avCtrl.setAutoPiPEnabled(enable, enable ? this.xController : null, '');
   }
 
   private cardSize(): InAppPipSize {
@@ -514,6 +566,7 @@ export struct InAppPipOverlay {
     if (this.avCtrl !== null) {
       const old: AvPlayerController = this.avCtrl;
       this.avCtrl = null;
+      old.setPipStateListener(null);
       old.silenceAndPauseNow(true);
       await old.release();
     }
@@ -521,6 +574,7 @@ export struct InAppPipOverlay {
     this.isPlaying = false;
     this.isBuffering = false;
     this.isHdrActive = false;
+    this.systemPipActive = false;
     SafeArea.leaveWideGamut(this.wideGamutToken);
   }
 
@@ -535,6 +589,7 @@ export struct InAppPipOverlay {
           this.isBuffering = false;
           this.scheduleHideControls();
         }
+        this.syncAutoSystemPiP();
       },
       onTimeUpdate: (ms: number) => {
         if (seq !== this.playSeq) {
@@ -575,6 +630,9 @@ export struct InAppPipOverlay {
           return;
         }
         this.applyVideoDimensions(w, h);
+        if (this.avCtrl !== null) {
+          this.avCtrl.syncPipContentSize(w, h);
+        }
       },
       onHdrStateChange: (isHdr: boolean) => {
         if (seq !== this.playSeq) {
@@ -587,6 +645,39 @@ export struct InAppPipOverlay {
         } else {
           SafeArea.leaveWideGamut(this.wideGamutToken);
         }
+      },
+      onRefreshStream: async (resumeMs: number): Promise<boolean> => {
+        if (seq !== this.playSeq || this.payload === undefined || this.avCtrl === null) {
+          return false;
+        }
+        const p: InAppPipPayload = this.payload;
+        const ctrl: AvPlayerController = this.avCtrl;
+        if (p.isLive === true && (p.roomId ?? 0) > 0) {
+          const liveInfo: LivePlayInfo = await BiliVideoApi.fetchLivePlayInfo(p.roomId ?? 0, PrefsStore.settings().liveQuality);
+          if (seq !== this.playSeq || this.avCtrl !== ctrl || liveInfo.candidates.length === 0) {
+            return false;
+          }
+          const liveUrls: string[] = [];
+          for (let i = 0; i < liveInfo.candidates.length; i++) {
+            liveUrls.push(liveInfo.candidates[i].url);
+          }
+          await ctrl.loadLiveStream(liveUrls, true, true);
+          return true;
+        }
+        let freshBundle: PlayStreamBundle | null = null;
+        if (p.isBangumi === true && (p.epId ?? 0) > 0) {
+          freshBundle = await BiliVideoApi.fetchBangumiPlayUrl(p.epId ?? 0, p.cid, p.quality);
+        } else if (p.bvid !== '' && p.cid > 0) {
+          freshBundle = await BiliVideoApi.fetchPlayUrl(p.bvid, p.cid, p.quality);
+        }
+        if (seq !== this.playSeq || this.avCtrl !== ctrl || freshBundle === null) {
+          return false;
+        }
+        this.handoffBundle = freshBundle;
+        const fallbackQn: number = Math.min(p.quality, 64);
+        const mp4Resolver = (): Promise<string> => BiliVideoApi.fetchDirectMp4Url(p.bvid, p.cid, fallbackQn);
+        await ctrl.playBundle(freshBundle, p.quality, freshBundle.durlFallbackUrl, resumeMs, true, false, false, true, mp4Resolver);
+        return true;
       },
       onExternalSeek: (targetMs: number) => {
         if (seq !== this.playSeq) {
@@ -620,6 +711,7 @@ export struct InAppPipOverlay {
         this.applyVideoDimensions(vw, vh);
       }
       ctrl.rebindCallbacks(this.buildPipCallbacks(seq));
+      this.bindAvPipStateListener(ctrl, seq);
       ctrl.updateSurface(this.surfaceId);
       const st: string = ctrl.getState();
       this.isPlaying = st === 'playing';
@@ -638,6 +730,8 @@ export struct InAppPipOverlay {
       if (this.isPlaying) {
         this.scheduleHideControls();
       }
+      ctrl.syncPipContentSize(this.videoW, this.videoH);
+      this.syncAutoSystemPiP();
       const cfgAdopt: AppSettings = PrefsStore.settings();
       if (cfgAdopt.sponsorBlockOn && p.bvid !== '' && p.isLive !== true) {
         void SponsorBlockApi.fetchSegments(p.bvid, p.cid, cfgAdopt.sponsorActions).then((segs: SponsorSegment[]) => {
@@ -658,6 +752,7 @@ export struct InAppPipOverlay {
     }
     const ctrl: AvPlayerController = new AvPlayerController(this.buildPipCallbacks(seq));
     this.avCtrl = ctrl;
+    this.bindAvPipStateListener(ctrl, seq);
     await ctrl.init(this.surfaceId);
     if (seq !== this.playSeq || this.avCtrl !== ctrl) {
       return;
@@ -751,7 +846,10 @@ export struct InAppPipOverlay {
         this.isPlaying = false;
         this.isBuffering = false;
         this.isHdrActive = false;
+        this.systemPipActive = false;
         SafeArea.leaveWideGamut(this.wideGamutToken);
+        liveCtrl.setPipStateListener(null);
+        await (liveCtrl.isPipActive() ? liveCtrl.stopPiP() : liveCtrl.teardownStandbyPiP());
         liveCtrl.detachCallbacks();
         const key: string = InAppPipManager.makeMediaKey(p.bvid, p.cid, p.roomId ?? 0, p.epId ?? 0);
         InAppPipManager.stashExpandHandoff(key, liveCtrl, bundleSnap, hdrSnap);
@@ -807,6 +905,7 @@ export struct InAppPipOverlay {
               } else if (this.avCtrl !== null) {
                 this.avCtrl.updateSurface(this.surfaceId);
                 void this.avCtrl.handleForegroundReturn(this.surfaceId);
+                this.syncAutoSystemPiP();
               }
             }
           })
@@ -814,15 +913,18 @@ export struct InAppPipOverlay {
             const oldSid: string = this.surfaceId;
             this.surfaceId = '';
             if (this.avCtrl !== null) {
+              if (!this.systemPipActive) {
+                void this.avCtrl.teardownStandbyPiP();
+              }
               this.avCtrl.markSurfaceDetached(oldSid);
             }
           })
 
-        if (this.isBuffering) {
+        if (this.isBuffering && !this.systemPipActive) {
           LoadingProgress().width(24).height(24).color('#FFFFFF')
         }
 
-        if (this.controlsShown) {
+        if (this.controlsShown && !this.systemPipActive) {
           Column() {
             // 顶部栏：展开全屏 / 直播刷新 / 关闭
             Row({ space: 4 }) {
@@ -941,8 +1043,8 @@ export struct InAppPipOverlay {
       .border({ width: 1, color: '#4DFFFFFF' })
       .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
       .position({ x: this.posX, y: this.posY })
-      .opacity(this.heroHidden ? 0 : 1)
-      .hitTestBehavior(this.heroHidden ? HitTestMode.None : HitTestMode.Default)
+      .opacity((this.heroHidden || this.systemPipActive) ? 0 : 1)
+      .hitTestBehavior((this.heroHidden || this.systemPipActive) ? HitTestMode.None : HitTestMode.Default)
       .transition(this.pipTransition())
       .gesture(
         GestureGroup(GestureMode.Parallel,

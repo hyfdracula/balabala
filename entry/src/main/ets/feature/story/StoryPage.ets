@@ -313,6 +313,7 @@ export struct StoryPage {
   @State private videoW: number = 9;
   @State private videoH: number = 16;
   @State private storyFillMode: boolean = false;
+  @State private storyManualFillOverride: boolean = false;
   @State private activeSlideIsVr: boolean = false;
   @State private activeSlideVrOn: boolean = false;
   @State private vrDragLocked: boolean = false;
@@ -1645,6 +1646,40 @@ export struct StoryPage {
     return hintIdx;
   }
 
+  private resolveSlideAspectMode(item: VideoCardItem, _rev: number): string {
+    if (this.storyManualFillOverride) {
+      return this.storyFillMode ? 'fill' : 'fit';
+    }
+    const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
+    let vw: number = 9;
+    let vh: number = 16;
+    if (slot !== undefined && slot.videoW > 0 && slot.videoH > 0) {
+      vw = slot.videoW;
+      vh = slot.videoH;
+    } else if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
+      vw = item.width;
+      vh = item.height;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    const isPort: boolean = vh > vw * 1.05;
+    const raw: string = isPort ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
+    if (raw === 'fit' || raw === 'fill' || raw === 'stretch' || raw === '16:9' || raw === '4:3' || raw === '1:1') {
+      return raw;
+    }
+    return 'fit';
+  }
+
+  private slideCoverFit(item: VideoCardItem, rev: number): ImageFit {
+    const mode: string = this.resolveSlideAspectMode(item, rev);
+    if (mode === 'fill') {
+      return ImageFit.Cover;
+    }
+    if (mode === 'stretch') {
+      return ImageFit.Fill;
+    }
+    return ImageFit.Contain;
+  }
+
   private slideRenderBox(item: VideoCardItem, _rev: number): VideoRenderBox {
     const slot: StoryPlayerSlot | undefined = this.slots.get(item.id);
     let vw: number = 9;
@@ -1656,7 +1691,7 @@ export struct StoryPage {
       vw = item.width;
       vh = item.height;
     }
-    const mode: string = this.storyFillMode ? 'fill' : 'fit';
+    const mode: string = this.resolveSlideAspectMode(item, _rev);
     return computeVideoRenderBox(this.stageW, this.stageH, vw, vh, mode);
   }
 
@@ -1688,7 +1723,8 @@ export struct StoryPage {
   }
 
   private slideShiftUp(item: VideoCardItem, rev: number): number {
-    if (this.storyFillMode || this.pureImmersiveMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+    const mode: string = this.resolveSlideAspectMode(item, rev);
+    if (mode === 'fill' || mode === 'stretch' || this.pureImmersiveMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
       return 0;
     }
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
@@ -1732,7 +1768,8 @@ export struct StoryPage {
 
   /** 计算单条视频画面底边距离舞台底部的黑边高度（用于确保竖屏互动组件完全落在视频画面内，杜绝详情键一半视频一半黑边） */
   private slideVideoBottomGap(item: VideoCardItem, rev: number): number {
-    if (this.storyFillMode || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
+    const mode: string = this.resolveSlideAspectMode(item, rev);
+    if (mode === 'fill' || mode === 'stretch' || this.isSlideVrActive(item.id, rev) || !Number.isFinite(this.stageH) || this.stageH <= 100) {
       return 0;
     }
     const box: VideoRenderBox = this.slideRenderBox(item, rev);
@@ -6161,7 +6198,7 @@ export struct StoryPage {
                     Image(item.cover)
                       .width('100%')
                       .height('100%')
-                      .objectFit(this.storyFillMode ? ImageFit.Cover : ImageFit.Contain)
+                      .objectFit(this.slideCoverFit(item, this.slotVisualRev))
                       .syncLoad(this.heroPopFrozen)
                       .backgroundColor('#000000')
                   }
@@ -6471,11 +6508,16 @@ export struct StoryPage {
                             this.showVrFovHud(false);
                             return;
                           }
-                          if (e.scale > 1.15 && !this.storyFillMode) {
+                          const curFilled: boolean = this.storyManualFillOverride
+                            ? this.storyFillMode
+                            : (this.resolveSlideAspectMode(item, this.slotVisualRev) === 'fill');
+                          if (e.scale > 1.15 && !curFilled) {
+                            this.storyManualFillOverride = true;
                             this.storyFillMode = true;
                             Haptics.tick();
                             Toast.info('已切换为全屏铺满');
-                          } else if (e.scale < 0.88 && this.storyFillMode) {
+                          } else if (e.scale < 0.88 && curFilled) {
+                            this.storyManualFillOverride = true;
                             this.storyFillMode = false;
                             Haptics.tick();
                             Toast.info('已恢复完整画面');

@@ -112,9 +112,9 @@ const SMOOTH_OPTS: PickOption[] = [
 ];
 
 const ENGINE_OPTS: PickOption[] = [
-  { id: 'auto', label: '自动（推荐）', desc: '优先原生 AVPlayer DASH 音画硬解，失败自动回退 MP4' },
-  { id: 'dash_mpd', label: 'AVPlayer DASH 统一时钟', desc: '强制通过本机回环 MPD 硬解音视频分离流' },
-  { id: 'direct_mp4', label: '直链兼容（MP4 / HLS）', desc: '优先单流 MP4 直链，弱网兼容性最佳' }
+  { id: 'auto', label: '自动（推荐）', desc: '原生 AVPlayer 内核硬解 DASH（支持 HDR Vivid / HDR10 / HLG），失败自动回退 MP4' },
+  { id: 'dash_mpd', label: 'AVPlayer DASH 统一时钟', desc: '原生 AVPlayer 本机回环 MPD 硬解音画分离流（支持 HDR Vivid / HDR10 / HLG）' },
+  { id: 'direct_mp4', label: '直链兼容（MP4 / HLS）', desc: '原生 AVPlayer 单流 MP4 直链，弱网兼容性最佳' }
 ];
 
 const CDN_OPTS: PickOption[] = [
@@ -586,13 +586,26 @@ export struct SettingsPlayerPage {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
-    } else if (this.sheetKind === 'aspect') {
+    } else if (this.sheetKind === 'aspectLandscape') {
       OptionSheetContent({
-        title: '默认画面比例',
+        title: '横屏视频默认画面比例',
         options: ASPECT_MODE_OPTS,
-        selectedId: this.cfg.savedAspectRatio,
+        selectedId: this.cfg.landscapeAspectRatio,
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.savedAspectRatio = id; });
+          this.save((c: AppSettings) => {
+            c.landscapeAspectRatio = id;
+            c.savedAspectRatio = id;
+          });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'aspectPortrait') {
+      OptionSheetContent({
+        title: '竖屏视频默认画面比例',
+        options: ASPECT_MODE_OPTS,
+        selectedId: this.cfg.portraitAspectRatio,
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.portraitAspectRatio = id; });
           this.sheetOpen = false;
         }
       })
@@ -1109,7 +1122,7 @@ export struct SettingsPlayerPage {
               SettingsDivider()
               SettingsToggleRow({
                 title: '退至后台自动开启系统画中画',
-                subtitle: '视频播放中切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
+                subtitle: '视频播放中（含应用内悬浮小窗）切回桌面或切换应用时自动拉起系统画中画浮窗（需在系统「设置 → 系统 → 智慧多窗 → 自动启动画中画」中允许）',
                 isOn: this.cfg.autoSystemPipOnBackground,
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.autoSystemPipOnBackground = v; });
@@ -1285,16 +1298,24 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
-                  title: '默认画面比例',
-                  subtitle: '支持原比例适应 / 等比填充 / 拉伸 / 16:9 / 4:3 / 1:1',
-                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.savedAspectRatio),
+                  title: '横屏视频默认画面比例',
+                  subtitle: '横屏及方形视频默认显示比例（适应 / 填充 / 拉伸 / 16:9 / 4:3 / 1:1）',
+                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.landscapeAspectRatio),
                   showArrow: false,
-                  onTap: () => { this.openSheet('aspect'); }
+                  onTap: () => { this.openSheet('aspectLandscape'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '竖屏视频默认画面比例',
+                  subtitle: '竖屏视频默认显示比例（普通播放页与 Story 竖屏连刷独立生效）',
+                  valueText: optLabel(ASPECT_MODE_OPTS, this.cfg.portraitAspectRatio),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('aspectPortrait'); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({
                   title: '锁定画面比例',
-                  subtitle: '开启后记住播放器「画面比例」选择，新视频沿用；关闭时每个视频从「适应（原比例）」开始',
+                  subtitle: '开启后在播放页切换「画面比例」将按横/竖屏分别记住并沿用；关闭时新视频仍按上方默认比例开始',
                   isOn: this.cfg.lockAspectRatio,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
                 })
@@ -1410,10 +1431,10 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
-                  title: 'HDR 高动态范围播放',
-                  subtitle: SafeArea.isDisplayHdrSupported()
-                    ? '当前屏幕支持 HDR：Wi-Fi 4K 及以上画质将优先播放 HDR 真彩并开启广色域与峰值提亮（设备不支持杜比视界时自动降级）'
-                    : '当前屏幕未检测到硬件 HDR：开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界自动降级）',
+                  title: 'HDR 高动态范围播放（含 HDR Vivid）',
+                  subtitle: SafeArea.getSupportedHdrFormatLabels().length > 0
+                    ? ('原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕支持 ' + SafeArea.getSupportedHdrFormatLabels().join(' / ') + '，Wi-Fi 4K 及以上优先 HDR 真彩并开启广色域与峰值提亮（杜比视界自动降级）')
+                    : '原生 AVPlayer 内核支持 HDR Vivid / HDR10 / HLG；当前屏幕未检测到硬件 HDR，开启时仍可手动选择 HDR 真彩并由系统映射为 SDR（杜比视界自动降级）',
                   isOn: this.cfg.hdrPlayEnabled,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hdrPlayEnabled = v; }); }
                 })
@@ -1526,7 +1547,7 @@ export struct SettingsPlayerPage {
               Column() {
                 SettingsLinkRow({
                   title: '播放引擎',
-                  subtitle: 'DASH 双流的播放内核（AVPlayer 统一时钟 / 直链兼容 / 自动）',
+                  subtitle: '鸿蒙原生 AVPlayer 内核（支持 HDR Vivid / HDR10 / HLG 硬解，DASH 统一时钟 / 直链兼容 / 自动）',
                   valueText: optLabel(ENGINE_OPTS, this.cfg.playerEngine),
                   showArrow: false,
                   onTap: () => { this.openSheet('engine'); }

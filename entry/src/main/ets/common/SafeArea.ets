@@ -310,24 +310,44 @@ export class SafeArea {
     await SafeArea.applyOrientationIfNeeded(win, target, true);
   }
 
-  /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
-  static isDisplayHdrSupported(): boolean {
+  /** 检测当前屏幕支持的视频 HDR 格式标签列表（按 HDR Vivid / HDR10 / HLG 排序去重） */
+  static getSupportedHdrFormatLabels(): string[] {
+    const labels: string[] = [];
     try {
       const disp: display.Display = display.getDefaultDisplaySync();
       const formats: Array<hdrCapability.HDRFormat> = disp.hdrFormats;
       if (Array.isArray(formats)) {
+        let hasVivid: boolean = false;
+        let hasHdr10: boolean = false;
+        let hasHlg: boolean = false;
         for (let i = 0; i < formats.length; i++) {
           const fmt: hdrCapability.HDRFormat = formats[i];
-          if (fmt === hdrCapability.HDRFormat.VIDEO_HLG ||
-            fmt === hdrCapability.HDRFormat.VIDEO_HDR10 ||
-            fmt === hdrCapability.HDRFormat.VIDEO_HDR_VIVID) {
-            return true;
+          if (fmt === hdrCapability.HDRFormat.VIDEO_HDR_VIVID) {
+            hasVivid = true;
+          } else if (fmt === hdrCapability.HDRFormat.VIDEO_HDR10) {
+            hasHdr10 = true;
+          } else if (fmt === hdrCapability.HDRFormat.VIDEO_HLG) {
+            hasHlg = true;
           }
+        }
+        if (hasVivid) {
+          labels.push('HDR Vivid');
+        }
+        if (hasHdr10) {
+          labels.push('HDR10');
+        }
+        if (hasHlg) {
+          labels.push('HLG');
         }
       }
     } catch (_e) {
     }
-    return false;
+    return labels;
+  }
+
+  /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
+  static isDisplayHdrSupported(): boolean {
+    return SafeArea.getSupportedHdrFormatLabels().length > 0;
   }
 
   /**

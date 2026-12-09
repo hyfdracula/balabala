@@ -365,7 +365,7 @@ const VIDEO_SPEED_SAMPLE_MIN_BYTES: number = 256 * 1024;    // >=256KB 视频分
 const VIDEO_FAST_HOST_KBPS: number = 450;                   // >=450KB/s (~3.6Mbps) 才认定为 1080P 热节点
 const VIDEO_SLOW_HOST_WIFI_KBPS: number = 220;              // Wi-Fi 实测 <220KB/s 视为限速节点，触发多 CDN 轮转
 const VIDEO_SLOW_HOST_CELL_KBPS: number = 140;              // 蜂窝实测 <140KB/s 视为限速节点
-const MAX_CONSECUTIVE_CHUNK_FAILS: number = 3;
+const MAX_CONSECUTIVE_CHUNK_FAILS: number = 5;
 const DEFAULT_SIDX_PREFETCH_END: number = 4095;
 const MAX_PREWARM_END: number = 4456447;       // ~4.25MB 单轨积极预缓存上限，完整覆盖 4K/HDR 首分片
 const MAX_HEAD_CACHE_SLOTS: number = 8;
@@ -2521,7 +2521,7 @@ export class LocalMpdServer {
               return;
             }
             this.recycleMediaSession();
-            await waitShortAbortable(250 * zeroRounds);
+            await waitShortAbortable(Math.min(1200, 250 * zeroRounds));
           }
         }
         if ((job.writtenToDownstream + job.bufferedBytes) >= job.totalLen) {
@@ -2947,7 +2947,7 @@ export class LocalMpdServer {
           return false;
         }
         this.recycleMediaSession();
-        await this.sleepAbortable(300 * consecutiveZeroRounds, isConnDead, setActiveCancel, writer);
+        await this.sleepAbortable(Math.min(1500, 300 * consecutiveZeroRounds), isConnDead, setActiveCancel, writer);
       }
     }
     return curStart > tailEnd;
@@ -2991,90 +2991,102 @@ export class LocalMpdServer {
     let saw416: boolean = false;
 
     try {
-      for (let ui = 0; ui < urls.length; ui++) {
-        this.recordSessionActiveUrl(sess, target, urls[ui]);
-        const res: BoundedChunkResult = await this.fetchBoundedFirstChunk(
-          writer,
-          urls[ui],
-          isRangeReq,
-          reqStart,
-          reqEnd,
-          chunkWindowBytes,
-          target.mimeType,
-          target.isAudio,
-          isConnDead,
-          setActiveCancel
-        );
-        if (res.headersSent) {
-          const firstChunkTargetLen: number = res.actualEnd >= reqStart
-            ? (Math.min(res.actualEnd, reqStart + chunkWindowBytes - 1) - reqStart + 1)
-            : -1;
-          const firstChunkHealthy: boolean = res.completedRequested ||
-            (firstChunkTargetLen > 0 && res.sentBytes >= firstChunkTargetLen);
-          let firstChunkSlow: boolean = false;
-          if (firstChunkHealthy) {
-            this.consecutiveUpstreamFailures = 0;
-            sess.upstreamErrors = 0;
-            NetUtil.reportHostSuccess(urls[ui], false);
-            if (!target.isAudio && res.sentBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
-              firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs, sess, target);
-            }
-            if (firstChunkSlow && urls.length > 1) {
-              this.clearStaleResolvedUrl(target, urls[ui]);
-            } else if (target.head !== null && target.head.resolvedUrl === '') {
-              target.head.resolvedUrl = urls[ui];
-            }
-            if (urls[ui] === target.primaryUrl) {
-              sess.primaryHit = true;
-            } else {
-              sess.backupHit = true;
-            }
-          } else if (!isConnDead() && !res.writerErrored) {
-            NetUtil.reportHostFailure(urls[ui]);
-            this.clearStaleResolvedUrl(target, urls[ui]);
+      for (let retryRound = 0; retryRound < 2; retryRound++) {
+        if (retryRound > 0) {
+          if (saw416 || isConnDead() || writer.hasError()) {
+            break;
           }
-          if (res.completedRequested || isConnDead() || res.writerErrored) {
+          this.recycleMediaSession();
+          await this.sleepAbortable(350, isConnDead, setActiveCancel, writer);
+          if (isConnDead() || writer.hasError()) {
             return;
           }
-          const nextStart: number = reqStart + res.sentBytes;
-          if (res.actualEnd >= nextStart) {
-            const tailUrls: string[] = [];
-            const keepFirstHead: boolean = firstChunkHealthy && !firstChunkSlow;
-            if (keepFirstHead) {
-              tailUrls.push(urls[ui]);
-            }
-            for (let j = 0; j < urls.length; j++) {
-              if (j !== ui) {
-                tailUrls.push(urls[j]);
+        }
+        for (let ui = 0; ui < urls.length; ui++) {
+          this.recordSessionActiveUrl(sess, target, urls[ui]);
+          const res: BoundedChunkResult = await this.fetchBoundedFirstChunk(
+            writer,
+            urls[ui],
+            isRangeReq,
+            reqStart,
+            reqEnd,
+            chunkWindowBytes,
+            target.mimeType,
+            target.isAudio,
+            isConnDead,
+            setActiveCancel
+          );
+          if (res.headersSent) {
+            const firstChunkTargetLen: number = res.actualEnd >= reqStart
+              ? (Math.min(res.actualEnd, reqStart + chunkWindowBytes - 1) - reqStart + 1)
+              : -1;
+            const firstChunkHealthy: boolean = res.completedRequested ||
+              (firstChunkTargetLen > 0 && res.sentBytes >= firstChunkTargetLen);
+            let firstChunkSlow: boolean = false;
+            if (firstChunkHealthy) {
+              this.consecutiveUpstreamFailures = 0;
+              sess.upstreamErrors = 0;
+              NetUtil.reportHostSuccess(urls[ui], false);
+              if (!target.isAudio && res.sentBytes >= VIDEO_SPEED_SAMPLE_MIN_BYTES) {
+                firstChunkSlow = this.evaluateVideoChunkSpeed(urls[ui], res.sentBytes, res.elapsedMs, sess, target);
               }
+              if (firstChunkSlow && urls.length > 1) {
+                this.clearStaleResolvedUrl(target, urls[ui]);
+              } else if (target.head !== null && target.head.resolvedUrl === '') {
+                target.head.resolvedUrl = urls[ui];
+              }
+              if (urls[ui] === target.primaryUrl) {
+                sess.primaryHit = true;
+              } else {
+                sess.backupHit = true;
+              }
+            } else if (!isConnDead() && !res.writerErrored) {
+              NetUtil.reportHostFailure(urls[ui]);
+              this.clearStaleResolvedUrl(target, urls[ui]);
             }
-            if (!keepFirstHead) {
-              tailUrls.push(urls[ui]);
+            if (res.completedRequested || isConnDead() || res.writerErrored) {
+              return;
             }
-            await this.streamBoundedTailWithFailover(
-              writer,
-              sess,
-              target,
-              tailUrls,
-              nextStart,
-              res.actualEnd,
-              isConnDead,
-              setActiveCancel
-            );
+            const nextStart: number = reqStart + res.sentBytes;
+            if (res.actualEnd >= nextStart) {
+              const tailUrls: string[] = [];
+              const keepFirstHead: boolean = firstChunkHealthy && !firstChunkSlow;
+              if (keepFirstHead) {
+                tailUrls.push(urls[ui]);
+              }
+              for (let j = 0; j < urls.length; j++) {
+                if (j !== ui) {
+                  tailUrls.push(urls[j]);
+                }
+              }
+              if (!keepFirstHead) {
+                tailUrls.push(urls[ui]);
+              }
+              await this.streamBoundedTailWithFailover(
+                writer,
+                sess,
+                target,
+                tailUrls,
+                nextStart,
+                res.actualEnd,
+                isConnDead,
+                setActiveCancel
+              );
+              return;
+            }
+            sess.upstreamErrors += 1;
+            this.recordUpstreamFailure();
             return;
           }
-          sess.upstreamErrors += 1;
-          this.recordUpstreamFailure();
-          return;
+          if (isConnDead() || res.writerErrored) {
+            return;
+          }
+          if (res.upstreamStatus === 416) {
+            saw416 = true;
+          }
+          this.reportUpstreamErrorUrl(urls[ui], res.upstreamStatus);
+          this.clearStaleResolvedUrl(target, urls[ui]);
         }
-        if (isConnDead() || res.writerErrored) {
-          return;
-        }
-        if (res.upstreamStatus === 416) {
-          saw416 = true;
-        }
-        this.reportUpstreamErrorUrl(urls[ui], res.upstreamStatus);
-        this.clearStaleResolvedUrl(target, urls[ui]);
       }
     } finally {
       if (!isConnDead() && !writer.hasError()) {

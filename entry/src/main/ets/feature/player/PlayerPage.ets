@@ -310,6 +310,7 @@ export struct PlayerPage {
   private switchedInPlace: boolean = false;
   private suppressStoryAutoRedirect: boolean = false;
   private switchingVideoSession: boolean = false;
+  private userOverrodeAspectInVideo: boolean = false;
   private restoredRelatedBvid: string = '';
   private videoHistoryStack: PlayerHistoryEntry[] = [];
   @State private videoHistoryDepth: number = 0;
@@ -1332,7 +1333,7 @@ export struct PlayerPage {
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
     this.autoSystemPipEnabled = cfg.autoSystemPipOnBackground;
-    this.aspectMode = cfg.lockAspectRatio ? cfg.savedAspectRatio : 'fit';
+    this.userOverrodeAspectInVideo = false;
     if (this.param.playlist !== undefined && this.param.playlist.length > 0) {
       this.playlistItems = this.param.playlist.slice();
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
@@ -1377,6 +1378,7 @@ export struct PlayerPage {
       this.videoW = this.param.videoWidth;
       this.videoH = this.param.videoHeight;
     }
+    this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     if (this.param.is360 === true && this.param.isLive !== true) {
       this.isVrVideo = true;
       this.vrModeActive = true;
@@ -4153,12 +4155,24 @@ export struct PlayerPage {
     }, 850);
   }
 
+  private resolveDefaultAspectMode(isPortrait: boolean): string {
+    const cfg: AppSettings = PrefsStore.settings();
+    const raw: string = isPortrait ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
+    return ASPECT_MODES.indexOf(raw) >= 0 ? raw : 'fit';
+  }
+
   private applyAspectMode(next: string): void {
+    this.userOverrodeAspectInVideo = true;
     this.aspectMode = next;
     this.resetVideoZoom(false);
     const cfg: AppSettings = PrefsStore.settings();
     if (cfg.lockAspectRatio) {
-      cfg.savedAspectRatio = next;
+      if (this.isPortraitVideo()) {
+        cfg.portraitAspectRatio = next;
+      } else {
+        cfg.landscapeAspectRatio = next;
+        cfg.savedAspectRatio = next;
+      }
       PrefsStore.saveSettings(cfg);
     }
     Haptics.tick();
@@ -8628,7 +8642,9 @@ export struct PlayerPage {
     this.highlightSubRpid = '';
     this.subForceShowRoot = false;
     HeroTransition.clearPendingPlayerSource();
+    this.userOverrodeAspectInVideo = false;
     this.updateVideoDimensions(16, 9);
+    this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.liked = false;
     this.coined = false;
     this.faved = false;
@@ -8793,11 +8809,13 @@ export struct PlayerPage {
     this.highlightSubRpid = '';
     this.subForceShowRoot = false;
     HeroTransition.clearPendingPlayerSource();
+    this.userOverrodeAspectInVideo = false;
     if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
       this.updateVideoDimensions(item.width, item.height);
     } else {
       this.updateVideoDimensions(16, 9);
     }
+    this.aspectMode = this.resolveDefaultAspectMode(this.isPortraitVideo());
     this.liked = false;
     this.coined = false;
     this.faved = false;
@@ -9024,6 +9042,12 @@ export struct PlayerPage {
       this.avCtrl.syncPipContentSize(w, h);
     }
     const nowPortrait: boolean = this.isPortraitVideo();
+    if (!this.userOverrodeAspectInVideo) {
+      const defAspect: string = this.resolveDefaultAspectMode(nowPortrait);
+      if (this.aspectMode !== defAspect) {
+        this.aspectMode = defAspect;
+      }
+    }
     if (wasPortrait !== nowPortrait && this.pageActive && !this.pageDisposed && !this.popCommitted) {
       const cfg: AppSettings = PrefsStore.settings();
       void SafeArea.syncPlayerAutoRotatePolicy(cfg.autoRotatePlayer, this.isFullscreen, nowPortrait);
@@ -17315,6 +17339,12 @@ export struct PlayerPage {
       this.autoRotateLargeScreenFs = shownCfg.autoRotateLargeScreenFullscreen;
       this.autoRotateReturnComments = shownCfg.autoRotateReturnComments;
       this.autoSystemPipEnabled = shownCfg.autoSystemPipOnBackground;
+      if (!this.userOverrodeAspectInVideo) {
+        const defAspect: string = this.resolveDefaultAspectMode(this.isPortraitVideo());
+        if (this.aspectMode !== defAspect) {
+          this.aspectMode = defAspect;
+        }
+      }
       SafeArea.enterPlayerOrientationScope(this.playerOrientToken);
       Adaptive.refreshFromWindow(true);
       this.syncPanelViewportIfVisible();
