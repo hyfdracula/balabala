@@ -26,6 +26,7 @@ import {
   ArticleDetailRouteParam,
   DynamicDetailRouteParam,
   FavDetailRouteParam,
+  OfflineHubRouteParam,
   PlayerRouteParam,
   RelationsRouteParam,
   SearchRouteParam,
@@ -1936,7 +1937,10 @@ struct Index {
     } else if (name === 'hub_notes') {
       PersonalHubPage({ mode: 'notes' })
     } else if (name === 'hub_offline') {
-      PersonalHubPage({ mode: 'offline' })
+      PersonalHubPage({
+        mode: 'offline',
+        offlineParam: param !== null && param !== undefined ? (param as OfflineHubRouteParam) : undefined
+      })
     } else if (name === 'up_space') {
       UpSpacePage({ param: param as UpSpaceRouteParam })
     } else if (name === 'relations') {

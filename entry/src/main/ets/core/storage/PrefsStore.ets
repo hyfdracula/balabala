@@ -2782,9 +2782,50 @@ export class PrefsStore {
     return next;
   }
 
+  private static unlinkOfflineCacheFileSafe(path: string): void {
+    if (path === '') {
+      return;
+    }
+    try {
+      fileIo.unlinkSync(path);
+    } catch (_e) {
+    }
+    try {
+      fileIo.unlinkSync(path + '.part');
+    } catch (_pe) {
+    }
+  }
+
   static deleteOfflineCache(bvid: string, cid: number): OfflineCacheItem[] {
-    const list: OfflineCacheItem[] = PrefsStore.loadOfflineCaches()
-      .filter((c: OfflineCacheItem) => !(c.bvid === bvid && c.cid === cid));
+    const key: string = bvid + '_' + String(cid);
+    return PrefsStore.deleteOfflineCaches([key]);
+  }
+
+  static deleteOfflineCaches(keys: string[]): OfflineCacheItem[] {
+    const keySet: Set<string> = new Set<string>(keys);
+    const prev: OfflineCacheItem[] = PrefsStore.loadOfflineCaches();
+    const list: OfflineCacheItem[] = [];
+    const removedPaths: string[] = [];
+    const keptPaths: Set<string> = new Set<string>();
+    for (let i = 0; i < prev.length; i++) {
+      const item: OfflineCacheItem = prev[i];
+      const k: string = item.bvid + '_' + String(item.cid);
+      if (keySet.has(k)) {
+        if (item.filePath !== '') {
+          removedPaths.push(item.filePath);
+        }
+      } else {
+        list.push(item);
+        if (item.filePath !== '') {
+          keptPaths.add(item.filePath);
+        }
+      }
+    }
+    for (let i = 0; i < removedPaths.length; i++) {
+      if (!keptPaths.has(removedPaths[i])) {
+        PrefsStore.unlinkOfflineCacheFileSafe(removedPaths[i]);
+      }
+    }
     PrefsStore.putStr('offline_caches', JSON.stringify(list));
     AppStorage.setOrCreate('mineAssetsTick', Date.now());
     return list;

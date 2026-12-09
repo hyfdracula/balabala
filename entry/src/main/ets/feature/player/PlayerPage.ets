@@ -52,6 +52,7 @@ import {
   LiveQualityOption,
   LiveSuperChatMsg,
   OfflineCacheFolder,
+  OfflineHubRouteParam,
   PlayerRouteParam,
   PlayStreamBundle,
   SearchRouteParam,
@@ -72,7 +73,7 @@ import {
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
 import { BiliUserApi, LiveRoomBrief, OwnerCardStats } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CastStreamMeta, CommentDialogPage, CommentFetchMeta, CommentThreadResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
   SponsorSubmitResult,
@@ -117,6 +118,7 @@ import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
+import { OfflineCacheManager, OfflineDownloadRequest } from '../../core/storage/OfflineCacheManager';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyVideoNotInterested,
@@ -373,6 +375,7 @@ export struct PlayerPage {
   @State @Watch('onPlayerBottomFabDepsChange') private dualRightTab: string = 'comments';
   @State private tripleCharging: boolean = false;
   @State private cachingOffline: boolean = false;
+  @StorageLink('offlineCacheBusy') private offlineCacheBusy: boolean = false;
 
   // 弹幕、字幕、空降、高能曲线与分段章节（全面对齐 PiliPlus）
   @State private danmakus: DanmakuItem[] = [];
@@ -590,6 +593,7 @@ export struct PlayerPage {
   @State private favFolders: FavFolderItem[] = [];
   @State private downloadSheetOpen: boolean = false;
   @State private downloadQn: number = 80;
+  @State private downloadFolderId: string = '';
   @State private sponsorSheetOpen: boolean = false;
   @State private sponsorDraftStartSec: number = -1;
   @State private sponsorDraftEndSec: number = -1;
@@ -10015,23 +10019,181 @@ export struct PlayerPage {
   }
 
   private openDownloadSheet(): void {
-    if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
+    if (this.currentBvid === '' && this.currentEpId <= 0) {
+      return;
+    }
+    if (this.currentCid <= 0 && !this.hasMultiParts() && !this.hasSeasonEpisodes()) {
       return;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.wifiOnlyDownload && NetUtil.isCellular()) {
-      Haptics.warn();
-      Toast.err('当前已开启「仅 Wi-Fi 下载」，请连接 Wi-Fi 后缓存');
-      return;
-    }
     Haptics.tap();
     this.cacheFolders = PrefsStore.loadCacheFolders();
+    if (this.downloadFolderId !== '') {
+      let exists: boolean = false;
+      for (let i = 0; i < this.cacheFolders.length; i++) {
+        if (this.cacheFolders[i].id === this.downloadFolderId) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        this.downloadFolderId = '';
+      }
+    }
     this.newCacheFolderDraft = '';
     this.downloadQn = cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
     if (this.downloadQn !== 80 && this.downloadQn !== 64 && this.downloadQn !== 32 && this.downloadQn !== 16) {
       this.downloadQn = 80;
     }
     this.downloadSheetOpen = true;
+  }
+
+  private resolveDownloadFolderName(folderId: string): string {
+    if (folderId === '') {
+      return '默认未归档';
+    }
+    for (let i = 0; i < this.cacheFolders.length; i++) {
+      if (this.cacheFolders[i].id === folderId) {
+        return this.cacheFolders[i].name;
+      }
+    }
+    return '默认未归档';
+  }
+
+  private resolvedDownloadQn(): number {
+    if (this.downloadQn > 0) {
+      return this.downloadQn;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    return cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality);
+  }
+
+  private buildPartDownloadReq(pt: VideoPagePart, idx: number): OfflineDownloadRequest {
+    const d: VideoDetailModel | null = this.detail;
+    const mainTitle: string = (d !== null && d.title !== '' ? d.title : this.param.title).trim();
+    const pageNo: number = pt.page > 0 ? pt.page : (idx + 1);
+    const rawPart: string = pt.part.trim() !== '' ? pt.part.trim() : ('第 ' + String(pageNo) + ' P');
+    const partLabel: string = 'P' + String(pageNo) + ' · ' + rawPart;
+    const isCur: boolean = pt.cid === this.currentCid;
+    const folderId: string = this.downloadFolderId;
+    const coverUrl: string = (pt.firstFrame ?? '') !== ''
+      ? (pt.firstFrame ?? '')
+      : (d !== null ? d.cover : this.param.cover);
+    return {
+      bvid: this.currentBvid,
+      cid: pt.cid,
+      epId: 0,
+      qn: this.resolvedDownloadQn(),
+      title: mainTitle !== '' ? (partLabel + ' - ' + mainTitle) : partLabel,
+      partTitle: partLabel,
+      partIndex: pageNo,
+      groupKey: 'bvid:' + this.currentBvid,
+      groupTitle: mainTitle !== '' ? mainTitle : this.currentBvid,
+      cover: coverUrl,
+      ownerName: d !== null ? d.ownerName : this.param.ownerName,
+      durationSec: pt.duration > 0 ? pt.duration : (isCur ? Math.floor(this.durationMs / 1000) : 0),
+      folderId: folderId,
+      folderName: this.resolveDownloadFolderName(folderId),
+      fallbackDurlUrl: (isCur && this.streamBundle !== null) ? this.streamBundle.durlFallbackUrl : '',
+      subtitleCuesJson: (isCur && this.subtitleCues.length > 0) ? JSON.stringify(this.subtitleCues) : ''
+    };
+  }
+
+  private buildSeasonEpDownloadReq(ep: VideoSeasonEpisode, idx: number): OfflineDownloadRequest {
+    const d: VideoDetailModel | null = this.detail;
+    const sId: number = d !== null ? (d.seasonId ?? 0) : 0;
+    const sTitle: string = d !== null && (d.seasonTitle ?? '') !== ''
+      ? (d.seasonTitle ?? '')
+      : (d !== null && d.title !== '' ? d.title : '视频合集');
+    const epLabel: string = ep.title.trim() !== '' ? ep.title.trim() : ('第 ' + String(idx + 1) + ' 集');
+    const isCur: boolean = this.isCurrentSeasonEpisode(ep);
+    const folderId: string = this.downloadFolderId;
+    const coverUrl: string = ep.cover !== '' ? ep.cover : (d !== null ? d.cover : this.param.cover);
+    return {
+      bvid: ep.bvid,
+      cid: ep.cid,
+      epId: ep.epId ?? 0,
+      qn: this.resolvedDownloadQn(),
+      title: epLabel,
+      partTitle: epLabel,
+      partIndex: idx + 1,
+      groupKey: sId > 0 ? ('season:' + String(sId)) : ('season_title:' + sTitle),
+      groupTitle: sTitle,
+      cover: coverUrl,
+      ownerName: d !== null ? d.ownerName : this.param.ownerName,
+      durationSec: ep.duration > 0 ? ep.duration : (isCur ? Math.floor(this.durationMs / 1000) : 0),
+      folderId: folderId,
+      folderName: this.resolveDownloadFolderName(folderId),
+      fallbackDurlUrl: (isCur && this.streamBundle !== null) ? this.streamBundle.durlFallbackUrl : '',
+      subtitleCuesJson: (isCur && this.subtitleCues.length > 0) ? JSON.stringify(this.subtitleCues) : ''
+    };
+  }
+
+  private buildCurrentDownloadReq(): OfflineDownloadRequest {
+    if (this.hasMultiParts() && this.detail !== null) {
+      const idx: number = this.currentPartIndex();
+      if (idx >= 0 && idx < this.detail.pages.length) {
+        return this.buildPartDownloadReq(this.detail.pages[idx], idx);
+      }
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null && this.detail.seasonEpisodes !== undefined) {
+      const idx: number = this.currentSeasonEpisodeIndex();
+      if (idx >= 0 && idx < this.detail.seasonEpisodes.length) {
+        return this.buildSeasonEpDownloadReq(this.detail.seasonEpisodes[idx], idx);
+      }
+    }
+    const d: VideoDetailModel | null = this.detail;
+    const mainTitle: string = (d !== null && d.title !== '' ? d.title : this.param.title).trim();
+    const folderId: string = this.downloadFolderId;
+    return {
+      bvid: this.currentBvid,
+      cid: this.currentCid,
+      epId: this.currentEpId,
+      qn: this.resolvedDownloadQn(),
+      title: mainTitle !== '' ? mainTitle : this.currentBvid,
+      partTitle: '',
+      partIndex: 1,
+      groupKey: '',
+      groupTitle: '',
+      cover: d !== null ? d.cover : this.param.cover,
+      ownerName: d !== null ? d.ownerName : this.param.ownerName,
+      durationSec: Math.floor(this.durationMs / 1000),
+      folderId: folderId,
+      folderName: this.resolveDownloadFolderName(folderId),
+      fallbackDurlUrl: this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : '',
+      subtitleCuesJson: this.subtitleCues.length > 0 ? JSON.stringify(this.subtitleCues) : ''
+    };
+  }
+
+  private currentDownloadGroupKey(): string {
+    if (this.hasMultiParts() && this.currentBvid !== '') {
+      return 'bvid:' + this.currentBvid;
+    }
+    if (this.hasSeasonEpisodes() && this.detail !== null) {
+      const sId: number = this.detail.seasonId ?? 0;
+      if (sId > 0) {
+        return 'season:' + String(sId);
+      }
+      const sTitle: string = (this.detail.seasonTitle ?? '').trim();
+      if (sTitle !== '') {
+        return 'season_title:' + sTitle;
+      }
+    }
+    return '';
+  }
+
+  private openOfflineCacheManager(): void {
+    this.downloadSheetOpen = false;
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    const routeParam: OfflineHubRouteParam = {
+      focusGroupKey: this.currentDownloadGroupKey(),
+      focusBvid: this.currentBvid
+    };
+    this.stack.pushPathByName('hub_offline', routeParam);
   }
 
   private sanitizeMp4FileName(): string {
@@ -10041,90 +10203,14 @@ export struct PlayerPage {
     return base + '_' + this.currentBvid + '.mp4';
   }
 
-  private async downloadStreamCandidatesToFd(
-    bvid: string,
-    cid: number,
-    qn: number,
-    epId: number,
-    fd: number,
-    onProgress?: (pct: number) => void
-  ): Promise<StreamDownloadResult> {
-    const primaryMeta: CastStreamMeta = await BiliVideoApi.fetchCastPlayStream(bvid, cid, qn, epId);
-    const urls: string[] = primaryMeta.urls.slice();
-    if (this.streamBundle !== null && this.streamBundle.durlFallbackUrl !== '' &&
-      this.currentBvid === bvid && this.currentCid === cid &&
-      urls.indexOf(this.streamBundle.durlFallbackUrl) < 0) {
-      urls.push(this.streamBundle.durlFallbackUrl);
-    }
-    let lastPct: number = -1;
-    const reportProg = (written: number, total: number): void => {
-      if (onProgress === undefined || total <= 0) {
-        return;
-      }
-      const pct: number = Math.max(0, Math.min(99, Math.floor((written * 100) / total)));
-      if (pct !== lastPct) {
-        lastPct = pct;
-        onProgress(pct);
-      }
-    };
-    if (urls.length > 0) {
-      const firstRes: StreamDownloadResult = await BiliHttp.downloadMediaToFd(
-        urls,
-        fd,
-        primaryMeta.sizeBytes,
-        reportProg
-      );
-      if (firstRes.ok) {
-        return firstRes;
-      }
-      // 若 html5 链路全部失效（如 403/节点异常），自动切换标准 fnval=1 链路二次兜底
-      if (epId <= 0) {
-        const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(qn, 64));
-        const extraUrls: string[] = [];
-        for (let i = 0; i < stdMeta.urls.length; i++) {
-          if (urls.indexOf(stdMeta.urls[i]) < 0) {
-            extraUrls.push(stdMeta.urls[i]);
-          }
-        }
-        if (extraUrls.length > 0) {
-          try {
-            fileIo.truncateSync(fd, 0);
-          } catch (_te) {
-          }
-          lastPct = -1;
-          const retryRes: StreamDownloadResult = await BiliHttp.downloadMediaToFd(
-            extraUrls,
-            fd,
-            stdMeta.sizeBytes,
-            reportProg
-          );
-          if (retryRes.ok) {
-            return retryRes;
-          }
-          return retryRes;
-        }
-      }
-      return firstRes;
-    }
-
-    if (epId <= 0) {
-      const stdMeta: CastStreamMeta = await BiliVideoApi.fetchStandardDurlStream(bvid, cid, Math.min(qn, 64));
-      if (stdMeta.urls.length > 0) {
-        return await BiliHttp.downloadMediaToFd(stdMeta.urls, fd, stdMeta.sizeBytes, reportProg);
-      }
-    }
-    return {
-      ok: false,
-      bytesWritten: 0,
-      totalBytes: 0,
-      statusCode: -1,
-      errorMsg: '未能获取可下载的视频流',
-      usedUrl: ''
-    };
-  }
-
   private async downloadToSystemFolder(): Promise<void> {
     if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.wifiOnlyDownload && NetUtil.isCellular()) {
+      Haptics.warn();
+      Toast.err('当前已开启「仅 Wi-Fi 下载」，请连接 Wi-Fi 后下载');
       return;
     }
     const ctx = AppCtx.abilityOrNull();
@@ -10136,6 +10222,7 @@ export struct PlayerPage {
     const bvid: string = this.currentBvid;
     const cid: number = this.currentCid;
     const epId: number = this.currentEpId;
+    const fallbackUrl: string = this.streamBundle !== null ? this.streamBundle.durlFallbackUrl : '';
     const fileName: string = this.sanitizeMp4FileName();
     let targetUri: string = '';
     try {
@@ -10159,12 +10246,13 @@ export struct PlayerPage {
     let openedFd: fileIo.File | null = null;
     try {
       openedFd = fileIo.openSync(targetUri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      const dlRes: StreamDownloadResult = await this.downloadStreamCandidatesToFd(
+      const dlRes: StreamDownloadResult = await OfflineCacheManager.downloadStreamToFd(
         bvid,
         cid,
         qn,
         epId,
-        openedFd.fd
+        openedFd.fd,
+        fallbackUrl
       );
       fileIo.closeSync(openedFd.fd);
       openedFd = null;
@@ -10189,119 +10277,67 @@ export struct PlayerPage {
     this.cachingOffline = false;
   }
 
-  private async handleOfflineCache(folderId: string = '', folderName: string = '默认未归档'): Promise<void> {
-    if (this.cachingOffline || this.currentBvid === '' || this.currentCid <= 0) {
-      return;
-    }
-    const cfg: AppSettings = PrefsStore.settings();
-    if (cfg.wifiOnlyDownload && NetUtil.isCellular()) {
-      Haptics.warn();
-      Toast.err('当前已开启「仅 Wi-Fi 下载」，请连接 Wi-Fi 后缓存');
-      return;
-    }
-    const ctx = AppCtx.abilityOrNull();
-    if (ctx === null) {
-      return;
-    }
-    this.downloadSheetOpen = false;
-    this.cachingOffline = true;
-    Haptics.tap();
-    const bvid: string = this.currentBvid;
-    const cid: number = this.currentCid;
-    const epId: number = this.currentEpId;
-    const qn: number = this.downloadQn > 0 ? this.downloadQn : (cfg.defaultCacheQuality > 0 ? cfg.defaultCacheQuality : Math.min(80, this.currentQuality));
-    Toast.info('开始缓存 ' + qualityLabelOf(qn).split(' ')[0] + ' 至「' + folderName + '」...');
-    const rootDir: string = ctx.filesDir + '/offline';
-    const targetDir: string = folderId !== '' ? (rootDir + '/' + folderId) : rootDir;
-    const outPath: string = targetDir + '/' + bvid + '_' + cid + '.mp4';
-    const partPath: string = outPath + '.part';
-    let openedFd: fileIo.File | null = null;
-    try {
-      try {
-        fileIo.mkdirSync(rootDir);
-      } catch (_e) {
-      }
-      if (folderId !== '') {
-        try {
-          fileIo.mkdirSync(targetDir);
-        } catch (_e) {
-        }
-      }
-      openedFd = fileIo.openSync(partPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      const dlRes: StreamDownloadResult = await this.downloadStreamCandidatesToFd(
-        bvid,
-        cid,
-        qn,
-        epId,
-        openedFd.fd
-      );
-      fileIo.closeSync(openedFd.fd);
-      openedFd = null;
-      if (!dlRes.ok || dlRes.bytesWritten <= 0) {
-        try {
-          fileIo.unlinkSync(partPath);
-        } catch (_ue) {
-        }
-        Toast.err(dlRes.statusCode === -1
-          ? '未能获取可离线缓存的视频流'
-          : (dlRes.statusCode > 0 ? ('视频流下载失败（HTTP ' + dlRes.statusCode + '）') : '视频流下载失败，请检查网络后重试'));
-        this.cachingOffline = false;
-        return;
-      }
-      try {
-        fileIo.unlinkSync(outPath);
-      } catch (_oe) {
-      }
-      fileIo.renameSync(partPath, outPath);
-
-      const d: VideoDetailModel | null = this.detail;
-      PrefsStore.saveOfflineCache({
-        bvid: bvid,
-        cid: cid,
-        title: d !== null ? d.title : this.param.title,
-        cover: d !== null ? d.cover : this.param.cover,
-        ownerName: d !== null ? d.ownerName : this.param.ownerName,
-        qualityLabel: qualityLabelOf(qn).split(' ')[0],
-        filePath: outPath,
-        sizeBytes: dlRes.bytesWritten,
-        durationSec: Math.floor(this.durationMs / 1000),
-        createdAt: Date.now(),
-        folderId: folderId,
-        subtitleCuesJson: this.subtitleCues.length > 0 ? JSON.stringify(this.subtitleCues) : ''
-      });
-      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      Haptics.success();
-      Toast.ok('已缓存至「' + folderName + '」（' + Format.bytes(dlRes.bytesWritten) + '）');
-    } catch (_e) {
-      if (openedFd !== null) {
-        try {
-          fileIo.closeSync(openedFd.fd);
-        } catch (_ce) {
-        }
-      }
-      try {
-        fileIo.unlinkSync(partPath);
-      } catch (_ue) {
-      }
-      Toast.err('写入本机缓存失败');
-    }
-    this.cachingOffline = false;
-  }
-
   @Builder
   downloadSheet() {
     PlayerDownloadSheetView({
       downloadQn: this.downloadQn,
       cacheFolders: this.cacheFolders,
+      selectedFolderId: this.downloadFolderId,
       newCacheFolderDraft: this.newCacheFolderDraft,
+      hasMultiParts: this.hasMultiParts(),
+      hasSeasonEpisodes: this.hasSeasonEpisodes(),
+      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      videoTitle: this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title,
+      videoCover: this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover,
+      videoDurationSec: Math.floor(this.durationMs / 1000),
+      seasonTitle: this.detail !== null ? (this.detail.seasonTitle ?? '视频合集') : '视频合集',
+      currentBvid: this.currentBvid,
+      currentCid: this.currentCid,
+      currentPartIdx: this.currentPartIndex(),
+      currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
+      pages: this.detail !== null ? this.detail.pages : [],
+      seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
+      isCurrentSeasonEpFn: (ep: VideoSeasonEpisode): boolean => this.isCurrentSeasonEpisode(ep),
+      onClose: () => {
+        this.downloadSheetOpen = false;
+      },
       onSelectQn: (qn: number) => {
         this.downloadQn = qn;
+      },
+      onSelectFolder: (id: string) => {
+        this.downloadFolderId = id;
       },
       onSaveSystemFolder: () => {
         void this.downloadToSystemFolder();
       },
-      onCacheToFolder: (id: string, name: string) => {
-        void this.handleOfflineCache(id, name);
+      onCacheCurrent: () => {
+        OfflineCacheManager.enqueue(this.buildCurrentDownloadReq());
+      },
+      onCachePart: (pt: VideoPagePart, idx: number) => {
+        OfflineCacheManager.enqueue(this.buildPartDownloadReq(pt, idx));
+      },
+      onCacheSeasonEp: (ep: VideoSeasonEpisode, idx: number) => {
+        OfflineCacheManager.enqueue(this.buildSeasonEpDownloadReq(ep, idx));
+      },
+      onCacheAllParts: () => {
+        if (this.detail === null || this.detail.pages.length === 0) {
+          return;
+        }
+        const reqs: OfflineDownloadRequest[] = [];
+        for (let i = 0; i < this.detail.pages.length; i++) {
+          reqs.push(this.buildPartDownloadReq(this.detail.pages[i], i));
+        }
+        OfflineCacheManager.enqueueBatch(reqs, true);
+      },
+      onCacheAllSeasonEps: () => {
+        if (this.detail === null || this.detail.seasonEpisodes === undefined || this.detail.seasonEpisodes.length === 0) {
+          return;
+        }
+        const reqs: OfflineDownloadRequest[] = [];
+        for (let i = 0; i < this.detail.seasonEpisodes.length; i++) {
+          reqs.push(this.buildSeasonEpDownloadReq(this.detail.seasonEpisodes[i], i));
+        }
+        OfflineCacheManager.enqueueBatch(reqs, true);
       },
       onFolderDraftChange: (v: string) => {
         this.newCacheFolderDraft = v;
@@ -10313,9 +10349,15 @@ export struct PlayerPage {
           return;
         }
         this.cacheFolders = PrefsStore.createCacheFolder(name);
+        if (this.cacheFolders.length > 0) {
+          this.downloadFolderId = this.cacheFolders[this.cacheFolders.length - 1].id;
+        }
         this.newCacheFolderDraft = '';
         Haptics.success();
-        Toast.ok('已新建文件夹「' + name + '」');
+        Toast.ok('已新建并选中文件夹「' + name + '」');
+      },
+      onOpenViewCache: () => {
+        this.openOfflineCacheManager();
       }
     })
   }
@@ -13487,7 +13529,7 @@ export struct PlayerPage {
 
               Row({ space: 6 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  if (this.cachingOffline) {
+                  if (this.cachingOffline || this.offlineCacheBusy) {
                     LoadingProgress().width(15).height(15).color(Tokens.accent)
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
@@ -13572,7 +13614,7 @@ export struct PlayerPage {
             if (this.param.isLive !== true) {
               Row({ space: 6 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  if (this.cachingOffline) {
+                  if (this.cachingOffline || this.offlineCacheBusy) {
                     LoadingProgress().width(15).height(15).color(Tokens.accent)
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
@@ -14325,7 +14367,7 @@ export struct PlayerPage {
 
         Row({ space: 6 }) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.cachingOffline) {
+            if (this.cachingOffline || this.offlineCacheBusy) {
               LoadingProgress().width(14).height(14).color(Tokens.accent)
             } else {
               SymbolGlyph($r('sys.symbol.arrow_down_circle'))
@@ -16946,7 +16988,7 @@ export struct PlayerPage {
                     if (this.param.isLive !== true) {
                       Row({ space: 6 }) {
                         Stack({ alignContent: Alignment.Center }) {
-                          if (this.cachingOffline) {
+                          if (this.cachingOffline || this.offlineCacheBusy) {
                             LoadingProgress().width(14).height(14).color(Tokens.accent)
                           } else {
                             SymbolGlyph($r('sys.symbol.arrow_down_circle'))
@@ -17118,9 +17160,9 @@ export struct PlayerPage {
             this.castSheetOpen = false;
           }, '电视投屏', 520, 0.66)))
         Row().width(0).height(0)
-          .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), this.cachedSheetOpts('download', this.downloadSheetOpen, () => this.modalFitSheetOpts(() => {
+          .bindSheet($$this.downloadSheetOpen, this.downloadSheet(), this.cachedSheetOpts('download', this.downloadSheetOpen, () => this.listSheetOpts(() => {
             this.downloadSheetOpen = false;
-          })))
+          }, 0.68)))
         Row().width(0).height(0)
           .bindSheet($$this.sponsorSheetOpen, this.sponsorSubmitSheet(), this.cachedSheetOpts('sponsor', this.sponsorSheetOpen, () => this.toolSheetOpts(() => {
             this.sponsorSheetOpen = false;

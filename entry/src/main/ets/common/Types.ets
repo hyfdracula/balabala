@@ -74,6 +74,11 @@ export interface FavDetailRouteParam {
   mediaCount: number;
 }
 
+export interface OfflineHubRouteParam {
+  focusGroupKey?: string;
+  focusBvid?: string;
+}
+
 export interface SearchRouteParam {
   initialKeyword?: string;
 }
@@ -284,6 +289,7 @@ export interface VideoPagePart {
   page: number;
   part: string;
   duration: number;
+  firstFrame?: string;
 }
 
 export interface VideoSeasonEpisode {
@@ -483,6 +489,11 @@ export interface OfflineCacheItem {
   createdAt: number;
   folderId?: string;
   subtitleCuesJson?: string;
+  partTitle?: string;
+  partIndex?: number;
+  groupKey?: string;
+  groupTitle?: string;
+  epId?: number;
 }
 
 export interface OfflineCacheFolder {

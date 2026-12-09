@@ -650,11 +650,13 @@ export class BiliVideoApi {
       for (let i = 0; i < rawPages.length; i++) {
         const p: Record<string, Object> | null = asObj(rawPages[i] as Object);
         if (p !== null) {
+          const rawFirstFrame: string = asStr(p['first_frame']);
           pages.push({
             cid: asNum(p['cid']),
             page: asNum(p['page'], i + 1),
             part: asStr(p['part']),
-            duration: asNum(p['duration'])
+            duration: asNum(p['duration']),
+            firstFrame: rawFirstFrame !== '' ? Format.imgUrl(rawFirstFrame, 480) : undefined
           });
         }
       }

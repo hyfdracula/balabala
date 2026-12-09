@@ -1096,7 +1096,8 @@ export class BiliHttp {
     urls: string[],
     fd: number,
     expectedSizeBytes: number = 0,
-    onProgress?: (written: number, total: number) => void
+    onProgress?: (written: number, total: number) => void,
+    shouldCancel?: () => boolean
   ): Promise<StreamDownloadResult> {
     const cleanUrls: string[] = [];
     for (let i = 0; i < urls.length; i++) {
@@ -1124,6 +1125,17 @@ export class BiliHttp {
     DiagLog.record('CACHE', 'dl_start cands=' + cleanUrls.length + ' expect=' + totalBytes + ' host0=' + NetUtil.extractHost(cleanUrls[0]));
 
     while (true) {
+      if (shouldCancel !== undefined && shouldCancel()) {
+        DiagLog.record('CACHE', 'dl_cancelled bytes=' + written);
+        return {
+          ok: false,
+          bytesWritten: written,
+          totalBytes: totalBytes,
+          statusCode: -2,
+          errorMsg: '已取消下载',
+          usedUrl: lastUsedUrl
+        };
+      }
       if (totalBytes > 0 && written >= totalBytes) {
         DiagLog.record('CACHE', 'dl_done bytes=' + written + ' host=' + NetUtil.extractHost(lastUsedUrl));
         return {
@@ -1144,6 +1156,17 @@ export class BiliHttp {
       try {
         const req: rcp.Request = new rcp.Request(curUrl, 'GET', BiliHttp.buildMediaDownloadHeaders(rangeVal));
         const res: rcp.Response = await sess.fetch(req);
+        if (shouldCancel !== undefined && shouldCancel()) {
+          DiagLog.record('CACHE', 'dl_cancelled bytes=' + written);
+          return {
+            ok: false,
+            bytesWritten: written,
+            totalBytes: totalBytes,
+            statusCode: -2,
+            errorMsg: '已取消下载',
+            usedUrl: lastUsedUrl
+          };
+        }
         lastStatus = res.statusCode;
 
         if (res.statusCode === 206 && res.body !== undefined && res.body.byteLength > 0) {
@@ -1231,12 +1254,22 @@ export class BiliHttp {
     }
 
     // 兜底：若尚无数据写入且节点不接受 Range，尝试 rcp 原生流式直写（零内存整包缓冲）
-    if (written === 0) {
+    if (written === 0 && !(shouldCancel !== undefined && shouldCancel())) {
       const streamTargets: string[] = rangeUnsupportedUrl !== ''
         ? [rangeUnsupportedUrl]
         : cleanUrls.slice(0, Math.min(2, cleanUrls.length));
       const streamSess: rcp.Session = BiliHttp.ensureStreamDownloadSession();
       for (let i = 0; i < streamTargets.length; i++) {
+        if (shouldCancel !== undefined && shouldCancel()) {
+          return {
+            ok: false,
+            bytesWritten: 0,
+            totalBytes: totalBytes,
+            statusCode: -2,
+            errorMsg: '已取消下载',
+            usedUrl: lastUsedUrl
+          };
+        }
         const sUrl: string = streamTargets[i];
         try {
           try {
