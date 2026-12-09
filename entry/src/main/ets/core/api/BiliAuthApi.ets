@@ -1,3 +1,4 @@
+import { webview } from '@kit.ArkWeb';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { AccountProfile } from '../../common/Types';
@@ -37,6 +38,7 @@ function signAppKeyParams(
 type AppKeyVerifyStatus = 'valid' | 'rejected' | 'network_err';
 
 export type ProfileAuthState = 'logged_in' | 'logged_out' | 'transient_error';
+export type RawCookieVerifyStatus = 'valid' | 'invalid' | 'network_error';
 
 export interface ProfileFetchResult {
   profile: AccountProfile;
@@ -748,6 +750,103 @@ export class BiliAuthApi {
     return r.profile;
   }
 
+  /** 彻底清理 ArkWeb 持久态与无痕态的 Cookie 与 WebStorage，防止退出后网页登录残留旧凭据自动跳转 */
+  static clearWebSessionData(): void {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(false);
+    } catch (_e) {
+    }
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(true);
+    } catch (_e) {
+    }
+    try {
+      webview.WebCookieManager.clearSessionCookieSync();
+    } catch (_e) {
+    }
+    try {
+      webview.WebCookieManager.saveCookieSync();
+    } catch (_e) {
+    }
+    try {
+      webview.WebStorage.deleteAllData(false);
+    } catch (_e) {
+    }
+    try {
+      webview.WebStorage.deleteAllData(true);
+    } catch (_e) {
+    }
+  }
+
+  /**
+   * 独立校验候选 Cookie 串在 B 站服务端是否真实处于有效登录态（不污染当前 BiliHttp 会话 Cookie），
+   * 防止 ArkWeb 残留或已注销的 SESSDATA 触发伪登录跳转。
+   */
+  static async verifyRawCookieLogin(rawCookie: string): Promise<RawCookieVerifyStatus> {
+    const parsed: Map<string, string> = new Map<string, string>();
+    const parts: string[] = rawCookie.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      const eq: number = p.indexOf('=');
+      if (eq <= 0) {
+        continue;
+      }
+      const k: string = p.substring(0, eq).trim();
+      let v: string = p.substring(eq + 1).trim();
+      if (v.length >= 2 &&
+        ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+        v = v.substring(1, v.length - 1).trim();
+      }
+      if (k === 'SESSDATA' && v.indexOf(',') >= 0) {
+        v = v.replace(/,/g, '%2C');
+      }
+      const low: string = v.toLowerCase();
+      if (k !== '' && v !== '' && low !== 'deleted' && low !== 'null' && low !== 'undefined') {
+        parsed.set(k, v);
+      }
+    }
+    const sess: string = parsed.get('SESSDATA') ?? '';
+    if (sess === '') {
+      return 'invalid';
+    }
+    await BiliHttp.ensureBuvid();
+    const b3: string = BiliHttp.getCookie('buvid3');
+    const b4: string = BiliHttp.getCookie('buvid4');
+    const bNut: string = BiliHttp.getCookie('b_nut');
+    if (!parsed.has('buvid3') && b3 !== '') {
+      parsed.set('buvid3', b3);
+    }
+    if (!parsed.has('buvid4') && b4 !== '') {
+      parsed.set('buvid4', b4);
+    }
+    if (!parsed.has('b_nut') && bNut !== '') {
+      parsed.set('b_nut', bNut);
+    }
+    const headerParts: string[] = [];
+    parsed.forEach((val: string, key: string) => {
+      headerParts.push(key + '=' + val);
+    });
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/nav',
+      undefined,
+      {
+        '__no_cookie__': '1',
+        'cookie': headerParts.join('; ')
+      }
+    );
+    if (BiliAuthApi.isTransientNavFailure(res)) {
+      return 'network_error';
+    }
+    if (!res.ok || res.raw === null) {
+      return res.code === -101 ? 'invalid' : 'network_error';
+    }
+    const data = res.raw['data'] as Record<string, Object> | undefined;
+    if (data !== undefined && data['isLogin'] === true && Number(data['mid'] ?? 0) > 0) {
+      return 'valid';
+    }
+    return 'invalid';
+  }
+
   static async logout(): Promise<void> {
     const csrf: string = BiliHttp.csrfToken();
     if (csrf !== '') {
@@ -755,5 +854,6 @@ export class BiliAuthApi {
     }
     BiliAuthApi.clearSessionAppKeyCache();
     BiliHttp.clearAuthCookies(true);
+    BiliAuthApi.clearWebSessionData();
   }
 }

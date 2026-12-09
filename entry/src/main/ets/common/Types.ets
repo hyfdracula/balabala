@@ -347,6 +347,7 @@ export interface RelationUserItem {
   face: string;
   sign: string;
   isFollowed: boolean;
+  isMutual?: boolean;
 }
 
 export interface SavedAccountEntry {

@@ -148,6 +148,19 @@ export interface OwnerCardStats {
   face?: string;
 }
 
+export interface RelationsPageResult {
+  items: RelationUserItem[];
+  total: number;
+  hasMore: boolean;
+  ok: boolean;
+  message: string;
+}
+
+export interface RelationActionResult {
+  ok: boolean;
+  message: string;
+}
+
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
     return v as Record<string, Object>;
@@ -2651,21 +2664,37 @@ export class BiliUserApi {
     };
   }
 
-  static async modifyRelation(fid: number, follow: boolean): Promise<boolean> {
+  /** 通用关系操作（act: 1=关注, 2=取消关注, 5=拉黑, 6=取消拉黑, 7=移除粉丝） */
+  static async modifyRelationDetailed(fid: number, act: number): Promise<RelationActionResult> {
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || fid <= 0) {
-      return false;
+      return { ok: false, message: csrf === '' ? '请先登录账号' : '无效用户' };
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/relation/modify',
       {
         'fid': String(fid),
-        'act': follow ? '1' : '2',
+        'act': String(act),
         're_src': '11',
         'csrf': csrf
-      }
+      },
+      undefined,
+      { 'referer': 'https://space.bilibili.com/' }
     );
-    return res.ok;
+    return {
+      ok: res.ok,
+      message: res.message !== '' ? res.message : (res.ok ? '' : '操作失败')
+    };
+  }
+
+  static async modifyRelation(fid: number, follow: boolean): Promise<boolean> {
+    const r: RelationActionResult = await BiliUserApi.modifyRelationDetailed(fid, follow ? 1 : 2);
+    return r.ok;
+  }
+
+  /** 移除指定粉丝（act=7） */
+  static async removeFollower(fid: number): Promise<RelationActionResult> {
+    return await BiliUserApi.modifyRelationDetailed(fid, 7);
   }
 
   /** 发布纯文本动态（对齐 PiliPlus 发动态） */
@@ -2805,24 +2834,57 @@ export class BiliUserApi {
     return res.ok;
   }
 
-  /** 拉取关注 / 粉丝关系列表（对齐 PiliPlus 关系页） */
-  static async fetchRelations(vmid: number, mode: string, page: number = 1): Promise<RelationUserItem[]> {
+  /** 拉取关注 / 粉丝关系列表（返回精确分页状态与总数，支持识别已互粉） */
+  static async fetchRelations(
+    vmid: number,
+    mode: string,
+    page: number = 1,
+    pageSize: number = 30
+  ): Promise<RelationsPageResult> {
     if (vmid <= 0) {
-      return [];
+      return { items: [], total: 0, hasMore: false, ok: false, message: '无效用户' };
     }
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
     const path: string = mode === 'follower' ? '/x/relation/followers' : '/x/relation/followings';
+    const refSub: string = mode === 'follower' ? 'fans' : 'follow';
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + path,
-      { 'vmid': String(vmid), 'pn': String(page), 'ps': '30', 'order': 'desc' }
+      { 'vmid': String(vmid), 'pn': String(page), 'ps': String(ps), 'order': 'desc' },
+      { 'referer': 'https://space.bilibili.com/' + String(vmid) + '/fans/' + refSub }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      // 查看他人关系列表超出 B 站前 5 页访问上限（22007）视为正常到底，不再反复提示重试
+      if (res.code === 22007 && page > 1) {
+        return {
+          items: [],
+          total: -1,
+          hasMore: false,
+          ok: true,
+          message: ''
+        };
+      }
+      return {
+        items: [],
+        total: -1,
+        hasMore: false,
+        ok: false,
+        message: res.code === -101
+          ? '请先登录后查看关注与粉丝'
+          : ((res.code === 22115 || res.code === 22118)
+            ? '对方已设置隐私，暂不可查看'
+            : (res.message !== '' ? res.message : '加载失败'))
+      };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const total: number = data !== null && data['total'] !== undefined && data['total'] !== null
+      ? Math.max(0, Math.floor(asNum(data['total'], -1)))
+      : -1;
     const list = data !== null ? data['list'] : undefined;
     if (!Array.isArray(list)) {
-      return [];
+      return { items: [], total: total >= 0 ? total : 0, hasMore: false, ok: true, message: '' };
     }
+    const selfMid: number = BiliHttp.cookieMid();
+    const isSelf: boolean = selfMid > 0 && selfMid === vmid;
     const out: RelationUserItem[] = [];
     for (let i = 0; i < list.length; i++) {
       const o: Record<string, Object> | null = asObj(list[i] as Object);
@@ -2834,15 +2896,25 @@ export class BiliUserApi {
         continue;
       }
       const attr: number = asNum(o['attribute']);
+      const isMutual: boolean = attr === 6;
       out.push({
         mid: mid,
         uname: asStr(o['uname']),
         face: Format.imgUrl(asStr(o['face']), 120),
         sign: asStr(o['sign']),
-        isFollowed: mode === 'following' || attr === 2 || attr === 6
+        isFollowed: (mode === 'following' && isSelf) || attr === 2 || attr === 6,
+        isMutual: isMutual
       });
     }
-    return out;
+    const reachedEndBySize: boolean = list.length < ps;
+    const reachedEndByTotal: boolean = total >= 0 && (page * ps >= total || total === 0);
+    return {
+      items: out,
+      total: total,
+      hasMore: list.length > 0 && !reachedEndBySize && !reachedEndByTotal,
+      ok: true,
+      message: ''
+    };
   }
 
   /** 拉取今日投币已获经验值（0 - 50，对齐 PiliNara 每日经验展示） */
@@ -3545,22 +3617,48 @@ export class BiliUserApi {
     return out;
   }
 
-  /** 拉取某个关注分组下的 UP 主列表 */
-  static async fetchFollowGroupUsers(tagId: number, page: number = 1): Promise<RelationUserItem[]> {
+  /** 拉取某个关注分组下的 UP 主列表（返回精确分页状态） */
+  static async fetchFollowGroupUsers(
+    tagId: number,
+    page: number = 1,
+    pageSize: number = 30
+  ): Promise<RelationsPageResult> {
     const mid: number = BiliHttp.cookieMid();
     if (mid <= 0) {
-      return [];
+      return { items: [], total: 0, hasMore: false, ok: false, message: '请先登录' };
     }
+    const ps: number = Math.max(10, Math.min(50, Math.floor(pageSize)));
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/relation/tag',
-      { 'mid': String(mid), 'tagid': String(tagId), 'pn': String(page), 'ps': '30' }
+      { 'mid': String(mid), 'tagid': String(tagId), 'pn': String(page), 'ps': String(ps) },
+      { 'referer': 'https://space.bilibili.com/' + String(mid) + '/fans/follow' }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      // 查看他人关系列表超出 B 站前 5 页访问上限（22007）视为正常到底，不再反复提示重试
+      if (res.code === 22007 && page > 1) {
+        return {
+          items: [],
+          total: -1,
+          hasMore: false,
+          ok: true,
+          message: ''
+        };
+      }
+      return {
+        items: [],
+        total: -1,
+        hasMore: false,
+        ok: false,
+        message: res.code === -101
+          ? '请先登录后查看关注与粉丝'
+          : ((res.code === 22115 || res.code === 22118)
+            ? '对方已设置隐私，暂不可查看'
+            : (res.message !== '' ? res.message : '加载失败'))
+      };
     }
     const list = res.raw['data'];
     if (!Array.isArray(list)) {
-      return [];
+      return { items: [], total: 0, hasMore: false, ok: true, message: '' };
     }
     const out: RelationUserItem[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -3572,15 +3670,23 @@ export class BiliUserApi {
       if (uMid <= 0) {
         continue;
       }
+      const attr: number = asNum(o['attribute']);
       out.push({
         mid: uMid,
         uname: asStr(o['uname']),
         face: Format.imgUrl(asStr(o['face']), 120),
         sign: asStr(o['sign']),
-        isFollowed: true
+        isFollowed: true,
+        isMutual: attr === 6
       });
     }
-    return out;
+    return {
+      items: out,
+      total: -1,
+      hasMore: list.length >= ps,
+      ok: true,
+      message: ''
+    };
   }
 
   /** 新建关注分组 */

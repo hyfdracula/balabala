@@ -11,6 +11,7 @@ import {
   LoginCaptchaResult,
   QrGenerateResult,
   QrPollResult,
+  RawCookieVerifyStatus,
   SmsLoginResult,
   SmsSendResult
 } from '../../core/api/BiliAuthApi';
@@ -22,6 +23,8 @@ const LOGIN_MODE_TABS: SegmentOption[] = [
   { id: 'sms', label: '手机号登录' },
   { id: 'web', label: '网页登录' }
 ];
+
+const WEB_LOGIN_URL: string = 'https://passport.bilibili.com/h5-app/passport/login';
 
 interface CountryCodeOpt {
   cid: string;
@@ -122,10 +125,13 @@ export struct LoginPage {
   private gtWebCtrl: webview.WebviewController = new webview.WebviewController();
   private gtBridge: GeeTestBridge | null = null;
 
-  // 官方 H5 网页登录兜底
+  // 官方 H5 网页登录兜底（无痕会话隔离 + 服务端真实登录态校验，避免退出后残留旧 Cookie 自动跳转）
   private h5WebCtrl: webview.WebviewController = new webview.WebviewController();
   @State private h5Loading: boolean = false;
+  @State private h5Syncing: boolean = false;
   private h5Captured: boolean = false;
+  private h5LastRejectedSess: string = '';
+  private pageDisposed: boolean = false;
 
   private pollTimer: number = -1;
   private smsTimer: number = -1;
@@ -146,8 +152,10 @@ export struct LoginPage {
   }
 
   aboutToDisappear(): void {
+    this.pageDisposed = true;
     this.stopPolling();
     this.stopSmsTimer();
+    BiliAuthApi.clearWebSessionData();
   }
 
   private stopPolling(): void {
@@ -342,35 +350,116 @@ export struct LoginPage {
     }
   }
 
-  private trySyncWebCookies(showTipIfMissing: boolean): void {
-    if (this.h5Captured) {
+  private enterWebLoginMode(): void {
+    this.h5Captured = false;
+    this.h5Syncing = false;
+    this.h5LastRejectedSess = '';
+    this.h5Loading = true;
+    BiliAuthApi.clearWebSessionData();
+    if (this.loginMode !== 'web') {
+      this.h5WebCtrl = new webview.WebviewController();
+      this.loginMode = 'web';
+    } else {
+      this.reloadWebLoginFresh();
+    }
+  }
+
+  private reloadWebLoginFresh(): void {
+    this.h5Captured = false;
+    this.h5Syncing = false;
+    this.h5LastRejectedSess = '';
+    this.h5Loading = true;
+    BiliAuthApi.clearWebSessionData();
+    try {
+      this.h5WebCtrl.removeCache(true);
+    } catch (_e) {
+    }
+    try {
+      this.h5WebCtrl.clearHistory();
+    } catch (_e) {
+    }
+    try {
+      this.h5WebCtrl.loadUrl(WEB_LOGIN_URL);
+    } catch (_e) {
+    }
+  }
+
+  private extractSessDataFromRaw(raw: string): string {
+    const parts: string[] = raw.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const p: string = parts[i].trim();
+      const eq: number = p.indexOf('=');
+      if (eq > 0 && p.substring(0, eq).trim() === 'SESSDATA') {
+        const val: string = p.substring(eq + 1).trim();
+        const low: string = val.toLowerCase();
+        if (val !== '' && low !== 'deleted' && low !== 'null' && low !== 'undefined') {
+          return val;
+        }
+      }
+    }
+    return '';
+  }
+
+  private async trySyncWebCookies(showTipIfMissing: boolean): Promise<void> {
+    if (this.h5Captured || this.h5Syncing || this.pageDisposed) {
       return;
     }
     const urls: string[] = [
+      'https://passport.bilibili.com',
       'https://www.bilibili.com',
       'https://m.bilibili.com',
-      'https://passport.bilibili.com'
+      'https://api.bilibili.com'
     ];
     let merged: string = '';
     for (let i = 0; i < urls.length; i++) {
       try {
-        const ck: string = webview.WebCookieManager.fetchCookieSync(urls[i]);
+        const ck: string = webview.WebCookieManager.fetchCookieSync(urls[i], true);
         if (ck !== '') {
           merged = merged !== '' ? (merged + '; ' + ck) : ck;
         }
       } catch (_e) {
       }
     }
-    if (merged.indexOf('SESSDATA=') >= 0) {
-      const ok: boolean = BiliHttp.importRawCookieString(merged);
-      if (ok) {
-        this.h5Captured = true;
-        void this.completeLoginSuccess();
+    const sessVal: string = this.extractSessDataFromRaw(merged);
+    if (sessVal === '' || !BiliHttp.hasValidSessionInRawString(merged)) {
+      if (showTipIfMissing) {
+        Toast.info('暂未检测到登录态，请先在网页内完成登录');
+      }
+      return;
+    }
+    if (!showTipIfMissing && sessVal === this.h5LastRejectedSess) {
+      return;
+    }
+    this.h5Syncing = true;
+    try {
+      const verifyStatus: RawCookieVerifyStatus = await BiliAuthApi.verifyRawCookieLogin(merged);
+      if (this.pageDisposed || this.h5Captured) {
         return;
       }
-    }
-    if (showTipIfMissing) {
-      Toast.info('暂未检测到登录态，请先在网页内完成登录');
+      if (verifyStatus === 'valid') {
+        BiliAuthApi.clearSessionAppKeyCache();
+        BiliHttp.clearAuthCookies(false);
+        const ok: boolean = BiliHttp.importRawCookieString(merged);
+        if (ok) {
+          this.h5Captured = true;
+          BiliAuthApi.clearWebSessionData();
+          await this.completeLoginSuccess();
+          return;
+        }
+      } else if (verifyStatus === 'invalid') {
+        this.h5LastRejectedSess = sessVal;
+        BiliAuthApi.clearWebSessionData();
+        if (showTipIfMissing) {
+          Toast.info('当前网页登录态已失效，已重置登录页');
+          this.reloadWebLoginFresh();
+        }
+        return;
+      } else if (showTipIfMissing) {
+        Toast.err('网络异常，暂无法校验登录态，请稍后重试');
+        return;
+      }
+    } finally {
+      this.h5Syncing = false;
     }
   }
 
@@ -400,7 +489,7 @@ export struct LoginPage {
           .backgroundColor(Tokens.accentSoft)
           .onClick(() => {
             this.gtSheetOpen = false;
-            this.loginMode = 'web';
+            this.enterWebLoginMode();
           })
       }
       .width('100%')
@@ -498,6 +587,10 @@ export struct LoginPage {
                 selected: this.loginMode,
                 compact: false,
                 onSelect: (id: string) => {
+                  if (id === 'web') {
+                    this.enterWebLoginMode();
+                    return;
+                  }
                   this.loginMode = id;
                   if (id === 'qr' && this.qrUrl === '') {
                     void this.loadQr();
@@ -753,7 +846,7 @@ export struct LoginPage {
                     .fontColor(Tokens.accent)
                     .onClick(() => {
                       Haptics.tap();
-                      this.loginMode = 'web';
+                      this.enterWebLoginMode();
                     })
                 }
                 .width('100%')
@@ -769,29 +862,40 @@ export struct LoginPage {
             } else {
               // 官方 H5 网页登录（完整兜底：支持手机号、密码、QQ/微信与风控验证）
               Column({ space: 10 }) {
-                Row() {
+                Row({ space: 8 }) {
                   Text('官方网页登录')
                     .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.fg)
                   Blank()
-                  Text('同步登录态')
+                  Text('重新加载')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.reloadWebLoginFresh();
+                    })
+                  Text(this.h5Syncing ? '校验中...' : '同步登录态')
                     .fontSize(Tokens.fsCaption)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Tokens.accentInk)
                     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(Tokens.accent)
+                    .opacity(this.h5Syncing ? 0.7 : 1)
                     .onClick(() => {
                       Haptics.tap();
-                      this.trySyncWebCookies(true);
+                      void this.trySyncWebCookies(true);
                     })
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
 
                 Stack({ alignContent: Alignment.Center }) {
-                  Web({ src: 'https://passport.bilibili.com/h5-app/passport/login', controller: this.h5WebCtrl })
+                  Web({ src: WEB_LOGIN_URL, controller: this.h5WebCtrl, incognitoMode: true })
                     .width('100%')
                     .height(480)
                     .borderRadius(Tokens.rMd)
@@ -799,12 +903,43 @@ export struct LoginPage {
                     .domStorageAccess(true)
                     .onlineImageAccess(true)
                     .mixedMode(MixedMode.Compatible)
-                    .onPageBegin(() => {
-                      this.h5Loading = true;
+                    .onControllerAttached(() => {
+                      try {
+                        this.h5WebCtrl.removeCache(true);
+                      } catch (_e) {
+                      }
                     })
-                    .onPageEnd(() => {
+                    .onLoadIntercept((event: OnLoadInterceptEvent): boolean => {
+                      try {
+                        const rawUrl: string = event.data.getRequestUrl();
+                        const lowUrl: string = rawUrl.toLowerCase();
+                        if (lowUrl.startsWith('bilibili://') || lowUrl.startsWith('bili://') || lowUrl.startsWith('intent://')) {
+                          return true;
+                        }
+                      } catch (_e) {
+                      }
+                      return false;
+                    })
+                    .onPageBegin((event: OnPageBeginEvent) => {
+                      if (event.url !== '' && event.url !== 'about:blank') {
+                        this.h5Loading = true;
+                      }
+                    })
+                    .onProgressChange((event: OnProgressChangeEvent) => {
+                      if (event.newProgress >= 95) {
+                        this.h5Loading = false;
+                      }
+                    })
+                    .onErrorReceive(() => {
                       this.h5Loading = false;
-                      this.trySyncWebCookies(false);
+                    })
+                    .onPageEnd((event: OnPageEndEvent) => {
+                      const url: string = event.url ?? '';
+                      this.h5Loading = false;
+                      if (url === '' || url === 'about:blank') {
+                        return;
+                      }
+                      void this.trySyncWebCookies(false);
                     })
 
                   if (this.h5Loading) {

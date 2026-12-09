@@ -9537,6 +9537,12 @@ export struct PlayerPage {
       this.videoCollapsed = false;
       this.videoCollapsedKeepWhilePlaying = false;
     }
+    if (targetFullscreen && this.subSheetOpen) {
+      this.reopenSubSheetOnReturn = false;
+      this.subSheetOpen = false;
+      this.subEmoteOpen = false;
+      this.resetSubDialogState();
+    }
     this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
     this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(this.effectiveDualRightTab());
     this.settleHeroIfActiveForRotation();
@@ -9720,6 +9726,9 @@ export struct PlayerPage {
     }
     if (this.isFullscreen) {
       this.toggleFullscreen();
+      return;
+    }
+    if (this.subSheetOpen && this.closeTopOpenSheet()) {
       return;
     }
     if (this.popVideoHistory()) {
@@ -11349,15 +11358,46 @@ export struct PlayerPage {
     return opts;
   }
 
-  /** 楼中楼半模态配置：查看对话态侧滑/返回键优先退回楼中楼列表，而非直接关闭整个抽屉 */
+  /**
+   * 楼中楼半模态配置：
+   * - 非全屏竖屏/堆叠布局：精确贴合视频画幅下方可用高度（totalH - topInset - activePortraitStageHeight），
+   *   透明遮罩 + 允许直接操作上方视频，彻底避免遮挡正在播放的横屏视频画面；
+   * - 非全屏宽屏左右分栏：以右侧抽屉精准覆盖右栏评论区，不遮挡左侧视频；
+   * - 查看对话态侧滑/返回键优先退回楼中楼列表，而非直接关闭整个抽屉。
+   */
   private subReplySheetOpts(): SheetOptions {
-    const opts: SheetOptions = this.listSheetOpts(() => {
+    const onDisappear = (): void => {
       this.subSheetOpen = false;
       this.subEmoteOpen = false;
       if (!this.reopenSubSheetOnReturn) {
         this.resetSubDialogState();
       }
-    }, 0.74);
+    };
+    const w: number = this.sheetViewportWidthVp();
+    const h: number = this.sheetViewportHeightVp();
+    let opts: SheetOptions;
+    if (!this.isFullscreen && this.isWideSplitLayout()) {
+      const rightPanelW: number = Math.max(320, Math.min(520, Math.floor(w - this.splitStageWidth())));
+      opts = Mat.sheetOpts(this.hdsOn, SheetSize.LARGE, onDisappear, false, false);
+      opts.height = undefined;
+      opts.preferType = SheetType.SIDE;
+      opts.width = rightPanelW;
+      opts.maskColor = Color.Transparent;
+      opts.enableOutsideInteractive = true;
+    } else if (!this.isFullscreen) {
+      const totalH: number = (this.rootBoxH > 100 && Math.abs(this.rootBoxH - h) <= 48) ? this.rootBoxH : h;
+      const belowVideoH: number = Math.floor(totalH - this.topInset - this.activePortraitStageHeight());
+      if (belowVideoH >= 240) {
+        opts = Mat.sheetOpts(this.hdsOn, belowVideoH, onDisappear, false, true);
+        opts.preferType = SheetType.BOTTOM;
+        opts.maskColor = Color.Transparent;
+        opts.enableOutsideInteractive = true;
+      } else {
+        opts = this.listSheetOpts(onDisappear, 0.62);
+      }
+    } else {
+      opts = this.listSheetOpts(onDisappear, 0.74);
+    }
     opts.onWillDismiss = (action: DismissSheetAction) => {
       const isBackGesture: boolean = action.reason === DismissReason.PRESS_BACK || action.reason === DismissReason.SLIDE;
       if (isBackGesture && this.subEmoteOpen) {
