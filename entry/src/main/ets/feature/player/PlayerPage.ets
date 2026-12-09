@@ -632,6 +632,7 @@ export struct PlayerPage {
   private commentCollapseDragAccum: number = 0;
   private commentExpandPullAccum: number = 0;
   private commentScrolledDownAfterCollapse: boolean = false;
+  private commentTouchStartX: number = 0;
   private commentTouchStartY: number = 0;
   private commentTouchStartFromTop: number = 0;
   private commentTouchActioned: boolean = false;
@@ -902,8 +903,6 @@ export struct PlayerPage {
     if (prevTab === nextId) {
       return;
     }
-    const willResizeStage: boolean = this.isShortCommentViewport() &&
-      (prevTab === 'comments' || nextId === 'comments');
     const willExpandCollapsed: boolean = nextId !== 'comments' && this.videoCollapsed;
     const applyTab = (): void => {
       this.activeTab = nextId;
@@ -913,7 +912,7 @@ export struct PlayerPage {
         this.controlsVisible = true;
       }
     };
-    if (animateStage && (willResizeStage || willExpandCollapsed)) {
+    if (animateStage && willExpandCollapsed) {
       try {
         this.getUIContext().animateTo({ duration: 220, curve: Curve.FastOutSlowIn }, applyTab);
         return;
@@ -2899,24 +2898,14 @@ export struct PlayerPage {
   }
 
   /**
-   * 竖屏下半区评论可视高度偏紧张（如 Pura X Max 459×672vp 外屏 panelH≈375vp、Pura X 1:1 外屏、Mate X 近方内屏或半高分屏）：
-   * 常规直板机（panelH≈550~640vp）与折叠内屏竖态/平板（panelH>=520vp）不受影响。
+   * 竖屏下半区评论可视高度偏紧张（如 Pura X 16:10 / Pura X Max 外屏、Pura X 1:1 外屏、Mate X 近方内屏或半高分屏）：
+   * 仅用于将评论排序条纳入列表随正文滚动及微调卡片密度，严禁压缩或裁切上方视频画幅。
    */
   private isShortCommentViewport(): boolean {
     if (this.isFullscreen || this.isWideSplitLayout()) {
       return false;
     }
     return this.estimatedPortraitPanelHeight() < 430;
-  }
-
-  private commentCompactStageHeight(): number {
-    const baseH: number = this.portraitStageHeight();
-    const h: number = this.winHeightVp > 100 ? this.winHeightVp : 844;
-    const availH: number = Math.max(200, h - this.topInset);
-    const capH: number = isCompactHeight(h)
-      ? Math.max(108, Math.round(availH * 0.34))
-      : Math.max(146, Math.round(availH * 0.28));
-    return Math.min(baseH, capH);
   }
 
   private relatedGridCols(): number {
@@ -2947,13 +2936,32 @@ export struct PlayerPage {
     return this.videoCollapsed && !this.isFullscreen && !this.isWideSplitLayout() && this.param.isLive !== true;
   }
 
+  /**
+   * 仅当视频处于明确静止态（主动暂停、播放完成、省流/移动网络拦截、关闭自动起播后的已就绪态或加载失败），
+   * 且不在首次起播加载、切集或缓冲续播过渡期时，才允许上滑评论区自动收起视频。
+   */
+  private isVideoIdleForCommentCollapse(): boolean {
+    if (this.isPlaying || this.isBuffering || this.switchingVideoSession) {
+      return false;
+    }
+    if (this.avCtrl !== null && this.avCtrl.isActivelyPlayingOrResuming()) {
+      return false;
+    }
+    if (this.dataSaverHold || this.cellularConfirmHold || this.playError !== '') {
+      return true;
+    }
+    const st: string = this.avCtrl !== null ? this.avCtrl.getState() : '';
+    return st === 'paused' || st === 'completed' || st === 'stopped' || st === 'prepared';
+  }
+
   private canCollapseVideoForComments(): boolean {
     return !this.isFullscreen &&
       !this.isWideSplitLayout() &&
       !this.heroActive &&
       !this.heroPushRunning &&
       this.param.isLive !== true &&
-      (!this.isPlaying || this.isShortCommentViewport());
+      this.activeTab === 'comments' &&
+      this.isVideoIdleForCommentCollapse();
   }
 
   private canManualToggleVideoCollapse(): boolean {
@@ -2965,23 +2973,13 @@ export struct PlayerPage {
   }
 
   private activePortraitStageHeight(): number {
-    if (this.isVideoCollapsedActive()) {
-      return 48;
-    }
-    if (this.activeTab === 'comments' &&
-      this.param.isLive !== true &&
-      !this.heroActive &&
-      !this.heroPushRunning &&
-      this.isShortCommentViewport()) {
-      return this.commentCompactStageHeight();
-    }
-    return this.portraitStageHeight();
+    return this.isVideoCollapsedActive() ? 48 : this.portraitStageHeight();
   }
 
   private setVideoCollapsed(collapsed: boolean, animate: boolean = true, allowKeepWhilePlaying: boolean = false): void {
     if (this.videoCollapsed === collapsed) {
       if (collapsed && allowKeepWhilePlaying) {
-        this.videoCollapsedKeepWhilePlaying = this.isPlaying;
+        this.videoCollapsedKeepWhilePlaying = true;
       }
       return;
     }
@@ -2990,7 +2988,7 @@ export struct PlayerPage {
     this.commentExpandPullAccum = 0;
     if (collapsed) {
       this.commentScrolledDownAfterCollapse = false;
-      this.videoCollapsedKeepWhilePlaying = allowKeepWhilePlaying && this.isPlaying;
+      this.videoCollapsedKeepWhilePlaying = allowKeepWhilePlaying;
     } else {
       this.videoCollapsedKeepWhilePlaying = false;
     }
@@ -3042,8 +3040,10 @@ export struct PlayerPage {
     if (ev.touches === undefined || ev.touches.length === 0) {
       return;
     }
+    const tx: number = ev.touches[0].windowX;
     const ty: number = ev.touches[0].windowY;
     if (ev.type === TouchType.Down) {
+      this.commentTouchStartX = tx;
       this.commentTouchStartY = ty;
       this.commentTouchStartFromTop = this.commentListScrolledFromTop();
       this.commentTouchActioned = false;
@@ -3059,11 +3059,15 @@ export struct PlayerPage {
     if ((Date.now() - this.videoCollapseChangedAt) < 380) {
       return;
     }
+    const dx: number = tx - this.commentTouchStartX;
     const dy: number = ty - this.commentTouchStartY;
+    if (Math.abs(dy) < Math.abs(dx) * 1.25) {
+      return;
+    }
     if (!this.videoCollapsed) {
       if (this.canCollapseVideoForComments() && dy <= -28) {
         this.commentTouchActioned = true;
-        this.setVideoCollapsed(true, true, this.isShortCommentViewport());
+        this.setVideoCollapsed(true, true, false);
       }
       return;
     }
@@ -3099,7 +3103,7 @@ export struct PlayerPage {
       if (this.canCollapseVideoForComments() && scrollOffset > 0) {
         this.commentCollapseDragAccum += scrollOffset;
         if (fromTop > 18 || this.commentCollapseDragAccum >= 24) {
-          this.setVideoCollapsed(true, true, this.isShortCommentViewport());
+          this.setVideoCollapsed(true, true, false);
         }
       } else if (scrollOffset < 0) {
         this.commentCollapseDragAccum = 0;
