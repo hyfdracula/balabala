@@ -489,6 +489,7 @@ interface LiveHistoryEnrichResult {
 }
 
 const HISTORY_PAGE_SIZE: number = 30;
+const HISTORY_SEARCH_DEBOUNCE_MS: number = 480;
 
 /** 观看历史页（支持横向滑动切换全部/视频/直播、历史搜索、单条删除、一键清空与触底自动续载） */
 @Component
@@ -516,12 +517,19 @@ export struct HistoryPage {
   @State private allHasMore: boolean = false;
   @State private archiveHasMore: boolean = false;
   @State private liveHasMore: boolean = false;
-  @State private keyword: string = '';
+  @State private draftKeyword: string = '';
+  @State private appliedKeyword: string = '';
+  @State private searchRowVisible: boolean = false;
   @State private historyTab: string = 'all';
   @State private dragProgress: number = -1;
   @State private liveStatusRefreshing: boolean = false;
   @State private hdrEntered: boolean = true;
 
+  private searchInputCtrl: TextInputController = new TextInputController();
+  private searchDebounceTimer: number = -1;
+  private latestInputText: string = '';
+  private imeComposing: boolean = false;
+  private searchFocused: boolean = false;
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
   private programmaticTargetIdx: number = -1;
@@ -540,6 +548,7 @@ export struct HistoryPage {
 
   aboutToAppear(): void {
     this.pageDisposed = false;
+    this.searchRowVisible = PrefsStore.loadLocalHistory().length > 0;
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
       this.sweepTimer = setTimeout(() => {
@@ -554,6 +563,7 @@ export struct HistoryPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.cancelSearchDebounce();
     if (this.sweepTimer >= 0) {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
@@ -963,7 +973,7 @@ export struct HistoryPage {
   }
 
   private maybeAutoLoadMore(tab: string): void {
-    if (this.pageDisposed || this.historyTab !== tab || this.keyword.trim() !== '') {
+    if (this.pageDisposed || this.historyTab !== tab || this.appliedKeyword !== '') {
       return;
     }
     if (!this.hasMoreOf(tab) || this.loadingOf(tab) || this.loadingMoreOf(tab)) {
@@ -1063,6 +1073,7 @@ export struct HistoryPage {
     this.tabLoaded[tab] = true;
     this.setLoadingOf(tab, false);
     this.setLoadingMoreOf(tab, false);
+    this.syncSearchRowVisible();
   }
 
   private refreshProgressInList(list: VideoCardItem[]): VideoCardItem[] | null {
@@ -1117,7 +1128,7 @@ export struct HistoryPage {
 
   private filteredItemsOf(tab: string): VideoCardItem[] {
     const src: VideoCardItem[] = this.itemsOf(tab);
-    const q: string = this.keyword.trim().toLowerCase();
+    const q: string = this.appliedKeyword.trim().toLowerCase();
     if (q === '') {
       return src;
     }
@@ -1138,6 +1149,7 @@ export struct HistoryPage {
     this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.syncSearchRowVisible();
     const oid: number = item.isLive ? (item.roomId > 0 ? item.roomId : item.aid) : item.aid;
     const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
       ? item.historyBusiness
@@ -1150,6 +1162,16 @@ export struct HistoryPage {
 
   private clearAll(): void {
     Haptics.warn();
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = '';
+    this.draftKeyword = '';
+    this.appliedKeyword = '';
+    this.searchFocused = false;
+    try {
+      this.searchInputCtrl.stopEditing();
+    } catch (_e) {
+    }
     this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
     this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
     this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
@@ -1163,6 +1185,7 @@ export struct HistoryPage {
     this.allLoadingMore = false;
     this.archiveLoadingMore = false;
     this.liveLoadingMore = false;
+    this.syncSearchRowVisible();
     if (BiliHttp.hasLoginCookie()) {
       void BiliUserApi.clearHistory();
     }
@@ -1173,16 +1196,87 @@ export struct HistoryPage {
     return Motion.isFlagship(this.motionMode);
   }
 
-  private hasHistorySearchRow(): boolean {
-    return this.hasAnyItems() || this.keyword !== '';
+  private syncSearchRowVisible(): void {
+    const nextVisible: boolean = this.hasAnyItems() || this.searchFocused ||
+      this.draftKeyword !== '' || this.appliedKeyword !== '' || this.latestInputText !== '';
+    if (this.searchRowVisible !== nextVisible) {
+      this.searchRowVisible = nextVisible;
+    }
+  }
+
+  private cancelSearchDebounce(): void {
+    if (this.searchDebounceTimer >= 0) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = -1;
+    }
+  }
+
+  private scheduleSearchApply(): void {
+    this.cancelSearchDebounce();
+    this.searchDebounceTimer = setTimeout(() => {
+      this.searchDebounceTimer = -1;
+      if (this.pageDisposed || this.imeComposing) {
+        return;
+      }
+      const nextApplied: string = this.latestInputText.trim();
+      if (this.appliedKeyword !== nextApplied) {
+        this.appliedKeyword = nextApplied;
+      }
+      this.syncSearchRowVisible();
+    }, HISTORY_SEARCH_DEBOUNCE_MS);
+  }
+
+  private handleSearchInputChange(v: string, previewText?: PreviewText): void {
+    this.latestInputText = v;
+    const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+    this.imeComposing = composing;
+    if (composing) {
+      // 输入法拼音组词/选字预上屏阶段不回写受控状态、不触发结果刷新，防止打断选字
+      this.cancelSearchDebounce();
+      return;
+    }
+    if (this.draftKeyword !== v) {
+      this.draftKeyword = v;
+    }
+    this.scheduleSearchApply();
+  }
+
+  private commitSearch(rawText: string, dismissKeyboard: boolean): void {
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = rawText;
+    if (this.draftKeyword !== rawText) {
+      this.draftKeyword = rawText;
+    }
+    const nextApplied: string = rawText.trim();
+    if (this.appliedKeyword !== nextApplied) {
+      this.appliedKeyword = nextApplied;
+    }
+    if (dismissKeyboard) {
+      this.searchFocused = false;
+      try {
+        this.searchInputCtrl.stopEditing();
+      } catch (_e) {
+      }
+    }
+    this.syncSearchRowVisible();
+  }
+
+  private clearSearch(): void {
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = '';
+    this.draftKeyword = '';
+    this.appliedKeyword = '';
+    this.syncSearchRowVisible();
   }
 
   private historyTitleH(): number {
-    return this.topInset + (this.hasHistorySearchRow() ? 154 : 108);
+    return this.topInset + (this.searchRowVisible ? 154 : 108);
   }
 
   private historyContentTopPad(): number {
-    return this.topInset + (this.hasHistorySearchRow() ? 148 : 102);
+    return this.topInset + (this.searchRowVisible ? 148 : 102);
   }
 
   private historyTitlePillMaxW(): number {
@@ -1200,7 +1294,7 @@ export struct HistoryPage {
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
       } else if (this.hasMoreOf(tab)) {
-        Text(this.keyword.trim() !== '' ? '加载更早记录继续筛选' : '加载更早记录')
+        Text(this.appliedKeyword !== '' ? '加载更早记录继续筛选' : '加载更早记录')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim)
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1487,34 +1581,71 @@ export struct HistoryPage {
         .hitTestBehavior(HitTestMode.Transparent)
 
         // 第三行：悬浮液态玻璃历史搜索胶囊
-        if (this.hasHistorySearchRow()) {
+        if (this.searchRowVisible) {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-            TextInput({ text: this.keyword, placeholder: '搜索历史标题或 UP 主...' })
+            TextInput({
+              text: this.draftKeyword,
+              placeholder: '搜索历史标题或 UP 主...',
+              controller: this.searchInputCtrl
+            })
+              .id('balabala_history_search_input')
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
               .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
               .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
               .backgroundColor(Color.Transparent)
-              .onChange((v: string) => {
-                this.keyword = v;
+              .enterKeyType(EnterKeyType.Search)
+              .onFocus(() => {
+                this.searchFocused = true;
               })
-            if (this.keyword !== '') {
+              .onBlur(() => {
+                this.searchFocused = false;
+                this.imeComposing = false;
+                this.syncSearchRowVisible();
+              })
+              .onChange((v: string, previewText?: PreviewText) => {
+                this.handleSearchInputChange(v, previewText);
+              })
+              .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+                Haptics.tap();
+                const submitted: string = event !== undefined && event.text !== undefined
+                  ? event.text
+                  : this.latestInputText;
+                this.commitSearch(submitted, false);
+              })
+            if (this.draftKeyword !== '' || this.appliedKeyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
                 .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                .accessibilityText('清空搜索关键词')
                 .onClick(() => {
                   Haptics.tap();
-                  this.keyword = '';
+                  this.clearSearch();
+                })
+            }
+            if (this.draftKeyword.trim() !== '') {
+              Text('搜索')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.commitSearch(this.latestInputText, true);
                 })
             }
           }
           .width('100%')
           .height(38)
-          .padding({ left: 12, right: 12 })
+          .padding({ left: 12, right: this.draftKeyword.trim() !== '' ? 8 : 12 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
           .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
