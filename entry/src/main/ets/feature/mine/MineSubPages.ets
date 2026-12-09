@@ -6,6 +6,7 @@ import {
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -3240,6 +3241,7 @@ export struct MessagesPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   @State private tab: string = 'whisper';
   @State private tabDragProgress: number = -1;
@@ -4055,7 +4057,43 @@ export struct MessagesPage {
                         Haptics.tap();
                         this.threadReplyTarget = c;
                       })
+
+                    if (BiliVideoApi.canDeleteComment(c, 0)) {
+                      Blank()
+                      Row({ space: 2 }) {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                        Text('删除')
+                          .fontSize(11)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .padding({ top: 4, bottom: 4, left: 6, right: 2 })
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        Haptics.tap();
+                        AppCtx.confirm('删除回复', '确定要删除这条回复吗？删除后无法恢复。', '删除', () => {
+                          const root: CommentItem | null = this.threadRoot;
+                          const oid: string = c.oid !== '' ? c.oid : (root !== null ? root.oid : '');
+                          const ctype: number = c.type > 0 ? c.type : (root !== null && root.type > 0 ? root.type : 1);
+                          void BiliVideoApi.deleteComment(oid, ctype, c.rpid).then((ok: boolean) => {
+                            if (ok) {
+                              this.threadReplies = this.threadReplies.filter((it: CommentItem) => it.rpid !== c.rpid);
+                              if (this.threadReplyTarget !== null && this.threadReplyTarget.rpid === c.rpid) {
+                                this.threadReplyTarget = null;
+                              }
+                              Haptics.success();
+                              Toast.ok('已删除回复');
+                            } else {
+                              Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除回复失败');
+                            }
+                          });
+                        }, true);
+                      })
+                    }
                   }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -4098,19 +4136,27 @@ export struct MessagesPage {
 
       if (this.threadRoot !== null) {
         Column({ space: 6 }) {
-          if (this.threadReplyTarget !== null) {
-            Row({ space: 6 }) {
+          Row({ space: 8 }) {
+            if (this.threadReplyTarget !== null) {
               Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
                 .fontSize(11.5)
                 .fontColor(Tokens.accent)
-              Blank()
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
               Text('取消')
                 .fontSize(11.5)
                 .fontColor(Tokens.dim2)
+                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                .flexShrink(0)
                 .onClick(() => { this.threadReplyTarget = null; })
+            } else {
+              Blank()
             }
-            .width('100%')
+            CommentEnterModeChip({ compact: true })
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
           CommentPicStrip({
             pics: this.threadPics,
             uploading: this.threadUploading,
@@ -4159,22 +4205,28 @@ export struct MessagesPage {
               void this.pickThreadPics();
             })
 
-            TextInput({
+            TextArea({
               text: this.threadDraft,
               placeholder: this.threadReplyTarget !== null
                 ? ('回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname) + '...')
                 : ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...')
             })
               .layoutWeight(1)
-              .height(36)
+              .constraintSize({ minHeight: 36, maxHeight: 108 })
               .fontSize(Tokens.fsBody)
               .fontColor(Tokens.fg)
               .placeholderColor(Tokens.dim2)
+              .placeholderFont({ size: Tokens.fsBody })
               .backgroundColor(Tokens.surface2)
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 12, right: 12 })
+              .borderRadius(18)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
               .onChange((v: string) => { this.threadDraft = v; })
-              .onSubmit(() => { this.submitThreadReply(); })
+              .onSubmit((enterKey: EnterKeyType) => {
+                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                  this.submitThreadReply();
+                }
+              })
 
             Text('发送')
               .fontSize(Tokens.fsCaption)
@@ -4186,6 +4238,7 @@ export struct MessagesPage {
               .onClick(() => { this.submitThreadReply(); })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 14 })

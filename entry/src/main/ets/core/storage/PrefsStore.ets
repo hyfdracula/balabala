@@ -362,6 +362,7 @@ export interface AppSettings {
   hideVideoComments: boolean; // 隐藏视频评论区
   hideBangumiComments: boolean; // 隐藏番剧评论区
   swapCommentLikeDislike: boolean; // 评论点赞/点踩互换位置
+  commentEnterToSend: boolean; // 评论输入框回车键行为：false 换行（默认），true 直接发送
   subReplySortMode: number; // 0 跟随主评论 | 3 按热度 | 2 按时间
   aiCommentFilterMode: string; // 'off' | 'fold' | 'tag' | 'hide'（大肥鱼 / AI 评论净化模式，默认 'fold'）
   aiCommentEngine: string; // 'smart' (智能综合评分) | 'dafeiyu' (大肥鱼规则 Pro) | 'both' (双引擎联合)
@@ -640,6 +641,7 @@ export function defaultAppSettings(): AppSettings {
     hideVideoComments: false,
     hideBangumiComments: false,
     swapCommentLikeDislike: false,
+    commentEnterToSend: false,
     subReplySortMode: 0,
     aiCommentFilterMode: 'fold',
     aiCommentEngine: 'smart',
@@ -1681,6 +1683,7 @@ export class PrefsStore {
         out.hideVideoComments = mergeBool('hideVideoComments', def.hideVideoComments);
         out.hideBangumiComments = mergeBool('hideBangumiComments', def.hideBangumiComments);
         out.swapCommentLikeDislike = mergeBool('swapCommentLikeDislike', def.swapCommentLikeDislike);
+        out.commentEnterToSend = mergeBool('commentEnterToSend', def.commentEnterToSend);
         out.subReplySortMode = mergeNum('subReplySortMode', def.subReplySortMode);
         const rawAiCmtMode: string = mergeStr('aiCommentFilterMode', def.aiCommentFilterMode);
         out.aiCommentFilterMode = (rawAiCmtMode === 'off' || rawAiCmtMode === 'fold' || rawAiCmtMode === 'tag' || rawAiCmtMode === 'hide')
@@ -1993,6 +1996,16 @@ export class PrefsStore {
     PrefsStore.syncRuntimeAppStorage(PrefsStore.cachedSettings);
   }
 
+  static setCommentEnterToSend(sendOnEnter: boolean): void {
+    const s: AppSettings = PrefsStore.settings();
+    if (s.commentEnterToSend === sendOnEnter) {
+      AppStorage.setOrCreate('commentEnterToSend', sendOnEnter);
+      return;
+    }
+    s.commentEnterToSend = sendOnEnter;
+    PrefsStore.saveSettings(s);
+  }
+
   /** 将全部影响全局 UI 的设置实时广播至 AppStorage，免重启秒生效 */
   static syncRuntimeAppStorage(cfg: AppSettings): void {
     Haptics.enabled = cfg.haptics;
@@ -2053,6 +2066,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('dafeiyuTier', cfg.dafeiyuTier);
     AppStorage.setOrCreate('dafeiyuSubMode', cfg.dafeiyuSubMode);
     AppStorage.setOrCreate('dafeiyuShowCount', cfg.dafeiyuShowCount);
+    AppStorage.setOrCreate('commentEnterToSend', cfg.commentEnterToSend);
     const nextRev: number = Math.max(Date.now(), PrefsStore.lastSettingsRev + 1);
     PrefsStore.lastSettingsRev = nextRev;
     AppStorage.setOrCreate('upRemarkRev', nextRev);

@@ -3,6 +3,7 @@ import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/C
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
+  AccountProfile,
   AiOutlinePart,
   AiSummaryItem,
   CommentItem,
@@ -113,6 +114,9 @@ interface CommentCursorState {
   nextOffset: string;
   nextCursor: number;
   isEnd: boolean;
+  seenRpids: Set<string>;
+  staleStreak: number;
+  pageNum: number;
 }
 
 interface ReplyPaginationPayload {
@@ -123,6 +127,7 @@ interface ParsedCommentPage {
   items: CommentItem[];
   detectedUpMid: number;
   serverTotal: number;
+  rootCount: number;
   isEnd: boolean;
   nextOffset: string;
   nextCursor: number;
@@ -1868,19 +1873,22 @@ export class BiliVideoApi {
     if (cursorObj !== null) {
       serverTotal = asNum(cursorObj['all_count']);
     }
+    const rootCount: number = pageObj !== null ? asNum(pageObj['count']) : 0;
     if (serverTotal <= 0 && pageObj !== null) {
-      serverTotal = Math.max(asNum(pageObj['acount']), asNum(pageObj['count']));
+      serverTotal = Math.max(asNum(pageObj['acount']), rootCount);
     }
     const nextCursor: number = cursorObj !== null ? asNum(cursorObj['next']) : 0;
-    const paginationObj: Record<string, Object> | null = cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null;
+    const paginationObj: Record<string, Object> | null = (cursorObj !== null ? asObj(cursorObj['pagination_reply']) : null)
+      ?? asObj(data['pagination_reply']);
     const nextOffset: string = paginationObj !== null ? asStr(paginationObj['next_offset']) : '';
     const isEnd: boolean = cursorObj !== null
       ? (cursorObj['is_end'] === true)
-      : (out.length < 15);
+      : (out.length === 0);
     return {
       items: out,
       detectedUpMid: detectedUpMid,
       serverTotal: serverTotal,
+      rootCount: rootCount,
       isEnd: isEnd,
       nextOffset: nextOffset,
       nextCursor: nextCursor
@@ -2046,6 +2054,33 @@ export class BiliVideoApi {
       return parsed;
     };
 
+    let seenRpids: Set<string> = new Set<string>();
+    let staleStreak: number = 0;
+    let effectivePageNum: number = isFirstPage ? 1 : Math.max(2, page);
+    let nextIsEnd: boolean = false;
+
+    const hasNextCursorFor = (src: string, p: ParsedCommentPage, prev: CommentCursorState | undefined, curPn: number): boolean => {
+      if (src === 'wbi_main') {
+        return p.nextOffset !== '' || p.nextCursor > 0;
+      }
+      if (src === 'main') {
+        if (p.nextOffset !== '') {
+          return true;
+        }
+        if (p.nextCursor <= 0) {
+          return false;
+        }
+        return prev === undefined || prev.source !== 'main' || p.nextCursor !== prev.nextCursor;
+      }
+      if (p.items.length === 0) {
+        return false;
+      }
+      if (p.rootCount > 0 && curPn * 20 >= p.rootCount) {
+        return false;
+      }
+      return true;
+    };
+
     if (isFirstPage) {
       BiliVideoApi.commentCursorMap.delete(cursorKey);
       let silentEmptyFallback: ParsedCommentPage | null = null;
@@ -2127,6 +2162,13 @@ export class BiliVideoApi {
         acceptedPage = silentEmptyFallback;
         acceptedSource = 'wbi_main';
       }
+
+      if (acceptedPage !== null) {
+        for (let i = 0; i < acceptedPage.items.length; i++) {
+          seenRpids.add(acceptedPage.items[i].rpid);
+        }
+        nextIsEnd = acceptedPage.isEnd || !hasNextCursorFor(acceptedSource, acceptedPage, undefined, 1);
+      }
     } else {
       const prevCursor: CommentCursorState | undefined = BiliVideoApi.commentCursorMap.get(cursorKey);
       if (prevCursor !== undefined && prevCursor.isEnd) {
@@ -2143,30 +2185,86 @@ export class BiliVideoApi {
         });
         return [];
       }
-      if (prevCursor !== undefined && prevCursor.source === 'wbi_main' && prevCursor.nextOffset !== '') {
-        const pWbi: ParsedCommentPage | null = await tryWbiMain(prevCursor.nextOffset, false);
-        if (pWbi !== null) {
-          acceptedPage = pWbi;
-          acceptedSource = 'wbi_main';
-        } else if (prevCursor.nextCursor > 0) {
-          const pMain: ParsedCommentPage | null = await tryCursorMain(prevCursor.nextCursor);
+      seenRpids = prevCursor !== undefined ? prevCursor.seenRpids : new Set<string>();
+      staleStreak = prevCursor !== undefined ? prevCursor.staleStreak : 0;
+      let curCursor: CommentCursorState | undefined = prevCursor;
+      effectivePageNum = prevCursor !== undefined ? (prevCursor.pageNum + 1) : Math.max(2, page);
+
+      // 注意：B 站 /x/v2/reply/wbi/main 在按热度（mode=3）下通过服务端 session_id 推进翻页，
+      // 连续多页返回完全相同的 next_offset 是正常现象，绝不能按“游标字符串相同”误判结束；
+      // 仅根据 is_end、无可用游标或连续无新 rpid 判停，并在遇到中间空页/全重复页时自动续拉最多 2 跳。
+      const maxHops: number = 3;
+      for (let hop = 0; hop < maxHops; hop++) {
+        let hopPage: ParsedCommentPage | null = null;
+        let hopSource: string = '';
+        if (curCursor !== undefined && curCursor.source === 'wbi_main' && curCursor.nextOffset !== '') {
+          const pWbi: ParsedCommentPage | null = await tryWbiMain(curCursor.nextOffset, false);
+          if (pWbi !== null) {
+            hopPage = pWbi;
+            hopSource = 'wbi_main';
+          } else if (curCursor.nextCursor > 0) {
+            const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
+            if (pMain !== null) {
+              hopPage = pMain;
+              hopSource = 'main';
+            }
+          }
+        } else if (curCursor !== undefined && (curCursor.source === 'main' || curCursor.source === 'wbi_main') && curCursor.nextCursor > 0) {
+          const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
           if (pMain !== null) {
-            acceptedPage = pMain;
-            acceptedSource = 'main';
+            hopPage = pMain;
+            hopSource = 'main';
+          }
+        } else {
+          const pLeg: ParsedCommentPage | null = await tryLegacyReply(effectivePageNum);
+          if (pLeg !== null) {
+            hopPage = pLeg;
+            hopSource = 'legacy';
           }
         }
-      } else if (prevCursor !== undefined && (prevCursor.source === 'main' || prevCursor.source === 'wbi_main') && prevCursor.nextCursor > 0) {
-        const pMain: ParsedCommentPage | null = await tryCursorMain(prevCursor.nextCursor);
-        if (pMain !== null) {
-          acceptedPage = pMain;
-          acceptedSource = 'main';
+
+        if (hopPage === null) {
+          break;
         }
-      } else {
-        const pLeg: ParsedCommentPage | null = await tryLegacyReply(page);
-        if (pLeg !== null) {
-          acceptedPage = pLeg;
-          acceptedSource = 'legacy';
+
+        let newRawCount: number = 0;
+        for (let i = 0; i < hopPage.items.length; i++) {
+          const rid: string = hopPage.items[i].rpid;
+          if (!seenRpids.has(rid)) {
+            seenRpids.add(rid);
+            newRawCount += 1;
+          }
         }
+
+        const effectiveSource: string = (hopSource === 'main' && hopPage.nextOffset !== '') ? 'wbi_main' : hopSource;
+        const canContinue: boolean = !hopPage.isEnd && hasNextCursorFor(effectiveSource, hopPage, curCursor, effectivePageNum);
+        acceptedPage = hopPage;
+        acceptedSource = effectiveSource;
+
+        if (newRawCount > 0) {
+          staleStreak = 0;
+          nextIsEnd = !canContinue;
+          break;
+        }
+
+        staleStreak += 1;
+        if (!canContinue || staleStreak >= 2) {
+          nextIsEnd = true;
+          break;
+        }
+
+        // 中间空页或偶发全重叠页：更新游标继续下一跳
+        curCursor = {
+          source: effectiveSource,
+          nextOffset: hopPage.nextOffset,
+          nextCursor: hopPage.nextCursor,
+          isEnd: false,
+          seenRpids: seenRpids,
+          staleStreak: staleStreak,
+          pageNum: effectivePageNum
+        };
+        effectivePageNum += 1;
+        nextIsEnd = false;
       }
     }
 
@@ -2188,27 +2286,14 @@ export class BiliVideoApi {
       return [];
     }
 
-    const prevState: CommentCursorState | undefined = BiliVideoApi.commentCursorMap.get(cursorKey);
-    let nextIsEnd: boolean = acceptedPage.isEnd;
-    if (!nextIsEnd && acceptedSource === 'wbi_main') {
-      if (acceptedPage.nextOffset === '' && acceptedPage.nextCursor <= 0) {
-        nextIsEnd = true;
-      } else if (prevState !== undefined && acceptedPage.nextOffset !== '' && acceptedPage.nextOffset === prevState.nextOffset) {
-        nextIsEnd = true;
-      }
-    } else if (!nextIsEnd && acceptedSource === 'main') {
-      if (acceptedPage.nextCursor <= 0 || (prevState !== undefined && acceptedPage.nextCursor === prevState.nextCursor)) {
-        nextIsEnd = true;
-      }
-    } else if (acceptedSource === 'legacy') {
-      nextIsEnd = acceptedPage.items.length < 15;
-    }
-
     BiliVideoApi.putCommentCursor(cursorKey, {
       source: acceptedSource,
       nextOffset: acceptedPage.nextOffset,
       nextCursor: acceptedPage.nextCursor,
-      isEnd: nextIsEnd
+      isEnd: nextIsEnd,
+      seenRpids: seenRpids,
+      staleStreak: staleStreak,
+      pageNum: effectivePageNum
     });
 
     const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(
@@ -2634,6 +2719,55 @@ export class BiliVideoApi {
   }
 
   static lastCommentError: string = '';
+  static lastPostedComment: CommentItem | null = null;
+
+  static currentUserMid(): number {
+    const cMid: number = BiliHttp.cookieMid();
+    if (cMid > 0) {
+      return cMid;
+    }
+    const prof: AccountProfile | null = PrefsStore.loadCachedProfile();
+    return prof !== null && prof.mid > 0 ? Math.floor(prof.mid) : 0;
+  }
+
+  static canDeleteComment(c: CommentItem, ownerMid: number = 0): boolean {
+    if (!BiliHttp.hasLoginCookie() || c.rpid.trim() === '') {
+      return false;
+    }
+    const myMid: number = BiliVideoApi.currentUserMid();
+    if (myMid <= 0) {
+      return false;
+    }
+    return (c.mid > 0 && c.mid === myMid) || (ownerMid > 0 && ownerMid === myMid);
+  }
+
+  static async deleteComment(oid: string, type: number, rpid: string): Promise<boolean> {
+    BiliVideoApi.lastCommentError = '';
+    const csrf: string = BiliHttp.csrfToken();
+    const effectiveOid: string = normalizeReplyOid(oid);
+    const cleanRpid: string = rpid.trim();
+    if (csrf === '' || effectiveOid === '' || effectiveOid === '0' || cleanRpid === '') {
+      BiliVideoApi.lastCommentError = csrf === '' ? '请先登录 B 站账号' : '评论参数无效';
+      return false;
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/v2/reply/del',
+      {
+        'type': String(type),
+        'oid': effectiveOid,
+        'rpid': cleanRpid,
+        'csrf': csrf
+      }
+    );
+    if (!res.ok) {
+      if (res.code === 12006 || res.code === 12022 || res.code === -404) {
+        BiliVideoApi.lastCommentError = res.message !== '' ? res.message : '评论不存在或已被删除';
+      } else {
+        BiliVideoApi.lastCommentError = res.message !== '' ? res.message : '删除评论失败';
+      }
+    }
+    return res.ok;
+  }
 
   static async postComment(
     oid: string,
@@ -2644,6 +2778,7 @@ export class BiliVideoApi {
     pictures?: UploadedDynPic[]
   ): Promise<boolean> {
     BiliVideoApi.lastCommentError = '';
+    BiliVideoApi.lastPostedComment = null;
     const csrf: string = BiliHttp.csrfToken();
     const effectiveOid: string = normalizeReplyOid(oid);
     const clean: string = message.trim();
@@ -2685,6 +2820,12 @@ export class BiliVideoApi {
     const res: HttpJsonResult = await BiliHttp.postFormJson(BILI_API_BASE + '/x/v2/reply/add', form);
     if (!res.ok) {
       BiliVideoApi.lastCommentError = res.message !== '' ? res.message : '发表评论失败';
+    } else if (res.raw !== null) {
+      const dataObj: Record<string, Object> | null = asObj(res.raw['data']);
+      const replyObj: Record<string, Object> | null = dataObj !== null ? asObj(dataObj['reply']) : null;
+      if (replyObj !== null) {
+        BiliVideoApi.lastPostedComment = parseCommentObj(replyObj, effectiveOid, type, false, new Set<string>());
+      }
     }
     return res.ok;
   }

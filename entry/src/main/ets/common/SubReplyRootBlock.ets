@@ -42,9 +42,11 @@ export struct SubReplyRootBlock {
   @Prop thumbSize: number = 72;
   @Prop keyPrefix: string = 'subr_';
   @Prop forceGlass: boolean = false;
+  @Prop canDelete: boolean = false;
 
   onOpenUpSpace?: (c: CommentItem) => void;
   onOpenLink?: (link: CommentJumpLink) => void;
+  onDelete?: (c: CommentItem) => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -219,7 +221,7 @@ export struct SubReplyRootBlock {
             })
           }
 
-          if (this.root.likeCount > 0 || this.root.upLiked === true || this.root.location !== '') {
+          if (this.root.likeCount > 0 || this.root.upLiked === true || this.root.location !== '' || this.canDelete) {
             Row({ space: 10 }) {
               if (this.root.likeCount > 0) {
                 Row({ space: 3 }) {
@@ -244,6 +246,26 @@ export struct SubReplyRootBlock {
                 Text(this.root.location.replace('IP属地：', ''))
                   .fontSize(10.5)
                   .fontColor(Tokens.dim2)
+              }
+              if (this.canDelete && this.onDelete !== undefined) {
+                Blank()
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.trash'))
+                    .fontSize(12)
+                    .fontColor([Tokens.dim2])
+                  Text('删除')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                }
+                .id('sub_root_delete_btn')
+                .padding({ left: 6, right: 2, top: 3, bottom: 3 })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  Haptics.tap();
+                  if (this.onDelete !== undefined) {
+                    this.onDelete(this.root);
+                  }
+                })
               }
             }
             .width('100%')

@@ -8,7 +8,9 @@ import {
 } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -83,6 +85,7 @@ export struct DynamicTabPage {
   @StorageLink('dynCycleLayoutTick') @Watch('onCycleLayoutTick') dynCycleLayoutTick: number = 0;
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
 
@@ -1818,6 +1821,38 @@ export struct DynamicTabPage {
                       keyPrefix: 'dtab_ci_' + c.rpid
                     })
                   }
+                  if (BiliVideoApi.canDeleteComment(c, this.commentTarget !== null ? this.commentTarget.authorMid : 0)) {
+                    Row() {
+                      Blank()
+                      Row({ space: 2 }) {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(12)
+                          .fontColor([Tokens.dim2])
+                        Text('删除')
+                          .fontSize(11)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .padding({ top: 3, bottom: 2, left: 6, right: 2 })
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        Haptics.tap();
+                        AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
+                          const oid: string = c.oid !== '' ? c.oid : (this.commentTarget !== null ? this.commentTarget.commentOid : '');
+                          const ctype: number = c.type > 0 ? c.type : (this.commentTarget !== null ? this.commentTarget.commentType : 17);
+                          void BiliVideoApi.deleteComment(oid, ctype, c.rpid).then((ok: boolean) => {
+                            if (ok) {
+                              this.comments = this.comments.filter((it: CommentItem) => it.rpid !== c.rpid);
+                              Haptics.success();
+                              Toast.ok('已删除评论');
+                            } else {
+                              Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除评论失败');
+                            }
+                          });
+                        }, true);
+                      })
+                    }
+                    .width('100%')
+                  }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
@@ -1834,7 +1869,12 @@ export struct DynamicTabPage {
         .scrollBar(BarState.Off)
       }
 
-      Column({ space: 8 }) {
+      Column({ space: 6 }) {
+        Row() {
+          Blank()
+          CommentEnterModeChip({ compact: true })
+        }
+        .width('100%')
         CommentPicStrip({
           pics: this.commentPics,
           uploading: this.commentUploading,
@@ -1862,20 +1902,24 @@ export struct DynamicTabPage {
             void this.pickDynCommentPics();
           })
 
-          TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+          TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
             .layoutWeight(1)
-            .height(38)
+            .constraintSize({ minHeight: 38, maxHeight: 108 })
             .fontSize(Tokens.fsBody)
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
+            .placeholderFont({ size: Tokens.fsBody })
             .backgroundColor(Tokens.surface2)
-            .borderRadius(Tokens.rPill)
-            .padding({ left: 14, right: 14 })
+            .borderRadius(19)
+            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+            .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
             .onChange((v: string) => {
               this.commentDraft = v;
             })
-            .onSubmit(() => {
-              this.submitDynComment();
+            .onSubmit((enterKey: EnterKeyType) => {
+              if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                this.submitDynComment();
+              }
             })
 
           Text('发送')
@@ -1890,6 +1934,7 @@ export struct DynamicTabPage {
             })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Bottom)
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 6, bottom: 16 })

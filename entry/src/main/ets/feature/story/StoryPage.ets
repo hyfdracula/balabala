@@ -2,7 +2,9 @@ import { image } from '@kit.ImageKit';
 import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, ContentNoticeKind, StoryAiNoticePill } from '../../common/AiContentLabel';
+import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
@@ -287,6 +289,7 @@ export struct StoryPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -3708,14 +3711,14 @@ export struct StoryPage {
           this.comments = merged;
           this.commentFilteredOutCount = 0;
           this.commentPage = reqPage;
-          this.commentsHasMore = meta.hasMore && (added > 0 || meta.rawCount > 0);
+          this.commentsHasMore = meta.hasMore;
           this.scheduleStoryMainAvatarScan(list, false);
-        } else if (meta.rawCount > 0 && meta.hasMore) {
+        } else if (meta.hasMore) {
           this.commentPage = reqPage;
           if (this.comments.length === 0) {
             this.commentFilteredOutCount += meta.filteredOutCount;
           }
-          this.commentsHasMore = meta.hasMore;
+          this.commentsHasMore = true;
         } else {
           this.commentsHasMore = false;
         }
@@ -3933,6 +3936,7 @@ export struct StoryPage {
     Haptics.confirm();
     void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentRpid, pics).then((ok: boolean) => {
       if (ok) {
+        const posted: CommentItem | null = BiliVideoApi.lastPostedComment;
         this.subReplyDraft = '';
         this.subReplyPics = [];
         this.subReplyTarget = null;
@@ -3940,16 +3944,90 @@ export struct StoryPage {
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1, this.resolveStoryOwnerMid()).then((list: CommentItem[]) => {
           if (this.subRoot !== null && this.subRoot.rpid === root.rpid) {
-            this.subReplies = list;
+            let nextList: CommentItem[] = list.length > 0 ? list.slice() : this.subReplies.slice();
+            if (posted !== null && posted.rpid !== '') {
+              let hasPosted: boolean = false;
+              for (let i = 0; i < nextList.length; i++) {
+                if (nextList[i].rpid === posted.rpid) {
+                  hasPosted = true;
+                  break;
+                }
+              }
+              if (!hasPosted) {
+                nextList = [posted].concat(nextList);
+              }
+            }
+            this.subReplies = nextList;
             this.subPage = 1;
             this.subHasMore = list.length >= 10;
-            this.scheduleStorySubAvatarScan(list, true);
+            this.scheduleStorySubAvatarScan(nextList, true);
           }
         });
       } else {
         Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '回复发送失败');
       }
     });
+  }
+
+  private confirmDeleteStoryMainComment(c: CommentItem): void {
+    if (!BiliVideoApi.canDeleteComment(c, this.resolveStoryOwnerMid())) {
+      return;
+    }
+    Haptics.tap();
+    AppCtx.confirm('删除评论', '确定要删除这条评论吗？删除后无法恢复。', '删除', () => {
+      const targetOid: string = c.oid !== '' ? c.oid : this.commentOid;
+      const targetType: number = c.type > 0 ? c.type : 1;
+      void BiliVideoApi.deleteComment(targetOid, targetType, c.rpid).then((ok: boolean) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        if (ok) {
+          this.comments = this.comments.filter((it: CommentItem) => it.rpid !== c.rpid);
+          if (this.commentServerTotal > 0) {
+            this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
+          }
+          if (this.subRoot !== null && this.subRoot.rpid === c.rpid) {
+            this.subRoot = null;
+            this.subReplies = [];
+            this.subReplyTarget = null;
+          }
+          Haptics.success();
+          Toast.ok('已删除评论');
+        } else {
+          Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除评论失败');
+        }
+      });
+    }, true);
+  }
+
+  private confirmDeleteStorySubReply(sc: CommentItem): void {
+    if (!BiliVideoApi.canDeleteComment(sc, this.resolveStoryOwnerMid())) {
+      return;
+    }
+    Haptics.tap();
+    AppCtx.confirm('删除回复', '确定要删除这条回复吗？删除后无法恢复。', '删除', () => {
+      const root: CommentItem | null = this.subRoot;
+      const targetOid: string = sc.oid !== '' ? sc.oid : (root !== null ? root.oid : this.commentOid);
+      const targetType: number = sc.type > 0 ? sc.type : (root !== null && root.type > 0 ? root.type : 1);
+      void BiliVideoApi.deleteComment(targetOid, targetType, sc.rpid).then((ok: boolean) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        if (ok) {
+          this.subReplies = this.subReplies.filter((it: CommentItem) => it.rpid !== sc.rpid);
+          if (this.subReplyTarget !== null && this.subReplyTarget.rpid === sc.rpid) {
+            this.subReplyTarget = null;
+          }
+          if (this.commentServerTotal > 0) {
+            this.commentServerTotal = Math.max(0, this.commentServerTotal - 1);
+          }
+          Haptics.success();
+          Toast.ok('已删除回复');
+        } else {
+          Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除回复失败');
+        }
+      });
+    }, true);
   }
 
   private submitStoryComment(): void {
@@ -4958,6 +5036,7 @@ export struct StoryPage {
                   thumbSize: 70,
                   keyPrefix: 'ssubr_',
                   forceGlass: this.hdsOn,
+                  canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.resolveStoryOwnerMid()),
                   onOpenUpSpace: (rc: CommentItem) => {
                     if (rc.mid > 0) {
                       Haptics.tap();
@@ -4976,6 +5055,9 @@ export struct StoryPage {
                         this.commentSheetOpen = false;
                       }
                     });
+                  },
+                  onDelete: (rc: CommentItem) => {
+                    this.confirmDeleteStoryMainComment(rc);
                   }
                 })
               }
@@ -5149,6 +5231,23 @@ export struct StoryPage {
                           .fontSize(10.5)
                           .fontColor(this.storyCommentDim2Color())
                       }
+
+                      if (BiliVideoApi.canDeleteComment(sc, this.resolveStoryOwnerMid())) {
+                        Blank()
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(12)
+                            .fontColor([this.storyCommentDim2Color()])
+                          Text('删除')
+                            .fontSize(11)
+                            .fontColor(this.storyCommentDim2Color())
+                        }
+                        .padding({ top: 3, bottom: 3, left: 6, right: 2 })
+                        .alignItems(VerticalAlign.Center)
+                        .onClick(() => {
+                          this.confirmDeleteStorySubReply(sc);
+                        })
+                      }
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
@@ -5196,19 +5295,31 @@ export struct StoryPage {
         }
 
         Column({ space: 6 }) {
-          if (this.subReplyTarget !== null) {
-            Row({ space: 6 }) {
+          Row({ space: 8 }) {
+            if (this.subReplyTarget !== null) {
               Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
                 .fontSize(11.5)
                 .fontColor(Tokens.accent)
-              Blank()
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
               Text('取消')
                 .fontSize(11.5)
                 .fontColor(this.storyCommentDim2Color())
+                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                .flexShrink(0)
                 .onClick(() => { this.subReplyTarget = null; })
+            } else {
+              Blank()
             }
-            .width('100%')
+            CommentEnterModeChip({
+              compact: true,
+              customBg: this.storyCommentCtrlBg(),
+              customFg: this.storyCommentDimColor()
+            })
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
           CommentPicStrip({
             pics: this.subReplyPics,
             uploading: this.subReplyUploading,
@@ -5257,21 +5368,27 @@ export struct StoryPage {
               this.subEmoteOpen = !this.subEmoteOpen;
             })
 
-            TextInput({
+            TextArea({
               text: this.subReplyDraft,
               placeholder: this.subReplyTarget !== null ? ('回复 @' + this.subReplyTarget.uname + '...') : '回复这条评论...'
             })
               .layoutWeight(1)
-              .height(38)
+              .constraintSize({ minHeight: 38, maxHeight: 108 })
               .fontSize(Tokens.fsBody)
               .fontColor(Tokens.fg)
               .placeholderColor(this.storyCommentDim2Color())
+              .placeholderFont({ size: Tokens.fsBody })
               .backgroundColor(this.storyCommentCtrlBg())
               .border(this.storyCommentGlassBorder())
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 14, right: 14 })
+              .borderRadius(19)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
               .onChange((v: string) => { this.subReplyDraft = v; })
-              .onSubmit(() => { this.submitStorySubReply(); })
+              .onSubmit((enterKey: EnterKeyType) => {
+                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                  this.submitStorySubReply();
+                }
+              })
             Text('发送')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
@@ -5282,6 +5399,7 @@ export struct StoryPage {
               .onClick(() => { this.submitStorySubReply(); })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
         .padding({
@@ -5641,6 +5759,23 @@ export struct StoryPage {
                           .fontSize(10.5)
                           .fontColor(this.storyCommentDim2Color())
                       }
+
+                      if (BiliVideoApi.canDeleteComment(c, this.resolveStoryOwnerMid())) {
+                        Blank()
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(12)
+                            .fontColor([this.storyCommentDim2Color()])
+                          Text('删除')
+                            .fontSize(11)
+                            .fontColor(this.storyCommentDim2Color())
+                        }
+                        .padding({ top: 3, bottom: 3, left: 6, right: 2 })
+                        .alignItems(VerticalAlign.Center)
+                        .onClick(() => {
+                          this.confirmDeleteStoryMainComment(c);
+                        })
+                      }
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
@@ -5734,9 +5869,19 @@ export struct StoryPage {
                 if (this.commentsLoadingMore) {
                   LoadingProgress().width(18).height(18).color(Tokens.accent)
                 } else if (!this.commentsHasMore) {
-                  Text('已加载全部评论').fontSize(11).fontColor(this.storyCommentDim2Color())
+                  Text(!BiliHttp.hasLoginCookie() && this.comments.length <= 5 && this.commentServerTotal > this.comments.length
+                    ? '登录后可查看更多评论'
+                    : '已加载全部评论')
+                    .fontSize(11)
+                    .fontColor(this.storyCommentDim2Color())
                 } else {
-                  Text('上滑加载更多评论').fontSize(11).fontColor(this.storyCommentDim2Color())
+                  Text('上滑或点击加载更多评论')
+                    .fontSize(11)
+                    .fontColor(this.storyCommentDim2Color())
+                    .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                    .onClick(() => {
+                      void this.loadStoryComments(false);
+                    })
                 }
               }
               .width('100%')
@@ -5762,6 +5907,15 @@ export struct StoryPage {
         }
 
         Column({ space: 6 }) {
+          Row() {
+            Blank()
+            CommentEnterModeChip({
+              compact: true,
+              customBg: this.storyCommentCtrlBg(),
+              customFg: this.storyCommentDimColor()
+            })
+          }
+          .width('100%')
           CommentPicStrip({
             pics: this.commentPics,
             uploading: this.commentUploading,
@@ -5812,18 +5966,24 @@ export struct StoryPage {
               this.commentEmoteOpen = !this.commentEmoteOpen;
             })
 
-            TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+            TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
               .layoutWeight(1)
-              .height(38)
+              .constraintSize({ minHeight: 38, maxHeight: 108 })
               .fontSize(Tokens.fsBody)
               .fontColor(Tokens.fg)
               .placeholderColor(this.storyCommentDim2Color())
+              .placeholderFont({ size: Tokens.fsBody })
               .backgroundColor(this.storyCommentCtrlBg())
               .border(this.storyCommentGlassBorder())
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 14, right: 14 })
+              .borderRadius(19)
+              .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
               .onChange((v: string) => { this.commentDraft = v; })
-              .onSubmit(() => { this.submitStoryComment(); })
+              .onSubmit((enterKey: EnterKeyType) => {
+                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                  this.submitStoryComment();
+                }
+              })
             Text('发送')
               .fontSize(Tokens.fsFoot)
               .fontWeight(FontWeight.Medium)
@@ -5834,6 +5994,7 @@ export struct StoryPage {
               .onClick(() => { this.submitStoryComment(); })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
         .padding({

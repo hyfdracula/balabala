@@ -8,7 +8,9 @@ import { Motion } from '../../common/Motion';
 import { RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
+import { BiliVideoApi } from '../../core/api/BiliVideoApi';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
+import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { isLongCommentText } from './PlayerModels';
 
@@ -196,6 +198,7 @@ export struct PlayerCommentTabView {
   @Prop commentFilteredOutCount: number = 0;
   @Prop commentHasMore: boolean = true;
   @Prop commentLoadingMore: boolean = false;
+  @Prop commentServerTotal: number = 0;
   @Prop detailReplyCount: number = 0;
   @Prop highlightMainRpid: string = '';
   @Prop expandedCommentIds: string[] = [];
@@ -222,6 +225,7 @@ export struct PlayerCommentTabView {
   onJumpTimestamp: (sec: number) => void = () => {};
   onLikeComment: (c: CommentItem, cIdx: number) => void = () => {};
   onDislikeComment: (c: CommentItem, cIdx: number) => void = () => {};
+  onDeleteComment: (c: CommentItem, cIdx: number) => void = () => {};
   onOpenSubReplies: (c: CommentItem) => void = () => {};
   onTapCommentCard: (c: CommentItem) => void = () => {};
   onLongPressCopyComment: (c: CommentItem) => void = () => {};
@@ -618,6 +622,24 @@ export struct PlayerCommentTabView {
                             this.onOpenSubReplies(c);
                           })
                       }
+
+                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                        Blank()
+                        Row({ space: 3 }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(12.5)
+                            .fontColor([Tokens.dim2])
+                          Text('删除')
+                            .fontSize(11.5)
+                            .fontColor(Tokens.dim2)
+                        }
+                        .id('comment_delete_btn_' + c.rpid)
+                        .padding({ left: 6, right: 4, top: 5, bottom: 5 })
+                        .alignItems(VerticalAlign.Center)
+                        .onClick(() => {
+                          this.onDeleteComment(c, cIdx);
+                        })
+                      }
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
@@ -647,13 +669,26 @@ export struct PlayerCommentTabView {
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + this.ownerMid)
+          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + this.ownerMid + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
           ListItem() {
             Column({ space: 6 }) {
               if (this.commentLoadingMore) {
                 LoadingProgress().width(20).height(20).color(Tokens.accent)
               } else if (!this.commentHasMore && this.comments.length > 0) {
-                Text('已加载全部评论').fontSize(11).fontColor(Tokens.dim2)
+                Text(!BiliHttp.hasLoginCookie() && this.comments.length <= 5 &&
+                  (this.commentServerTotal > this.comments.length || this.detailReplyCount > this.comments.length)
+                  ? '登录后可查看更多评论'
+                  : '已加载全部评论')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              } else if (this.commentHasMore && this.comments.length > 0) {
+                Text('上拉或点击加载更多')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+                  .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                  .onClick(() => {
+                    this.onLoadMoreComments();
+                  })
               }
             }
             .width('100%')
@@ -686,6 +721,11 @@ export struct PlayerCommentTabView {
         })
         .onScrollStop(() => {
           this.onListScrollStop();
+        })
+        .onScrollIndex((_start: number, end: number) => {
+          if (this.commentHasMore && !this.commentLoadingMore && this.comments.length > 0 && end >= this.comments.length - 3) {
+            this.onLoadMoreComments();
+          }
         })
         .onReachEnd(() => {
           this.onLoadMoreComments();

@@ -1,5 +1,6 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -8,7 +9,7 @@ import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink, UploadedDynPic } from '../../common/Types';
-import { canViewSubDialog } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, canViewSubDialog } from '../../core/api/BiliVideoApi';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -33,15 +34,17 @@ export struct PlayerCommentComposeSheetView {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   build() {
     Column({ space: 12 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('发表评论')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
         Blank()
+        CommentEnterModeChip()
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -56,6 +59,7 @@ export struct PlayerCommentComposeSheetView {
         })
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       CommentPicStrip({
         pics: this.commentPics,
@@ -103,21 +107,26 @@ export struct PlayerCommentComposeSheetView {
           this.onPickPics();
         })
 
-        TextInput({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+        TextArea({ text: this.commentDraft, placeholder: '发一条友善的评论...' })
+          .id('player_comment_compose_input')
           .layoutWeight(1)
-          .height(42)
+          .constraintSize({ minHeight: 40, maxHeight: 116 })
           .fontSize(Tokens.fsBody)
           .fontColor(Tokens.fg)
           .placeholderColor(Tokens.dim2)
+          .placeholderFont({ size: Tokens.fsBody })
           .backgroundColor(Tokens.surface2)
-          .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
+          .borderRadius(20)
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
           .defaultFocus(true)
           .onChange((v: string) => {
             this.onDraftChange(v);
           })
-          .onSubmit(() => {
-            this.onSubmit();
+          .onSubmit((enterKey: EnterKeyType) => {
+            if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+              this.onSubmit();
+            }
           })
 
         Text('发送')
@@ -133,7 +142,7 @@ export struct PlayerCommentComposeSheetView {
           })
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .alignItems(VerticalAlign.Bottom)
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 18, bottom: this.bottomInset + 20 })
@@ -165,6 +174,7 @@ export struct PlayerSubReplySheetView {
   @Prop subDialogLoading: boolean = false;
   @Prop subDialogLoadingMore: boolean = false;
   @Prop subDialogHasMore: boolean = false;
+  @Prop ownerMid: number = 0;
 
   scroller: Scroller = new Scroller();
   dialogScroller: Scroller = new Scroller();
@@ -179,6 +189,9 @@ export struct PlayerSubReplySheetView {
   onToggleExpanded: (key: string) => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
   onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
+  onDeleteRoot: (c: CommentItem) => void = () => {};
+  onDeleteSubReply: (c: CommentItem, idx: number) => void = () => {};
+  onDeleteDialogReply: (c: CommentItem, idx: number) => void = () => {};
   onSelectReplyTarget: (c: CommentItem) => void = () => {};
   onClearReplyTarget: () => void = () => {};
   onLoadMore: () => void = () => {};
@@ -198,6 +211,7 @@ export struct PlayerSubReplySheetView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('aiCommentFilterMode') aiCommentFilterMode: string = PrefsStore.settings().aiCommentFilterMode;
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   private shouldShowAiTag(c: CommentItem, foldKey: string): boolean {
     if (this.isAiFoldedFn(c, foldKey)) {
@@ -314,11 +328,15 @@ export struct PlayerSubReplySheetView {
                 horizontalPad: 18,
                 thumbSize: 72,
                 keyPrefix: 'psubr_',
+                canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.ownerMid),
                 onOpenUpSpace: (c: CommentItem) => {
                   this.onOpenUpSpace(c);
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.onOpenLink(link);
+                },
+                onDelete: (c: CommentItem) => {
+                  this.onDeleteRoot(c);
                 }
               })
             }
@@ -546,6 +564,27 @@ export struct PlayerSubReplySheetView {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                           .layoutWeight(1)
+                      } else if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                        Blank()
+                      }
+
+                      if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
+                        Row({ space: 2 }) {
+                          SymbolGlyph($r('sys.symbol.trash'))
+                            .fontSize(12)
+                            .fontColor([Tokens.dim2])
+                          Text('删除')
+                            .fontSize(11)
+                            .fontColor(Tokens.dim2)
+                        }
+                        .id('sub_comment_delete_btn_' + c.rpid)
+                        .padding({ top: 4, bottom: 4, left: 4, right: 2 })
+                        .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .onClick(() => {
+                          Haptics.tap();
+                          this.onDeleteSubReply(c, sIdx);
+                        })
                       }
                     }
                     .width('100%')
@@ -569,7 +608,7 @@ export struct PlayerSubReplySheetView {
                 )
               }
             }
-          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + (this.isExpanded('sub_' + c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightSubRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('sub_' + c.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(c, 'sub_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (this.shouldShowAiTag(c, 'sub_' + c.rpid) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
 
           ListItem() {
             Row() {
@@ -858,6 +897,30 @@ export struct PlayerSubReplySheetView {
                               Text(dc.location.replace('IP属地：', ''))
                                 .fontSize(10.5)
                                 .fontColor(Tokens.dim2)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .layoutWeight(1)
+                            } else if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
+                              Blank()
+                            }
+
+                            if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
+                              Row({ space: 2 }) {
+                                SymbolGlyph($r('sys.symbol.trash'))
+                                  .fontSize(12)
+                                  .fontColor([Tokens.dim2])
+                                Text('删除')
+                                  .fontSize(11)
+                                  .fontColor(Tokens.dim2)
+                              }
+                              .id('dlg_comment_delete_btn_' + dc.rpid)
+                              .padding({ top: 4, bottom: 4, left: 4, right: 2 })
+                              .alignItems(VerticalAlign.Center)
+                              .flexShrink(0)
+                              .onClick(() => {
+                                Haptics.tap();
+                                this.onDeleteDialogReply(dc, dIdx);
+                              })
                             }
                           }
                           .width('100%')
@@ -881,7 +944,7 @@ export struct PlayerSubReplySheetView {
                       )
                     }
                   }
-                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')))
+                }, (dc: CommentItem) => 'dlg_' + dc.rpid + '_' + (dc.isLiked ? '1' : '0') + '_' + (dc.isDisliked === true ? '1' : '0') + '_' + dc.likeCount + '_' + (this.isExpanded('dlg_' + dc.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(dc) ? 'u' : '') + (dc.upLiked === true ? 'l' : '') + '_' + (this.subDialogAnchorRpid === dc.rpid ? 'anc' : '') + '_' + this.aiCommentFilterMode + '_' + (this.unfoldedAiCommentIds.indexOf('dlg_' + dc.rpid) >= 0 ? 'ua' : '') + '_' + (this.isAiFoldedFn(dc, 'dlg_' + dc.rpid) ? ('af' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0) + (dc.aiBotReason ?? '')) : (this.shouldShowAiTag(dc, 'dlg_' + dc.rpid) ? ('at' + (dc.aiBotRuleHit === true ? 'r' : '') + (dc.aiBotScore ?? 0)) : 'an')) + '_' + (BiliVideoApi.canDeleteComment(dc, this.ownerMid) ? 'del' : ''))
 
                 ListItem() {
                   Row() {
@@ -920,21 +983,34 @@ export struct PlayerSubReplySheetView {
       .width('100%')
 
       Column({ space: 6 }) {
-        if (this.hasReplyTarget) {
-          Row({ space: 6 }) {
+        Row({ space: 8 }) {
+          if (this.hasReplyTarget) {
             Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
               .fontSize(11.5)
               .fontColor(Tokens.accent)
-            Blank()
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
             Text('取消')
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
+              .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+              .flexShrink(0)
               .onClick(() => {
                 this.onClearReplyTarget();
               })
+          } else {
+            Text(this.hasSubRoot ? ('回复楼主 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname)) : '发表回复')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
           }
-          .width('100%')
+          CommentEnterModeChip({ compact: true })
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
         CommentPicStrip({
           pics: this.subReplyPics,
           uploading: this.subReplyUploading,
@@ -979,25 +1055,30 @@ export struct PlayerSubReplySheetView {
             this.onPickPics();
           })
 
-          TextInput({
+          TextArea({
             text: this.subReplyDraft,
             placeholder: this.hasReplyTarget
               ? ('回复 @' + this.subReplyTarget.uname + '...')
               : (this.hasSubRoot ? ('回复 @' + this.subRoot.uname + '...') : '发表回复...')
           })
+            .id('player_sub_reply_input')
             .layoutWeight(1)
-            .height(38)
+            .constraintSize({ minHeight: 38, maxHeight: 108 })
             .fontSize(Tokens.fsBody)
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
+            .placeholderFont({ size: Tokens.fsBody })
             .backgroundColor(Tokens.surface2)
-            .borderRadius(Tokens.rPill)
-            .padding({ left: 14, right: 14 })
+            .borderRadius(19)
+            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+            .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
             .onChange((v: string) => {
               this.onDraftChange(v);
             })
-            .onSubmit(() => {
-              this.onSubmit();
+            .onSubmit((enterKey: EnterKeyType) => {
+              if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                this.onSubmit();
+              }
             })
 
           Text('发送')
@@ -1012,6 +1093,7 @@ export struct PlayerSubReplySheetView {
             })
         }
         .width('100%')
+        .alignItems(VerticalAlign.Bottom)
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 20 })

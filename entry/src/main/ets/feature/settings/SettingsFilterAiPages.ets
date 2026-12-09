@@ -1157,6 +1157,13 @@ export struct SettingsDynCommentPage {
                 })
                 SettingsDivider()
                 SettingsToggleRow({
+                  title: '评论回车键直接发送',
+                  subtitle: '关闭时软键盘回车键插入换行（推荐）；开启后按回车键直接发送评论与回复',
+                  isOn: this.cfg.commentEnterToSend,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.commentEnterToSend = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
                   title: '隐藏视频评论区',
                   subtitle: '开启后播放页自动隐藏评论入口，专注看视频',
                   isOn: this.cfg.hideVideoComments,
