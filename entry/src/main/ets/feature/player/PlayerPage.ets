@@ -3142,13 +3142,30 @@ export struct PlayerPage {
 
   /**
    * 竖屏下半区评论可视高度偏紧张（如 Pura X 16:10 / Pura X Max 外屏、Pura X 1:1 外屏、Mate X 近方内屏或半高分屏）：
-   * 仅用于将评论排序条纳入列表随正文滚动及微调卡片密度，严禁压缩或裁切上方视频画幅。
+   * 用于微调卡片密度与顶栏间距（折叠屏双栏右栏仍保持操作条吸顶，仅极矮屏或单栏短屏才随列表滚动），严禁压缩或裁切上方视频画幅。
    */
   private isShortCommentViewport(): boolean {
     if (this.isFullscreen || this.isWideSplitLayout()) {
       return false;
     }
     return this.estimatedPortraitPanelHeight() < 430;
+  }
+
+  /**
+   * 评论区排序与快捷操作栏（按热度/按时间、收起视频、记笔记）是否并入评论列表首项随正文滚动：
+   * - 极矮视口（如小折叠 1:1 外屏 / 半高分屏，panelH < 240vp）固定双行顶栏会过度挤压可视区，保留随列表滚动；
+   * - 折叠屏/大屏展开态视频下方双栏（右栏独立评论区）只要非极矮视口，始终吸顶固定在右栏头部，
+   *   避免浏览评论时想切排序、收起/展开视频或记笔记必须先滑回顶部；
+   * - 其余单栏短屏（如 Pura X / Pura X Max 外屏）延续原随列表滚动策略。
+   */
+  private shouldUseScrollableCommentSortBar(): boolean {
+    if (this.isCompactPanelHeight()) {
+      return true;
+    }
+    if (this.isBottomDualColumnPanel()) {
+      return false;
+    }
+    return this.isShortCommentViewport();
   }
 
   private relatedGridCols(): number {
@@ -13176,7 +13193,7 @@ export struct PlayerPage {
     const topPad: number = this.playerPanelHeaderTopPad();
     const effTab: string = this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() : this.activeTab;
     if (effTab === 'comments') {
-      return this.isShortCommentViewport() ? (topPad + 48) : (topPad + 98);
+      return this.shouldUseScrollableCommentSortBar() ? (topPad + 48) : (topPad + 98);
     }
     if (effTab === 'ai') {
       return topPad + 98;
@@ -13190,7 +13207,7 @@ export struct PlayerPage {
     }
     const topPad: number = this.playerPanelHeaderTopPad();
     if (tabId === 'comments') {
-      return this.isShortCommentViewport() ? (topPad + 44) : (topPad + 92);
+      return this.shouldUseScrollableCommentSortBar() ? (topPad + 44) : (topPad + 92);
     }
     if (tabId === 'ai') {
       return topPad + 92;
@@ -13429,8 +13446,8 @@ export struct PlayerPage {
           .hitTestBehavior(HitTestMode.Transparent)
         }
 
-        // 评论页第二行：按热度/按时间分段胶囊 + 记笔记胶囊（双栏模式下精准对齐右栏，左栏透传触摸）
-        if ((this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'comments' : this.activeTab === 'comments') && !this.isShortCommentViewport()) {
+        // 评论页第二行：按热度/按时间分段胶囊 + 收起视频/记笔记胶囊（双栏模式下精准对齐右栏吸顶固定，左栏透传触摸）
+        if ((this.isBottomDualColumnPanel() ? this.effectiveDualRightTab() === 'comments' : this.activeTab === 'comments') && !this.shouldUseScrollableCommentSortBar()) {
           Row() {
             if (this.isBottomDualColumnPanel()) {
               Blank()
@@ -13880,6 +13897,7 @@ export struct PlayerPage {
       isCompactSplit: isDual ? this.isCompactDualRight() : this.isCompactSplitPanel(),
       isCompactHeight: this.isCompactPanelHeight(),
       isShortPanel: this.isShortCommentViewport(),
+      scrollableSortBar: this.shouldUseScrollableCommentSortBar(),
       isPanelImmersive: this.isPlayerPanelImmersiveActive(),
       videoCollapsed: this.isVideoCollapsedActive(),
       canToggleVideoCollapse: this.canManualToggleVideoCollapse(),

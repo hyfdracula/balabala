@@ -181,6 +181,7 @@ export struct PlayerCommentTabView {
   @Prop isCompactSplit: boolean = false;
   @Prop isCompactHeight: boolean = false;
   @Prop isShortPanel: boolean = false;
+  @Prop scrollableSortBar: boolean = false;
   @Prop isPanelImmersive: boolean = false;
   @Prop videoCollapsed: boolean = false;
   @Prop canToggleVideoCollapse: boolean = false;
@@ -247,12 +248,12 @@ export struct PlayerCommentTabView {
   }
 
   private usesScrollableSortBar(): boolean {
-    return this.isCompactHeight || this.isShortPanel;
+    return this.scrollableSortBar;
   }
 
   build() {
     Column() {
-      // 常规屏固定排序栏；小折叠外屏/PXM 外屏/矮屏有评论时纳入列表首项随正文滚动；常规沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
+      // 常规屏与折叠屏展开态双栏右栏固定排序栏；极矮屏/单栏短外屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
       if (!this.isPanelImmersive && (!this.usesScrollableSortBar() || this.commentsLoading || this.comments.length === 0)) {
         PlayerCommentSortBarView({
           insideList: false,
