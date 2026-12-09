@@ -1,3 +1,4 @@
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { SafeArea } from '../../common/SafeArea';
@@ -760,7 +761,10 @@ export struct PlayerDownloadSheetView {
                       .position({ x: 4, y: 4 })
                       .hitTestBehavior(HitTestMode.None)
 
-                    if (ep.badge !== undefined && ep.badge !== '') {
+                    if (ChargeContentLabel.isEpisodeChargeOnly(ep)) {
+                      ChargeCoverBadge({ compact: true })
+                        .position({ right: 4, top: 4 })
+                    } else if (ep.badge !== undefined && ep.badge !== '') {
                       Text(ep.badge)
                         .fontSize(9)
                         .fontWeight(FontWeight.Medium)
@@ -1938,7 +1942,10 @@ export struct PlayerEpisodeListSheetView {
                     .position({ x: 4, y: 4 })
                     .hitTestBehavior(HitTestMode.None)
 
-                  if (ep.badge !== undefined && ep.badge !== '') {
+                  if (ChargeContentLabel.isEpisodeChargeOnly(ep)) {
+                    ChargeCoverBadge({ compact: true })
+                      .position({ right: 4, top: 4 })
+                  } else if (ep.badge !== undefined && ep.badge !== '') {
                     Text(ep.badge)
                       .fontSize(9)
                       .fontWeight(FontWeight.Medium)

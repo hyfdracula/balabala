@@ -1,4 +1,5 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
+import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { CommentJumpExtractResult, extractCommentJumpMeta } from '../../common/CommentLinkHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -671,7 +672,14 @@ export class BiliVideoApi {
       dimH = tmp;
     }
 
-    // 解析视频合集（ugc_season）全部剧集，对齐 PiliPlus 合集选集与连播
+    const detailBvid: string = asStr(d['bvid']);
+    const isChargeVideo: boolean = ChargeContentLabel.detectFromRaw(d);
+    const isChargePreview: boolean = isChargeVideo && d['is_upower_preview'] === true && d['is_upower_play'] !== true;
+    if (detailBvid !== '') {
+      ChargeContentLabel.rememberDefinitiveVideoCharge(detailBvid, isChargeVideo);
+    }
+
+    // 解析视频合集（ugc_season）全部剧集，对齐 PiliPlus 合集选集与连播（含充电专属 attribute 位掩码识别）
     let seasonId: number = 0;
     let seasonTitle: string = '';
     const seasonEps: VideoSeasonEpisode[] = [];
@@ -704,6 +712,16 @@ export class BiliVideoApi {
                   : (asStr(ep['pic']) !== ''
                     ? asStr(ep['pic'])
                     : (pageObj !== null ? asStr(pageObj['first_frame']) : '')));
+              const epHasAttr: boolean = ep['attribute'] !== undefined && ep['attribute'] !== null;
+              const epIsCharge: boolean = ChargeContentLabel.isSeasonEpisodeCharge(ep) ||
+                (epBvid === detailBvid && isChargeVideo);
+              if (epHasAttr) {
+                ChargeContentLabel.rememberDefinitiveVideoCharge(epBvid, epIsCharge);
+              } else if (epIsCharge) {
+                ChargeContentLabel.rememberVideoCharge(epBvid, true);
+              }
+              const rawEpBadge: string = asStr(ep['badge']);
+              const epBadge: string = epIsCharge ? '充电专属' : rawEpBadge;
               seasonEps.push({
                 bvid: epBvid,
                 aid: asNum(ep['aid']),
@@ -711,7 +729,9 @@ export class BiliVideoApi {
                 title: asStr(ep['title']),
                 cover: rawEpCover !== '' ? Format.imgUrl(rawEpCover, 480) : '',
                 duration: arc !== null ? asNum(arc['duration']) : (pageObj !== null ? asNum(pageObj['duration']) : 0),
-                viewCount: arcStat !== null ? asNum(arcStat['view']) : 0
+                viewCount: arcStat !== null ? asNum(arcStat['view']) : 0,
+                badge: epBadge !== '' ? epBadge : undefined,
+                isChargeOnly: epIsCharge ? true : undefined
               });
             }
           }
@@ -745,7 +765,6 @@ export class BiliVideoApi {
       asNum(d['aigc']) === 1 ||
       asNum(d['is_aigc']) === 1 ||
       AiContentLabel.isAiNotice(noticeInfo.msg);
-    const detailBvid: string = asStr(d['bvid']);
     if (detailBvid !== '' && noticeInfo.msg !== '') {
       AiContentLabel.rememberVideoNotice(detailBvid, noticeInfo.msg, noticeInfo.link);
     }
@@ -781,7 +800,9 @@ export class BiliVideoApi {
       is360: is360Video,
       argueMsg: noticeInfo.msg !== '' ? noticeInfo.msg : undefined,
       argueLink: noticeInfo.link !== '' ? noticeInfo.link : undefined,
-      isAigc: isAigcVideo ? true : undefined
+      isAigc: isAigcVideo ? true : undefined,
+      isChargeOnly: isChargeVideo ? true : undefined,
+      isChargePreview: isChargePreview ? true : undefined
     };
   }
 
@@ -1554,6 +1575,11 @@ export class BiliVideoApi {
       if (relNotice.msg !== '') {
         AiContentLabel.rememberVideoNotice(itemBvid, relNotice.msg, relNotice.link);
       }
+      const relRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
+      if (relRawCharge) {
+        ChargeContentLabel.rememberVideoCharge(itemBvid, true);
+      }
+      const relIsCharge: boolean = relRawCharge || ChargeContentLabel.getCachedVideoCharge(itemBvid);
       out.push({
         id: 'rel_' + itemBvid + '_' + i,
         bvid: itemBvid,
@@ -1574,7 +1600,7 @@ export class BiliVideoApi {
         isLive: false,
         roomId: 0,
         progressSec: 0,
-        isChargeOnly: obj['is_upower_exclusive'] === true,
+        isChargeOnly: relIsCharge,
         argueMsg: effRelMsg !== '' ? effRelMsg : undefined,
         argueLink: effRelLink !== '' ? effRelLink : undefined,
         isAigc: AiContentLabel.isAiNotice(effRelMsg) ? true : undefined

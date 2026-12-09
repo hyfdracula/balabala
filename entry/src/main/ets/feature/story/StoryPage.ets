@@ -3,6 +3,7 @@ import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, ContentNoticeKind, StoryAiNoticePill } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -289,6 +290,7 @@ export struct StoryPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
@@ -678,6 +680,10 @@ export struct StoryPage {
     } else if (detail.isAigc === true && item.isAigc !== true) {
       item.isAigc = true;
       this.resolvedArgueMsgs.set(item.id, '含AI生成内容');
+      changed = true;
+    }
+    if (detail.isChargeOnly === true && item.isChargeOnly !== true) {
+      item.isChargeOnly = true;
       changed = true;
     }
     if (changed) {
@@ -6707,6 +6713,9 @@ export struct StoryPage {
                 if (!this.pureImmersiveMode) {
                 Column({ space: this.isUltraShortStoryViewport() ? 4 : 6 }) {
                   Column({ space: 5 }) {
+                    if (this.itemMetaRev >= 0 && this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)) {
+                      ChargeCoverBadge({ compact: false })
+                    }
                     if (this.shouldShowStoryNotice(item, this.itemMetaRev)) {
                       StoryAiNoticePill({
                         message: this.slideArgueMsg(item, this.itemMetaRev),

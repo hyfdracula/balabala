@@ -1,4 +1,5 @@
 import { BREAKPOINT_SM_END, resolvePagePad } from '../../common/Adaptive';
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -59,6 +60,7 @@ export struct MineTabPage {
   @StorageLink('playerRouteActive') @Watch('onPlayerRouteActiveChange') playerRouteActive: boolean = false;
   @StorageLink('settingsRev') @Watch('onMineSettingsChange') settingsRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
 
   @State private profile: AccountProfile = emptyAccountProfile();
@@ -624,6 +626,11 @@ export struct MineTabPage {
                     .objectFit(ImageFit.Cover)
                     .backgroundColor(Tokens.surface2)
 
+                  if (this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)) {
+                    ChargeCoverBadge({ compact: true })
+                      .position({ x: 5, y: 5 })
+                  }
+
                   Row() {
                     VideoCoverMoreButton({
                       item: item,
@@ -928,14 +935,20 @@ export struct MineTabPage {
                       .borderRadius(5)
                       .backgroundColor(Tokens.accent)
                       .position({ x: 6, y: 6 })
-                  } else if (item.duration > 0) {
-                    Text(Format.duration(item.duration))
-                      .fontSize(10)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                      .borderRadius(5)
-                      .backgroundColor('#99000000')
-                      .position({ right: 6, bottom: 8 })
+                  } else {
+                    if (this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(item)) {
+                      ChargeCoverBadge({ compact: true })
+                        .position({ x: 5, y: 5 })
+                    }
+                    if (item.duration > 0) {
+                      Text(Format.duration(item.duration))
+                        .fontSize(10)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                        .borderRadius(5)
+                        .backgroundColor('#99000000')
+                        .position({ right: 6, bottom: 8 })
+                    }
                   }
 
                   if (!item.isLive && item.progressSec > 0 && item.duration > 0) {

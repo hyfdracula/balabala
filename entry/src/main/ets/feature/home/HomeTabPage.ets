@@ -1,4 +1,5 @@
 import { BREAKPOINT_SM_END, resolveBangumiColumns, resolvePagePad } from '../../common/Adaptive';
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
@@ -167,6 +168,7 @@ struct HomeFeedCanvas {
   @StorageLink('shellTab') shellTab: number = 0;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
 
@@ -1393,7 +1395,8 @@ struct HomeFeedCanvas {
       isLive: item.isLive,
       roomId: item.roomId,
       videoWidth: item.width,
-      videoHeight: item.height
+      videoHeight: item.height,
+      isChargeOnly: item.isChargeOnly
     };
     this.pushRouteAfterCleanNav('player', param);
   }
@@ -1650,6 +1653,10 @@ struct HomeFeedCanvas {
                         angle: 180,
                         colors: [['#00000000', 0.0], ['#BF000000', 1.0]]
                       })
+                      if (this.chargeVideoRev >= 0 && ChargeContentLabel.isCardChargeOnly(hero)) {
+                        ChargeCoverBadge({ compact: false })
+                          .position({ x: 10, y: 10 })
+                      }
                       VideoCoverMoreButton({
                         item: hero,
                         onWatchLater: (v: VideoCardItem) => {

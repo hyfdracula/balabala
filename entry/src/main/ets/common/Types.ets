@@ -39,6 +39,7 @@ export interface PlayerRouteParam {
   is360?: boolean;
   argueMsg?: string;
   argueLink?: string;
+  isChargeOnly?: boolean;
   initialTab?: string;
   commentJump?: CommentJumpTarget;
 }
@@ -302,6 +303,7 @@ export interface VideoSeasonEpisode {
   viewCount?: number;
   epId?: number;
   badge?: string;
+  isChargeOnly?: boolean;
 }
 
 export interface VideoViewPoint {
@@ -398,6 +400,8 @@ export interface VideoDetailModel {
   argueMsg?: string;
   argueLink?: string;
   isAigc?: boolean;
+  isChargeOnly?: boolean;
+  isChargePreview?: boolean;
 }
 
 export interface VideoStreamTrack {

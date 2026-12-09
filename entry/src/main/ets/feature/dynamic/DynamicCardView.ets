@@ -1,5 +1,6 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { AiCardBadge, AiContentLabel, ContentNoticeKind } from '../../common/AiContentLabel';
+import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -320,6 +321,7 @@ export struct DynamicFeedCard {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
 
@@ -383,6 +385,20 @@ export struct DynamicFeedCard {
     this.onOpenDetail(item, false);
   }
 
+  private isChargeDyn(item: DynamicFeedItem): boolean {
+    if (this.chargeVideoRev < 0) {
+      return false;
+    }
+    return ChargeContentLabel.isDynamicChargeOnly(item);
+  }
+
+  private isOrigChargeDyn(item: DynamicFeedItem): boolean {
+    if (this.chargeVideoRev < 0) {
+      return false;
+    }
+    return ChargeContentLabel.isOrigDynamicChargeOnly(item);
+  }
+
   private toVideoCard(item: DynamicFeedItem): VideoCardItem {
     return {
       id: 'dyn_' + item.id + '_' + item.videoBvid,
@@ -403,7 +419,8 @@ export struct DynamicFeedCard {
       badgeText: '',
       isLive: false,
       roomId: 0,
-      progressSec: 0
+      progressSec: 0,
+      isChargeOnly: this.isChargeDyn(item) ? true : undefined
     };
   }
 
@@ -726,6 +743,9 @@ export struct DynamicFeedCard {
         } else {
           Blank()
         }
+        if (this.isChargeDyn(item) && this.listMediaKind(item) !== 'video' && this.listMediaKind(item) !== 'orig_video') {
+          ChargeInlineBadge({ compact: true })
+        }
         if (this.dynAiKind(item) !== 'none') {
           AiCardBadge({
             label: this.dynAiKind(item) === 'ai_suspected' ? '疑似AI' : '含AI',
@@ -790,6 +810,11 @@ export struct DynamicFeedCard {
                     .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor((item.origItem.liveStatus ?? 1) === 1 ? Tokens.accent : '#99000000')
+                } else if (
+                  (this.listMediaKind(item) === 'video' && this.isChargeDyn(item)) ||
+                  (this.listMediaKind(item) === 'orig_video' && this.isOrigChargeDyn(item))
+                ) {
+                  ChargeCoverBadge({ compact: true })
                 }
                 Blank()
                 if (this.listMediaKind(item) === 'video') {
@@ -1114,6 +1139,9 @@ export struct DynamicFeedCard {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+        if (this.isChargeDyn(item) && !(item.videoBvid !== '' && item.videoCover !== '')) {
+          ChargeInlineBadge({ compact: dense })
+        }
         if (this.dynAiKind(item) !== 'none') {
           AiCardBadge({
             label: dense ? 'AI' : (this.dynAiKind(item) === 'ai_suspected' ? '疑似AI' : '含AI'),
@@ -1186,6 +1214,9 @@ export struct DynamicFeedCard {
 
             Column() {
               Row() {
+                if (this.isChargeDyn(item)) {
+                  ChargeCoverBadge({ compact: dense || compact })
+                }
                 Blank()
                 VideoCoverMoreButton({
                   item: this.toVideoCard(item),
@@ -1193,6 +1224,7 @@ export struct DynamicFeedCard {
                 })
               }
               .width('100%')
+              .alignItems(VerticalAlign.Top)
               .hitTestBehavior(HitTestMode.Transparent)
 
               Blank()
@@ -1588,13 +1620,20 @@ export struct DynamicFeedCard {
           if (item.origVideoBvid !== '' && item.origVideoCover !== '') {
             if (compact) {
               Column({ space: 4 }) {
-                Image(item.origVideoCover)
-                  .id(this.heroPrefix + '_ov')
-                  .width('100%')
-                  .aspectRatio(1.77)
-                  .borderRadius(Tokens.rSm)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface3)
+                Stack({ alignContent: Alignment.TopStart }) {
+                  Image(item.origVideoCover)
+                    .id(this.heroPrefix + '_ov')
+                    .width('100%')
+                    .aspectRatio(1.77)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface3)
+                  if (this.isOrigChargeDyn(item)) {
+                    ChargeCoverBadge({ compact: true })
+                      .position({ x: 4, y: 4 })
+                  }
+                }
+                .width('100%')
                 Text(item.origVideoTitle)
                   .fontSize(dense ? 10.5 : 11.5)
                   .fontColor(Tokens.fg)
@@ -1632,12 +1671,19 @@ export struct DynamicFeedCard {
               })
             } else {
               Row({ space: 10 }) {
-                Image(item.origVideoCover)
-                  .id(this.heroPrefix + '_ov')
-                  .width(isLarge ? 104 : 88)
-                  .height(isLarge ? 62 : 52)
-                  .borderRadius(Tokens.rSm)
-                  .objectFit(ImageFit.Cover)
+                Stack({ alignContent: Alignment.TopStart }) {
+                  Image(item.origVideoCover)
+                    .id(this.heroPrefix + '_ov')
+                    .width(isLarge ? 104 : 88)
+                    .height(isLarge ? 62 : 52)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                  if (this.isOrigChargeDyn(item)) {
+                    ChargeCoverBadge({ compact: true })
+                      .position({ x: 3, y: 3 })
+                  }
+                }
+                .flexShrink(0)
                 Text(item.origVideoTitle)
                   .fontSize(isLarge ? Tokens.fsFoot : 12.5)
                   .fontColor(Tokens.fg)

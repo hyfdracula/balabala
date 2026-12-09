@@ -5,6 +5,7 @@ import { image } from '@kit.ImageKit';
 import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolveListColumns } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
+import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { DiagLog } from '../../common/DiagLog';
 import { AppCtx } from '../../common/AppCtx';
@@ -219,6 +220,7 @@ export struct PlayerPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
 
   // 播放状态
   @State private currentBvid: string = '';
@@ -14069,6 +14071,12 @@ export struct PlayerPage {
         ? this.detail.argueLink
         : (this.param.argueLink ?? ''),
       isAigc: this.detail !== null && this.detail.isAigc === true,
+      isChargeOnly: this.chargeVideoRev >= 0 && (
+        this.detail !== null && this.detail.bvid === this.currentBvid
+          ? this.detail.isChargeOnly === true
+          : (this.param.isChargeOnly === true || (this.currentBvid !== '' && ChargeContentLabel.getCachedVideoCharge(this.currentBvid)))
+      ),
+      isChargePreview: this.detail !== null && this.detail.bvid === this.currentBvid && this.detail.isChargePreview === true,
       descExpanded: this.descExpanded,
       viewCount: this.detail !== null ? this.detail.viewCount : 0,
       danmakuCount: this.detail !== null ? this.detail.danmakuCount : 0,

@@ -1,4 +1,5 @@
 import { resolveListColumns, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -49,6 +50,7 @@ export struct UpSpacePage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
 
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
@@ -777,6 +779,10 @@ export struct UpSpacePage {
                         }
                         .alignItems(HorizontalAlign.Start)
                         .layoutWeight(1)
+                        if (this.chargeVideoRev >= 0 && ChargeContentLabel.isDynamicChargeOnly(d) &&
+                          !(d.videoCover !== '' && d.videoTitle !== '')) {
+                          ChargeInlineBadge({ compact: true })
+                        }
                         SymbolGlyph($r('sys.symbol.chevron_right'))
                           .fontSize(13)
                           .fontColor([Tokens.dim2])
@@ -795,11 +801,18 @@ export struct UpSpacePage {
 
                       if (d.videoCover !== '' && d.videoTitle !== '') {
                         Row({ space: 10 }) {
-                          Image(d.videoCover)
-                            .width(108)
-                            .height(64)
-                            .borderRadius(Tokens.rSm)
-                            .objectFit(ImageFit.Cover)
+                          Stack({ alignContent: Alignment.TopStart }) {
+                            Image(d.videoCover)
+                              .width(108)
+                              .height(64)
+                              .borderRadius(Tokens.rSm)
+                              .objectFit(ImageFit.Cover)
+                            if (this.chargeVideoRev >= 0 && ChargeContentLabel.isDynamicChargeOnly(d)) {
+                              ChargeCoverBadge({ compact: true })
+                                .position({ x: 4, y: 4 })
+                            }
+                          }
+                          .flexShrink(0)
                           Text(d.videoTitle)
                             .fontSize(Tokens.fsFoot)
                             .fontColor(Tokens.fg)
@@ -1156,7 +1169,8 @@ export struct UpSpacePage {
                           ownerName: v.ownerName,
                           ownerMid: v.ownerMid,
                           ownerFace: this.info !== null ? this.info.face : this.param.face,
-                          duration: v.duration
+                          duration: v.duration,
+                          isChargeOnly: v.isChargeOnly
                         };
                         this.stack.pushPathByName('player', p);
                       }
@@ -1185,7 +1199,8 @@ export struct UpSpacePage {
                                 ownerName: v.ownerName,
                                 ownerMid: v.ownerMid,
                                 ownerFace: this.info !== null ? this.info.face : this.param.face,
-                                duration: v.duration
+                                duration: v.duration,
+                                isChargeOnly: v.isChargeOnly
                               };
                               this.stack.pushPathByName('player', p);
                             }

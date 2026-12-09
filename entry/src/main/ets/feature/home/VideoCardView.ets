@@ -4,6 +4,7 @@ import {
   resolveListColumns
 } from '../../common/Adaptive';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
@@ -572,6 +573,7 @@ export struct MorphVideoCard {
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -745,8 +747,18 @@ export struct MorphVideoCard {
     return AiContentLabel.resolveCardAiKind(this.item) === 'ai_suspected';
   }
 
+  private isChargeCard(): boolean {
+    if (this.chargeVideoRev < 0) {
+      return false;
+    }
+    return ChargeContentLabel.isCardChargeOnly(this.item);
+  }
+
   private showBadgeChip(): boolean {
     if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
+      return false;
+    }
+    if (ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
       return false;
     }
     if (this.item.badgeText.startsWith('TOP ')) {
@@ -1251,19 +1263,32 @@ export struct MorphVideoCard {
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
 
-          if (this.showBadgeChip()) {
-            Text(this.item.badgeText)
-              .fontSize(9.5)
-              .maxFontScale(1.18)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(6)
-              .backgroundColor('#CCFB7299')
-              .position({ x: 6, y: 6 })
-              .opacity(this.layoutMode === 'grid3' ? 0 : 1)
-              .animation(Motion.fadeOpts())
-              .hitTestBehavior(HitTestMode.None)
+          if (this.isChargeCard() || this.showBadgeChip()) {
+            Row({ space: 4 }) {
+              if (this.isChargeCard()) {
+                ChargeCoverBadge({
+                  compact: this.layoutMode === 'grid3' || this.isCompactCoverOverlay()
+                })
+              }
+              if (this.showBadgeChip() && this.layoutMode !== 'grid3' &&
+                !(this.isChargeCard() && this.isCompactCoverOverlay())) {
+                Text(this.item.badgeText)
+                  .fontSize(9.5)
+                  .maxFontScale(1.18)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(6)
+                  .backgroundColor('#CCFB7299')
+                  .maxLines(1)
+              }
+            }
+            .alignItems(VerticalAlign.Center)
+            .position({
+              x: this.layoutMode === 'grid3' ? 4 : 6,
+              y: this.layoutMode === 'grid3' ? 4 : 6
+            })
+            .hitTestBehavior(HitTestMode.None)
           }
 
           // 统一视频封面右上角三点操作钮（全布局一致：含稍后再看 / 竖屏连刷 / 复制链接 / 屏蔽 UP）
@@ -1571,6 +1596,7 @@ export struct VideoCardView {
   @StorageLink('showRcmdReason') showRcmdReason: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
   @StorageLink('aiNoticeRev') aiNoticeRev: number = 0;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -1655,8 +1681,18 @@ export struct VideoCardView {
     return AiContentLabel.resolveCardAiKind(this.item) === 'ai_suspected';
   }
 
+  private isChargeCard(): boolean {
+    if (this.chargeVideoRev < 0) {
+      return false;
+    }
+    return ChargeContentLabel.isCardChargeOnly(this.item);
+  }
+
   private showBadgeChip(): boolean {
     if (this.item.badgeText === '' || this.item.isLive || this.item.badgeText === '竖屏') {
+      return false;
+    }
+    if (ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
       return false;
     }
     if (this.item.badgeText.startsWith('TOP ')) {
@@ -2146,16 +2182,32 @@ export struct VideoCardView {
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
 
-      if (this.showBadgeChip() && this.columns < 3) {
-        Text(this.item.badgeText)
-          .fontSize(9.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
-          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-          .borderRadius(6)
-          .backgroundColor('#CCFB7299')
-          .position({ x: 6, y: 6 })
-          .hitTestBehavior(HitTestMode.None)
+      if (this.isChargeCard() || (this.showBadgeChip() && this.columns < 3)) {
+        Row({ space: 4 }) {
+          if (this.isChargeCard()) {
+            ChargeCoverBadge({
+              compact: this.columns >= 3 || this.compactList || this.narrowList ||
+                (this.columns === 1 && this.showBadgeChip())
+            })
+          }
+          if (this.showBadgeChip() && this.columns < 3 &&
+            !(this.isChargeCard() && (this.compactList || this.narrowList))) {
+            Text(this.item.badgeText)
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(6)
+              .backgroundColor('#CCFB7299')
+              .maxLines(1)
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+        .position({
+          x: (this.columns >= 3 || this.compactList) ? 4 : 6,
+          y: (this.columns >= 3 || this.compactList) ? 4 : 6
+        })
+        .hitTestBehavior(HitTestMode.None)
       }
 
       // 统一视频封面右上角三点操作钮（点击打开稍后再看 / 竖屏连刷 / 复制链接等菜单）

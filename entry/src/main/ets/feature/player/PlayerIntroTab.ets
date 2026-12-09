@@ -1,5 +1,6 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
+import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
@@ -33,6 +34,8 @@ export struct PlayerIntroTabView {
   @Prop argueMsg: string = '';
   @Prop argueLink: string = '';
   @Prop isAigc: boolean = false;
+  @Prop isChargeOnly: boolean = false;
+  @Prop isChargePreview: boolean = false;
   @Prop descExpanded: boolean = false;
   @Prop viewCount: number = 0;
   @Prop danmakuCount: number = 0;
@@ -249,15 +252,29 @@ export struct PlayerIntroTabView {
               .width('100%')
               .alignItems(VerticalAlign.Center)
 
-              if (this.pubdate > 0) {
-                Row({ space: 4 }) {
-                  SymbolGlyph($r('sys.symbol.clock'))
-                    .fontSize(11.5)
-                    .fontColor([Tokens.dim2])
-                  Text(Format.pubDateTime(this.pubdate))
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                    .maxLines(1)
+              if (this.pubdate > 0 || this.isChargeOnly) {
+                Row({ space: 8 }) {
+                  if (this.isChargeOnly) {
+                    ChargeInlineBadge({
+                      compact: this.isCompactSplit,
+                      label: (this.isChargePreview && !this.isCompactSplit) ? '充电专属 · 试看' : '充电专属',
+                      toastHint: this.isChargePreview
+                        ? '充电专属视频 · 未充电账号当前仅支持试看片段'
+                        : '该视频为 UP 主充电专属内容'
+                    })
+                  }
+                  if (this.pubdate > 0) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.clock'))
+                        .fontSize(11.5)
+                        .fontColor([Tokens.dim2])
+                      Text(Format.pubDateTime(this.pubdate))
+                        .fontSize(11.5)
+                        .fontColor(Tokens.dim2)
+                        .maxLines(1)
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
@@ -715,7 +732,10 @@ export struct PlayerIntroTabView {
                           .backgroundColor(this.isCurrentSeasonEpisode(ep) ? Tokens.accent : '#A6000000')
                           .margin({ left: 5, top: 5 })
 
-                        if (ep.badge !== undefined && ep.badge !== '') {
+                        if (ChargeContentLabel.isEpisodeChargeOnly(ep)) {
+                          ChargeCoverBadge({ compact: true })
+                            .position({ right: 5, top: 5 })
+                        } else if (ep.badge !== undefined && ep.badge !== '') {
                           Text(ep.badge)
                             .fontSize(8.5)
                             .fontWeight(FontWeight.Medium)
@@ -786,7 +806,9 @@ export struct PlayerIntroTabView {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .constraintSize({ maxWidth: 168 })
-                      if (ep.badge !== undefined && ep.badge !== '') {
+                      if (ChargeContentLabel.isEpisodeChargeOnly(ep)) {
+                        ChargeInlineBadge({ compact: true })
+                      } else if (ep.badge !== undefined && ep.badge !== '') {
                         Text(ep.badge)
                           .fontSize(9)
                           .fontColor('#FFFFFF')

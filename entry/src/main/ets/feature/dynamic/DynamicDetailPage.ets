@@ -2,6 +2,7 @@ import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, 
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
+import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -73,6 +74,7 @@ export struct DynamicDetailPage {
   @StorageLink('aiCommentThreshold') aiCommentThreshold: number = PrefsStore.settings().aiCommentThreshold;
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
 
   @State private dyn: DynamicFeedItem = this.param.item;
@@ -158,7 +160,8 @@ export struct DynamicDetailPage {
       badgeText: '',
       isLive: false,
       roomId: 0,
-      progressSec: 0
+      progressSec: 0,
+      isChargeOnly: this.chargeVideoRev >= 0 && ChargeContentLabel.isDynamicChargeOnly(this.dyn) ? true : undefined
     };
   }
 
@@ -1624,6 +1627,10 @@ export struct DynamicDetailPage {
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
 
+                  if (this.chargeVideoRev >= 0 && ChargeContentLabel.isDynamicChargeOnly(this.dyn) &&
+                    !(this.dyn.videoBvid !== '' && this.dyn.videoCover !== '')) {
+                    ChargeInlineBadge({ compact: false })
+                  }
                   Text('主页')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.accent)
@@ -1690,6 +1697,9 @@ export struct DynamicDetailPage {
 
                       Column() {
                         Row() {
+                          if (this.chargeVideoRev >= 0 && ChargeContentLabel.isDynamicChargeOnly(this.dyn)) {
+                            ChargeCoverBadge({ compact: false })
+                          }
                           Blank()
                           VideoCoverMoreButton({
                             item: this.dynVideoCard(),
@@ -1697,6 +1707,7 @@ export struct DynamicDetailPage {
                           })
                         }
                         .width('100%')
+                        .alignItems(VerticalAlign.Top)
                         .hitTestBehavior(HitTestMode.Transparent)
 
                         Blank()
@@ -1958,12 +1969,19 @@ export struct DynamicDetailPage {
                     }
                     if (this.dyn.origVideoBvid !== '' && this.dyn.origVideoCover !== '') {
                       Row({ space: 10 }) {
-                        Image(this.dyn.origVideoCover)
-                          .id('hl_dynd_ov_' + this.dyn.id)
-                          .width(116)
-                          .height(68)
-                          .borderRadius(Tokens.rSm)
-                          .objectFit(ImageFit.Cover)
+                        Stack({ alignContent: Alignment.TopStart }) {
+                          Image(this.dyn.origVideoCover)
+                            .id('hl_dynd_ov_' + this.dyn.id)
+                            .width(116)
+                            .height(68)
+                            .borderRadius(Tokens.rSm)
+                            .objectFit(ImageFit.Cover)
+                          if (this.chargeVideoRev >= 0 && ChargeContentLabel.isOrigDynamicChargeOnly(this.dyn)) {
+                            ChargeCoverBadge({ compact: true })
+                              .position({ x: 4, y: 4 })
+                          }
+                        }
+                        .flexShrink(0)
                         Text(this.dyn.origVideoTitle)
                           .fontSize(Tokens.fsFoot)
                           .fontColor(Tokens.fg)

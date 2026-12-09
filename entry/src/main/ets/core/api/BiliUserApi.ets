@@ -1,5 +1,6 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
+import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import {
@@ -562,7 +563,10 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
       const arc: Record<string, Object> | null = asObj(major['archive']);
       if (arc !== null) {
         const bdg: Record<string, Object> | null = asObj(arc['badge']);
-        if (bdg !== null && asStr(bdg['text']).indexOf('充电专属') >= 0) {
+        if (
+          (bdg !== null && ChargeContentLabel.isChargeBadgeText(asStr(bdg['text']))) ||
+          ChargeContentLabel.detectFromRaw(arc)
+        ) {
           isChargeOnly = true;
         }
       }
@@ -600,6 +604,13 @@ function parseDynamicItem(raw: Record<string, Object>, depth: number = 0): Dynam
         contentNotice = parsedOrig.contentNotice;
         contentNoticeLink = parsedOrig.contentNoticeLink ?? '';
       }
+    }
+  }
+  if (videoBvid !== '') {
+    if (isChargeOnly) {
+      ChargeContentLabel.rememberVideoCharge(videoBvid, true);
+    } else if (ChargeContentLabel.getCachedVideoCharge(videoBvid)) {
+      isChargeOnly = true;
     }
   }
 
@@ -1604,6 +1615,12 @@ export class BiliUserApi {
         }
         const prog: number = asNum(obj['progress']);
         const dur: number = asNum(obj['duration']);
+        const histRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj) ||
+          ChargeContentLabel.isChargeBadgeText(asStr(obj['badge']));
+        if (histRawCharge) {
+          ChargeContentLabel.rememberVideoCharge(bvid, true);
+        }
+        const histIsCharge: boolean = histRawCharge || ChargeContentLabel.getCachedVideoCharge(bvid);
         out.push({
           id: 'his_' + bvid + '_' + viewAtSec + '_' + i,
           bvid: bvid,
@@ -1624,6 +1641,7 @@ export class BiliUserApi {
           isLive: false,
           roomId: 0,
           progressSec: prog < 0 ? dur : prog,
+          isChargeOnly: histIsCharge ? true : undefined,
           historyBusiness: itemBiz !== '' ? itemBiz : 'archive'
         });
       }
@@ -1908,6 +1926,11 @@ export class BiliUserApi {
       }
       const owner: Record<string, Object> | null = asObj(obj['owner']);
       const stat: Record<string, Object> | null = asObj(obj['stat']);
+      const wlRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
+      if (wlRawCharge) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const wlIsCharge: boolean = wlRawCharge || ChargeContentLabel.getCachedVideoCharge(bvid);
       out.push({
         id: 'wl_' + bvid + '_' + i,
         bvid: bvid,
@@ -1927,7 +1950,8 @@ export class BiliUserApi {
         badgeText: '',
         isLive: false,
         roomId: 0,
-        progressSec: asNum(obj['progress'])
+        progressSec: asNum(obj['progress']),
+        isChargeOnly: wlIsCharge ? true : undefined
       });
     }
     return out;
@@ -2072,6 +2096,11 @@ export class BiliUserApi {
       const cntInfo: Record<string, Object> | null = asObj(obj['cnt_info']);
       const ugc: Record<string, Object> | null = asObj(obj['ugc']);
       const favCid: number = ugc !== null ? asNum(ugc['first_cid']) : asNum(obj['cid']);
+      const favRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj);
+      if (bvid !== '' && favRawCharge) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const favIsCharge: boolean = favRawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
       out.push({
         id: 'fav_' + mediaId + '_' + (bvid !== '' ? bvid : String(aid)) + '_p' + page + '_' + i,
         bvid: bvid,
@@ -2091,7 +2120,8 @@ export class BiliUserApi {
         badgeText: '',
         isLive: false,
         roomId: 0,
-        progressSec: 0
+        progressSec: 0,
+        isChargeOnly: favIsCharge ? true : undefined
       });
     }
     return {
@@ -2550,6 +2580,8 @@ export class BiliUserApi {
             } else if (parts.length === 3) {
               dur = asNum(parts[0]) * 3600 + asNum(parts[1]) * 60 + asNum(parts[2]);
             }
+            const isChargeWeb: boolean = ChargeContentLabel.detectFromRaw(obj);
+            ChargeContentLabel.rememberDefinitiveVideoCharge(bvid, isChargeWeb);
             out.push({
               id: 'upv_' + bvid + '_' + i,
               bvid: bvid,
@@ -2569,7 +2601,8 @@ export class BiliUserApi {
               badgeText: '',
               isLive: false,
               roomId: 0,
-              progressSec: 0
+              progressSec: 0,
+              isChargeOnly: isChargeWeb ? true : undefined
             });
           }
           const hasMore: boolean = vlist.length > 0 && (totalCount > 0 ? (page * pageSize < totalCount) : (vlist.length >= pageSize));
@@ -2630,6 +2663,8 @@ export class BiliUserApi {
       if (kwLow !== '' && title.toLowerCase().indexOf(kwLow) < 0) {
         continue;
       }
+      const isChargeApp: boolean = ChargeContentLabel.detectFromRaw(obj);
+      ChargeContentLabel.rememberDefinitiveVideoCharge(bvid, isChargeApp);
       out.push({
         id: 'upv_' + bvid + '_' + i,
         bvid: bvid,
@@ -2649,7 +2684,8 @@ export class BiliUserApi {
         badgeText: '',
         isLive: false,
         roomId: 0,
-        progressSec: 0
+        progressSec: 0,
+        isChargeOnly: isChargeApp ? true : undefined
       });
     }
     const hasMore: boolean = typeof hasNextRaw === 'boolean'

@@ -1,4 +1,5 @@
 import { AiContentLabel, ContentNoticeInfo } from '../../common/AiContentLabel';
+import { ChargeContentLabel } from '../../common/ChargeContentLabel';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { BangumiCardItem, SearchUpItem, VideoCardItem } from '../../common/Types';
@@ -186,9 +187,12 @@ function parseStandardVideo(
     (rightsObj !== null && (rightsObj['is_360'] === true || asNum(rightsObj['is_360']) === 1)) ||
     raw['is_360'] === true ||
     asNum(raw['is_360']) === 1;
-  const isCharge: boolean = raw['is_upower_exclusive'] === true ||
-    badge.indexOf('充电专属') >= 0 ||
-    asStr(raw['rights']).indexOf('upower') >= 0;
+  const rawCharge: boolean = ChargeContentLabel.detectFromRaw(raw) ||
+    ChargeContentLabel.isChargeBadgeText(badge);
+  if (bvid !== '' && rawCharge) {
+    ChargeContentLabel.rememberVideoCharge(bvid, true);
+  }
+  const isCharge: boolean = rawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
   const stdNotice: ContentNoticeInfo = AiContentLabel.extractFromVideoRaw(raw);
   if (bvid !== '' && stdNotice.msg !== '') {
     AiContentLabel.rememberVideoNotice(bvid, stdNotice.msg, stdNotice.link);
@@ -408,7 +412,13 @@ export class BiliFeedApi {
       const badgeStyle: Record<string, Object> | null = asObj(obj['badge_style']);
       const badgeTxt: string = rcmd !== null ? asStr(rcmd['text']) : '';
       const styleBadge: string = badgeStyle !== null ? asStr(badgeStyle['text']) : '';
-      const isChargeApp: boolean = badgeTxt.indexOf('充电专属') >= 0 || styleBadge.indexOf('充电专属') >= 0;
+      const rawChargeApp: boolean = ChargeContentLabel.detectFromRaw(obj) ||
+        ChargeContentLabel.isChargeBadgeText(badgeTxt) ||
+        ChargeContentLabel.isChargeBadgeText(styleBadge);
+      if (bvid !== '' && rawChargeApp) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const isChargeApp: boolean = rawChargeApp || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
       const appDim: Record<string, Object> | null = asObj(obj['dimension']) ?? (playerArgs !== null ? asObj(playerArgs['dimension']) : null);
       let appW: number | undefined = cardGoto === 'vertical_av' ? 720 : undefined;
       let appH: number | undefined = cardGoto === 'vertical_av' ? 1280 : undefined;
@@ -881,6 +891,11 @@ export class BiliFeedApi {
       const effStoryLink: string = storyNotice.link !== ''
         ? storyNotice.link
         : (cachedStoryNotice !== null ? cachedStoryNotice.link : '');
+      const rawChargeStory: boolean = ChargeContentLabel.detectFromRaw(obj);
+      if (bvid !== '' && rawChargeStory) {
+        ChargeContentLabel.rememberVideoCharge(bvid, true);
+      }
+      const isChargeStory: boolean = rawChargeStory || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
       out.push({
         id: 'story_' + (bvid !== '' ? bvid : String(aid)) + '_' + Date.now() + '_' + i,
         bvid: bvid,
@@ -905,6 +920,7 @@ export class BiliFeedApi {
         progressSec: 0,
         width: dimW,
         height: dimH,
+        isChargeOnly: isChargeStory ? true : undefined,
         trackId: asStr(obj['track_id']) !== '' ? asStr(obj['track_id']) : undefined,
         is360: is360Story,
         argueMsg: effStoryMsg !== '' ? effStoryMsg : undefined,
