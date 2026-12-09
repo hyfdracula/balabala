@@ -39,7 +39,7 @@ import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import { DynBucketEntry, DynamicFeedCard, DynamicLayoutCalc, DynMasonryLayout } from './DynamicCardView';
 
 interface DynFeedCacheEntry {
@@ -727,6 +727,7 @@ export struct DynamicTabPage {
       this.filterType = this.syncedFilterType;
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       const nextKey: string = this.feedCacheKey(this.selectedMid, this.filterType);
       const cached: DynFeedCacheEntry | undefined = this.feedCache.get(nextKey);
       const cacheFresh: boolean = cached !== undefined && cached.items.length > 0 && (Date.now() - cached.savedAt) < 120000;
@@ -786,12 +787,12 @@ export struct DynamicTabPage {
     if (this.tabReselectTick.startsWith('1|')) {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       this.scroller.scrollTo({
         xOffset: 0,
         yOffset: 0,
         animation: { curve: Motion.unifiedElasticScroll }
       });
-      AppStorage.setOrCreate('dockHidden', false);
       if (this.loggedIn && PrefsStore.settings().tapCurrentTabRefresh && !this.refreshing) {
         this.refreshing = true;
         void this.refreshPortalAndFeed();
@@ -872,6 +873,7 @@ export struct DynamicTabPage {
     if (!this.loggedIn) {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       this.feedCache.clear();
       this.resetDragVisualState();
       this.feedReqSeq += 1;
@@ -1042,6 +1044,7 @@ export struct DynamicTabPage {
       Haptics.soft();
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       this.centerSelectedUp(nextIdx, true);
       this.scroller.scrollTo({
         xOffset: 0,
@@ -1105,7 +1108,7 @@ export struct DynamicTabPage {
     this.syncTopBarState();
     this.topBarTracker.reset(0);
     setTopBarHidden(false);
-    AppStorage.setOrCreate('dockHidden', false);
+    setDockHidden(false);
     this.scroller.scrollEdge(Edge.Top);
     if (this.upHasMore && !this.loadingMoreUps && nextIdx >= Math.max(1, this.upList.length - 3)) {
       void this.loadMoreUps();
@@ -2531,16 +2534,32 @@ export struct DynamicTabPage {
             if (isSc !== this.scrolled) {
               this.scrolled = isSc;
             }
-            if (this.shellTab === 1 && this.topBarAutoHide) {
+            const autoHideActive: boolean = this.shellTab === 1 && (this.topBarAutoHide || this.dockAutoHide);
+            if (autoHideActive) {
               if (this.items.length === 0) {
                 this.topBarTracker.reset(0);
-                setTopBarHidden(false);
+                if (this.topBarAutoHide) {
+                  setTopBarHidden(false);
+                }
+                if (this.dockAutoHide) {
+                  setDockHidden(false);
+                }
               } else {
                 const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
                 if (act > 0) {
-                  setTopBarHidden(true);
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(true);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(true);
+                  }
                 } else if (act < 0) {
-                  setTopBarHidden(false);
+                  if (this.topBarAutoHide) {
+                    setTopBarHidden(false);
+                  }
+                  if (this.dockAutoHide) {
+                    setDockHidden(false);
+                  }
                 }
               }
             } else {
@@ -2552,12 +2571,14 @@ export struct DynamicTabPage {
             this.topBarTracker.resetAccum();
             if (this.shellTab === 1 && y <= 20) {
               setTopBarHidden(false);
+              setDockHidden(false);
             }
           })
           .onScrollEdge((edge: Edge) => {
             if (edge === Edge.Top && this.shellTab === 1) {
               this.topBarTracker.reset(0);
               setTopBarHidden(false);
+              setDockHidden(false);
               return;
             }
             if (edge === Edge.Bottom && this.hasMore && !this.loading && !this.loadingMore && this.items.length > 0) {
@@ -2569,6 +2590,7 @@ export struct DynamicTabPage {
           Haptics.soft();
           this.topBarTracker.reset(0);
           setTopBarHidden(false);
+          setDockHidden(false);
           void this.refreshPortalAndFeed();
         })
         .width('100%')

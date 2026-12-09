@@ -12,7 +12,7 @@ import { DynamicTabPage } from '../dynamic/DynamicTabPage';
 import { HomeTabPage } from '../home/HomeTabPage';
 import { ListenTabPage } from '../listen/ListenTabPage';
 import { MineTabPage } from '../mine/MineTabPage';
-import { setTopBarHidden } from './ShellTopBar';
+import { setDockHidden, setTopBarHidden } from './ShellTopBar';
 
 /**
  * 主外壳（首页 / 动态 / 我的 + 独立悬浮圆形搜索键 + 可选 Story 竖屏连刷入口）：
@@ -78,6 +78,7 @@ export struct ShellPage {
     if (!this.listenEntryOn && this.tabIdx === 3) {
       this.tabIdx = 0;
       AppStorage.setOrCreate('shellTab', 0);
+      setDockHidden(false);
       setTopBarHidden(false);
     }
   }
@@ -86,6 +87,7 @@ export struct ShellPage {
     const maxTab: number = this.listenEntryOn ? 3 : 2;
     if (this.externalShellTab >= 0 && this.externalShellTab <= maxTab && this.externalShellTab !== this.tabIdx) {
       this.tabIdx = this.externalShellTab;
+      setDockHidden(false);
       setTopBarHidden(false);
     }
   }
@@ -100,7 +102,7 @@ export struct ShellPage {
     this.tabIdx = i;
     this.tabSwitchTick = this.tabSwitchTick < 0 ? 1 : (this.tabSwitchTick + 1);
     AppStorage.setOrCreate('shellTab', i);
-    AppStorage.setOrCreate('dockHidden', false);
+    setDockHidden(false);
     setTopBarHidden(false);
   }
 
@@ -211,7 +213,7 @@ export struct ShellPage {
   }
 
   private isDockCollapsed(): boolean {
-    return this.dockAutoHide && this.dockHidden;
+    return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) && this.dockAutoHide && this.dockHidden;
   }
 
   /** 方向感知阶梯延时：隐藏时右侧圆钮先退（0->1->2），恢复时左侧胶囊先回（2->1->0） */

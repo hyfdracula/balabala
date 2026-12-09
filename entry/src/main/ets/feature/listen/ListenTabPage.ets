@@ -24,7 +24,7 @@ import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
-import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 
 interface ListenPartitionOpt {
   rid: number;
@@ -62,6 +62,7 @@ export struct ListenTabPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
+  @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('authRev') @Watch('onAuthRev') authRev: number = 0;
   @StorageLink('shellTab') @Watch('onShellTabChanged') shellTab: number = 0;
   @StorageLink('tabReselectTick') @Watch('onTabReselect') tabReselectTick: string = '';
@@ -125,6 +126,8 @@ export struct ListenTabPage {
 
   private mainScroller: Scroller = new Scroller();
   private topTracker: TopBarScrollTracker = new TopBarScrollTracker();
+  private scrollViewportH: number = 0;
+  private scrollContentH: number = 0;
   private musicLoadedRid: number = -1;
   private favLoadedOnce: boolean = false;
   private wlLoadedOnce: boolean = false;
@@ -193,6 +196,7 @@ export struct ListenTabPage {
 
   private onSubTabChanged(): void {
     setTopBarHidden(false);
+    setDockHidden(false);
     this.topTracker.reset(0);
     if (this.shellTab === 3) {
       this.ensureActiveSubLoaded(false);
@@ -207,7 +211,9 @@ export struct ListenTabPage {
       this.mainScroller.scrollEdge(Edge.Top);
     } catch (_e) {
     }
+    this.topTracker.reset(0);
     setTopBarHidden(false);
+    setDockHidden(false);
     this.ensureActiveSubLoaded(true);
   }
 
@@ -217,6 +223,9 @@ export struct ListenTabPage {
     }
     this.listenActiveSub = 'queue';
     this.listenQueueSub = 'search';
+    this.topTracker.reset(0);
+    setTopBarHidden(false);
+    setDockHidden(false);
     try {
       this.mainScroller.scrollEdge(Edge.Top);
     } catch (_e) {
@@ -1888,31 +1897,76 @@ export struct ListenTabPage {
             top: FloatingBarSpec.contentTopPad(this.topInset, false),
             bottom: this.bottomSafePadding()
           })
+          .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+            const h: number = Number(n.height ?? 0);
+            if (Number.isFinite(h) && h > 0) {
+              this.scrollContentH = h;
+            }
+          })
         }
         .width('100%')
         .height('100%')
         .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
-        .onDidScroll((_dx: number, _dy: number, scrollState: ScrollState) => {
-          if (!this.topBarAutoHide) {
-            return;
+        .onSizeChange((_o: SizeOptions, n: SizeOptions) => {
+          const h: number = Number(n.height ?? 0);
+          if (Number.isFinite(h) && h > 160) {
+            this.scrollViewportH = h;
           }
+        })
+        .onDidScroll((_dx: number, _dy: number, scrollState: ScrollState) => {
           try {
             const off = this.mainScroller.currentOffset();
-            const act: number = this.topTracker.onScroll(off.yOffset, 0, 0, scrollState);
-            if (act === 1) {
-              setTopBarHidden(true);
-            } else if (act === -1) {
-              setTopBarHidden(false);
+            const y: number = off.yOffset;
+            if (this.shellTab === 3 && (this.topBarAutoHide || this.dockAutoHide)) {
+              const act: number = this.topTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
+              if (act > 0) {
+                if (this.topBarAutoHide) {
+                  setTopBarHidden(true);
+                }
+                if (this.dockAutoHide) {
+                  setDockHidden(true);
+                }
+              } else if (act < 0) {
+                if (this.topBarAutoHide) {
+                  setTopBarHidden(false);
+                }
+                if (this.dockAutoHide) {
+                  setDockHidden(false);
+                }
+              }
+            } else {
+              this.topTracker.reset(y);
             }
           } catch (_e) {
+          }
+        })
+        .onScrollStop(() => {
+          try {
+            const y: number = this.mainScroller.currentOffset().yOffset;
+            this.topTracker.resetAccum();
+            if (this.shellTab === 3 && y <= 20) {
+              setTopBarHidden(false);
+              setDockHidden(false);
+            }
+          } catch (_e) {
+          }
+        })
+        .onScrollEdge((edge: Edge) => {
+          if (edge === Edge.Top && this.shellTab === 3) {
+            this.topTracker.reset(0);
+            setTopBarHidden(false);
+            setDockHidden(false);
           }
         })
       }
       .width('100%')
       .height('100%')
       .onRefreshing(() => {
+        this.topTracker.reset(0);
+        setTopBarHidden(false);
+        setDockHidden(false);
         this.ensureActiveSubLoaded(true);
         setTimeout(() => {
           this.musicRefreshing = false;

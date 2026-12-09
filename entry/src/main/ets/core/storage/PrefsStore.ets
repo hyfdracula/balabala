@@ -2016,6 +2016,9 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
+    if (!cfg.dockAutoHide) {
+      AppStorage.setOrCreate('dockHidden', false);
+    }
     AppStorage.setOrCreate('storyEntryOn', cfg.storyEntryOn);
     AppStorage.setOrCreate('swapSearchStoryBtn', cfg.swapSearchStoryBtn);
     AppStorage.setOrCreate('listenEntryOn', cfg.listenEntryOn);

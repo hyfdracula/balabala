@@ -21,7 +21,7 @@ import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
-import { setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
+import { setDockHidden, setTopBarHidden, TopBarScrollTracker } from '../shell/ShellTopBar';
 import {
   applyVideoNotInterested,
   CardRect,
@@ -244,6 +244,7 @@ struct HomeFeedCanvas {
 
   private onActiveChange(): void {
     if (this.isActive) {
+      this.topBarTracker.reset(this.lastScrollY);
       if (this.pendingViewportSync || this.feedWinWidthVp !== this.upstreamWinWidthVp || this.feedWidthVp !== this.upstreamFeedWidthVp) {
         this.syncViewportFromUpstream();
       }
@@ -286,6 +287,7 @@ struct HomeFeedCanvas {
     this.bridge.scrollToTop = (andRefresh: boolean) => {
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       this.scroller.scrollTo({
         xOffset: 0,
         yOffset: 0,
@@ -1879,24 +1881,33 @@ struct HomeFeedCanvas {
             this.settleBloomImmediately();
           }
         }
-        if (this.isActive && this.shellTab === 0 && this.dockAutoHide) {
-          if (dy > 14 && y > 60) {
-            AppStorage.setOrCreate('dockHidden', true);
-          } else if (dy < -10 || y <= 16) {
-            AppStorage.setOrCreate('dockHidden', false);
-          }
-        }
-        if (this.isActive && this.shellTab === 0 && this.topBarAutoHide) {
+        const autoHideActive: boolean = this.isActive && this.shellTab === 0 && (this.topBarAutoHide || this.dockAutoHide);
+        if (autoHideActive) {
           const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
           if (!hasData) {
             this.topBarTracker.reset(0);
-            setTopBarHidden(false);
+            if (this.topBarAutoHide) {
+              setTopBarHidden(false);
+            }
+            if (this.dockAutoHide) {
+              setDockHidden(false);
+            }
           } else {
             const act: number = this.topBarTracker.onScroll(y, this.scrollViewportH, this.scrollContentH, scrollState);
             if (act > 0) {
-              setTopBarHidden(true);
+              if (this.topBarAutoHide) {
+                setTopBarHidden(true);
+              }
+              if (this.dockAutoHide) {
+                setDockHidden(true);
+              }
             } else if (act < 0) {
-              setTopBarHidden(false);
+              if (this.topBarAutoHide) {
+                setTopBarHidden(false);
+              }
+              if (this.dockAutoHide) {
+                setDockHidden(false);
+              }
             }
           }
         } else {
@@ -1918,6 +1929,7 @@ struct HomeFeedCanvas {
         this.topBarTracker.resetAccum();
         if (this.isActive && this.shellTab === 0 && y <= 20) {
           setTopBarHidden(false);
+          setDockHidden(false);
         }
         if (this.isActive && !this.morphActive) {
           this.syncViewportWindow(y, false);
@@ -1928,6 +1940,7 @@ struct HomeFeedCanvas {
         if (edge === Edge.Top && this.isActive && this.shellTab === 0) {
           this.topBarTracker.reset(0);
           setTopBarHidden(false);
+          setDockHidden(false);
           return;
         }
         const hasData: boolean = this.tabId === 'bangumi' ? this.bangumis.length > 0 : this.items.length > 0;
@@ -1940,6 +1953,7 @@ struct HomeFeedCanvas {
       Haptics.soft();
       this.topBarTracker.reset(0);
       setTopBarHidden(false);
+      setDockHidden(false);
       void this.loadChannel(true, true);
     })
     .width('100%')
@@ -2030,6 +2044,7 @@ struct HomeChannelPane {
     const prevIdx: number = this.activeSubIdx;
     this.activeSubIdx = targetIdx;
     setTopBarHidden(false);
+    setDockHidden(false);
     const targetBridge: HomePaneBridge | undefined = this.subBridges.get(this.subSpecs[targetIdx].key);
     if (targetBridge !== undefined && this.isActive) {
       targetBridge.ensureLoaded(false);
@@ -2357,7 +2372,7 @@ export struct HomeTabPage {
       if (this.syncedHomeTab !== nextId) {
         this.syncedHomeTab = nextId;
       }
-      AppStorage.setOrCreate('dockHidden', false);
+      setDockHidden(false);
       setTopBarHidden(false);
     }
     this.ensureTabLoadedByIndex(targetIdx, false);
@@ -2384,7 +2399,7 @@ export struct HomeTabPage {
     if (this.syncedHomeTab !== resolvedId) {
       this.syncedHomeTab = resolvedId;
     }
-    AppStorage.setOrCreate('dockHidden', false);
+    setDockHidden(false);
     setTopBarHidden(false);
     this.ensureTabLoadedByIndex(targetIdx, false);
 
@@ -2504,7 +2519,7 @@ export struct HomeTabPage {
       if (activeBridge !== undefined) {
         activeBridge.scrollToTop(PrefsStore.settings().tapCurrentTabRefresh);
       }
-      AppStorage.setOrCreate('dockHidden', false);
+      setDockHidden(false);
       setTopBarHidden(false);
     }
   }
