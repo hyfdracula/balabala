@@ -253,6 +253,19 @@ export class BiliHttp {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }
 
+  /** 账号身份指纹（用于隔离本地缓存与推荐去重记录，避免多账号串味） */
+  static authIdentityTag(): string {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      return 'u_' + String(mid);
+    }
+    if (BiliHttp.hasLoginCookie()) {
+      const sess: string = BiliHttp.getCookie('SESSDATA');
+      return 's_' + md5Hex(sess).substring(0, 8);
+    }
+    return 'guest';
+  }
+
   static buvid3(): string {
     BiliHttp.initCookies();
     return BiliHttp.cookies.get('buvid3') ?? '';

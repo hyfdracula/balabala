@@ -162,6 +162,25 @@ export interface BlockedUpEntry {
   name: string;
 }
 
+export type RecentFeedScope = 'story' | 'rcmd';
+
+interface RecentSeenEntry {
+  k: string;
+  t: number;
+}
+
+interface RecentSeenPayload {
+  id: string;
+  story: RecentSeenEntry[];
+  rcmd: RecentSeenEntry[];
+}
+
+const RECENT_FEED_SEEN_KEY: string = 'recent_feed_seen_v1';
+const MAX_RECENT_SEEN_STORY: number = 400;
+const MAX_RECENT_SEEN_RCMD: number = 400;
+const RECENT_SEEN_STORY_TTL_SEC: number = 24 * 60 * 60;
+const RECENT_SEEN_RCMD_TTL_SEC: number = 12 * 60 * 60;
+
 export interface HomeFilterProfile {
   id: string;
   name: string;
@@ -1214,6 +1233,11 @@ export class PrefsStore {
   private static progressFlushTimer: number = -1;
   private static cachedLocalHistory: VideoCardItem[] | null = null;
   private static localHistoryFlushTimer: number = -1;
+  private static recentSeenLoaded: boolean = false;
+  private static recentSeenIdentity: string = '';
+  private static recentSeenStory: Map<string, number> = new Map<string, number>();
+  private static recentSeenRcmd: Map<string, number> = new Map<string, number>();
+  private static recentSeenFlushTimer: number = -1;
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -2723,6 +2747,215 @@ export class PrefsStore {
     PrefsStore.cachedDislikedSet = new Set<string>();
     PrefsStore.putStr('disliked_video_keys_v1', '[]');
     AppStorage.setOrCreate('dislikedVideosTick', Date.now());
+  }
+
+  private static pruneRecentSeenMap(
+    map: Map<string, number>,
+    ttlSec: number,
+    maxSize: number,
+    nowSec: number
+  ): boolean {
+    let mutated: boolean = false;
+    const minTs: number = nowSec - ttlSec;
+    const expired: string[] = [];
+    map.forEach((ts: number, k: string) => {
+      if (!Number.isFinite(ts) || ts < minTs) {
+        expired.push(k);
+      }
+    });
+    for (let i = 0; i < expired.length; i++) {
+      map.delete(expired[i]);
+      mutated = true;
+    }
+    if (map.size > maxSize) {
+      const overflow: number = map.size - maxSize;
+      const toDrop: string[] = [];
+      map.forEach((_ts: number, k: string) => {
+        if (toDrop.length < overflow) {
+          toDrop.push(k);
+        }
+      });
+      for (let i = 0; i < toDrop.length; i++) {
+        map.delete(toDrop[i]);
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
+
+  private static ensureRecentSeenLoaded(identity: string): void {
+    const normId: string = PrefsStore.settings().guestRcmdMode ? 'guest' : identity.trim();
+    if (!PrefsStore.recentSeenLoaded) {
+      PrefsStore.recentSeenLoaded = true;
+      PrefsStore.recentSeenStory.clear();
+      PrefsStore.recentSeenRcmd.clear();
+      const raw: string = PrefsStore.getStr(RECENT_FEED_SEEN_KEY, '');
+      if (raw !== '') {
+        try {
+          const parsed = JSON.parse(raw) as RecentSeenPayload;
+          if (parsed !== null && typeof parsed === 'object') {
+            const savedId: string = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+            PrefsStore.recentSeenIdentity = savedId;
+            const nowSec: number = Math.floor(Date.now() / 1000);
+            if (Array.isArray(parsed.story)) {
+              for (let i = 0; i < parsed.story.length; i++) {
+                const e: RecentSeenEntry = parsed.story[i];
+                if (e !== null && typeof e === 'object' && typeof e.k === 'string' && e.k.trim() !== '' &&
+                  typeof e.t === 'number' && Number.isFinite(e.t)) {
+                  PrefsStore.recentSeenStory.set(e.k.trim(), Math.floor(e.t));
+                }
+              }
+            }
+            if (Array.isArray(parsed.rcmd)) {
+              for (let i = 0; i < parsed.rcmd.length; i++) {
+                const e: RecentSeenEntry = parsed.rcmd[i];
+                if (e !== null && typeof e === 'object' && typeof e.k === 'string' && e.k.trim() !== '' &&
+                  typeof e.t === 'number' && Number.isFinite(e.t)) {
+                  PrefsStore.recentSeenRcmd.set(e.k.trim(), Math.floor(e.t));
+                }
+              }
+            }
+            PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenStory, RECENT_SEEN_STORY_TTL_SEC, MAX_RECENT_SEEN_STORY, nowSec);
+            PrefsStore.pruneRecentSeenMap(PrefsStore.recentSeenRcmd, RECENT_SEEN_RCMD_TTL_SEC, MAX_RECENT_SEEN_RCMD, nowSec);
+          }
+        } catch (_e) {
+          PrefsStore.recentSeenStory.clear();
+          PrefsStore.recentSeenRcmd.clear();
+        }
+      }
+    }
+    if (normId !== '') {
+      if (PrefsStore.recentSeenIdentity !== '' && PrefsStore.recentSeenIdentity !== normId) {
+        PrefsStore.recentSeenStory.clear();
+        PrefsStore.recentSeenRcmd.clear();
+        PrefsStore.recentSeenIdentity = normId;
+        PrefsStore.schedulePersistRecentSeen();
+      } else if (PrefsStore.recentSeenIdentity === '') {
+        PrefsStore.recentSeenIdentity = normId;
+      }
+    }
+  }
+
+  private static schedulePersistRecentSeen(): void {
+    if (PrefsStore.pref === null) {
+      return;
+    }
+    if (PrefsStore.recentSeenFlushTimer >= 0) {
+      clearTimeout(PrefsStore.recentSeenFlushTimer);
+    }
+    PrefsStore.recentSeenFlushTimer = setTimeout(() => {
+      PrefsStore.recentSeenFlushTimer = -1;
+      if (PrefsStore.pref === null) {
+        return;
+      }
+      const storyArr: RecentSeenEntry[] = [];
+      PrefsStore.recentSeenStory.forEach((ts: number, k: string) => {
+        storyArr.push({ k: k, t: ts });
+      });
+      const rcmdArr: RecentSeenEntry[] = [];
+      PrefsStore.recentSeenRcmd.forEach((ts: number, k: string) => {
+        rcmdArr.push({ k: k, t: ts });
+      });
+      const payload: RecentSeenPayload = {
+        id: PrefsStore.recentSeenIdentity,
+        story: storyArr,
+        rcmd: rcmdArr
+      };
+      try {
+        PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, JSON.stringify(payload));
+        void PrefsStore.pref.flush();
+      } catch (_e) {
+      }
+    }, 800);
+  }
+
+  /** 读取指定推荐流（story / rcmd）在当前账号下的近期已展示/已看去重键集合 */
+  static getRecentSeenKeys(scope: RecentFeedScope, identity: string): Set<string> {
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    const map: Map<string, number> = scope === 'story' ? PrefsStore.recentSeenStory : PrefsStore.recentSeenRcmd;
+    const ttl: number = scope === 'story' ? RECENT_SEEN_STORY_TTL_SEC : RECENT_SEEN_RCMD_TTL_SEC;
+    const maxSize: number = scope === 'story' ? MAX_RECENT_SEEN_STORY : MAX_RECENT_SEEN_RCMD;
+    PrefsStore.pruneRecentSeenMap(map, ttl, maxSize, nowSec);
+    const out: Set<string> = new Set<string>();
+    map.forEach((_ts: number, k: string) => {
+      out.add(k);
+    });
+    return out;
+  }
+
+  /** 读取单条视频在指定推荐流中的最近曝光时间戳（秒，未命中返回 0） */
+  static getRecentSeenTimestamp(scope: RecentFeedScope, identity: string, key: string): number {
+    const clean: string = key.trim();
+    if (clean === '') {
+      return 0;
+    }
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const map: Map<string, number> = scope === 'story' ? PrefsStore.recentSeenStory : PrefsStore.recentSeenRcmd;
+    return map.get(clean) ?? 0;
+  }
+
+  /** 记录已曝光或已消费的推荐视频键（按账号隔离、自动 TTL 淘汰与异步节流落盘） */
+  static markRecentSeen(
+    scope: RecentFeedScope,
+    identity: string,
+    keys: string[],
+    persist: boolean = true
+  ): void {
+    if (keys.length === 0) {
+      return;
+    }
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const nowSec: number = Math.floor(Date.now() / 1000);
+    const map: Map<string, number> = scope === 'story' ? PrefsStore.recentSeenStory : PrefsStore.recentSeenRcmd;
+    const ttl: number = scope === 'story' ? RECENT_SEEN_STORY_TTL_SEC : RECENT_SEEN_RCMD_TTL_SEC;
+    const maxSize: number = scope === 'story' ? MAX_RECENT_SEEN_STORY : MAX_RECENT_SEEN_RCMD;
+    let changed: boolean = false;
+    for (let i = 0; i < keys.length; i++) {
+      const clean: string = keys[i].trim();
+      if (clean === '') {
+        continue;
+      }
+      if (map.has(clean)) {
+        map.delete(clean);
+      }
+      map.set(clean, nowSec);
+      changed = true;
+    }
+    if (changed) {
+      PrefsStore.pruneRecentSeenMap(map, ttl, maxSize, nowSec);
+      if (persist) {
+        PrefsStore.schedulePersistRecentSeen();
+      }
+    }
+  }
+
+  /** 记录已播放视频：同时写入 Story 与首页推荐去重表，避免刚看完的视频立刻重复推送 */
+  static markVideoWatched(identity: string, key: string, persist: boolean = true): void {
+    const clean: string = key.trim();
+    if (clean === '') {
+      return;
+    }
+    PrefsStore.markRecentSeen('story', identity, [clean], persist);
+    PrefsStore.markRecentSeen('rcmd', identity, [clean], persist);
+  }
+
+  /** 清空近期推荐曝光去重表（供「清除缓存」或手动重置调用） */
+  static clearRecentSeen(): void {
+    if (PrefsStore.recentSeenFlushTimer >= 0) {
+      clearTimeout(PrefsStore.recentSeenFlushTimer);
+      PrefsStore.recentSeenFlushTimer = -1;
+    }
+    PrefsStore.recentSeenLoaded = true;
+    PrefsStore.recentSeenStory.clear();
+    PrefsStore.recentSeenRcmd.clear();
+    if (PrefsStore.pref !== null) {
+      try {
+        PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, '');
+        void PrefsStore.pref.flush();
+      } catch (_e) {
+      }
+    }
   }
 
   static addBlockedZone(zone: string): boolean {

@@ -1406,6 +1406,7 @@ export struct StoryPage {
         if (this.activeSlotId !== itemId || !this.pageActive) {
           return;
         }
+        this.reportActiveStoryHeartbeat(true);
         const slot: StoryPlayerSlot | undefined = this.slots.get(itemId);
         if (this.currentIndex + 1 < this.items.length) {
           this.swiperCtrl.showNext();
@@ -2421,17 +2422,35 @@ export struct StoryPage {
    * 2. 若目标槽位仍在后台预载中，原地晋升 wantPlay = true，无缝衔接不重复请求；
    * 3. 未命中或手动重试则干净走冷加载；同时调度新 idx+1 预加载与提前补流。
    */
-  private reportActiveStoryHeartbeat(): void {
-    if (PrefsStore.settings().incognitoMode || !BiliHttp.hasLoginCookie()) {
+  private markStoryItemSeen(item: VideoCardItem | null): void {
+    if (item === null) {
       return;
     }
+    const key: string = BiliFeedApi.canonicalVideoKey(item);
+    if (key === '') {
+      return;
+    }
+    PrefsStore.markRecentSeen('story', BiliHttp.authIdentityTag(), [key], !PrefsStore.settings().incognitoMode);
+  }
+
+  private reportActiveStoryHeartbeat(completed: boolean = false): void {
     const active: StoryPlayerSlot | null = this.activeSlot();
-    if (active === null || active.bvid === '' || active.cid <= 0) {
+    if (active === null || active.bvid === '') {
       return;
     }
+    const incognito: boolean = PrefsStore.settings().incognitoMode;
     const posMs: number = Math.max(active.currentMs, active.ctrl.getCurrentPosMs());
-    if (posMs >= 2500) {
-      void BiliVideoApi.reportHeartbeat(active.bvid, active.cid, Math.floor(posMs / 1000));
+    const durMs: number = Math.max(active.durationMs, this.durationMs);
+    if (completed || posMs >= 1000) {
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), active.bvid, !incognito);
+    }
+    if (incognito || !BiliHttp.hasLoginCookie() || active.cid <= 0) {
+      return;
+    }
+    if (completed) {
+      void BiliVideoApi.reportHeartbeat(active.bvid, active.cid, -1, Math.floor(durMs / 1000));
+    } else if (posMs >= 1000) {
+      void BiliVideoApi.reportHeartbeat(active.bvid, active.cid, Math.floor(posMs / 1000), Math.floor(durMs / 1000));
     }
   }
 
@@ -2440,9 +2459,10 @@ export struct StoryPage {
       return;
     }
     if (idx !== this.currentIndex) {
-      this.reportActiveStoryHeartbeat();
+      this.reportActiveStoryHeartbeat(false);
     }
     const targetItem: VideoCardItem = this.items[idx];
+    this.markStoryItemSeen(targetItem);
     const existingSlot: StoryPlayerSlot | undefined = this.slots.get(targetItem.id);
     if (!forceFresh &&
       idx === this.currentIndex &&
@@ -3551,6 +3571,7 @@ export struct StoryPage {
     this.commentSheetExpanded = this.resolveRememberedStoryCommentExpanded();
     // 提前预热全局 AVPlayer 热池与本机 MPD 服务，削减首条与第二条冷启耗时
     AvPlayerController.warmPool();
+    BiliFeedApi.beginNewStorySession();
     this.storySessionPage = 0;
     this.storyEntrySeedAid = 0;
     this.storyEntrySeedBvid = '';
@@ -3565,6 +3586,7 @@ export struct StoryPage {
       this.dataSource.setInitial(initList);
       this.items = initList;
       const first: VideoCardItem = initList[startIdx];
+      this.markStoryItemSeen(first);
       if (first.width !== undefined && first.width > 0 && first.height !== undefined && first.height > 0) {
         this.videoW = first.width;
         this.videoH = first.height;
@@ -3642,35 +3664,51 @@ export struct StoryPage {
     this.loadingFeed = true;
     this.storySessionPage += 1;
     const reqPage: number = this.storySessionPage;
-    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated, reqPage);
+    const excludeKeys: Set<string> = new Set<string>();
+    for (let i = 0; i < this.items.length; i++) {
+      excludeKeys.add(BiliFeedApi.canonicalVideoKey(this.items[i]));
+    }
+    const res: FeedResult = await BiliFeedApi.fetchStoryFeed(anchorAid, anchorBvid, blendRelated, reqPage, excludeKeys);
     this.loadingFeed = false;
     if (res.sourceLabel !== undefined && res.sourceLabel !== '') {
       this.storyFeedSourceLabel = res.sourceLabel;
     }
     if (!this.pageActive || res.items.length === 0) {
+      if (anchorAid > 0 && retryCount < 2 && this.pageActive) {
+        this.storyEntrySeedAid = 0;
+        this.storyEntrySeedBvid = '';
+        void this.loadMoreFeed(0, '', false, retryCount + 1);
+      }
       return;
     }
     const seen: Set<string> = new Set<string>();
     for (let i = 0; i < this.items.length; i++) {
-      const k: string = this.items[i].bvid !== '' ? this.items[i].bvid : String(this.items[i].aid);
-      seen.add(k);
+      seen.add(BiliFeedApi.canonicalVideoKey(this.items[i]));
     }
     const added: VideoCardItem[] = [];
     for (let i = 0; i < res.items.length; i++) {
-      const k: string = res.items[i].bvid !== '' ? res.items[i].bvid : String(res.items[i].aid);
+      const k: string = BiliFeedApi.canonicalVideoKey(res.items[i]);
       if (!seen.has(k)) {
         seen.add(k);
         added.push(res.items[i]);
       }
     }
+    // 若沿用入口锚点后新视频明显衰减，主动释放锚点让后续翻页自由走常规个性化 Story 流
+    if (anchorAid > 0 && added.length < 3) {
+      this.storyEntrySeedAid = 0;
+      this.storyEntrySeedBvid = '';
+    }
     if (added.length === 0) {
-      if (retryCount < 1 && this.pageActive) {
+      if (retryCount < 2 && this.pageActive) {
+        this.storyEntrySeedAid = 0;
+        this.storyEntrySeedBvid = '';
         void this.loadMoreFeed(0, '', false, retryCount + 1);
       }
       return;
     }
     const wasEmpty: boolean = this.items.length === 0;
     if (wasEmpty) {
+      this.markStoryItemSeen(added[0]);
       const firstBv: string = this.resolveItemBvid(added[0]);
       const needFirstMeta: boolean = added[0].ownerFace === '' || added[0].viewCount <= 0;
       if (firstBv !== '') {

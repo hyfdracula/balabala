@@ -1786,22 +1786,56 @@ export class BiliVideoApi {
     return -1;
   }
 
-  static async reportHeartbeat(bvid: string, cid: number, playedSec: number): Promise<void> {
-    if (PrefsStore.settings().incognitoMode) {
+  static async reportHeartbeat(
+    bvid: string,
+    cid: number,
+    playedSec: number,
+    durationSec: number = 0
+  ): Promise<void> {
+    const incognito: boolean = PrefsStore.settings().incognitoMode;
+    if (bvid !== '') {
+      // 同步记入本地已看去重表（无痕模式仅驻留当次内存不落盘），防止刚看过的视频在 Story / 首页推荐中立即复现
+      PrefsStore.markVideoWatched(BiliHttp.authIdentityTag(), bvid, !incognito);
+    }
+    if (incognito) {
       return;
     }
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '' || bvid === '' || cid <= 0) {
       return;
     }
+    const safePlayed: number = Math.max(0, Math.floor(playedSec));
+    const isFinished: boolean = playedSec < 0 || (durationSec > 0 && (safePlayed + 5) >= Math.floor(durationSec));
+    const progressVal: number = isFinished ? -1 : safePlayed;
+    const aid: number = bvToAv(bvid);
+    if (aid > 0) {
+      // 优先走 B 站官方观看进度接口 /x/v2/history/report（服务端推荐系统依赖该接口过滤已看视频）
+      const histRes: HttpJsonResult = await BiliHttp.postFormJson(
+        BILI_API_BASE + '/x/v2/history/report',
+        {
+          'aid': String(aid),
+          'cid': String(cid),
+          'progress': String(progressVal),
+          'platform': 'android',
+          'csrf': csrf
+        }
+      );
+      if (histRes.ok) {
+        return;
+      }
+    }
+    const hbForm: Record<string, string> = {
+      'bvid': bvid,
+      'cid': String(cid),
+      'played_time': String(progressVal),
+      'csrf': csrf
+    };
+    if (aid > 0) {
+      hbForm['aid'] = String(aid);
+    }
     await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/click-interface/web/heartbeat',
-      {
-        'bvid': bvid,
-        'cid': String(cid),
-        'played_time': String(Math.floor(playedSec)),
-        'csrf': csrf
-      }
+      hbForm
     );
   }
 

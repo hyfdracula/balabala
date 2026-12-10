@@ -41,13 +41,7 @@ const REFILL_DELAY_MS: number = 550;
 const REFILL_IMMEDIATE_DELAY_MS: number = 80;
 
 function itemDedupKey(item: VideoCardItem): string {
-  if (item.bvid !== '') {
-    return item.bvid;
-  }
-  if (item.aid > 0) {
-    return 'aid_' + String(item.aid);
-  }
-  return item.id;
+  return BiliFeedApi.canonicalVideoKey(item);
 }
 
 function cloneVideoCard(src: VideoCardItem, newId: string): VideoCardItem {
@@ -330,6 +324,9 @@ export class HomeRcmdCache {
       if (parsed.version !== INDEX_VERSION) {
         return;
       }
+      if (typeof parsed.nextFreshIdx === 'number' && Number.isFinite(parsed.nextFreshIdx) && parsed.nextFreshIdx >= 1) {
+        HomeRcmdCache.nextFreshIdx = Math.min(9999, Math.floor(parsed.nextFreshIdx));
+      }
       if (Array.isArray(parsed.sets)) {
         const now: number = Date.now();
         for (let i = 0; i < parsed.sets.length && HomeRcmdCache.poolSets.length < MAX_POOL_SETS_WIFI; i++) {
@@ -428,15 +425,7 @@ export class HomeRcmdCache {
   }
 
   private static authIdentityTag(): string {
-    const mid: number = BiliHttp.cookieMid();
-    if (mid > 0) {
-      return 'u_' + String(mid);
-    }
-    if (BiliHttp.hasLoginCookie()) {
-      const sess: string = BiliHttp.getCookie('SESSDATA');
-      return 's_' + md5Hex(sess).substring(0, 8);
-    }
-    return 'guest';
+    return BiliHttp.authIdentityTag();
   }
 
   /** 生成首页快照隔离上下文指纹（隔离账号、推荐源与游客模式，筛选规则由恢复时实时过滤） */
@@ -478,7 +467,7 @@ export class HomeRcmdCache {
 
   static nextFreshIndex(): number {
     const idx: number = HomeRcmdCache.nextFreshIdx;
-    HomeRcmdCache.nextFreshIdx = idx >= 20 ? 1 : (idx + 1);
+    HomeRcmdCache.nextFreshIdx = idx >= 9999 ? 1 : (idx + 1);
     return idx;
   }
 
@@ -636,6 +625,7 @@ export class HomeRcmdCache {
 
     let consumed: VideoCardItem[] | null = null;
     let mutated: boolean = pruned;
+    const recentSeen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
 
     while (HomeRcmdCache.poolSets.length > minSetsToKeep) {
       const candidate: RcmdPoolSet | undefined = HomeRcmdCache.poolSets.shift();
@@ -655,6 +645,9 @@ export class HomeRcmdCache {
           continue;
         }
         if (excludeKeys !== undefined && excludeKeys.has(k)) {
+          continue;
+        }
+        if (recentSeen.has(k)) {
           continue;
         }
         localSeen.add(k);
@@ -1036,9 +1029,9 @@ export class HomeRcmdCache {
     }, 480);
   }
 
-  /** 收集当前屏幕、持久化快照与缓存池中全部活跃视频的去重键 */
+  /** 收集当前屏幕、最近消费批次、缓存池与持久化近期已看记录中的全部去重键 */
   private static collectActiveDedupKeys(extraItems?: VideoCardItem[]): Set<string> {
-    const seen: Set<string> = new Set<string>();
+    const seen: Set<string> = PrefsStore.getRecentSeenKeys('rcmd', BiliHttp.authIdentityTag());
     const addList = (arr: VideoCardItem[]): void => {
       for (let i = 0; i < arr.length; i++) {
         seen.add(itemDedupKey(arr[i]));
@@ -1048,6 +1041,7 @@ export class HomeRcmdCache {
       addList(extraItems);
     }
     addList(HomeRcmdCache.sessionItems);
+    addList(HomeRcmdCache.lastConsumedItems);
     for (let i = 0; i < HomeRcmdCache.poolSets.length; i++) {
       addList(HomeRcmdCache.poolSets[i].items);
     }
@@ -1209,7 +1203,8 @@ export class HomeRcmdCache {
           attempts += 1;
           const idx: number = HomeRcmdCache.nextFreshIndex();
           const targetPerSet: number = Math.max(TARGET_ITEMS_PER_SET, HomeRcmdCache.refillPageSize);
-          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, targetPerSet, false);
+          const activeKeys: Set<string> = HomeRcmdCache.collectActiveDedupKeys();
+          const res: FeedResult = await BiliFeedApi.fetchRecommend(idx, targetPerSet, false, activeKeys);
           if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
             break;
           }
@@ -1222,7 +1217,6 @@ export class HomeRcmdCache {
             break;
           }
 
-          const activeKeys: Set<string> = HomeRcmdCache.collectActiveDedupKeys();
           const uniqueItems: VideoCardItem[] = [];
           const appendUnique = (src: VideoCardItem[]): void => {
             for (let i = 0; i < src.length && uniqueItems.length < MAX_ITEMS_PER_SET; i++) {
@@ -1240,7 +1234,7 @@ export class HomeRcmdCache {
           if (uniqueItems.length < targetPerSet && myGen === HomeRcmdCache.generation &&
             HomeRcmdCache.currentContextKey() === myCtxKey) {
             const topUpIdx: number = HomeRcmdCache.nextFreshIndex();
-            const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet, false);
+            const topUpRes: FeedResult = await BiliFeedApi.fetchRecommend(topUpIdx, targetPerSet, false, activeKeys);
             if (myGen !== HomeRcmdCache.generation || HomeRcmdCache.currentContextKey() !== myCtxKey) {
               break;
             }
@@ -1343,6 +1337,7 @@ export class HomeRcmdCache {
     HomeRcmdCache.inflightDownloads.clear();
     HomeRcmdCache.recentPrefetchHashes = [];
     BiliFeedApi.resetRcmdSession();
+    PrefsStore.clearRecentSeen();
     if (HomeRcmdCache.cacheDirPath !== '') {
       try {
         if (fileIo.accessSync(HomeRcmdCache.cacheDirPath)) {

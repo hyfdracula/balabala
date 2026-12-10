@@ -399,6 +399,7 @@ struct HomeFeedCanvas {
         this.setFeedItems(snap, false);
         this.listEntered = true;
         HomeRcmdCache.setSessionItems(snap);
+        this.markRcmdDisplayed(snap);
         HomeRcmdCache.cacheItemsCoversInBackground(snap);
         LocalMpdServer.shared().preconnectCdn();
         HomeRcmdCache.scheduleRefill(this.recommendPageSize(), snap);
@@ -421,6 +422,7 @@ struct HomeFeedCanvas {
         this.triggerWaveReveal();
         PrefsStore.saveHomeSnapshot(display, HomeRcmdCache.snapshotContextKey());
         HomeRcmdCache.setSessionItems(display);
+        this.markRcmdDisplayed(pooled);
         LocalMpdServer.shared().preconnectCdn();
         HomeRcmdCache.scheduleRefill(this.recommendPageSize(), display);
         return;
@@ -933,24 +935,37 @@ struct HomeFeedCanvas {
   private buildDedupKeySet(list: VideoCardItem[]): Set<string> {
     const set: Set<string> = new Set<string>();
     for (let i = 0; i < list.length; i++) {
-      const it: VideoCardItem = list[i];
-      set.add(it.bvid !== '' ? it.bvid : (it.aid > 0 ? ('aid_' + String(it.aid)) : it.id));
+      set.add(BiliFeedApi.canonicalVideoKey(list[i]));
     }
     return set;
+  }
+
+  private markRcmdDisplayed(items: VideoCardItem[]): void {
+    if (this.tabId !== 'rcmd' || items.length === 0) {
+      return;
+    }
+    const keys: string[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const k: string = BiliFeedApi.canonicalVideoKey(items[i]);
+      if (k !== '') {
+        keys.push(k);
+      }
+    }
+    PrefsStore.markRecentSeen('rcmd', BiliHttp.authIdentityTag(), keys, !PrefsStore.settings().incognitoMode);
   }
 
   private mergeKeepOldRcmd(fresh: VideoCardItem[], oldItems: VideoCardItem[]): VideoCardItem[] {
     const seen: Set<string> = new Set<string>();
     const merged: VideoCardItem[] = [];
     for (let i = 0; i < fresh.length; i++) {
-      const key: string = fresh[i].bvid !== '' ? fresh[i].bvid : fresh[i].id;
+      const key: string = BiliFeedApi.canonicalVideoKey(fresh[i]);
       if (!seen.has(key)) {
         seen.add(key);
         merged.push(fresh[i]);
       }
     }
     for (let i = 0; i < oldItems.length && merged.length < 60; i++) {
-      const key: string = oldItems[i].bvid !== '' ? oldItems[i].bvid : oldItems[i].id;
+      const key: string = BiliFeedApi.canonicalVideoKey(oldItems[i]);
       if (!seen.has(key)) {
         seen.add(key);
         merged.push(oldItems[i]);
@@ -1086,6 +1101,7 @@ struct HomeFeedCanvas {
             PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
           }
           HomeRcmdCache.setSessionItems(this.items);
+          this.markRcmdDisplayed(pooledMore);
           this.pageNum += 1;
           this.errorMsg = '';
           HomeRcmdCache.scheduleRefill(this.recommendPageSize(), this.items, false);
@@ -1147,7 +1163,7 @@ struct HomeFeedCanvas {
             const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
             const freshAdded: VideoCardItem[] = [];
             for (let i = 0; i < pooled.length; i++) {
-              const dk: string = pooled[i].bvid !== '' ? pooled[i].bvid : (pooled[i].aid > 0 ? ('aid_' + String(pooled[i].aid)) : pooled[i].id);
+              const dk: string = BiliFeedApi.canonicalVideoKey(pooled[i]);
               if (!existingKeys.has(dk)) {
                 freshAdded.push(pooled[i]);
               }
@@ -1168,6 +1184,7 @@ struct HomeFeedCanvas {
           }
           PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
           HomeRcmdCache.setSessionItems(this.items);
+          this.markRcmdDisplayed(pooled);
           this.pageNum = 2;
           this.errorMsg = '';
           this.finishRefreshSmoothly();
@@ -1179,7 +1196,8 @@ struct HomeFeedCanvas {
       }
       const idx: number = HomeRcmdCache.nextFreshIndex();
       this.freshIdx = idx;
-      res = await BiliFeedApi.fetchRecommend(idx, this.recommendPageSize(), isRefresh);
+      const rcmdExclude: Set<string> | undefined = this.items.length > 0 ? this.buildDedupKeySet(this.items) : undefined;
+      res = await BiliFeedApi.fetchRecommend(idx, this.recommendPageSize(), isRefresh, rcmdExclude);
     } else if (this.tabId === 'hot') {
       if (subAtStart === 'weekly') {
         res = isRefresh ? await BiliFeedApi.fetchWeeklyLatest() : { items: [], error: '' };
@@ -1222,7 +1240,7 @@ struct HomeFeedCanvas {
           const existingKeys: Set<string> = this.buildDedupKeySet(this.items);
           const freshAdded: VideoCardItem[] = [];
           for (let i = 0; i < res.items.length; i++) {
-            const dk: string = res.items[i].bvid !== '' ? res.items[i].bvid : (res.items[i].aid > 0 ? ('aid_' + String(res.items[i].aid)) : res.items[i].id);
+            const dk: string = BiliFeedApi.canonicalVideoKey(res.items[i]);
             if (!existingKeys.has(dk)) {
               freshAdded.push(res.items[i]);
             }
@@ -1247,6 +1265,7 @@ struct HomeFeedCanvas {
           if (res.degradedToGuest !== true) {
             PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
             HomeRcmdCache.setSessionItems(this.items);
+            this.markRcmdDisplayed(res.items);
           }
           HomeRcmdCache.cacheItemsCoversInBackground(res.items);
           if (res.degradedToGuest !== true) {
@@ -1262,7 +1281,7 @@ struct HomeFeedCanvas {
         const added: VideoCardItem[] = [];
         for (let i = 0; i < res.items.length; i++) {
           const it: VideoCardItem = res.items[i];
-          const dk: string = it.bvid !== '' ? it.bvid : (it.aid > 0 ? ('aid_' + String(it.aid)) : it.id);
+          const dk: string = BiliFeedApi.canonicalVideoKey(it);
           if (!existingKeys.has(dk)) {
             existingKeys.add(dk);
             added.push(it);
@@ -1277,6 +1296,9 @@ struct HomeFeedCanvas {
               PrefsStore.saveHomeSnapshot(this.items, HomeRcmdCache.snapshotContextKey());
             }
             HomeRcmdCache.setSessionItems(this.items);
+            if (added.length > 0) {
+              this.markRcmdDisplayed(added);
+            }
           }
           if (added.length > 0) {
             HomeRcmdCache.cacheItemsCoversInBackground(added);
