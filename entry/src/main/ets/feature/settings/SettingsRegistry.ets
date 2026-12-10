@@ -91,7 +91,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     title: '首页与动态',
     items: [
       { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新策略、沉浸封面、Story 入口与底部独立「听」' },
-      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态过滤、评论排序折叠、回车发送、评论过滤与通用豁免' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态左右滑切 UP、动态过滤、评论排序折叠、回车发送、评论过滤与通用豁免' },
       { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
     ]
   },
@@ -463,9 +463,20 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_dyn_comment',
-    title: '动态与评论（UP 列表 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
+    title: '动态与评论（UP 列表 / 左右滑直接切换 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
     subtitle: '首页与动态 → 动态与评论',
-    keywords: '动态 评论 UP列表 带货 充电 动态视频 排序 楼中楼 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    keywords: '动态 评论 UP列表 左右滑 横滑 滑动 阻尼 松手切换 直接切换 带货 充电 动态视频 排序 楼中楼 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'dyn_filter',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_dyn_swipe_direct',
+    title: '动态左右滑直接切换 UP（去阻尼直接切换 / 松手切换预览）',
+    subtitle: '首页与动态 → 动态与评论 → 动态流交互与过滤',
+    keywords: '动态 UP 动态页 左右滑 横滑 滑动 阻尼 阻尼感 去阻尼 松手 松手切换 直接切换 切UP 切换UP 预览浮标 灵敏度',
     group: '首页与动态',
     route: 'settings_dyn_comment',
     anchorId: 'dyn_filter',

@@ -72,6 +72,7 @@ export struct DynamicTabPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('dynLayout') @Watch('onExternalDynLayout') dynLayout: string = '';
   @StorageLink('dynShowUpBar') dynShowUpBar: boolean = true;
+  @StorageLink('dynSwipeDirectSwitch') dynSwipeDirectSwitch: boolean = PrefsStore.settings().dynSwipeDirectSwitch;
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
@@ -155,6 +156,7 @@ export struct DynamicTabPage {
   private lastHorizBarTouchAt: number = 0;
   private lastHorizSwipeEndAt: number = 0;
   private lastRawDragX: number = 0;
+  private dragCommittedInGesture: boolean = false;
   private estMaxColH: number = 0;
   private nextOffset: string = '';
   private hasMore: boolean = false;
@@ -563,6 +565,7 @@ export struct DynamicTabPage {
   private resetDragVisualState(): void {
     this.dragActive = false;
     this.dragArmed = false;
+    this.dragCommittedInGesture = false;
     this.dragDirection = 0;
     this.dragOffsetX = 0;
     this.exitingDragX = 0;
@@ -570,7 +573,7 @@ export struct DynamicTabPage {
   }
 
   private isSwipeClickBlocked(): boolean {
-    return this.dragActive || (Date.now() - this.lastHorizSwipeEndAt) < 220;
+    return this.dragActive || this.dragCommittedInGesture || (Date.now() - this.lastHorizSwipeEndAt) < 220;
   }
 
   private markHorizBarTouch(ev: TouchEvent): void {
@@ -588,6 +591,10 @@ export struct DynamicTabPage {
     return Math.min(82, Math.max(54, this.winWidthVp * 0.17));
   }
 
+  private directSwipeCommitThresholdVp(): number {
+    return Math.min(54, Math.max(34, this.winWidthVp * 0.11));
+  }
+
   private targetIndexForDragDir(dir: number): number {
     if (dir > 0) {
       return this.selectedUpIdx < this.upList.length ? (this.selectedUpIdx + 1) : -1;
@@ -599,7 +606,7 @@ export struct DynamicTabPage {
   }
 
   private dragPaneOpacity(): number {
-    if (!this.dragActive) {
+    if (!this.dragActive || this.dynSwipeDirectSwitch) {
       return 1;
     }
     const targetIdx: number = this.targetIndexForDragDir(this.dragDirection);
@@ -641,6 +648,7 @@ export struct DynamicTabPage {
     if (!this.loggedIn || this.upList.length === 0 || this.horizBarTouchActive || this.commentSheetOpen || this.composeSheetOpen) {
       return;
     }
+    this.dragCommittedInGesture = false;
     this.dragActive = true;
     this.dragArmed = false;
     this.lastRawDragX = Number.isFinite(ev.offsetX) ? ev.offsetX : 0;
@@ -648,7 +656,7 @@ export struct DynamicTabPage {
   }
 
   private updateHorizSwipeDrag(rawX: number): void {
-    if (!this.dragActive) {
+    if (!this.dragActive || this.dragCommittedInGesture) {
       return;
     }
     const safeX: number = Number.isFinite(rawX) ? rawX : 0;
@@ -664,6 +672,23 @@ export struct DynamicTabPage {
     const targetIdx: number = this.targetIndexForDragDir(dir);
     if (targetIdx >= 0) {
       const absX: number = Math.abs(safeX);
+      if (dir > 0 && this.upHasMore && !this.loadingMoreUps && targetIdx >= Math.max(1, this.upList.length - 3)) {
+        void this.loadMoreUps();
+      }
+      if (this.dynSwipeDirectSwitch) {
+        // 去阻尼直接切换：1:1 跟手平移，达到阈值即刻切换至目标 UP 主（无需等待松手，单次手势只触发一次）
+        this.dragOffsetX = safeX;
+        this.dragArmed = false;
+        if (absX >= this.directSwipeCommitThresholdVp()) {
+          const curDragX: number = Math.max(-96, Math.min(96, safeX));
+          this.dragCommittedInGesture = true;
+          this.dragActive = false;
+          this.dragDirection = 0;
+          this.lastHorizSwipeEndAt = Date.now();
+          this.selectUpIndex(targetIdx, curDragX);
+        }
+        return;
+      }
       const damped: number = absX <= 120
         ? (absX * 0.78)
         : (93.6 + Math.min(64, (absX - 120) * 0.34));
@@ -675,11 +700,8 @@ export struct DynamicTabPage {
           Haptics.soft();
         }
       }
-      if (dir > 0 && this.upHasMore && !this.loadingMoreUps && targetIdx >= Math.max(1, this.upList.length - 3)) {
-        void this.loadMoreUps();
-      }
     } else {
-      const rubber: number = Math.min(34, Math.abs(safeX) * 0.22);
+      const rubber: number = Math.min(this.dynSwipeDirectSwitch ? 28 : 34, Math.abs(safeX) * 0.22);
       this.dragOffsetX = safeX < 0 ? -rubber : rubber;
       this.dragArmed = false;
       if (dir > 0 && this.upHasMore && !this.loadingMoreUps) {
@@ -689,6 +711,11 @@ export struct DynamicTabPage {
   }
 
   private handleHorizSwipeEnd(ev: GestureEvent | null): void {
+    if (this.dragCommittedInGesture) {
+      this.dragCommittedInGesture = false;
+      this.lastHorizSwipeEndAt = Date.now();
+      return;
+    }
     if (!this.dragActive) {
       return;
     }
@@ -703,12 +730,16 @@ export struct DynamicTabPage {
     const dir: number = rawX < -4 ? 1 : (rawX > 4 ? -1 : prevDir);
     const targetIdx: number = this.targetIndexForDragDir(dir);
     const reversedFlick: boolean = (dir > 0 && vx > 260) || (dir < 0 && vx < -260);
-    const distHit: boolean = Math.abs(rawX) >= this.swipeCommitThresholdVp() && !reversedFlick;
-    const sameDirFlick: boolean = (dir > 0 && vx <= -300 && rawX <= -20) || (dir < 0 && vx >= 300 && rawX >= 20);
+    const commitDist: number = this.dynSwipeDirectSwitch ? this.directSwipeCommitThresholdVp() : this.swipeCommitThresholdVp();
+    const distHit: boolean = Math.abs(rawX) >= commitDist && !reversedFlick;
+    const minFlickVx: number = this.dynSwipeDirectSwitch ? 260 : 300;
+    const minFlickDist: number = this.dynSwipeDirectSwitch ? 16 : 20;
+    const sameDirFlick: boolean = (dir > 0 && vx <= -minFlickVx && rawX <= -minFlickDist) ||
+      (dir < 0 && vx >= minFlickVx && rawX >= minFlickDist);
 
     if (ev !== null && targetIdx >= 0 && (distHit || sameDirFlick)) {
       this.dragDirection = 0;
-      this.selectUpIndex(targetIdx, curDragX);
+      this.selectUpIndex(targetIdx, Math.max(-96, Math.min(96, curDragX)));
       return;
     }
 
@@ -762,7 +793,7 @@ export struct DynamicTabPage {
   }
 
   private onExternalResetUp(): void {
-    if (this.dynResetUpTick > 0 && this.selectedMid > 0) {
+    if (this.dynResetUpTick > 0 && (this.selectedMid > 0 || this.selectedUpIdx > 0)) {
       this.selectUpIndex(0);
     }
   }
@@ -886,6 +917,7 @@ export struct DynamicTabPage {
       this.upOffset = '';
       this.selectedUpIdx = 0;
       this.selectedMid = 0;
+      this.syncTopBarState();
       this.errorMsg = '';
       this.setDynamicItems([]);
       this.loading = false;
@@ -2040,10 +2072,11 @@ export struct DynamicTabPage {
     }
   }
 
-  /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（支持亮暗双主题与经典实色皮肤） */
+  /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（支持亮暗双主题与经典实色皮肤；直接切换模式下仅保留边界提示） */
   @Builder
   swipePreviewOverlay() {
-    if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12) {
+    if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12 &&
+      (!this.dynSwipeDirectSwitch || this.targetIndexForDragDir(this.dragDirection) < 0)) {
       Row() {
         Row({ space: 8 }) {
           if (this.dragDirection < 0) {

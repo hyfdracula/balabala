@@ -304,14 +304,21 @@ export struct SettingsDynCommentPage {
             Column({ space: 10 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
-              // 1. 动态流过滤
-              SettingsGroupTitle({ label: '动态流过滤' })
+              // 1. 动态流交互与过滤
+              SettingsGroupTitle({ label: '动态流交互与过滤' })
               Column() {
                 SettingsToggleRow({
                   title: '显示 UP 列表',
                   subtitle: '在动态页顶部显示直播、全部动态与关注的 UP 列表',
                   isOn: this.cfg.dynShowUpBar,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '动态左右滑直接切换 UP',
+                  subtitle: '开启后去阻尼并滑过阈值直接切换；关闭则保留阻尼预览浮标与松手切换（拉回可取消）',
+                  isOn: this.cfg.dynSwipeDirectSwitch,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynSwipeDirectSwitch = v; }); }
                 })
                 SettingsDivider()
                 SettingsToggleRow({

@@ -704,7 +704,8 @@ export struct ShellTopBar {
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
             if (this.dynSelectedMid > 0) {
-              AppStorage.setOrCreate('dynResetUpTick', Date.now());
+              const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
+              AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
             }
           }
         })
@@ -787,7 +788,8 @@ export struct ShellTopBar {
             leadingSymbol: $r('sys.symbol.chevron_left'),
             accentText: true,
             onTap: () => {
-              AppStorage.setOrCreate('dynResetUpTick', Date.now());
+              const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
+              AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
             }
           })
           GlassSymbolButton({

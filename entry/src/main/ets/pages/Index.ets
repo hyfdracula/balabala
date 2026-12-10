@@ -348,12 +348,19 @@ struct Index {
     if (this.stack.size() > 0) {
       return false;
     }
+    const homeFallback: number = resolveFirstVisiblePrimaryTab(
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+    );
+    const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
+    // 动态页查看单个 UP 主动态时（含左右滑动切换进入），按返回直接回到总动态页（全部动态）
+    const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
+    if (curTab === 1 && dynMid > 0) {
+      const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
+      AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
+      return true;
+    }
     // 对齐 PiliNara「返回时直接退出」：关闭时在非首项页签按返回先回到首个可见主页签
     if (!PrefsStore.settings().backExitDirect) {
-      const homeFallback: number = resolveFirstVisiblePrimaryTab(
-        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
-      );
-      const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
       if (curTab !== homeFallback) {
         Haptics.soft();
         AppStorage.setOrCreate('shellTab', homeFallback);
@@ -382,11 +389,17 @@ struct Index {
       this.stack.pop();
       return;
     }
+    const homeFallback: number = resolveFirstVisiblePrimaryTab(
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+    );
+    const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
+    const dynMid: number = AppStorage.get<number>('dynSelectedMid') ?? 0;
+    if (curTab === 1 && dynMid > 0) {
+      const prevTick: number = AppStorage.get<number>('dynResetUpTick') ?? 0;
+      AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
+      return;
+    }
     if (!fromAltLeft) {
-      const homeFallback: number = resolveFirstVisiblePrimaryTab(
-        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
-      );
-      const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
       if (curTab !== homeFallback) {
         Haptics.soft();
         AppStorage.setOrCreate('shellTab', homeFallback);

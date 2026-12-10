@@ -400,6 +400,7 @@ export interface AppSettings extends DockCustomSnapshot {
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
   dynLayout: string; // '' (自动: 平板多列/手机大卡) | 'list' | 'grid2' | 'grid3' | 'large'
   dynShowUpBar: boolean;
+  dynSwipeDirectSwitch: boolean; // 动态页左右滑动切 UP 主去阻尼直接切换（关闭保留阻尼预览与松手切换）
   blockGoodsDyn: boolean;
   blockChargeDyn: boolean;
   blockDynVideo: boolean;
@@ -692,6 +693,7 @@ export function defaultAppSettings(): AppSettings {
 
     dynLayout: '',
     dynShowUpBar: true,
+    dynSwipeDirectSwitch: true,
     blockGoodsDyn: false,
     blockChargeDyn: false,
     blockDynVideo: false,
@@ -1779,6 +1781,7 @@ export class PrefsStore {
           ? rawDynLayout
           : '';
         out.dynShowUpBar = mergeBool('dynShowUpBar', def.dynShowUpBar);
+        out.dynSwipeDirectSwitch = mergeBool('dynSwipeDirectSwitch', def.dynSwipeDirectSwitch);
         out.blockGoodsDyn = mergeBool('blockGoodsDyn', def.blockGoodsDyn);
         out.blockChargeDyn = mergeBool('blockChargeDyn', def.blockChargeDyn);
         out.blockDynVideo = mergeBool('blockDynVideo', def.blockDynVideo);
@@ -2197,6 +2200,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('immersiveCoverAutoPlay', cfg.immersiveCoverAutoPlay);
     AppStorage.setOrCreate('dynLayout', cfg.dynLayout);
     AppStorage.setOrCreate('dynShowUpBar', cfg.dynShowUpBar);
+    AppStorage.setOrCreate('dynSwipeDirectSwitch', cfg.dynSwipeDirectSwitch);
     AppStorage.setOrCreate('showVipBadge', cfg.showVipBadge);
     AppStorage.setOrCreate('simpleSettingsMode', cfg.simpleSettingsMode);
     AppStorage.setOrCreate('simpleMineShowMessage', cfg.simpleMineVisibleIds.indexOf('mine_message') >= 0);
