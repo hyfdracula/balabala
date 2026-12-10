@@ -395,6 +395,8 @@ export interface AppSettings extends DockCustomSnapshot {
   audioQualityPref: number; // 0 跟随默认音质 | 30251 Hi-Res | 30250 杜比 | 30280 192K | 30232 132K | 30216 64K
   autoStoryForPortraitVideo: boolean; // 兼容旧字段（已与 storyAutoVertical 合并同步）
   storyDanmakuOn: boolean; // Story 竖屏连刷弹幕开关
+  storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
+  storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
   homeFilter: HomeFilterConfig;
 
@@ -690,6 +692,8 @@ export function defaultAppSettings(): AppSettings {
     audioQualityPref: 0,
     autoStoryForPortraitVideo: true,
     storyDanmakuOn: false,
+    storyTwoFingerImmersive: false,
+    storyHideImmersiveBtn: false,
     storyCommentExpandMode: 'auto',
     homeFilter: defaultHomeFilterConfig(),
 
@@ -1743,6 +1747,10 @@ export class PrefsStore {
         }
         out.autoStoryForPortraitVideo = out.storyAutoVertical;
         out.storyDanmakuOn = mergeBool('storyDanmakuOn', def.storyDanmakuOn);
+        out.storyTwoFingerImmersive = mergeBool('storyTwoFingerImmersive', def.storyTwoFingerImmersive);
+        out.storyHideImmersiveBtn = out.storyTwoFingerImmersive
+          ? mergeBool('storyHideImmersiveBtn', def.storyHideImmersiveBtn)
+          : false;
         const rawStoryCmtExp: string = mergeStr('storyCommentExpandMode', def.storyCommentExpandMode);
         out.storyCommentExpandMode = (rawStoryCmtExp === 'full' || rawStoryCmtExp === 'half')
           ? rawStoryCmtExp
@@ -2133,6 +2141,9 @@ export class PrefsStore {
     next.defaultQuality = next.wifiQuality;
     next.reduceMotion = next.motionMode === MOTION_CLASSIC;
     next.autoStoryForPortraitVideo = next.storyAutoVertical;
+    if (!next.storyTwoFingerImmersive) {
+      next.storyHideImmersiveBtn = false;
+    }
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
@@ -2226,6 +2237,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
+    AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
+    AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);

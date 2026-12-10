@@ -341,6 +341,13 @@ export struct SettingsPlayerPage {
     return '常显底部细条';
   }
 
+  private storyImmersiveTriggerSummary(): string {
+    if (!this.cfg.storyTwoFingerImmersive) {
+      return '仅顶部按钮';
+    }
+    return this.cfg.storyHideImmersiveBtn ? '仅双指长按' : '按钮 + 双指长按';
+  }
+
   private refreshNetworkStatus(): void {
     this.netKindLabel = NetUtil.getNetworkKindLabel();
     this.netCellular = NetUtil.isCellular();
@@ -1282,6 +1289,15 @@ export struct SettingsPlayerPage {
                 subtitle: '打开竖屏视频自动进入上下滑沉浸连刷，关闭后保持普通播放页（平板/折叠展开态自动分栏）',
                 isOn: this.cfg.storyAutoVertical,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: 'Story 双指长按切换沉浸',
+                subtitle: '前往「手势操控」开启双指长按切换纯净沉浸，或按需隐藏右上角眼睛按钮',
+                valueText: this.storyImmersiveTriggerSummary(),
+                onTap: () => {
+                  this.stack.pushPathByName('settings_gesture', makeSettingsAnchorParam('story_gesture'));
+                }
               })
               SettingsDivider()
               SettingsToggleRow({

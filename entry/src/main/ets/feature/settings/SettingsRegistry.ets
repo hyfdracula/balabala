@@ -83,7 +83,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
     items: [
       { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、进度条、Story 连刷、小窗、画质与线路' },
       { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
-      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放与智感握姿' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放、Story 双指长按沉浸与智感握姿' },
       { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
     ]
   },
@@ -425,6 +425,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: 'settings_gesture',
     anchorId: 'preset',
     basic: false,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_story_two_finger_immersive',
+    title: 'Story 双指长按切换纯净沉浸（保留原按钮 / 可选隐藏顶部按钮）',
+    subtitle: '播放与手势 → 手势操控 → Story 竖屏连刷',
+    keywords: 'Story story 竖屏 连刷 沉浸 纯净沉浸 纯净 双指 双指长按 长按 眼睛 沉浸按钮 隐藏沉浸按钮 手势',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'story_gesture',
+    basic: true,
     simpleId: 'gesture'
   },
   {

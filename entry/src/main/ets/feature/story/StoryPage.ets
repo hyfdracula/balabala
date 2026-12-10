@@ -74,6 +74,10 @@ import {
 } from '../player/PlayerMediaSheets';
 
 const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
+const STORY_TWO_FINGER_HOLD_MS: number = 450;
+const STORY_TWO_FINGER_MAX_MOVE_VP: number = 18;
+const STORY_TWO_FINGER_MAX_PINCH_DELTA_VP: number = 12;
+const STORY_TWO_FINGER_SUPPRESS_MS: number = 320;
 
 function storyQualityLabel(qn: number): string {
   if (qn >= 127) {
@@ -302,6 +306,8 @@ export struct StoryPage {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
+  @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -477,6 +483,9 @@ export struct StoryPage {
 
   private onWindowRotatingChange(): void {
     if (this.pageDisposed || this.windowRotating) {
+      if (this.windowRotating) {
+        this.resetTwoFingerImmersiveState();
+      }
       return;
     }
     if (this.pureImmersiveMode && this.pageActive && !this.appBackgrounded) {
@@ -564,6 +573,19 @@ export struct StoryPage {
   private panSeekStartOffsetX: number = 0;
   private heartSeq: number = 0;
   private lastResumeTapMs: number = 0;
+  private twoFingerHoldTimer: number = -1;
+  private activeFingerCount: number = 0;
+  private twoFingerActive: boolean = false;
+  private twoFingerTriggered: boolean = false;
+  private storyPinching: boolean = false;
+  private twoFingerSuppressUntilMs: number = 0;
+  private twoFingerId0: number = -1;
+  private twoFingerId1: number = -1;
+  private twoFingerAnchorX0: number = 0;
+  private twoFingerAnchorY0: number = 0;
+  private twoFingerAnchorX1: number = 0;
+  private twoFingerAnchorY1: number = 0;
+  private twoFingerAnchorDist: number = 0;
 
   private activeSlot(): StoryPlayerSlot | null {
     if (this.activeSlotId !== '') {
@@ -809,6 +831,237 @@ export struct StoryPage {
       clearTimeout(this.singleTapTimer);
       this.singleTapTimer = -1;
     }
+  }
+
+  private clearTwoFingerHoldTimer(): void {
+    if (this.twoFingerHoldTimer >= 0) {
+      clearTimeout(this.twoFingerHoldTimer);
+      this.twoFingerHoldTimer = -1;
+    }
+  }
+
+  private resetTwoFingerImmersiveState(): void {
+    this.clearTwoFingerHoldTimer();
+    this.activeFingerCount = 0;
+    this.twoFingerActive = false;
+    this.twoFingerTriggered = false;
+    this.storyPinching = false;
+    this.twoFingerId0 = -1;
+    this.twoFingerId1 = -1;
+  }
+
+  private isAnyStorySheetOpen(): boolean {
+    return this.commentSheetOpen ||
+      this.favSheetOpen ||
+      this.dmComposeOpen ||
+      this.dmSettingsSheetOpen ||
+      this.qualitySheetOpen;
+  }
+
+  private shouldBlockSingleFingerForTwoFinger(): boolean {
+    if (!this.storyTwoFingerImmersive) {
+      return false;
+    }
+    return this.activeFingerCount >= 2 ||
+      this.twoFingerActive ||
+      this.twoFingerTriggered ||
+      Date.now() < this.twoFingerSuppressUntilMs;
+  }
+
+  private touchPointX(t: TouchObject): number {
+    return Number.isFinite(t.x) ? t.x : t.windowX;
+  }
+
+  private touchPointY(t: TouchObject): number {
+    return Number.isFinite(t.y) ? t.y : t.windowY;
+  }
+
+  private collectActiveTouches(ev: TouchEvent): TouchObject[] {
+    const out: TouchObject[] = [];
+    if (ev.type === TouchType.Cancel || ev.touches === undefined || ev.touches.length === 0) {
+      return out;
+    }
+    if (ev.type === TouchType.Up) {
+      const liftedIds: Set<number> = new Set<number>();
+      if (ev.changedTouches !== undefined) {
+        for (let i = 0; i < ev.changedTouches.length; i++) {
+          liftedIds.add(ev.changedTouches[i].id);
+        }
+      }
+      for (let i = 0; i < ev.touches.length; i++) {
+        const t: TouchObject = ev.touches[i];
+        if (t.type !== TouchType.Up && t.type !== TouchType.Cancel && !liftedIds.has(t.id)) {
+          out.push(t);
+        }
+      }
+      return out;
+    }
+    for (let i = 0; i < ev.touches.length; i++) {
+      const t: TouchObject = ev.touches[i];
+      if (t.type !== TouchType.Up && t.type !== TouchType.Cancel) {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Story 双指长按切换纯净沉浸状态机：
+   * - 仅在开启设置「storyTwoFingerImmersive」时激活，默认关闭对现有手势零影响；
+   * - 精确追踪双指按下锚点与双指间距，保持静止 >= 450ms（单指漂移 <= 18vp 且双指间距变化 < 12vp）才触发切换；
+   * - 一旦间距变化达到捏合阈值或单指位移超限立即让位于双指捏合 / 滑屏，并与单指长按倍速、横滑进度、单击/双击点赞严格互斥。
+   */
+  private handleTwoFingerImmersiveTouch(ev: TouchEvent): void {
+    if (!this.storyTwoFingerImmersive) {
+      if (this.twoFingerHoldTimer >= 0 || this.activeFingerCount > 0 || this.twoFingerActive || this.twoFingerTriggered) {
+        this.resetTwoFingerImmersiveState();
+      }
+      return;
+    }
+    if (ev.type === TouchType.Cancel) {
+      this.resetTwoFingerImmersiveState();
+      return;
+    }
+    const active: TouchObject[] = this.collectActiveTouches(ev);
+    const count: number = active.length;
+    const prevCount: number = this.activeFingerCount;
+    this.activeFingerCount = count;
+
+    if (count === 0) {
+      this.clearTwoFingerHoldTimer();
+      if (this.twoFingerTriggered || this.twoFingerActive || this.storyPinching) {
+        const suppressMs: number = this.twoFingerTriggered ? STORY_TWO_FINGER_SUPPRESS_MS : 180;
+        this.twoFingerSuppressUntilMs = Math.max(this.twoFingerSuppressUntilMs, Date.now() + suppressMs);
+      }
+      this.twoFingerActive = false;
+      this.twoFingerTriggered = false;
+      this.storyPinching = false;
+      this.twoFingerId0 = -1;
+      this.twoFingerId1 = -1;
+      return;
+    }
+
+    if (count === 1) {
+      this.clearTwoFingerHoldTimer();
+      if (ev.type === TouchType.Down && prevCount === 0) {
+        this.twoFingerActive = false;
+        this.twoFingerTriggered = false;
+        this.storyPinching = false;
+        this.twoFingerId0 = -1;
+        this.twoFingerId1 = -1;
+      } else if (this.twoFingerTriggered) {
+        this.twoFingerSuppressUntilMs = Math.max(this.twoFingerSuppressUntilMs, Date.now() + STORY_TWO_FINGER_SUPPRESS_MS);
+      }
+      return;
+    }
+
+    if (count >= 3) {
+      this.twoFingerActive = true;
+      this.clearTwoFingerHoldTimer();
+      return;
+    }
+
+    // count === 2
+    if (this.longPressBoosting) {
+      this.clearTwoFingerHoldTimer();
+      return;
+    }
+    this.twoFingerActive = true;
+    this.clearSingleTapTimer();
+    if (this.twoFingerTriggered || this.storyPinching || this.vrPinching ||
+      this.isPanSeeking || this.vrPanning || this.playError !== '' ||
+      this.heroActive || this.heroPopFrozen || this.isAnyStorySheetOpen()) {
+      this.clearTwoFingerHoldTimer();
+      return;
+    }
+
+    if (ev.type === TouchType.Down && prevCount < 2) {
+      const t0: TouchObject = active[0];
+      const t1: TouchObject = active[1];
+      const x0: number = this.touchPointX(t0);
+      const y0: number = this.touchPointY(t0);
+      const x1: number = this.touchPointX(t1);
+      const y1: number = this.touchPointY(t1);
+      this.twoFingerId0 = t0.id;
+      this.twoFingerId1 = t1.id;
+      this.twoFingerAnchorX0 = x0;
+      this.twoFingerAnchorY0 = y0;
+      this.twoFingerAnchorX1 = x1;
+      this.twoFingerAnchorY1 = y1;
+      this.twoFingerAnchorDist = Math.hypot(x1 - x0, y1 - y0);
+      this.clearTwoFingerHoldTimer();
+      this.twoFingerHoldTimer = setTimeout(() => {
+        this.twoFingerHoldTimer = -1;
+        if (this.pageDisposed || !this.pageActive || !this.storyTwoFingerImmersive) {
+          return;
+        }
+        if (this.activeFingerCount !== 2 || this.twoFingerTriggered || this.storyPinching ||
+          this.vrPinching || this.longPressBoosting || this.isPanSeeking || this.vrPanning ||
+          this.playError !== '' || this.heroActive || this.heroPopFrozen || this.isAnyStorySheetOpen()) {
+          return;
+        }
+        this.twoFingerTriggered = true;
+        this.twoFingerSuppressUntilMs = Date.now() + STORY_TWO_FINGER_SUPPRESS_MS;
+        this.clearSingleTapTimer();
+        this.setPureImmersiveMode(!this.pureImmersiveMode, true);
+      }, STORY_TWO_FINGER_HOLD_MS);
+    } else if (ev.type === TouchType.Move && this.twoFingerHoldTimer >= 0) {
+      let t0: TouchObject | null = null;
+      let t1: TouchObject | null = null;
+      for (let i = 0; i < active.length; i++) {
+        const cur: TouchObject = active[i];
+        if (cur.id === this.twoFingerId0) {
+          t0 = cur;
+        } else if (cur.id === this.twoFingerId1) {
+          t1 = cur;
+        }
+      }
+      if (t0 === null || t1 === null) {
+        this.clearTwoFingerHoldTimer();
+        return;
+      }
+      const x0: number = this.touchPointX(t0);
+      const y0: number = this.touchPointY(t0);
+      const x1: number = this.touchPointX(t1);
+      const y1: number = this.touchPointY(t1);
+      const dx0: number = x0 - this.twoFingerAnchorX0;
+      const dy0: number = y0 - this.twoFingerAnchorY0;
+      const dx1: number = x1 - this.twoFingerAnchorX1;
+      const dy1: number = y1 - this.twoFingerAnchorY1;
+      const maxMoveSq: number = STORY_TWO_FINGER_MAX_MOVE_VP * STORY_TWO_FINGER_MAX_MOVE_VP;
+      const curDist: number = Math.hypot(x1 - x0, y1 - y0);
+      if ((dx0 * dx0 + dy0 * dy0) > maxMoveSq ||
+        (dx1 * dx1 + dy1 * dy1) > maxMoveSq ||
+        Math.abs(curDist - this.twoFingerAnchorDist) >= STORY_TWO_FINGER_MAX_PINCH_DELTA_VP) {
+        this.clearTwoFingerHoldTimer();
+      }
+    }
+  }
+
+  private judgeStoryStageGesture(event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult {
+    if (!this.storyTwoFingerImmersive) {
+      return GestureJudgeResult.CONTINUE;
+    }
+    const gType: GestureControl.GestureType = current.getType();
+    const fingerCount: number = Math.max(
+      this.activeFingerCount,
+      event.fingerList !== undefined ? event.fingerList.length : 0
+    );
+    const now: number = Date.now();
+    if (gType === GestureControl.GestureType.LONG_PRESS_GESTURE) {
+      if (fingerCount >= 2 || this.twoFingerActive || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+        return GestureJudgeResult.REJECT;
+      }
+    } else if (gType === GestureControl.GestureType.PAN_GESTURE) {
+      if (fingerCount >= 2 || this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+        return GestureJudgeResult.REJECT;
+      }
+    } else if (gType === GestureControl.GestureType.PINCH_GESTURE) {
+      if (this.twoFingerTriggered || now < this.twoFingerSuppressUntilMs) {
+        return GestureJudgeResult.REJECT;
+      }
+    }
+    return GestureJudgeResult.CONTINUE;
   }
 
   private clearStallWatchdog(): void {
@@ -1752,11 +2005,15 @@ export struct StoryPage {
    * - 严格限制上移后画面顶部不侵入状态栏安全区（topInset），并受舞台高度 11% 上限约束，兼顾平板、折叠屏与分屏小窗；
    * - 双指捏合切入全屏铺满模式（storyFillMode）或视频本身已占满舞台高度时自动归零，零裁切零拉伸。
    */
-  private setPureImmersiveMode(on: boolean): void {
+  private setPureImmersiveMode(on: boolean, fromGesture: boolean = false): void {
     if (this.pureImmersiveMode === on) {
       return;
     }
-    Haptics.tick();
+    if (fromGesture) {
+      Haptics.confirm();
+    } else {
+      Haptics.tick();
+    }
     this.pureImmersiveMode = on;
     if (on) {
       this.commentSheetOpen = false;
@@ -1766,7 +2023,9 @@ export struct StoryPage {
       this.dmSettingsSheetOpen = false;
       this.qualitySheetOpen = false;
       SafeArea.enterImmersiveBars(this.immersiveBarToken);
-      Toast.info('纯净沉浸模式：暂停或按返回键退出');
+      Toast.info(this.storyTwoFingerImmersive
+        ? '纯净沉浸模式：双指长按、暂停或按返回键退出'
+        : '纯净沉浸模式：暂停或按返回键退出');
     } else {
       SafeArea.leaveImmersiveBars(this.immersiveBarToken);
       Toast.info('已退出纯净沉浸模式');
@@ -2200,6 +2459,7 @@ export struct StoryPage {
     this.ensureSlideMeta(targetItem);
     this.syncCommentsForSlideSwitch(targetItem);
     this.clearSingleTapTimer();
+    this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.lastResumeTapMs = 0;
@@ -2408,6 +2668,9 @@ export struct StoryPage {
   }
 
   private handleStageTap(): void {
+    if (this.shouldBlockSingleFingerForTwoFinger()) {
+      return;
+    }
     if (this.playError !== '') {
       this.clearSingleTapTimer();
       Haptics.tap();
@@ -3358,6 +3621,7 @@ export struct StoryPage {
     AiCommentGuard.invalidateScope(this.aiMainScopeKey);
     AiCommentGuard.invalidateScope(this.aiSubScopeKey);
     this.clearSingleTapTimer();
+    this.resetTwoFingerImmersiveState();
     this.clearStallWatchdog();
     this.clearPendingNextPrefetch();
     this.clearVrFovHudTimer();
@@ -5167,26 +5431,28 @@ export struct StoryPage {
             this.qualitySheetOpen = true;
           })
 
-          // 纯净沉浸图标按钮（仅保留眼睛图标，置于清晰度后方）
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.eye_slash'))
-              .fontSize(14)
-              .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+          // 纯净沉浸图标按钮（默认常驻；开启双指长按切换沉浸且手动勾选隐藏按钮时收起，暂停后仍保留「退出纯净」兜底）
+          if (!(this.storyTwoFingerImmersive && this.storyHideImmersiveBtn)) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.eye_slash'))
+                .fontSize(14)
+                .fontColor([Mat.videoCtrlIcon(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
+            .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+            .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
+            .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+            .flexShrink(0)
+            .accessibilityText('纯净沉浸模式')
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.setPureImmersiveMode(true);
+            })
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor(Mat.videoCtrlBg(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, '#59000000'))
-          .backgroundEffect(Mat.videoCtrlEffect(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
-          .border(Mat.videoCtrlBorder(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
-          .shadow(Mat.videoCtrlShadow(this.isStoryControlsImmersiveActive(), inScope, this.materialQuality))
-          .systemMaterial(Mat.videoCtrl(this.isStoryControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-          .flexShrink(0)
-          .accessibilityText('纯净沉浸模式')
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-          .onClick(() => {
-            this.setPureImmersiveMode(true);
-          })
         }
       }
       .width('100%')
@@ -6738,12 +7004,13 @@ export struct StoryPage {
                     .hitTestBehavior(HitTestMode.None)
                 }
 
-                // 全屏竖屏交互热区：单击暂停、双击飘心点赞、长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)，丝滑兼容 Swiper 上下切视频
+                // 全屏竖屏交互热区：单击暂停、双击飘心点赞、单指长按 2x 调速/上滑锁定、横滑调进度(+上滑取消)、双指捏合铺满、可选双指长按切换沉浸
                 Row()
                   .width('100%')
                   .height('100%')
                   .backgroundColor('#01000000')
                   .onTouch((ev: TouchEvent) => {
+                    this.handleTwoFingerImmersiveTouch(ev);
                     if (ev.touches.length === 0) {
                       return;
                     }
@@ -6791,11 +7058,14 @@ export struct StoryPage {
                       }
                     }
                   })
+                  .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                    return this.judgeStoryStageGesture(event, current);
+                  })
                   .gesture(
                     GestureGroup(GestureMode.Parallel,
                       LongPressGesture({ repeat: false, duration: 320 })
                         .onAction(() => {
-                          if (!this.isPlaying || this.playError !== '') {
+                          if (!this.isPlaying || this.playError !== '' || this.shouldBlockSingleFingerForTwoFinger()) {
                             return;
                           }
                           this.clearSingleTapTimer();
@@ -6873,7 +7143,7 @@ export struct StoryPage {
                         }),
                       PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
                         .onActionStart((e: GestureEvent) => {
-                          if (this.longPressBoosting || this.vrPinching) {
+                          if (this.longPressBoosting || this.vrPinching || this.shouldBlockSingleFingerForTwoFinger()) {
                             return;
                           }
                           if (this.activeSlideVrOn && idx === this.currentIndex) {
@@ -6967,6 +7237,11 @@ export struct StoryPage {
                         }),
                       PinchGesture({ fingers: 2, distance: 12 })
                         .onActionStart(() => {
+                          if (this.twoFingerTriggered) {
+                            return;
+                          }
+                          this.storyPinching = true;
+                          this.clearTwoFingerHoldTimer();
                           if (this.activeSlideVrOn && idx === this.currentIndex) {
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (slot !== null && slot.vrCtrl !== null) {
@@ -6978,6 +7253,9 @@ export struct StoryPage {
                           }
                         })
                         .onActionUpdate((e: GestureEvent) => {
+                          if (this.twoFingerTriggered) {
+                            return;
+                          }
                           if (this.vrPinching && this.activeSlideVrOn && idx === this.currentIndex) {
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (slot !== null && slot.vrCtrl !== null && Number.isFinite(e.scale) && e.scale > 0) {
@@ -6987,6 +7265,14 @@ export struct StoryPage {
                           }
                         })
                         .onActionEnd((e: GestureEvent) => {
+                          this.storyPinching = false;
+                          if (this.twoFingerTriggered) {
+                            if (this.vrPinching) {
+                              this.vrPinching = false;
+                              this.showVrFovHud(false);
+                            }
+                            return;
+                          }
                           if (this.vrPinching) {
                             this.vrPinching = false;
                             this.showVrFovHud(false);
@@ -7008,6 +7294,7 @@ export struct StoryPage {
                           }
                         })
                         .onActionCancel(() => {
+                          this.storyPinching = false;
                           if (this.vrPinching) {
                             this.vrPinching = false;
                             this.showVrFovHud(false);
@@ -7019,17 +7306,23 @@ export struct StoryPage {
                     this.handleStageTap();
                   })
 
-                // 360° 全景「自由拖」锁定层：锁定上下切屏后支持单指全向 360° 水平+俯仰拖曳与双指 FOV 缩放
+                // 360° 全景「自由拖」锁定层：锁定上下切屏后支持单指全向 360° 水平+俯仰拖曳、双指 FOV 缩放与可选双指长按切换沉浸
                 if (idx === this.currentIndex && this.activeSlideVrOn && this.vrDragLocked) {
                   Row()
                     .width('100%')
                     .height('100%')
                     .backgroundColor('#01000000')
+                    .onTouch((ev: TouchEvent) => {
+                      this.handleTwoFingerImmersiveTouch(ev);
+                    })
+                    .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+                      return this.judgeStoryStageGesture(event, current);
+                    })
                     .gesture(
                       GestureGroup(GestureMode.Parallel,
                         PanGesture({ direction: PanDirection.All, distance: 8 })
                           .onActionStart(() => {
-                            if (this.vrPinching) {
+                            if (this.vrPinching || this.shouldBlockSingleFingerForTwoFinger()) {
                               return;
                             }
                             const slot: StoryPlayerSlot | null = this.activeSlot();
@@ -7074,6 +7367,11 @@ export struct StoryPage {
                           }),
                         PinchGesture({ fingers: 2, distance: 12 })
                           .onActionStart(() => {
+                            if (this.twoFingerTriggered) {
+                              return;
+                            }
+                            this.storyPinching = true;
+                            this.clearTwoFingerHoldTimer();
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (slot !== null && slot.vrCtrl !== null) {
                               this.vrPinching = true;
@@ -7083,6 +7381,9 @@ export struct StoryPage {
                             }
                           })
                           .onActionUpdate((e: GestureEvent) => {
+                            if (this.twoFingerTriggered) {
+                              return;
+                            }
                             const slot: StoryPlayerSlot | null = this.activeSlot();
                             if (this.vrPinching && slot !== null && slot.vrCtrl !== null && Number.isFinite(e.scale) && e.scale > 0) {
                               this.vrFovDeg = Math.round(slot.vrCtrl.onPinchUpdate(e.scale));
@@ -7090,10 +7391,12 @@ export struct StoryPage {
                             }
                           })
                           .onActionEnd(() => {
+                            this.storyPinching = false;
                             this.vrPinching = false;
                             this.showVrFovHud(false);
                           })
                           .onActionCancel(() => {
+                            this.storyPinching = false;
                             this.vrPinching = false;
                             this.showVrFovHud(false);
                           })
@@ -7842,6 +8145,7 @@ export struct StoryPage {
         SafeArea.leaveImmersiveBars(this.immersiveBarToken);
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         this.clearSingleTapTimer();
+        this.resetTwoFingerImmersiveState();
         this.clearStallWatchdog();
         this.clearPendingNextPrefetch();
         SafeArea.leaveWideGamut(this.wideGamutToken);
@@ -7879,6 +8183,7 @@ export struct StoryPage {
       SafeArea.leavePlayerOrientationScope(this.storyOrientToken);
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       this.clearSingleTapTimer();
+      this.resetTwoFingerImmersiveState();
       this.clearStallWatchdog();
       this.clearPendingNextPrefetch();
       SafeArea.leaveWideGamut(this.wideGamutToken);

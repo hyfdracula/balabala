@@ -521,6 +521,46 @@ export struct SettingsGesturePage {
             .clip(true)
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('long_zoom', n); })
 
+            SettingsGroupTitle({ label: 'Story 竖屏连刷' })
+            Column() {
+              SettingsToggleRow({
+                title: 'Story 双指长按切换纯净沉浸',
+                subtitle: '双指在 Story 画面按住 0.45 秒快速进入或退出纯净沉浸；默认保留顶部沉浸按钮与单指长按倍速、双指捏合等现有手势',
+                isOn: this.cfg.storyTwoFingerImmersive,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.storyTwoFingerImmersive = v;
+                    if (!v) {
+                      c.storyHideImmersiveBtn = false;
+                    }
+                  }, false);
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '隐藏 Story 顶部沉浸按钮',
+                subtitle: !this.cfg.storyTwoFingerImmersive
+                  ? '需先开启上方「Story 双指长按切换纯净沉浸」后才可隐藏顶部眼睛按钮'
+                  : '默认保留顶部按钮与双指长按并存；开启后隐藏右上角眼睛按钮（暂停与返回键仍可退出纯净模式）',
+                isOn: this.cfg.storyTwoFingerImmersive && this.cfg.storyHideImmersiveBtn,
+                disabled: !this.cfg.storyTwoFingerImmersive,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.storyHideImmersiveBtn = v;
+                    if (v) {
+                      c.storyTwoFingerImmersive = true;
+                    }
+                  }, false);
+                }
+              })
+            }
+            .width('100%')
+            .borderRadius(Tokens.rLg)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'story_gesture'))
+            .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('story_gesture', n); })
+
             SettingsGroupTitle({ label: '智感握姿' })
             Column() {
               SettingsToggleRow({
@@ -575,6 +615,11 @@ export struct SettingsGesturePage {
                   + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
                 : '已关闭')).fontSize(12).fontColor(Tokens.dim)
               Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
+              Text('Story 沉浸：' + (this.cfg.storyTwoFingerImmersive
+                ? (this.cfg.storyHideImmersiveBtn
+                  ? '双指长按 0.45 秒切换纯净沉浸（已隐藏顶部眼睛按钮，暂停/返回键仍可退出）'
+                  : '顶部沉浸按钮 + 双指长按 0.45 秒并存（与单指长按倍速、双指捏合互斥）')
+                : '顶部沉浸按钮切换（默认，可在上方开启双指长按手势）')).fontSize(12).fontColor(Tokens.dim)
             }
             .width('100%')
             .padding(14)
