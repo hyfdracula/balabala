@@ -2054,8 +2054,9 @@ struct Index {
   }
 
   private isShellDoubleTopBar(): boolean {
-    // 首页顶栏在 Navigation.title 中始终预留双行透传高度，确保切换至热门/番剧/排行/直播时二级子分区胶囊完整落在可点击热区内
-    return this.shellTab === 0;
+    // 仅在首页非推荐频道（热门/番剧/排行/直播，存在二级子分区胶囊）时使用双行高度；
+    // 推荐页仅单行顶栏，避免 Navigation 原生 TitleBar 下沿多出 ~40vp 透明热区拦截首行卡片顶部点击
+    return this.shellTab === 0 && this.homeActiveTab !== '' && this.homeActiveTab !== 'rcmd';
   }
 
   private isShellTopBarCollapsed(): boolean {
