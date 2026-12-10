@@ -539,7 +539,192 @@ export struct ArticleDetailPage {
     return parsed.length > 0 || this.title !== '';
   }
 
+  private parseOpusParagraphBlocks(paras: Object[]): ArticleBlock[] {
+    const parsed: ArticleBlock[] = [];
+    for (let pi = 0; pi < paras.length && parsed.length < 220; pi++) {
+      const pObj: Record<string, Object> | null = asObj(paras[pi]);
+      if (pObj === null) {
+        continue;
+      }
+      const paraType: number = asNum(pObj['para_type'], 1);
+      if (paraType === 2) {
+        const picObj: Record<string, Object> | null = asObj(pObj['pic']);
+        const pics = picObj !== null ? picObj['pics'] : undefined;
+        if (Array.isArray(pics)) {
+          for (let k = 0; k < pics.length; k++) {
+            const po: Record<string, Object> | null = asObj(pics[k] as Object);
+            const u: string = po !== null ? Format.imgUrl(asStr(po['url']), 960) : '';
+            if (u !== '') {
+              parsed.push({ kind: 'image', text: '', imageUrl: u });
+            }
+          }
+        }
+      } else {
+        const txtObj: Record<string, Object> | null = asObj(pObj['text']);
+        const nodes = txtObj !== null ? txtObj['nodes'] : undefined;
+        let line: string = '';
+        if (Array.isArray(nodes)) {
+          for (let k = 0; k < nodes.length; k++) {
+            const no: Record<string, Object> | null = asObj(nodes[k] as Object);
+            if (no === null) {
+              continue;
+            }
+            const word: Record<string, Object> | null = asObj(no['word']);
+            const rich: Record<string, Object> | null = asObj(no['rich']);
+            if (word !== null) {
+              line += asStr(word['words']);
+            } else if (rich !== null) {
+              line += asStr(rich['text']);
+            }
+          }
+        }
+        if (line.trim() !== '') {
+          parsed.push({ kind: (paraType === 3 || paraType === 9) ? 'heading' : 'text', text: line.trim(), imageUrl: '' });
+        } else if (paraType === 5) {
+          const listObj: Record<string, Object> | null = asObj(pObj['list']);
+          const listItems = listObj !== null ? listObj['items'] : undefined;
+          if (Array.isArray(listItems)) {
+            for (let li = 0; li < listItems.length; li++) {
+              const liObj: Record<string, Object> | null = asObj(listItems[li] as Object);
+              const liNodes = liObj !== null ? liObj['nodes'] : undefined;
+              let liText: string = '';
+              if (Array.isArray(liNodes)) {
+                for (let k = 0; k < liNodes.length; k++) {
+                  const no: Record<string, Object> | null = asObj(liNodes[k] as Object);
+                  if (no === null) {
+                    continue;
+                  }
+                  const word: Record<string, Object> | null = asObj(no['word']);
+                  const rich: Record<string, Object> | null = asObj(no['rich']);
+                  if (word !== null) {
+                    liText += asStr(word['words']);
+                  } else if (rich !== null) {
+                    liText += asStr(rich['text']);
+                  }
+                }
+              }
+              if (liText.trim() !== '') {
+                parsed.push({ kind: 'text', text: '• ' + liText.trim(), imageUrl: '' });
+              }
+            }
+          }
+        }
+      }
+    }
+    return parsed;
+  }
+
+  private parseArticleHtmlBlocks(html: string): ArticleBlock[] {
+    const parsed: ArticleBlock[] = [];
+    const tokenRe: RegExp = /<(h[1-3]|p|figure)[^>]*>([\s\S]*?)<\/\1>|<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>/gi;
+    let m: RegExpExecArray | null = tokenRe.exec(html);
+    while (m !== null && parsed.length < 180) {
+      if (m[3] !== undefined && m[3] !== '') {
+        const imgUrl: string = Format.imgUrl(m[3], 960);
+        if (imgUrl.indexOf('hdslb.com') >= 0 && imgUrl.indexOf('face') < 0) {
+          parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+        }
+      } else if (m[1] !== undefined) {
+        const tag: string = m[1].toLowerCase();
+        const inner: string = m[2] ?? '';
+        const imgIn = inner.match(/(?:data-src|src)=["']([^"']+)["']/i);
+        if (imgIn !== null && imgIn.length > 1) {
+          const imgUrl: string = Format.imgUrl(imgIn[1], 960);
+          if (imgUrl.indexOf('hdslb.com') >= 0) {
+            parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
+          }
+        }
+        const plain: string = decodeHtmlText(inner);
+        if (plain.length >= 2) {
+          parsed.push({
+            kind: tag.startsWith('h') ? 'heading' : 'text',
+            text: plain,
+            imageUrl: ''
+          });
+        }
+      }
+      m = tokenRe.exec(html);
+    }
+    return parsed;
+  }
+
   private async loadCvArticle(cvId: string): Promise<boolean> {
+    // 优先走 App 签名 /x/article/view 结构化接口（零 412/验证码，同时兼容新版 opus 段落与经典 HTML 正文）
+    const viewData: Record<string, Object> | null = await BiliUserApi.fetchArticleViewRaw(cvId);
+    if (viewData !== null) {
+      const vt: string = Format.stripHtml(asStr(viewData['title'])).trim();
+      if (vt !== '') {
+        this.title = vt;
+      }
+      const auth: Record<string, Object> | null = asObj(viewData['author']);
+      if (auth !== null) {
+        const an: string = asStr(auth['name']).trim();
+        if (an !== '') {
+          this.authorName = an;
+        }
+        const am: number = asNum(auth['mid']);
+        if (am > 0) {
+          this.authorMid = am;
+        }
+        const af: string = Format.imgUrl(asStr(auth['face']), 120);
+        if (af !== '') {
+          this.authorFace = af;
+        }
+      }
+      const pubSec: number = asNum(viewData['publish_time']) || asNum(viewData['ctime']);
+      if (pubSec > 0 && this.pubTimeText === '') {
+        this.pubTimeText = Format.relativeTime(pubSec);
+      }
+      let covRaw: string = asStr(viewData['banner_url']).trim();
+      if (covRaw === '') {
+        const imgUrls = viewData['image_urls'];
+        if (Array.isArray(imgUrls) && imgUrls.length > 0) {
+          covRaw = asStr(imgUrls[0] as Object).trim();
+        }
+      }
+      const cov: string = Format.imgUrl(covRaw, 960);
+      if (cov !== '') {
+        this.cover = cov;
+      }
+      const stats: Record<string, Object> | null = asObj(viewData['stats']);
+      if (stats !== null) {
+        this.likeCount = asNum(stats['like']);
+      }
+      this.commentOid = cvId;
+      this.commentType = 12;
+
+      const opusObj: Record<string, Object> | null = asObj(viewData['opus']);
+      const opusContent: Record<string, Object> | null = opusObj !== null ? asObj(opusObj['content']) : null;
+      const opusParas = opusContent !== null ? opusContent['paragraphs'] : undefined;
+      if (Array.isArray(opusParas) && opusParas.length > 0) {
+        const parsedOpus: ArticleBlock[] = this.parseOpusParagraphBlocks(opusParas as Object[]);
+        if (parsedOpus.length > 0) {
+          this.blocks = parsedOpus;
+          return true;
+        }
+      }
+      const contentHtml: string = asStr(viewData['content']);
+      if (contentHtml !== '') {
+        const parsedHtml: ArticleBlock[] = this.parseArticleHtmlBlocks(contentHtml);
+        if (parsedHtml.length > 0) {
+          this.blocks = parsedHtml;
+          return true;
+        }
+      }
+      const dynIdStr: string = asStr(viewData['dyn_id_str']).trim();
+      if (dynIdStr !== '' && dynIdStr.length >= 12) {
+        const opOk: boolean = await this.loadOpusDetail(dynIdStr);
+        if (opOk && this.blocks.length > 0) {
+          return true;
+        }
+      }
+      const sumText: string = Format.stripHtml(asStr(viewData['summary'])).replace(/\[图片\]/g, '').trim();
+      if (sumText !== '') {
+        this.blocks = [{ kind: 'text', text: sumText, imageUrl: '' }];
+        return true;
+      }
+    }
+
     const infoRes: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/article/viewinfo',
       { 'id': cvId }
@@ -566,36 +751,7 @@ export struct ArticleDetailPage {
     // 拉取专栏 HTML 正文并轻量解析段落与图片
     const html: string = await BiliHttp.getText('https://www.bilibili.com/read/cv' + cvId);
     if (html !== '') {
-      const parsed: ArticleBlock[] = [];
-      const tokenRe: RegExp = /<(h[1-3]|p|figure)[^>]*>([\s\S]*?)<\/\1>|<img[^>]+(?:data-src|src)=["']([^"']+)["'][^>]*>/gi;
-      let m: RegExpExecArray | null = tokenRe.exec(html);
-      while (m !== null && parsed.length < 160) {
-        if (m[3] !== undefined && m[3] !== '') {
-          const imgUrl: string = Format.imgUrl(m[3], 960);
-          if (imgUrl.indexOf('hdslb.com') >= 0 && imgUrl.indexOf('face') < 0) {
-            parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
-          }
-        } else if (m[1] !== undefined) {
-          const tag: string = m[1].toLowerCase();
-          const inner: string = m[2] ?? '';
-          const imgIn = inner.match(/(?:data-src|src)=["']([^"']+)["']/i);
-          if (imgIn !== null && imgIn.length > 1) {
-            const imgUrl: string = Format.imgUrl(imgIn[1], 960);
-            if (imgUrl.indexOf('hdslb.com') >= 0) {
-              parsed.push({ kind: 'image', text: '', imageUrl: imgUrl });
-            }
-          }
-          const plain: string = decodeHtmlText(inner);
-          if (plain.length >= 2) {
-            parsed.push({
-              kind: tag.startsWith('h') ? 'heading' : 'text',
-              text: plain,
-              imageUrl: ''
-            });
-          }
-        }
-        m = tokenRe.exec(html);
-      }
+      const parsed: ArticleBlock[] = this.parseArticleHtmlBlocks(html);
       if (parsed.length > 0) {
         this.blocks = parsed;
         return true;
