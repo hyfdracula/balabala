@@ -1533,6 +1533,14 @@ export struct SettingsAiSummaryPage {
               })
               SettingsDivider()
               SettingsToggleRow({
+                title: '进入页签自动生成',
+                subtitle: '默认关闭，需手动点击「生成总结」才发起请求，避免进入即消耗 Token',
+                isOn: this.cfg.aiAutoGenerate,
+                disabled: !this.cfg.aiSummaryOn,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiAutoGenerate = v; }); }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
                 title: '优先使用 B 站官方总结',
                 subtitle: '有 B 站官方 AI 总结时免费直取，无官方总结时再调用自定义模型 API',
                 isOn: this.cfg.aiPreferOfficial,

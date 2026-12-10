@@ -407,6 +407,7 @@ export interface AppSettings {
 
   // AI 总结与转写模型
   aiSummaryOn: boolean;
+  aiAutoGenerate: boolean; // 进入「AI 总结」页签时是否自动发起总结请求（默认关闭，手动点击生成以避免消耗 Token）
   aiPreferOfficial: boolean; // 有 B 站官方 AI 总结时优先免费使用官方，无官方总结时再调用自定义 API
   aiProvider: string; // 'deepseek' | 'bailian' | 'siliconflow' | 'zhipu' | 'custom'
   aiBaseUrl: string;
@@ -686,6 +687,7 @@ export function defaultAppSettings(): AppSettings {
     hideMessageEntry: false,
 
     aiSummaryOn: true,
+    aiAutoGenerate: false,
     aiPreferOfficial: true,
     aiProvider: 'deepseek',
     aiBaseUrl: 'https://api.deepseek.com',
@@ -1827,6 +1829,7 @@ export class PrefsStore {
         out.hideMessageEntry = mergeBool('hideMessageEntry', def.hideMessageEntry);
 
         out.aiSummaryOn = mergeBool('aiSummaryOn', def.aiSummaryOn);
+        out.aiAutoGenerate = mergeBool('aiAutoGenerate', def.aiAutoGenerate);
         out.aiPreferOfficial = mergeBool('aiPreferOfficial', def.aiPreferOfficial);
         out.aiProvider = mergeStr('aiProvider', def.aiProvider);
         out.aiBaseUrl = mergeStr('aiBaseUrl', def.aiBaseUrl);

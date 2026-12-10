@@ -22,6 +22,9 @@ export struct PlayerAiTabView {
   @Prop aiSummaryOutline: AiOutlinePart[] = [];
   @Prop aiSummarySource: string = '';
   @Prop hasCustomAiApi: boolean = false;
+  @Prop aiSummaryEnabled: boolean = true;
+  @Prop aiPreferOfficial: boolean = true;
+  @Prop aiModelName: string = '';
   @Prop aiLoading: boolean = false;
   @Prop aiLoadingHint: string = '';
   @Prop aiError: string = '';
@@ -41,6 +44,17 @@ export struct PlayerAiTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+
+  private aiSourceSummaryLabel(): string {
+    const model: string = this.aiModelName.trim() !== '' ? this.aiModelName.trim() : '自定义模型';
+    if (!this.hasCustomAiApi) {
+      return 'B 站官方总结（免费）';
+    }
+    if (this.aiPreferOfficial) {
+      return '优先 B 站官方 · 兜底 ' + model;
+    }
+    return '自定义模型 · ' + model;
+  }
 
   build() {
     Column() {
@@ -207,42 +221,194 @@ export struct PlayerAiTabView {
                   this.onSeekSecFromOutline(part.timestamp);
                 })
               }, (part: AiOutlinePart, idx: number) => part.title + '_' + idx)
-            } else {
+            } else if (!this.aiSummaryEnabled) {
               Column({ space: 12 }) {
-                Text(this.aiError !== '' ? this.aiError : '点击下方按钮读取该视频的 AI 总结与章节时间轴')
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                      .fontSize(16)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .backgroundColor(Tokens.surface2)
+
+                  Column({ space: 2 }) {
+                    Text('AI 总结已关闭')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Text('可在设置中随时重新开启')
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Text('已在「设置 / AI 总结」中关闭，当前不会读取字幕或调用模型。')
                   .fontSize(Tokens.fsFoot)
-                  .fontColor(Tokens.dim2)
-                  .textAlign(TextAlign.Center)
-                Text('立即获取 AI 总结')
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 20, right: 20, top: 10, bottom: 10 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.onLoadAiSummary();
-                  })
-                if (this.aiError !== '') {
-                  Text('前往 AI 总结设置')
-                    .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim)
+                  .lineHeight(20)
+                  .width('100%')
+
+                Row() {
+                  Text('前往 AI 设置')
+                    .fontSize(Tokens.fsFoot)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
-                    .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                    .fontColor(Tokens.accentInk)
+                    .padding({ left: 18, right: 18, top: 9, bottom: 9 })
                     .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.accentSoft)
+                    .backgroundColor(Tokens.accent)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
                     .onClick(() => {
                       Haptics.tap();
                       this.onOpenAiSettings();
                     })
                 }
+                .width('100%')
               }
               .width('100%')
-              .padding(this.isCompactHeight
-                ? { top: 16, bottom: 16, left: 16, right: 16 }
-                : { top: 64, bottom: 64, left: 24, right: 24 })
-              .alignItems(HorizontalAlign.Center)
+              .padding(this.isCompactHeight ? 14 : 16)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .alignItems(HorizontalAlign.Start)
+            } else {
+              Column({ space: 12 }) {
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                      .fontSize(16)
+                      .fontColor([Tokens.accent])
+                  }
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .backgroundColor(Tokens.accentSoft)
+
+                  Column({ space: 2 }) {
+                    Text(this.aiError !== '' ? 'AI 总结未完成' : 'AI 视频总结')
+                      .fontSize(Tokens.fsSub)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                    Text(this.aiSourceSummaryLabel())
+                      .fontSize(Tokens.fsCaption)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.gearshape'))
+                      .fontSize(15)
+                      .fontColor([Tokens.dim])
+                  }
+                  .width(32)
+                  .height(32)
+                  .borderRadius(16)
+                  .backgroundColor(Tokens.surface2)
+                  .accessibilityText('AI 总结设置')
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.onOpenAiSettings();
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Row()
+                  .width('100%')
+                  .height(0.5)
+                  .backgroundColor(Tokens.lineSoft)
+
+                Text(this.aiError !== ''
+                  ? this.aiError
+                  : (this.hasCustomAiApi
+                    ? '默认手动触发，进入本页不会自动调用模型或消耗 Token。确认需要后再点击下方按钮生成核心摘要与章节时间轴。'
+                    : '默认手动触发，进入本页不会自动发起请求。点击下方按钮获取该视频的 AI 核心摘要与章节时间轴。'))
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim)
+                  .lineHeight(20)
+                  .width('100%')
+
+                Row({ space: 6 }) {
+                  Row()
+                    .width(6)
+                    .height(6)
+                    .borderRadius(3)
+                    .backgroundColor(this.subtitleCues.length > 0 ? Tokens.ok : Tokens.dim2)
+                  Text(this.subtitleCues.length > 0
+                    ? ('已就绪 ' + this.subtitleCues.length + ' 条字幕')
+                    : '生成时按需读取官方总结或字幕')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(this.subtitleCues.length > 0 ? Tokens.ok : Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Row({ space: 10 }) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                      .fontSize(14)
+                      .fontColor([Tokens.accentInk])
+                    Text(this.aiError !== '' ? '重新生成总结' : '生成总结')
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accentInk)
+                      .maxLines(1)
+                  }
+                  .padding({ left: 18, right: 18, top: 10, bottom: 10 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.onLoadAiSummary();
+                  })
+
+                  if (this.aiError !== '') {
+                    Text(this.hasCustomAiApi ? '前往 AI 总结设置' : '配置模型')
+                      .fontSize(Tokens.fsFoot)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.surface2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onOpenAiSettings();
+                      })
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+              .padding(this.isCompactHeight ? 14 : 16)
+              .borderRadius(Tokens.rCard)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(Mat.cardBorder(this.hdsOn))
+              .alignItems(HorizontalAlign.Start)
             }
             Blank().height(this.bottomInset + 24)
           }

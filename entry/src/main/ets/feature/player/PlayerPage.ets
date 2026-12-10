@@ -583,6 +583,7 @@ export struct PlayerPage {
   @State private aiLoading: boolean = false;
   @State private aiLoadingHint: string = '';
   @State private aiError: string = '';
+  private aiSummaryReqSeq: number = 0;
   private sessionForceShowAiTab: boolean = false;
   private panelTabSyncTimer: number = -1;
 
@@ -1045,8 +1046,8 @@ export struct PlayerPage {
     if (targetId === 'related' && this.related.length > 0) {
       this.triggerRelatedEnterAnim(60);
     }
-    if (targetId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-      void this.loadAiSummary();
+    if (targetId === 'ai') {
+      this.maybeAutoLoadAiSummary();
     }
   }
 
@@ -1061,8 +1062,8 @@ export struct PlayerPage {
       if (this.pendingSecondaryLoad !== null) {
         this.flushPendingSecondaryLoads();
       }
-      if (validRight === 'ai' && this.aiSummary === null && !this.aiLoading) {
-        void this.loadAiSummary();
+      if (validRight === 'ai') {
+        this.maybeAutoLoadAiSummary();
       }
     }
     this.syncPlayerBottomFabState(false);
@@ -1144,8 +1145,8 @@ export struct PlayerPage {
       if (this.activeTab === 'related' && this.related.length > 0) {
         this.triggerRelatedEnterAnim(60);
       }
-      if (this.activeTab === 'ai' && this.aiSummary === null && !this.aiLoading) {
-        void this.loadAiSummary();
+      if (this.activeTab === 'ai') {
+        this.maybeAutoLoadAiSummary();
       }
     }
   }
@@ -1252,7 +1253,7 @@ export struct PlayerPage {
         : this.activeTab === 'ai';
       if (aiActiveNow) {
         this.aiError = '';
-        void this.loadAiSummary();
+        this.maybeAutoLoadAiSummary();
       }
     }
   }
@@ -1288,9 +1289,7 @@ export struct PlayerPage {
         this.panelSwiperInitIdx = this.panelTabIndexOf('ai');
       }
       this.applyFullscreenState(false, false);
-      if (this.aiSummary === null && !this.aiLoading) {
-        void this.loadAiSummary();
-      }
+      this.maybeAutoLoadAiSummary();
       if (tabAdded) {
         this.schedulePanelTabSwiperSync('ai', false);
       }
@@ -1306,15 +1305,11 @@ export struct PlayerPage {
         this.panelSwiperInitIdx = idx;
         this.applyActivePanelTab('ai', true);
       }
-      if (this.aiSummary === null && !this.aiLoading) {
-        void this.loadAiSummary();
-      }
+      this.maybeAutoLoadAiSummary();
       this.schedulePanelTabSwiperSync('ai', true);
     } else {
       this.selectPanelTab('ai', true);
-      if (this.aiSummary === null && !this.aiLoading) {
-        void this.loadAiSummary();
-      }
+      this.maybeAutoLoadAiSummary();
     }
   }
 
@@ -4712,6 +4707,9 @@ export struct PlayerPage {
       this.loadSponsorSegments(this.currentBvid, this.currentCid, this.videoSessionSeq, false);
     }
     const cfg: AppSettings = PrefsStore.settings();
+    if (cfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
+      this.aiError = '';
+    }
     this.autoRotateMode = resolveAutoRotateMode(cfg);
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
@@ -7872,7 +7870,9 @@ export struct PlayerPage {
     this.resetPreviewShotState(false);
     this.onlineTotal = '';
     this.videoTags = [];
+    this.aiSummaryReqSeq++;
     this.aiSummary = null;
+    this.aiLoading = false;
     this.aiLoadingHint = '';
     this.aiError = '';
     if (!adoptingLive && PrefsStore.settings().speedResetPerVideo && this.playbackSpeed !== 1.0) {
@@ -8450,8 +8450,8 @@ export struct PlayerPage {
     const aiActiveNow: boolean = this.isBottomDualColumnPanel()
       ? this.effectiveDualRightTab() === 'ai'
       : this.activeTab === 'ai';
-    if (aiActiveNow && cfg.aiSummaryOn && this.aiSummary === null) {
-      void this.loadAiSummary();
+    if (aiActiveNow) {
+      this.maybeAutoLoadAiSummary();
     }
     if (this.danmakuOn || cfg.danmakuHighEnergyMode === 'gaussian' ||
       (cfg.danmakuHighEnergyMode === 'auto' && cfg.danmakuGaussianCurve)) {
@@ -10358,6 +10358,32 @@ export struct PlayerPage {
       cfg.aiModel.trim() !== '';
   }
 
+  private isAiSummaryEnabled(): boolean {
+    return this.settingsRev >= 0 && PrefsStore.settings().aiSummaryOn;
+  }
+
+  private isAiPreferOfficial(): boolean {
+    return this.settingsRev >= 0 && PrefsStore.settings().aiPreferOfficial;
+  }
+
+  private currentAiModelName(): string {
+    if (this.settingsRev < 0) {
+      return '';
+    }
+    return PrefsStore.settings().aiModel.trim();
+  }
+
+  private maybeAutoLoadAiSummary(): void {
+    if (this.aiSubMode !== 'summary' || this.aiSummary !== null || this.aiLoading || this.aiError !== '' || this.currentBvid === '') {
+      return;
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.aiSummaryOn || !cfg.aiAutoGenerate) {
+      return;
+    }
+    void this.loadAiSummary(false);
+  }
+
   private async loadAiSummary(forceCustom: boolean = false): Promise<void> {
     if (this.aiLoading || this.currentBvid === '') {
       return;
@@ -10367,6 +10393,7 @@ export struct PlayerPage {
       this.aiError = 'AI 总结已在设置中关闭，前往「设置 / AI 总结」即可重新开启';
       return;
     }
+    const reqId: number = ++this.aiSummaryReqSeq;
     const reqSession: number = this.videoSessionSeq;
     const reqBvid: string = this.currentBvid;
     const reqCid: number = this.currentCid;
@@ -10384,7 +10411,7 @@ export struct PlayerPage {
     let customFailed: boolean = false;
 
     const isStale = (): boolean =>
-      this.pageDisposed || reqSession !== this.videoSessionSeq || reqBvid !== this.currentBvid;
+      this.pageDisposed || reqSession !== this.videoSessionSeq || reqBvid !== this.currentBvid || reqId !== this.aiSummaryReqSeq;
 
     if (forceCustom && hasCustomApi) {
       // 用户主动点击「改用 API」：跳过官方总结，直接调用自配模型
@@ -10431,8 +10458,10 @@ export struct PlayerPage {
     }
 
     if (isStale()) {
-      this.aiLoading = false;
-      this.aiLoadingHint = '';
+      if (reqId === this.aiSummaryReqSeq) {
+        this.aiLoading = false;
+        this.aiLoadingHint = '';
+      }
       return;
     }
 
@@ -15489,6 +15518,9 @@ export struct PlayerPage {
       aiSummaryOutline: this.aiSummary !== null ? this.aiSummary.outline : [],
       aiSummarySource: this.aiSummary !== null && this.aiSummary.source !== undefined ? this.aiSummary.source : '',
       hasCustomAiApi: this.hasCustomAiApi(),
+      aiSummaryEnabled: this.isAiSummaryEnabled(),
+      aiPreferOfficial: this.isAiPreferOfficial(),
+      aiModelName: this.currentAiModelName(),
       aiLoading: this.aiLoading,
       aiLoadingHint: this.aiLoadingHint,
       aiError: this.aiError,
@@ -15704,8 +15736,8 @@ export struct PlayerPage {
                 if (nextId === 'related' && this.related.length > 0) {
                   this.triggerRelatedEnterAnim(60);
                 }
-                if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                  void this.loadAiSummary();
+                if (nextId === 'ai') {
+                  this.maybeAutoLoadAiSummary();
                 }
               }
             }
@@ -15723,8 +15755,8 @@ export struct PlayerPage {
                 if (nextId === 'related' && this.related.length > 0) {
                   this.triggerRelatedEnterAnim(60);
                 }
-                if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-                  void this.loadAiSummary();
+                if (nextId === 'ai') {
+                  this.maybeAutoLoadAiSummary();
                 }
               }
             }
@@ -15778,8 +15810,8 @@ export struct PlayerPage {
           if (nextId === 'related' && this.related.length > 0) {
             this.triggerRelatedEnterAnim(60);
           }
-          if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-            void this.loadAiSummary();
+          if (nextId === 'ai') {
+            this.maybeAutoLoadAiSummary();
           }
         }
       }
@@ -15797,8 +15829,8 @@ export struct PlayerPage {
           if (nextId === 'related' && this.related.length > 0) {
             this.triggerRelatedEnterAnim(60);
           }
-          if (nextId === 'ai' && this.aiSummary === null && !this.aiLoading) {
-            void this.loadAiSummary();
+          if (nextId === 'ai') {
+            this.maybeAutoLoadAiSummary();
           }
         }
       }
