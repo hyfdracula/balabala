@@ -710,6 +710,42 @@ interface DynRepostPayload {
   web_repost_src: DynRepostSrc;
 }
 
+interface DynAppMeta {
+  from: string;
+  mobi_app: string;
+}
+
+interface DynMetaWrap {
+  app_meta: DynAppMeta;
+}
+
+interface DynVideoRepostInner {
+  content: DynContentBox;
+  scene: number;
+  upload_id: string;
+  meta: DynMetaWrap;
+}
+
+interface DynRepostRevsId {
+  dyn_type: number;
+  rid: number;
+}
+
+interface DynVideoRepostSrc {
+  revs_id: DynRepostRevsId;
+}
+
+interface DynVideoRepostPayload {
+  dyn_req: DynVideoRepostInner;
+  web_repost_src: DynVideoRepostSrc;
+}
+
+export interface RepostVideoResult {
+  ok: boolean;
+  message: string;
+  dynId: string;
+}
+
 interface DynRemovePayload {
   dyn_id_str: string;
 }
@@ -2902,6 +2938,63 @@ export class BiliUserApi {
     return res.ok;
   }
 
+  /**
+   * 转发视频/番剧至 B 站动态（官方卡片样式，对齐 PiliPlus scene=5 + web_repost_src.revs_id）：
+   * - 普通投稿视频：rid = aid, dynType = 8；
+   * - 番剧/影视剧集：rid = epId, dynType = 4097（默认番剧）。
+   */
+  static async repostVideoToDynamic(rid: number, dynType: number, text: string): Promise<RepostVideoResult> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || rid <= 0) {
+      return { ok: false, message: '请先登录 B 站账号', dynId: '' };
+    }
+    const clean: string = text.trim() !== '' ? text.trim() : '转发视频';
+    const sec: number = Math.floor(Date.now() / 1000);
+    const rand4: number = Math.floor(Math.random() * 9000) + 1000;
+    const payload: DynVideoRepostPayload = {
+      dyn_req: {
+        content: {
+          contents: [{ raw_text: clean, type: 1, biz_id: '' }]
+        },
+        scene: 5,
+        upload_id: '0_' + String(sec) + '_' + String(rand4),
+        meta: {
+          app_meta: {
+            from: 'create.dynamic.web',
+            mobi_app: 'web'
+          }
+        }
+      },
+      web_repost_src: {
+        revs_id: {
+          dyn_type: dynType > 0 ? dynType : 8,
+          rid: Math.floor(rid)
+        }
+      }
+    };
+    const res: HttpJsonResult = await BiliHttp.postJson(
+      BILI_API_BASE + '/x/dynamic/feed/create/dyn',
+      payload,
+      {
+        'platform': 'web',
+        'csrf': csrf,
+        'x-bili-device-req-json': '{"platform": "web", "device": "pc"}',
+        'x-bili-web-req-json': '{"spm_id": "333.999"}'
+      },
+      { 'referer': 'https://www.bilibili.com/' }
+    );
+    if (res.ok) {
+      const dataObj: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      const dynId: string = dataObj !== null ? asStr(dataObj['dyn_id_str'] ?? dataObj['dyn_id']) : '';
+      return { ok: true, message: '', dynId: dynId };
+    }
+    return {
+      ok: false,
+      message: res.message !== '' ? res.message : '转发失败，请稍后重试',
+      dynId: ''
+    };
+  }
+
   /** 删除自己发布的动态 */
   static async deleteDynamic(dynId: string): Promise<boolean> {
     const csrf: string = BiliHttp.csrfToken();
@@ -3499,7 +3592,9 @@ export class BiliUserApi {
       try {
         const parsed: Record<string, Object> = JSON.parse(rawC) as Record<string, Object>;
         text = asStr(parsed['content'] ?? parsed['title'] ?? parsed['text']);
-        if (text === '' && msgType === 2) {
+        if (msgType === 7 && text !== '') {
+          text = '[分享视频] ' + text;
+        } else if (text === '' && msgType === 2) {
           text = '[图片消息]';
         }
       } catch (_e) {
@@ -3555,6 +3650,77 @@ export class BiliUserApi {
       { 'referer': 'https://message.bilibili.com/' }
     );
     return res.ok;
+  }
+
+  /** 发送私信视频卡片消息（msg_type=7，source=5 投稿视频 / 16 番剧，对齐官方 App 卡片分享效果） */
+  static async sendWhisperVideoCard(
+    receiverId: number,
+    aid: number,
+    bvid: string,
+    title: string,
+    cover: string,
+    ownerName: string,
+    ownerMid: number,
+    extraText: string = '',
+    isBangumi: boolean = false,
+    epId: number = 0
+  ): Promise<boolean> {
+    const csrf: string = BiliHttp.csrfToken();
+    const myMid: number = BiliHttp.cookieMid();
+    const cardId: number = (isBangumi && epId > 0) ? Math.floor(epId) : Math.floor(aid);
+    if (csrf === '' || myMid <= 0 || receiverId <= 0 || cardId <= 0) {
+      return false;
+    }
+    const cleanTitle: string = title.trim() !== '' ? title.trim() : (bvid !== '' ? bvid : ('av' + String(cardId)));
+    const targetUrl: string = (isBangumi && epId > 0)
+      ? ('https://www.bilibili.com/bangumi/play/ep' + String(epId))
+      : ('https://www.bilibili.com/video/' + (bvid !== '' ? bvid : ('av' + String(cardId))));
+    const cardPayload: Record<string, Object> = {};
+    cardPayload['id'] = cardId;
+    cardPayload['title'] = cleanTitle;
+    cardPayload['headline'] = cleanTitle;
+    cardPayload['source'] = (isBangumi && epId > 0) ? 16 : 5;
+    cardPayload['thumb'] = cover;
+    if (bvid !== '') {
+      cardPayload['bvid'] = bvid;
+    }
+    if (ownerName !== '') {
+      cardPayload['author'] = ownerName;
+    }
+    if (ownerMid > 0) {
+      cardPayload['author_id'] = String(Math.floor(ownerMid));
+    }
+    cardPayload['url'] = targetUrl;
+
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_VC_BASE + '/web_im/v1/web_im/send_msg',
+      {
+        'msg[sender_uid]': String(myMid),
+        'msg[receiver_id]': String(receiverId),
+        'msg[receiver_type]': '1',
+        'msg[msg_type]': '7',
+        'msg[msg_status]': '0',
+        'msg[content]': JSON.stringify(cardPayload),
+        'msg[timestamp]': String(Math.floor(Date.now() / 1000)),
+        'msg[new_face_version]': '0',
+        'msg[dev_id]': BiliUserApi.makeDevId(),
+        'from_firework': '0',
+        'build': '0',
+        'mobi_app': 'web',
+        'csrf_token': csrf,
+        'csrf': csrf
+      },
+      undefined,
+      { 'referer': 'https://message.bilibili.com/' }
+    );
+    if (!res.ok) {
+      return false;
+    }
+    const cleanExtra: string = extraText.trim();
+    if (cleanExtra !== '') {
+      await BiliUserApi.sendWhisperMessage(receiverId, cleanExtra);
+    }
+    return true;
   }
 
   /** 撤回已发送的私信（msg_type=5） */

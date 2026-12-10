@@ -48,6 +48,7 @@ export struct PlayerIntroTabView {
   @Prop likeCount: number = 0;
   @Prop coinCount: number = 0;
   @Prop favoriteCount: number = 0;
+  @Prop shareCount: number = 0;
 
   @Prop currentBvid: string = '';
   @Prop currentCid: number = 0;
@@ -84,6 +85,7 @@ export struct PlayerIntroTabView {
   onCoin: () => void = () => {};
   onOpenFavSheet: () => void = () => {};
   onTriple: () => void = () => {};
+  onOpenShareSheet: () => void = () => {};
   onAddWatchLater: () => void = () => {};
   onOpenEpisodePicker: (kind: string) => void = () => {};
   onSwitchPart: (pt: VideoPagePart) => void = () => {};
@@ -382,11 +384,12 @@ export struct PlayerIntroTabView {
 
             Column({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.bolt_fill'))
-                .fontSize(21)
+                .fontSize(this.isCompactSplit ? 19 : 21)
                 .fontColor([(this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.fg])
               Text('三连')
-                .fontSize(11)
+                .fontSize(this.isCompactSplit ? 10 : 11)
                 .fontColor((this.liked && this.coined && this.faved) ? Tokens.accent : Tokens.dim)
+                .maxLines(1)
             }
             .layoutWeight(1)
             .padding({ top: 8, bottom: 8 })
@@ -397,11 +400,30 @@ export struct PlayerIntroTabView {
             })
 
             Column({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                .fontSize(this.isCompactSplit ? 19 : 21)
+                .fontColor([Tokens.fg])
+              Text(this.shareCount > 0 ? Format.count(this.shareCount) : '转发')
+                .fontSize(this.isCompactSplit ? 10 : 11)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+            }
+            .id('player_intro_share_btn')
+            .accessibilityText('转发分享')
+            .layoutWeight(1)
+            .padding({ top: 8, bottom: 8 })
+            .borderRadius(Tokens.rMd)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.onOpenShareSheet();
+            })
+
+            Column({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.clock'))
                 .fontSize(this.isCompactSplit ? 19 : 21)
                 .fontColor([Tokens.fg])
               Text(this.isCompactSplit ? '稍后' : '稍后再看')
-                .fontSize(this.isCompactSplit ? 10.5 : 11)
+                .fontSize(this.isCompactSplit ? 10 : 11)
                 .fontColor(Tokens.dim)
                 .maxLines(1)
             }

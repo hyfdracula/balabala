@@ -86,6 +86,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenInAppMiniWindow: () => void = () => {};
   onTriggerPiP: () => void = () => {};
   onToggleAutoSystemPip: () => void = () => {};
+  onOpenShareSheet: () => void = () => {};
   onCopyLink: () => void = () => {};
   onOpenCoverPreview: () => void = () => {};
   onBatchBlockAiMids: (mids: number[]) => void = () => {};
@@ -173,7 +174,7 @@ export struct PlayerMoreOptionsSheetView {
               Blank()
               Text(this.playbackSpeed + 'x')
                 .fontSize(11)
-                .fontColor(Math.abs(this.playbackSpeed - 1.0) > 0.01 ? Tokens.accent : Tokens.dim2)
+                .fontColor(Math.abs(this.playbackSpeed - 1.0) > 0.01 ? Tokens.accent : Tokens.dim)
             }.width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(SPEED_LIST, (sp: number) => {
@@ -200,7 +201,7 @@ export struct PlayerMoreOptionsSheetView {
         Row() {
           Text('画面比例').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
-          Text(this.videoW + ' × ' + this.videoH).fontSize(11).fontColor(Tokens.dim2)
+          Text(this.videoW + ' × ' + this.videoH).fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(ASPECT_MODES, (m: string) => {
@@ -229,7 +230,7 @@ export struct PlayerMoreOptionsSheetView {
               ? (formatVideoScale(this.videoScale) + ' · 单指拖动可平移')
               : '支持双指捏合 / 0.25x~4x')
               .fontSize(11)
-              .fontColor(this.isVideoZoomed ? Tokens.accent : Tokens.dim2)
+              .fontColor(this.isVideoZoomed ? Tokens.accent : Tokens.dim)
           }.width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(VIDEO_SCALE_PRESETS, (sc: number) => {
@@ -379,6 +380,14 @@ export struct PlayerMoreOptionsSheetView {
             }
           })
           PlayerMoreToolTile({
+            sym: $r('sys.symbol.arrowshape_turn_up_right'),
+            label: '转发分享',
+            active: false,
+            onTap: () => {
+              this.onOpenShareSheet();
+            }
+          })
+          PlayerMoreToolTile({
             sym: $r('sys.symbol.link'),
             label: '复制链接',
             active: false,
@@ -409,7 +418,7 @@ export struct PlayerMoreOptionsSheetView {
                 ? '直接隐藏'
                 : (this.aiCommentFilterMode === 'tag' ? '仅标 AI 标签' : '折叠疑似')))
               .fontSize(11)
-              .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim2 : Tokens.accent)
+              .fontColor(this.aiCommentFilterMode === 'off' ? Tokens.dim : Tokens.accent)
           }.width('100%')
           DafeiyuCommentBanner({
             oid: this.commentOid,
@@ -433,7 +442,7 @@ export struct PlayerMoreOptionsSheetView {
           Row() {
             Text('360° 全景视角').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
             Blank()
-            Text('视场角 ' + Math.round(this.vrFovDeg) + '°').fontSize(11).fontColor(Tokens.dim2)
+            Text('视场角 ' + Math.round(this.vrFovDeg) + '°').fontSize(11).fontColor(Tokens.dim)
           }.width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach([VR_PROJ_SPHERE, VR_PROJ_PLANET, VR_PROJ_DUAL_EYE], (pm: number) => {
@@ -530,7 +539,7 @@ export struct PlayerMoreOptionsSheetView {
           }.width('100%')
 
           if (this.subtitleTracks.length > 1 && this.subtitleOn) {
-            Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim2).width('100%')
+            Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim).width('100%')
             Flex({ wrap: FlexWrap.Wrap }) {
               Text('关闭副轨')
                 .fontSize(11.5)
@@ -566,7 +575,7 @@ export struct PlayerMoreOptionsSheetView {
         Row() {
           Text('横屏旋转自动全屏').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
-          Text('仅横屏视频生效').fontSize(11).fontColor(Tokens.dim2)
+          Text('仅横屏视频生效').fontSize(11).fontColor(Tokens.dim)
         }.width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(AUTO_ROTATE_MODES, (rm: string) => {
@@ -619,7 +628,7 @@ export struct PlayerMoreOptionsSheetView {
               ? '隐藏底条与控制栏进度条'
               : (this.progressBarMode === 'controls_only' ? '隐藏底部常驻细进度线' : '隐藏控条时保留底边细线'))
               .fontSize(11)
-              .fontColor(this.progressBarMode !== 'always' ? Tokens.accent : Tokens.dim2)
+              .fontColor(this.progressBarMode !== 'always' ? Tokens.accent : Tokens.dim)
           }.width('100%')
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(PROGRESS_BAR_MODES, (pm: string) => {

@@ -12,7 +12,8 @@ import {
   OfflineCacheItem,
   VideoPagePart,
   VideoSeasonEpisode,
-  VideoViewPoint
+  VideoViewPoint,
+  WhisperSessionItem
 } from '../../common/Types';
 import { isHdrQuality, liveQualityLabelOf, qualityLabelOf } from '../../core/api/BiliVideoApi';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
@@ -1301,14 +1302,14 @@ export struct PlayerQualitySheetView {
               if (qn === 126 && !SafeArea.isDisplayDolbyVisionSupported()) {
                 Text('自动降级')
                   .fontSize(10)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(Tokens.dim)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface)
               } else if (qn === 125 && !SafeArea.isDisplayHdrSupported()) {
                 Text('SDR映射')
                   .fontSize(10)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(Tokens.dim)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface)
@@ -1316,7 +1317,7 @@ export struct PlayerQualitySheetView {
               if (qn >= 112 && this.hasDashVideos && !this.hasTrackForQnFn(qn)) {
                 Text('大会员')
                   .fontSize(10)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(Tokens.dim)
                   .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(Tokens.surface)
@@ -2042,5 +2043,443 @@ export struct PlayerEpisodeListSheetView {
     }
     .width('100%')
     .height('100%')
+  }
+}
+
+/** 播放页官方风格视频转发与分享浮层（视频卡片预览 + 转发至 B 站动态视频卡片 + 私信转发视频卡片 + 鸿蒙系统富媒体卡片分享/快捷复制） */
+@Component
+export struct PlayerShareSheetView {
+  @Prop title: string = '';
+  @Prop cover: string = '';
+  @Prop ownerName: string = '';
+  @Prop bvid: string = '';
+  @Prop durationSec: number = 0;
+  @Prop shareCount: number = 0;
+  @Prop isBangumi: boolean = false;
+  @Prop isLive: boolean = false;
+  @Prop loggedIn: boolean = false;
+  @Prop shareDraft: string = '';
+  @Prop busy: boolean = false;
+  @Prop contactsLoading: boolean = false;
+  @Prop whisperContacts: WhisperSessionItem[] = [];
+  @Prop selectedContactMid: number = 0;
+  @Prop bottomInset: number = 20;
+
+  onDraftChange: (v: string) => void = () => {};
+  onRepostDynamic: () => void = () => {};
+  onSelectContact: (mid: number) => void = () => {};
+  onSendWhisperCard: (s: WhisperSessionItem) => void = () => {};
+  onSystemShare: () => void = () => {};
+  onCopyLink: () => void = () => {};
+  onCopyTitleAndLink: () => void = () => {};
+  onCopyBvid: () => void = () => {};
+  onOpenLogin: () => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  private selectedContact(): WhisperSessionItem | null {
+    if (this.selectedContactMid <= 0) {
+      return null;
+    }
+    for (let i = 0; i < this.whisperContacts.length; i++) {
+      if (this.whisperContacts[i].talkerId === this.selectedContactMid) {
+        return this.whisperContacts[i];
+      }
+    }
+    return null;
+  }
+
+  build() {
+    Column({ space: 14 }) {
+      // 1. 顶部视频内容卡片预览（所见即所得还原官方转发卡片形态）
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          if (this.cover !== '') {
+            Image(this.cover)
+              .width(104)
+              .height(64)
+              .borderRadius(Tokens.rSm)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface3)
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.play_video'))
+                .fontSize(22)
+                .fontColor([Tokens.dim])
+            }
+            .width(104)
+            .height(64)
+            .borderRadius(Tokens.rSm)
+            .backgroundColor(Tokens.surface3)
+          }
+          if (this.durationSec > 0 && !this.isLive) {
+            Text(Format.duration(this.durationSec))
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+              .borderRadius(4)
+              .backgroundColor('#B3000000')
+              .margin({ right: 4, bottom: 4 })
+          }
+        }
+        .width(104)
+        .height(64)
+        .flexShrink(0)
+
+        Column({ space: 4 }) {
+          Text(this.title !== '' ? this.title : this.bvid)
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(18)
+            .width('100%')
+          Row({ space: 6 }) {
+            if (this.ownerName !== '') {
+              Text(this.ownerName)
+                .fontSize(11)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 120 })
+            }
+            if (this.bvid !== '' && !this.isLive) {
+              Text(this.bvid)
+                .fontSize(10.5)
+                .fontColor(Tokens.dim)
+                .maxLines(1)
+            }
+          }
+          .alignItems(VerticalAlign.Center)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.SpaceBetween)
+        .height(64)
+      }
+      .width('100%')
+      .padding(10)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Tokens.surface2)
+      .border({ width: 0.5, color: Tokens.line })
+      .alignItems(VerticalAlign.Center)
+
+      // 2. 转发至 B 站动态（以官方视频卡片形式发布动态，非纯链接）
+      if (!this.isLive) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+              .fontSize(14)
+              .fontColor([Tokens.accent])
+            Text('转发到 B 站动态（附带视频卡片）')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            if (this.shareCount > 0) {
+              Text(Format.count(this.shareCount) + ' 次转发')
+                .fontSize(11)
+                .fontColor(Tokens.dim)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.loggedIn) {
+            TextArea({ text: this.shareDraft, placeholder: '说说你对这个视频的看法（留空将直接以视频卡片转发）...' })
+              .width('100%')
+              .height(72)
+              .fontSize(Tokens.fsFoot)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(Tokens.rMd)
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .onChange((v: string) => {
+                this.onDraftChange(v);
+              })
+
+            Row({ space: 8 }) {
+              Text(this.busy ? '转发中...' : '立即转发到动态')
+                .id('player_share_repost_dyn_btn')
+                .fontSize(Tokens.fsFoot)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+                .textAlign(TextAlign.Center)
+                .layoutWeight(1)
+                .padding({ top: 10, bottom: 10 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .opacity(this.busy ? 0.65 : 1)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  if (!this.busy) {
+                    this.onRepostDynamic();
+                  }
+                })
+            }
+            .width('100%')
+          } else {
+            Row({ space: 10 }) {
+              Text('登录 B 站账号即可一键以视频卡片转发到动态或好友私信')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+                .layoutWeight(1)
+              Text('去登录')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accentInk)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.onOpenLogin();
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 10, top: 9, bottom: 9 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.surface2)
+            .alignItems(VerticalAlign.Center)
+          }
+        }
+        .width('100%')
+      }
+
+      // 3. 转发给最近 B 站好友（发送官方视频卡片私信 msg_type=7）
+      if (!this.isLive && this.loggedIn) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.message'))
+              .fontSize(14)
+              .fontColor([Tokens.fg])
+            Text('转发给最近私信好友（视频卡片）')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            if (this.contactsLoading) {
+              LoadingProgress().width(14).height(14).color(Tokens.accent)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.whisperContacts.length > 0) {
+            Scroll() {
+              Row({ space: 12 }) {
+                ForEach(this.whisperContacts.slice(0, 12), (s: WhisperSessionItem) => {
+                  Column({ space: 4 }) {
+                    Stack({ alignContent: Alignment.BottomEnd }) {
+                      if (s.face !== '') {
+                        Image(s.face)
+                          .width(44)
+                          .height(44)
+                          .borderRadius(22)
+                          .objectFit(ImageFit.Cover)
+                          .backgroundColor(Tokens.surface2)
+                          .border({
+                            width: this.selectedContactMid === s.talkerId ? 2 : 0.5,
+                            color: this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.line
+                          })
+                      } else {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.person_fill'))
+                            .fontSize(20)
+                            .fontColor([Tokens.dim])
+                        }
+                        .width(44)
+                        .height(44)
+                        .borderRadius(22)
+                        .backgroundColor(Tokens.surface2)
+                        .border({
+                          width: this.selectedContactMid === s.talkerId ? 2 : 0.5,
+                          color: this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.line
+                        })
+                      }
+                      if (this.selectedContactMid === s.talkerId) {
+                        Stack({ alignContent: Alignment.Center }) {
+                          SymbolGlyph($r('sys.symbol.checkmark'))
+                            .fontSize(9)
+                            .fontColor([Tokens.accentInk])
+                        }
+                        .width(16)
+                        .height(16)
+                        .borderRadius(8)
+                        .backgroundColor(Tokens.accent)
+                      }
+                    }
+                    .width(44)
+                    .height(44)
+
+                    Text(PrefsStore.formatUpName(s.talkerId, s.uname))
+                      .fontSize(10.5)
+                      .fontWeight(this.selectedContactMid === s.talkerId ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.selectedContactMid === s.talkerId ? Tokens.accent : Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width(56)
+                      .textAlign(TextAlign.Center)
+                  }
+                  .width(56)
+                  .alignItems(HorizontalAlign.Center)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    Haptics.tick();
+                    this.onSelectContact(this.selectedContactMid === s.talkerId ? 0 : s.talkerId);
+                  })
+                }, (s: WhisperSessionItem) => 'swc_' + String(s.talkerId) + '_' + (this.selectedContactMid === s.talkerId ? '1' : '0'))
+              }
+              .padding({ top: 2, bottom: 2 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+
+            if (this.selectedContact() !== null) {
+              Row() {
+                Text(this.busy
+                  ? '发送中...'
+                  : ('发送视频卡片给 ' + PrefsStore.formatUpName(this.selectedContact()!.talkerId, this.selectedContact()!.uname)))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
+                  .padding({ top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accentSoft)
+                  .border({ width: 0.8, color: Tokens.accentTintBorder })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                  .onClick(() => {
+                    const target: WhisperSessionItem | null = this.selectedContact();
+                    if (!this.busy && target !== null) {
+                      this.onSendWhisperCard(target);
+                    }
+                  })
+              }
+              .width('100%')
+            }
+          } else if (!this.contactsLoading) {
+            Text('暂无最近私信好友')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+              .width('100%')
+          }
+        }
+        .width('100%')
+      }
+
+      // 4. 站外系统卡片分享与快捷复制
+      Column({ space: 8 }) {
+        Text('站外分享与快捷复制')
+          .fontSize(Tokens.fsFoot)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          Column({ space: 5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.paperplane_fill'))
+                .fontSize(18)
+                .fontColor([Tokens.accent])
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(21)
+            .backgroundColor(Tokens.accentSoft)
+            Text('系统分享')
+              .fontSize(11)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+          }
+          .id('player_share_system_btn')
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .onClick(() => {
+            this.onSystemShare();
+          })
+
+          Column({ space: 5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.link'))
+                .fontSize(18)
+                .fontColor([Tokens.fg])
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(21)
+            .backgroundColor(Tokens.surface2)
+            Text('复制链接')
+              .fontSize(11)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .onClick(() => {
+            this.onCopyLink();
+          })
+
+          Column({ space: 5 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.doc_plaintext'))
+                .fontSize(18)
+                .fontColor([Tokens.fg])
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(21)
+            .backgroundColor(Tokens.surface2)
+            Text('标题+链接')
+              .fontSize(11)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Center)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+          .onClick(() => {
+            this.onCopyTitleAndLink();
+          })
+
+          if (!this.isLive && this.bvid !== '') {
+            Column({ space: 5 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.play_square'))
+                  .fontSize(18)
+                  .fontColor([Tokens.fg])
+              }
+              .width(42)
+              .height(42)
+              .borderRadius(21)
+              .backgroundColor(Tokens.surface2)
+              Text('复制BV号')
+                .fontSize(11)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
+            .onClick(() => {
+              this.onCopyBvid();
+            })
+          }
+        }
+        .width('100%')
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .height('auto')
+    .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.bottomInset + 14) })
   }
 }

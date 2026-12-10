@@ -3244,7 +3244,11 @@ export struct MessagesPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
   @StorageLink('msgUnreadReply') unreadReply: number = 0;
@@ -3309,10 +3313,21 @@ export struct MessagesPage {
   private threadReqSeq: number = 0;
   private threadScroller: Scroller = new Scroller();
   private pageDisposed: boolean = false;
+  @State private hdrEntered: boolean = true;
+  private sweepTimer: number = -1;
 
   aboutToAppear(): void {
     this.lastLoggedIn = BiliHttp.hasLoginCookie();
     this.tabSwiperInitIdx = this.tabIndexOf(this.tab);
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
     void this.refreshUnreadCounts();
     this.ensureTabLoaded(this.tab);
   }
@@ -3451,6 +3466,10 @@ export struct MessagesPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
     this.clearProgrammaticTimer();
     this.clearDragGuardTimer();
   }
@@ -5038,6 +5057,7 @@ export struct MessagesPage {
         }
         .width('100%')
         .layoutWeight(1)
+        .padding({ top: this.msgContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else if (this.sessions.length === 0) {
         Column() {
@@ -5052,6 +5072,7 @@ export struct MessagesPage {
         }
         .width('100%')
         .layoutWeight(1)
+        .padding({ top: this.msgContentTopPad() })
         .justifyContent(FlexAlign.Center)
       } else {
         Refresh({ refreshing: $$this.refreshingWhisper }) {
@@ -5161,10 +5182,13 @@ export struct MessagesPage {
             }, (s: WhisperSessionItem) => String(s.talkerId) + '_' + String(s.sessionType ?? 1) + '_' + String(s.topTs ?? 0) + '_' + String(s.unreadCount))
           }
           .lanes(resolveListColumns(this.winWidthVp), 10)
+          .contentStartOffset(this.msgContentTopPad())
+          .contentEndOffset(this.bottomInset + 20)
           .width('100%')
           .height('100%')
-          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
         }
         .onRefreshing(() => {
           Haptics.soft();
@@ -5193,6 +5217,7 @@ export struct MessagesPage {
       }
       .width('100%')
       .height('100%')
+      .padding({ top: this.msgContentTopPad() })
       .justifyContent(FlexAlign.Center)
     } else {
       List({ space: 10 }) {
@@ -5400,34 +5425,92 @@ export struct MessagesPage {
         }, (m: MessageFeedItem) => m.id + '_' + (m.isUnread === true ? '1' : '0'))
       }
       .lanes(resolveListColumns(this.winWidthVp), 10)
+      .contentStartOffset(this.msgContentTopPad())
+      .contentEndOffset(this.bottomInset + 20)
       .width('100%')
       .height('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private msgTitleH(): number {
+    return this.topInset + 108;
+  }
+
+  private msgContentTopPad(): number {
+    return this.topInset + 102;
+  }
+
+  private msgTitlePillMaxW(): number {
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(132, this.winWidthVp - pad * 2 - 40 - 10 - 12);
   }
 
   @Builder
   pageTopBar() {
-    SubPageHeader({
-      title: '消息中心',
-      onBack: () => {
-        this.stack.pop();
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarGlassMask) {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.msgTitleH(),
+          topInset: this.topInset,
+          immersive: false
+        })
+          .zIndex(0)
       }
-    })
-  }
 
-  build() {
-    NavDestination() {
-      Column() {
-        Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 消息中心液态玻璃标题胶囊
+        Row({ space: 10 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
 
+          Row() {
+            FloatingTitlePill({
+              title: '消息中心',
+              subtitle: '',
+              maxWidthVp: this.msgTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：私信 / 回复 / @我 / 点赞 悬浮液态玻璃分段胶囊（置于 NavDestination.title 作用域内激活原生沉浸光感）
         Row() {
           SlidingSegment({
             options: MSG_TABS,
             selected: this.tab,
             dragProgress: this.tabDragProgress,
             compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
             badgeCounts: [this.unreadWhisper, this.unreadReply, this.unreadAt, this.unreadLike],
             onSelect: (id: string) => {
               this.selectTabProgrammatically(id);
@@ -5435,8 +5518,30 @@ export struct MessagesPage {
           })
         }
         .width('100%')
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: 10 })
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
 
+  build() {
+    NavDestination() {
+      Column() {
         Swiper(this.tabSwiperCtrl) {
           ForEach(MSG_TABS, (t: SegmentOption) => {
             if (t.id === 'whisper') {
@@ -5449,6 +5554,7 @@ export struct MessagesPage {
                   }
                   .width('100%')
                   .layoutWeight(1)
+                  .padding({ top: this.msgContentTopPad() })
                   .justifyContent(FlexAlign.Center)
                 } else {
                   Refresh({ refreshing: $$this.refreshingReply }) {
@@ -5472,6 +5578,7 @@ export struct MessagesPage {
                   }
                   .width('100%')
                   .layoutWeight(1)
+                  .padding({ top: this.msgContentTopPad() })
                   .justifyContent(FlexAlign.Center)
                 } else {
                   Refresh({ refreshing: $$this.refreshingAt }) {
@@ -5495,6 +5602,7 @@ export struct MessagesPage {
                   }
                   .width('100%')
                   .layoutWeight(1)
+                  .padding({ top: this.msgContentTopPad() })
                   .justifyContent(FlexAlign.Center)
                 } else {
                   Refresh({ refreshing: $$this.refreshingLike }) {
@@ -5629,7 +5737,7 @@ export struct MessagesPage {
       .backgroundColor(Tokens.bg)
     }
     .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      { builder: () => { this.pageTopBar(); }, height: this.msgTitleH() },
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)

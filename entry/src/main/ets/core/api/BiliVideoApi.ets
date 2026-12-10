@@ -1679,6 +1679,32 @@ export class BiliVideoApi {
     return res.ok;
   }
 
+  /** 上报视频分享计数（/x/web-interface/share/add，返回最新分享数，未登录或失败返回 -1） */
+  static async reportShare(bvid: string, aid: number): Promise<number> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '' || (bvid === '' && aid <= 0)) {
+      return -1;
+    }
+    const params: Record<string, string> = { 'csrf': csrf };
+    if (bvid !== '') {
+      params['bvid'] = bvid;
+    }
+    if (aid > 0) {
+      params['aid'] = String(Math.floor(aid));
+    }
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      BILI_API_BASE + '/x/web-interface/share/add',
+      params
+    );
+    if (res.ok && res.raw !== null) {
+      const shareVal: number = asNum(res.raw['data'], -1);
+      if (shareVal >= 0) {
+        return Math.floor(shareVal);
+      }
+    }
+    return -1;
+  }
+
   static async reportHeartbeat(bvid: string, cid: number, playedSec: number): Promise<void> {
     if (PrefsStore.settings().incognitoMode) {
       return;

@@ -27,6 +27,7 @@ export struct WhisperChatPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('themeDark') themeDark: boolean = false;
 
   @State private messages: WhisperMessageItem[] = [];
@@ -157,9 +158,6 @@ export struct WhisperChatPage {
           .width('100%')
         } else {
           List({ space: 10, scroller: this.scroller }) {
-            ListItem() {
-              Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
-            }
             ForEach(this.messages, (msg: WhisperMessageItem) => {
               ListItem() {
                 if (msg.recalled) {
@@ -254,6 +252,7 @@ export struct WhisperChatPage {
           }
           .layoutWeight(1)
           .width('100%')
+          .contentStartOffset(FloatingBarSpec.contentTopPad(this.topInset, false))
           .padding({ left: this.pagePad(), right: this.pagePad(), top: 6, bottom: 12 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
@@ -307,8 +306,9 @@ export struct WhisperChatPage {
         }
         .width('100%')
         .padding({ left: this.pagePad(), right: this.pagePad(), top: 8, bottom: this.bottomInset + 12 })
-        .backgroundColor(Tokens.bg)
-        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.bg)
+        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .border({ width: { top: 0.5 }, color: this.hdsOn ? Mat.cardBorderColor(true) : Tokens.lineSoft })
       }
       .width('100%')
       .height('100%')

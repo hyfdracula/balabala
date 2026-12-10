@@ -33,7 +33,8 @@ import {
 } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
-import { DeviceGravityOrient, SafeArea } from '../../common/SafeArea';
+import { SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
+import { ShareHelper } from '../../common/ShareHelper';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
@@ -70,10 +71,11 @@ import {
   VideoPagePart,
   VideoSeasonEpisode,
   VideoShotInfo,
-  VideoViewPoint
+  VideoViewPoint,
+  WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
-import { BiliUserApi, LiveRoomBrief, OwnerCardStats } from '../../core/api/BiliUserApi';
+import { BiliUserApi, LiveRoomBrief, OwnerCardStats, RepostVideoResult } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
@@ -163,6 +165,7 @@ import {
   PlayerFavPickSheetView,
   PlayerNoteSheetView,
   PlayerQualitySheetView,
+  PlayerShareSheetView,
   PlayerSpeedSheetView
 } from './PlayerMediaSheets';
 import { PlayerSponsorSheetView } from './PlayerSponsorSheet';
@@ -247,7 +250,7 @@ export struct PlayerPage {
   @State private infoPanelMounted: boolean = true;
   @State private panelWinW: number = Adaptive.currentWidthVp();
   @State private panelWinH: number = Adaptive.currentHeightVp();
-  @State private controlsVisible: boolean = true;
+  @State @Watch('onControlsVisibleChange') private controlsVisible: boolean = true;
   @State private silentPausedByDoubleTap: boolean = false;
   @State private aspectMode: string = 'fit'; // 'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   @State private stageW: number = 390;
@@ -516,6 +519,13 @@ export struct PlayerPage {
   @State private coined: boolean = false;
   @State private faved: boolean = false;
   @State private likeCount: number = 0;
+  @State private shareCount: number = 0;
+  @State private shareSheetOpen: boolean = false;
+  @State private shareDraft: string = '';
+  @State private shareBusy: boolean = false;
+  @State private shareContactsLoading: boolean = false;
+  @State private shareWhisperContacts: WhisperSessionItem[] = [];
+  @State private shareSelectedContactMid: number = 0;
   @State @Watch('syncCommentTabLabel') private comments: CommentItem[] = [];
   @State @Watch('syncCommentTabLabel') private commentServerTotal: number = 0;
   @State private commentSortMode: number = 3; // 3 按热度 | 2 按时间
@@ -990,6 +1000,7 @@ export struct PlayerPage {
         this.videoCollapsed = false;
         this.videoCollapsedKeepWhilePlaying = false;
         this.controlsVisible = true;
+        this.scheduleAutoHideControls();
         this.stageH = this.effectiveStageH();
         this.clampVideoPan();
       }
@@ -1070,6 +1081,7 @@ export struct PlayerPage {
         this.videoCollapsed = false;
         this.videoCollapsedKeepWhilePlaying = false;
         this.controlsVisible = true;
+        this.scheduleAutoHideControls();
         this.stageH = this.effectiveStageH();
         this.clampVideoPan();
       }
@@ -1376,6 +1388,7 @@ export struct PlayerPage {
           }
         }
         this.onProgressTick(ms);
+        this.ensureAutoHideArmedIfNeeded();
       },
       onDuration: (durMs: number) => {
         if (this.switchingVideoSession) {
@@ -3038,6 +3051,9 @@ export struct PlayerPage {
     this.sliderClickCommitted = false;
     if (this.isDraggingSlider) {
       this.isDraggingSlider = false;
+      if (this.controlsVisible && this.isPlaying) {
+        this.scheduleAutoHideControls();
+      }
     }
     this.seekCancelArmed = false;
     this.fsSwipeArmed = false;
@@ -3484,6 +3500,7 @@ export struct PlayerPage {
       this.videoCollapsed = collapsed;
       if (!collapsed) {
         this.controlsVisible = true;
+        this.scheduleAutoHideControls();
       }
     };
     if (animate) {
@@ -3539,6 +3556,7 @@ export struct PlayerPage {
     }
     if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
       this.commentTouchActioned = false;
+      this.ensureAutoHideArmedIfNeeded();
       return;
     }
     if (ev.type !== TouchType.Move || this.commentTouchActioned) {
@@ -3579,6 +3597,7 @@ export struct PlayerPage {
     if (!isUserSource) {
       return;
     }
+    this.ensureAutoHideArmedIfNeeded();
     const fromTop: number = this.commentListScrolledFromTop();
     if (this.videoCollapsed && scrollSource === ScrollSource.DRAG && fromTop > 80) {
       this.commentScrolledDownAfterCollapse = true;
@@ -3629,10 +3648,15 @@ export struct PlayerPage {
       this.medalSheetOpen ||
       this.castSheetOpen ||
       this.downloadSheetOpen ||
-      this.sponsorSheetOpen;
+      this.sponsorSheetOpen ||
+      this.shareSheetOpen;
   }
 
   private closeTopOpenSheet(): boolean {
+    if (this.shareSheetOpen) {
+      this.shareSheetOpen = false;
+      return true;
+    }
     if (this.sponsorSheetOpen) {
       this.sponsorSheetOpen = false;
       return true;
@@ -6608,12 +6632,54 @@ export struct PlayerPage {
     }
   }
 
+  private onControlsVisibleChange(): void {
+    if (this.controlsVisible) {
+      if (!this.pageDisposed && !this.isVideoCollapsedActive() && this.hideCtrlTimer < 0) {
+        this.scheduleAutoHideControls();
+      }
+    } else {
+      this.clearHideTimer();
+    }
+  }
+
+  private ensureAutoHideArmedIfNeeded(): void {
+    if (this.pageDisposed || !this.pageActive || !this.controlsVisible || !this.isPlaying) {
+      return;
+    }
+    if (this.isVideoCollapsedActive() || this.hasAnySheetOpen()) {
+      return;
+    }
+    if (this.sliderBarTouchActive && !this.isDraggingSlider && (Date.now() - this.sliderBarTouchTs) > 650) {
+      this.sliderBarTouchActive = false;
+    }
+    if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' || this.isPinching || this.longPressBoosting) {
+      return;
+    }
+    if (this.hideCtrlTimer < 0) {
+      this.scheduleAutoHideControls();
+    }
+  }
+
   private scheduleAutoHideControls(): void {
     this.clearHideTimer();
+    if (this.pageDisposed) {
+      return;
+    }
     const timeoutMs: number = PrefsStore.settings().extendControlsDuration ? 12000 : 3600;
     this.hideCtrlTimer = setTimeout(() => {
       this.hideCtrlTimer = -1;
-      if (this.isPlaying && !this.isDraggingSlider) {
+      if (this.pageDisposed || !this.controlsVisible) {
+        return;
+      }
+      if (this.sliderBarTouchActive && !this.isDraggingSlider && (Date.now() - this.sliderBarTouchTs) > 650) {
+        this.sliderBarTouchActive = false;
+      }
+      if (this.isDraggingSlider || this.sliderBarTouchActive || this.dragMode !== '' ||
+        this.isPinching || this.longPressBoosting || this.hasAnySheetOpen()) {
+        this.scheduleAutoHideControls();
+        return;
+      }
+      if (this.isPlaying && !this.isVideoCollapsedActive()) {
         this.controlsVisible = false;
       }
     }, timeoutMs);
@@ -6891,6 +6957,7 @@ export struct PlayerPage {
     this.currentAid = detail.aid;
     this.currentCid = detail.cid;
     this.likeCount = detail.likeCount;
+    this.shareCount = detail.shareCount;
     if (!this.hasPlayerDuration || this.durationMs <= 0) {
       this.durationMs = detail.duration * 1000;
       this.onDurationUpdated();
@@ -8207,6 +8274,7 @@ export struct PlayerPage {
     }
     this.reconcileCommentsUpOwner();
     this.likeCount = detail.likeCount;
+    this.shareCount = detail.shareCount;
     let partDurSec: number = 0;
     for (let i = 0; i < detail.pages.length; i++) {
       if (detail.pages[i].cid === this.currentCid && detail.pages[i].duration > 0) {
@@ -8705,12 +8773,18 @@ export struct PlayerPage {
       this.sliderBarTouchTs = Date.now();
     } else if (ev.type === TouchType.Up) {
       this.sliderBarTouchActive = false;
+      if (this.controlsVisible && this.isPlaying) {
+        this.scheduleAutoHideControls();
+      }
     } else if (ev.type === TouchType.Cancel) {
       this.sliderBarTouchActive = false;
       this.sliderClickCommitted = false;
       if (this.isDraggingSlider) {
         this.isDraggingSlider = false;
         this.seekCancelArmed = false;
+      }
+      if (this.controlsVisible && this.isPlaying) {
+        this.scheduleAutoHideControls();
       }
     }
   }
@@ -8846,6 +8920,7 @@ export struct PlayerPage {
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
+    this.shareCount = entry.detailSnapshot !== null ? entry.detailSnapshot.shareCount : 0;
     if (entry.isBangumi) {
       this.clearOwnerCardStats();
     } else if (entry.ownerMid > 0 && entry.ownerMid !== this.ownerStatsMid) {
@@ -8953,6 +9028,7 @@ export struct PlayerPage {
       seasonId: safeSid > 0 ? safeSid : undefined
     };
     this.likeCount = 0;
+    this.shareCount = 0;
     this.related = [];
     this.restoredRelatedBvid = '';
     this.clearOwnerCardStats();
@@ -9113,6 +9189,7 @@ export struct PlayerPage {
     this.currentEpId = 0;
     this.detail = buildStubDetailForCard(item, targetBvid);
     this.likeCount = item.likeCount;
+    this.shareCount = 0;
     this.related = [];
     this.restoredRelatedBvid = '';
     if (item.ownerMid > 0 && item.ownerMid !== this.ownerStatsMid) {
@@ -10676,6 +10753,249 @@ export struct PlayerPage {
     })
   }
 
+  private currentShareUrl(): string {
+    if (this.param.isLive === true) {
+      const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
+      return 'https://live.bilibili.com/' + String(rid);
+    }
+    if (this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0) {
+      return 'https://www.bilibili.com/bangumi/play/ep' + String(this.currentEpId);
+    }
+    const bv: string = this.currentBvid !== '' ? this.currentBvid : this.param.bvid;
+    return bv !== '' ? ('https://www.bilibili.com/video/' + bv) : '';
+  }
+
+  private currentShareTitle(): string {
+    if (this.param.isLive === true) {
+      return this.resolvedLiveRoomTitle();
+    }
+    return this.detail !== null && this.detail.title !== '' ? this.detail.title : this.param.title;
+  }
+
+  private currentShareCover(): string {
+    if (this.param.isLive === true) {
+      return this.resolvedLiveRoomCover();
+    }
+    return this.detail !== null && this.detail.cover !== '' ? this.detail.cover : this.param.cover;
+  }
+
+  private currentShareOwnerName(): string {
+    if (this.param.isLive === true) {
+      return this.resolvedLiveAnchorName();
+    }
+    return this.detail !== null && this.detail.ownerName !== '' ? this.detail.ownerName : this.param.ownerName;
+  }
+
+  private openShareSheet(): void {
+    Haptics.tap();
+    this.shareDraft = '';
+    this.shareSelectedContactMid = 0;
+    this.shareBusy = false;
+    this.shareSheetOpen = true;
+    if (this.param.isLive !== true && BiliHttp.hasLoginCookie() && !this.shareContactsLoading) {
+      this.shareContactsLoading = true;
+      void BiliUserApi.fetchWhisperSessions().then((list: WhisperSessionItem[]) => {
+        if (!this.pageDisposed) {
+          this.shareWhisperContacts = list;
+          this.shareContactsLoading = false;
+        }
+      }).catch(() => {
+        if (!this.pageDisposed) {
+          this.shareContactsLoading = false;
+        }
+      });
+    }
+  }
+
+  private bumpLocalShareStat(): void {
+    this.shareCount = Math.max(0, this.shareCount) + 1;
+    if (this.param.isLive !== true && (this.currentBvid !== '' || this.currentAid > 0)) {
+      void BiliVideoApi.reportShare(this.currentBvid, this.currentAid);
+    }
+  }
+
+  private submitShareToDynamic(): void {
+    if (this.shareBusy) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0;
+    const aidVal: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : this.param.aid);
+    const rid: number = isBangumi ? this.currentEpId : aidVal;
+    const dynType: number = isBangumi ? 4097 : 8;
+    if (rid <= 0) {
+      Toast.err('视频信息尚未就绪，请稍后重试');
+      return;
+    }
+    this.shareBusy = true;
+    Haptics.confirm();
+    void BiliUserApi.repostVideoToDynamic(rid, dynType, this.shareDraft).then((res: RepostVideoResult) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      this.shareBusy = false;
+      if (res.ok) {
+        Haptics.success();
+        this.bumpLocalShareStat();
+        this.shareDraft = '';
+        this.shareSheetOpen = false;
+        AppStorage.setOrCreate('dynamicFeedRefreshTick', Date.now());
+        Toast.ok('已以视频卡片转发至 B 站动态');
+      } else {
+        Toast.err(res.message !== '' ? res.message : '转发动态失败');
+      }
+    }).catch(() => {
+      if (!this.pageDisposed) {
+        this.shareBusy = false;
+        Toast.err('网络异常，转发动态失败');
+      }
+    });
+  }
+
+  private submitShareToWhisper(target: WhisperSessionItem): void {
+    if (this.shareBusy || target.talkerId <= 0) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    const isBangumi: boolean = this.detail !== null && this.detail.isBangumi === true && this.currentEpId > 0;
+    const aidVal: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : this.param.aid);
+    const ownerMidVal: number = this.detail !== null && this.detail.ownerMid > 0 ? this.detail.ownerMid : this.param.ownerMid;
+    this.shareBusy = true;
+    Haptics.confirm();
+    void BiliUserApi.sendWhisperVideoCard(
+      target.talkerId,
+      aidVal,
+      this.currentBvid,
+      this.currentShareTitle(),
+      this.currentShareCover(),
+      this.currentShareOwnerName(),
+      ownerMidVal,
+      this.shareDraft,
+      isBangumi,
+      this.currentEpId
+    ).then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      this.shareBusy = false;
+      if (ok) {
+        Haptics.success();
+        this.bumpLocalShareStat();
+        this.shareDraft = '';
+        this.shareSelectedContactMid = 0;
+        this.shareSheetOpen = false;
+        Toast.ok('已转发视频卡片给 ' + PrefsStore.formatUpName(target.talkerId, target.uname));
+      } else {
+        Toast.err('私信转发失败，请检查账号权限或隐私设置');
+      }
+    }).catch(() => {
+      if (!this.pageDisposed) {
+        this.shareBusy = false;
+        Toast.err('网络异常，私信转发失败');
+      }
+    });
+  }
+
+  private triggerSystemShareCard(): void {
+    const url: string = this.currentShareUrl();
+    if (url === '') {
+      Toast.info('分享链接尚未就绪');
+      return;
+    }
+    Haptics.tap();
+    this.shareSheetOpen = false;
+    void ShareHelper.shareVideoCard(
+      this.currentShareTitle(),
+      this.currentShareOwnerName(),
+      url,
+      this.currentShareCover()
+    ).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        this.bumpLocalShareStat();
+      }
+    });
+  }
+
+  @Builder
+  shareSheet() {
+    PlayerShareSheetView({
+      title: this.currentShareTitle(),
+      cover: this.currentShareCover(),
+      ownerName: this.currentShareOwnerName(),
+      bvid: this.currentBvid,
+      durationSec: this.detail !== null && this.detail.duration > 0
+        ? this.detail.duration
+        : Math.floor(this.durationMs / 1000),
+      shareCount: this.shareCount,
+      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      isLive: this.param.isLive === true,
+      loggedIn: BiliHttp.hasLoginCookie(),
+      shareDraft: this.shareDraft,
+      busy: this.shareBusy,
+      contactsLoading: this.shareContactsLoading,
+      whisperContacts: this.shareWhisperContacts,
+      selectedContactMid: this.shareSelectedContactMid,
+      bottomInset: this.bottomInset,
+      onDraftChange: (v: string) => {
+        this.shareDraft = v;
+      },
+      onRepostDynamic: () => {
+        this.submitShareToDynamic();
+      },
+      onSelectContact: (mid: number) => {
+        this.shareSelectedContactMid = mid;
+      },
+      onSendWhisperCard: (s: WhisperSessionItem) => {
+        this.submitShareToWhisper(s);
+      },
+      onSystemShare: () => {
+        this.triggerSystemShareCard();
+      },
+      onCopyLink: () => {
+        const link: string = this.currentShareUrl();
+        if (link !== '' && Format.copyText(link)) {
+          Haptics.success();
+          this.bumpLocalShareStat();
+          Toast.ok(this.param.isLive === true ? '已复制直播间链接' : '已复制视频链接');
+        }
+        this.shareSheetOpen = false;
+      },
+      onCopyTitleAndLink: () => {
+        const link: string = this.currentShareUrl();
+        const title: string = this.currentShareTitle();
+        const text: string = title !== '' ? ('【' + title + '】' + link) : link;
+        if (text !== '' && Format.copyText(text)) {
+          Haptics.success();
+          this.bumpLocalShareStat();
+          Toast.ok('已复制标题与视频链接');
+        }
+        this.shareSheetOpen = false;
+      },
+      onCopyBvid: () => {
+        if (this.currentBvid !== '' && Format.copyText(this.currentBvid)) {
+          Haptics.success();
+          Toast.ok('已复制 ' + this.currentBvid);
+        }
+        this.shareSheetOpen = false;
+      },
+      onOpenLogin: () => {
+        this.shareSheetOpen = false;
+        if (this.isFullscreen) {
+          this.isFullscreen = false;
+          this.infoPanelMounted = true;
+          void SafeArea.setFullscreenPlayer(false, false, false, true);
+        }
+        this.stack.pushPathByName('login', null);
+      }
+    })
+  }
+
   private handleLike(): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可点赞互动');
@@ -11874,7 +12194,7 @@ export struct PlayerPage {
         : Math.max(260, Math.min(portraitMaxVp, Math.round(h * portraitRatio))));
     const sheetH: SheetSize | Length = landscapeSide ? SheetSize.LARGE : portraitHeightVp;
     const hasTitle: boolean = titleText !== undefined && titleText !== '';
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, sheetH, onDisappear, hasTitle, !landscapeSide, this.isFullscreen);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -11893,7 +12213,7 @@ export struct PlayerPage {
     const w: number = this.sheetViewportWidthVp();
     const h: number = this.sheetViewportHeightVp();
     const landscapeSide: boolean = this.isFullscreen && w >= 600 && w > h;
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, !landscapeSide);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, true, !landscapeSide, this.isFullscreen);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -11907,7 +12227,7 @@ export struct PlayerPage {
 
   /** 短输入表单类弹窗（发射弹幕 / 笔记 / 评论输入 / 收藏 / 粉丝牌 / 下载）：统一底部展开，与手机端一致 */
   private modalFitSheetOpts(onDisappear: () => void): SheetOptions {
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, onDisappear, false, true, this.isFullscreen);
     opts.preferType = SheetType.BOTTOM;
     return opts;
   }
@@ -11922,7 +12242,7 @@ export struct PlayerPage {
       : (h < 460
         ? Math.max(220, Math.round(h * 0.86))
         : Math.max(300, Math.min(640, Math.round(h * portraitRatio))));
-    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide);
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, targetH, onDisappear, false, !landscapeSide, this.isFullscreen);
     if (landscapeSide) {
       opts.height = undefined;
       opts.preferType = SheetType.SIDE;
@@ -12266,6 +12586,10 @@ export struct PlayerPage {
       },
       onToggleAutoSystemPip: () => {
         this.toggleAutoSystemPipSetting();
+      },
+      onOpenShareSheet: () => {
+        this.moreSheetOpen = false;
+        this.openShareSheet();
       },
       onCopyLink: () => {
         const rid: number = this.liveRealRoomId > 0 ? this.liveRealRoomId : (this.param.roomId ?? 0);
@@ -13549,6 +13873,445 @@ export struct PlayerPage {
   }
 
   @Builder
+  playerLongPressSpeedInner(inScope: boolean) {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+          .fontSize(14)
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+        Text(this.longPressLockArmed
+          ? ('松手锁定 ' + this.playbackSpeed + 'x')
+          : (this.playbackSpeed + 'x'))
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+      }
+      if (PrefsStore.settings().longPressSlideSpeed) {
+        Row({ space: 6 }) {
+          ForEach(LONG_SLIDE_SPEEDS, (sp: number) => {
+            Text(sp + 'x')
+              .fontSize(10.5)
+              .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.playbackSpeed === sp
+                ? Tokens.accent
+                : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+          }, (sp: number) => 'lps_' + sp)
+        }
+      }
+      if (PrefsStore.settings().longPressSlideUpLock) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.chevron_up'))
+            .fontSize(11)
+            .fontColor([this.longPressLockArmed
+              ? Tokens.accent
+              : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF')])
+          Text(this.longPressLockArmed ? '已触发锁定区' : (PrefsStore.settings().longPressSlideSpeed ? '左右调速 · 上滑锁定' : '上滑锁定'))
+            .fontSize(10.5)
+            .fontColor(this.longPressLockArmed
+              ? Tokens.accent
+              : Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF'))
+        }
+      }
+    }
+    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.videoCtrlBg(
+      this.isPlayerControlsImmersiveActive(),
+      inScope,
+      this.materialQuality,
+      this.longPressLockArmed ? '#CC111827' : '#B8000000'
+    ))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(this.longPressLockArmed
+      ? { width: 1, color: Tokens.accent }
+      : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  playerLongPressSpeedTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerLongPressSpeedInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerSpeedLockedPillInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.lock_fill'))
+        .fontSize(12)
+        .fontColor([Tokens.accent])
+      Text('锁定 ' + this.playbackSpeed + 'x · 恢复')
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B8000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .onClick(() => {
+      Haptics.soft();
+      this.speedLockedBySlide = false;
+      this.playbackSpeed = this.speedBeforeBoost;
+      this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
+      if (this.avCtrl !== null) {
+        this.avCtrl.setSpeed(this.speedBeforeBoost);
+      }
+      Toast.info('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
+    })
+  }
+
+  @Builder
+  playerSpeedLockedPillTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerSpeedLockedPillInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  @Builder
+  playerGestureHudInner(inScope: boolean) {
+    Row({ space: 10 }) {
+      SymbolGlyph(this.gestureHudKind === 'brightness'
+        ? $r('sys.symbol.sun_max')
+        : (this.gestureHudPct <= 0 ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2')))
+        .fontSize(17)
+        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width(104)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor('#4DFFFFFF')
+        Row()
+          .width(Math.max(0, Math.min(104, Math.round(104 * this.gestureHudRatio))))
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor(Tokens.accent)
+      }
+      .width(104)
+      .height(4)
+
+      Text(this.gestureHudPct + '%')
+        .fontSize(Tokens.fsCaption)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        .width(38)
+        .textAlign(TextAlign.End)
+    }
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#2EFFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerGestureHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerGestureHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerVrFovHudInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+        .fontSize(14)
+        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+      Text('全景视场角 ' + Math.round(this.vrFovDeg) + '°')
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerVrFovHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerVrFovHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerZoomHudInner(inScope: boolean) {
+    Row({ space: 10 }) {
+      SymbolGlyph($r('sys.symbol.magnifyingglass'))
+        .fontSize(16)
+        .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+
+      Stack({ alignContent: Alignment.Center }) {
+        Row()
+          .width(104)
+          .height(4)
+          .borderRadius(2)
+          .backgroundColor('#4DFFFFFF')
+        Row()
+          .width(1.5)
+          .height(8)
+          .borderRadius(1)
+          .backgroundColor('#A6FFFFFF')
+        if (this.zoomHudBarWidth() > 0) {
+          Row()
+            .width(this.zoomHudBarWidth())
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor(Tokens.accent)
+            .position({ x: this.zoomHudBarStartX(), y: 2 })
+        }
+      }
+      .width(104)
+      .height(8)
+
+      Text(formatVideoScale(this.videoScale))
+        .fontSize(Tokens.fsCaption)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(!this.isVideoZoomed()
+          ? Tokens.accent
+          : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        .width(46)
+        .textAlign(TextAlign.End)
+    }
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#2EFFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerZoomHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerZoomHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerDblSeekHudInner(inScope: boolean) {
+    Row({ space: 6 }) {
+      if (this.dblSeekSide === 'left') {
+        SymbolGlyph($r('sys.symbol.backward_end_fill'))
+          .fontSize(15)
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+        Text('-' + this.dblSeekAccumSec + 's')
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+      } else {
+        Text('+' + this.dblSeekAccumSec + 's')
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+          .fontSize(15)
+          .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+      }
+    }
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#C4000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#38FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerDblSeekHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerDblSeekHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerFsSwipeHudInner(inScope: boolean) {
+    Row({ space: 7 }) {
+      SymbolGlyph(this.fsSwipeHudIsDown ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
+        .fontSize(14)
+        .fontColor([this.fsSwipeArmed
+          ? Tokens.accent
+          : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
+      Text(this.fsSwipeHudText)
+        .fontSize(Tokens.fsCaption)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.fsSwipeArmed
+          ? Tokens.accent
+          : Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+    }
+    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CC000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(this.fsSwipeArmed
+      ? { width: 1, color: Tokens.accent }
+      : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerFsSwipeHudTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerFsSwipeHudInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
+  playerSeekPreviewInner(inScope: boolean) {
+    Column({ space: 5 }) {
+      if (this.seekCancelArmed) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(14)
+            .fontColor(['#F87171'])
+          Text('松手取消跳转 · 保持原进度')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#FCA5A5')
+        }
+      } else {
+        if (this.dragPreviewSheetUrl !== '') {
+          VideoShotPreviewCanvas({
+            cache: this.videoShotCache,
+            sheetUrl: this.dragPreviewSheetUrl,
+            col: this.dragPreviewCol,
+            row: this.dragPreviewRow,
+            renderRev: this.dragPreviewRev,
+            boxW: this.previewShotBoxW(),
+            boxH: this.previewShotBoxH()
+          })
+        }
+        Text(Format.durationMs(this.dragPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
+          .fontSize(Tokens.fsSub)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        if (this.viewPointBadgeAt(this.dragPreviewMs) !== '') {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.list_bullet'))
+              .fontSize(11)
+              .fontColor([Tokens.accent])
+            Text(this.viewPointBadgeAt(this.dragPreviewMs))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 200 })
+          }
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor('#33FFFFFF')
+          .alignItems(VerticalAlign.Center)
+        }
+        if (this.dragMode === 'seek' && PrefsStore.settings().slideSeekCancelUp) {
+          Text('上滑取消跳转')
+            .fontSize(10.5)
+            .fontColor(Mat.videoCtrlSubFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#B3FFFFFF'))
+        }
+      }
+    }
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(this.seekCancelArmed
+      ? '#D92B0F14'
+      : Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CC000000'))
+    .backgroundEffect(this.seekCancelArmed
+      ? undefined
+      : Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(this.seekCancelArmed
+      ? { width: 1, color: '#EF4444' }
+      : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, { width: 0.5, color: '#33FFFFFF' }))
+    .shadow(this.seekCancelArmed
+      ? undefined
+      : Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(this.seekCancelArmed
+      ? Mat.empty()
+      : Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .alignItems(HorizontalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  playerSeekPreviewTabBar() {
+    WithTheme({ colorMode: ThemeColorMode.DARK }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.playerSeekPreviewInner(true)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
   fansMedalSheet() {
     PlayerFansMedalSheetView({
       fansMedals: this.fansMedals,
@@ -14399,6 +15162,7 @@ export struct PlayerPage {
       likeCount: this.likeCount,
       coinCount: this.detail !== null ? this.detail.coinCount : 0,
       favoriteCount: this.detail !== null ? this.detail.favoriteCount : 0,
+      shareCount: this.shareCount,
       currentBvid: this.currentBvid,
       currentCid: this.currentCid,
       currentQuality: this.currentQuality,
@@ -14482,6 +15246,9 @@ export struct PlayerPage {
           }
         });
       },
+      onOpenShareSheet: () => {
+        this.openShareSheet();
+      },
       onOpenEpisodePicker: (kind: string) => {
         this.openEpisodePicker(kind);
       },
@@ -14518,6 +15285,7 @@ export struct PlayerPage {
         if (sc !== this.introScrolled) {
           this.introScrolled = sc;
         }
+        this.ensureAutoHideArmedIfNeeded();
       }
     })
   }
@@ -15624,6 +16392,9 @@ export struct PlayerPage {
                       this.dragMode = '';
                       this.gestureHudKind = '';
                       this.gestureHudText = '';
+                      if (this.controlsVisible && this.isPlaying) {
+                        this.scheduleAutoHideControls();
+                      }
                     })
                     .onActionCancel(() => {
                       if (this.dragMode === 'vr_look') {
@@ -15655,6 +16426,9 @@ export struct PlayerPage {
                       this.dragMode = '';
                       this.gestureHudKind = '';
                       this.gestureHudText = '';
+                      if (this.controlsVisible && this.isPlaying) {
+                        this.scheduleAutoHideControls();
+                      }
                     })
                 ),
                 PinchGesture({ fingers: 2, distance: 12 })
@@ -15936,44 +16710,35 @@ export struct PlayerPage {
 
           if (this.longPressBoosting) {
             Column() {
-              Column({ space: 5 }) {
-                Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                    .fontSize(14)
-                    .fontColor(['#FFFFFF'])
-                  Text(this.longPressLockArmed
-                    ? ('松手锁定 ' + this.playbackSpeed + 'x')
-                    : (this.playbackSpeed + 'x'))
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor('#FFFFFF')
-                }
-                if (PrefsStore.settings().longPressSlideSpeed) {
-                  Row({ space: 6 }) {
-                    ForEach(LONG_SLIDE_SPEEDS, (sp: number) => {
-                      Text(sp + 'x')
-                        .fontSize(10.5)
-                        .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
-                        .fontColor(this.playbackSpeed === sp ? Tokens.accent : '#A6FFFFFF')
-                    }, (sp: number) => 'lps_' + sp)
+              if (this.useNativeVideoCtrlGlass()) {
+                WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                  Tabs({ barPosition: BarPosition.End }) {
+                    TabContent() {
+                      Column()
+                        .width('100%')
+                        .height('100%')
+                        .backgroundColor(Color.Transparent)
+                        .hitTestBehavior(HitTestMode.None)
+                    }
+                    .tabBar(this.playerLongPressSpeedTabBar())
                   }
+                  .vertical(false)
+                  .scrollable(false)
+                  .barOverlap(true)
+                  .barBackgroundColor(Color.Transparent)
+                  .barBackgroundBlurStyle(BlurStyle.NONE)
+                  .barWidth('100%')
+                  .barHeight('100%')
+                  .divider(null)
+                  .width(Math.min(280, Math.max(220, this.stageW - 24)))
+                  .height(94)
+                  .clip(false)
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
                 }
-                if (PrefsStore.settings().longPressSlideUpLock) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.chevron_up'))
-                      .fontSize(11)
-                      .fontColor([this.longPressLockArmed ? Tokens.accent : '#CCFFFFFF'])
-                    Text(this.longPressLockArmed ? '已触发锁定区' : (PrefsStore.settings().longPressSlideSpeed ? '左右调速 · 上滑锁定' : '上滑锁定'))
-                      .fontSize(10.5)
-                      .fontColor(this.longPressLockArmed ? Tokens.accent : '#CCFFFFFF')
-                  }
-                }
+              } else {
+                this.playerLongPressSpeedInner(false)
               }
-              .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(this.longPressLockArmed ? '#CC111827' : '#B8000000')
-              .border({ width: this.longPressLockArmed ? 1 : 0.5, color: this.longPressLockArmed ? Tokens.accent : '#33FFFFFF' })
-              .alignItems(HorizontalAlign.Center)
             }
             .width('100%')
             .padding({ top: this.topOverlaySafePad() + 8 })
@@ -15982,28 +16747,35 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
           } else if (this.speedLockedBySlide) {
             Column() {
-              Row({ space: 6 }) {
-                SymbolGlyph($r('sys.symbol.lock_fill'))
-                  .fontSize(12)
-                  .fontColor([Tokens.accent])
-                Text('锁定 ' + this.playbackSpeed + 'x · 恢复')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-              }
-              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor('#B8000000')
-              .onClick(() => {
-                Haptics.soft();
-                this.speedLockedBySlide = false;
-                this.playbackSpeed = this.speedBeforeBoost;
-                this.dmHitBridge.setPlaybackSpeed(this.speedBeforeBoost);
-                if (this.avCtrl !== null) {
-                  this.avCtrl.setSpeed(this.speedBeforeBoost);
+              if (this.useNativeVideoCtrlGlass()) {
+                WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                  Tabs({ barPosition: BarPosition.End }) {
+                    TabContent() {
+                      Column()
+                        .width('100%')
+                        .height('100%')
+                        .backgroundColor(Color.Transparent)
+                        .hitTestBehavior(HitTestMode.None)
+                    }
+                    .tabBar(this.playerSpeedLockedPillTabBar())
+                  }
+                  .vertical(false)
+                  .scrollable(false)
+                  .barOverlap(true)
+                  .barBackgroundColor(Color.Transparent)
+                  .barBackgroundBlurStyle(BlurStyle.NONE)
+                  .barWidth('100%')
+                  .barHeight('100%')
+                  .divider(null)
+                  .width(164)
+                  .height(42)
+                  .clip(false)
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.Transparent)
                 }
-                Toast.info('已恢复 ' + this.speedBeforeBoost + 'x 倍速');
-              })
+              } else {
+                this.playerSpeedLockedPillInner(false)
+              }
             }
             .width('100%')
             .padding({ top: this.topOverlaySafePad() + 8 })
@@ -16174,212 +16946,204 @@ export struct PlayerPage {
           }
 
           if (this.gestureHudText !== '') {
-            Row({ space: 10 }) {
-              SymbolGlyph(this.gestureHudKind === 'brightness'
-                ? $r('sys.symbol.sun_max')
-                : (this.gestureHudPct <= 0 ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker_wave_2')))
-                .fontSize(17)
-                .fontColor(['#FFFFFF'])
-
-              Stack({ alignContent: Alignment.Start }) {
-                Row()
-                  .width(104)
-                  .height(4)
-                  .borderRadius(2)
-                  .backgroundColor('#4DFFFFFF')
-                Row()
-                  .width(Math.max(0, Math.min(104, Math.round(104 * this.gestureHudRatio))))
-                  .height(4)
-                  .borderRadius(2)
-                  .backgroundColor(Tokens.accent)
+            if (this.useNativeVideoCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerGestureHudTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(214)
+                .height(48)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
               }
-              .width(104)
-              .height(4)
-
-              Text(this.gestureHudPct + '%')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
-                .width(38)
-                .textAlign(TextAlign.End)
+            } else {
+              this.playerGestureHudInner(false)
             }
-            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#C4000000')
-            .border({ width: 0.5, color: '#2EFFFFFF' })
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 360° 全景双指缩放 FOV 提示 HUD
           if (this.vrModeActive && this.vrFovHudVisible && this.gestureHudText === '' && !this.isDraggingSlider) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                .fontSize(14)
-                .fontColor(['#FFFFFF'])
-              Text('全景视场角 ' + Math.round(this.vrFovDeg) + '°')
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF')
+            if (this.useNativeVideoCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerVrFovHudTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(168)
+                .height(42)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
+              }
+            } else {
+              this.playerVrFovHudInner(false)
             }
-            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#C4000000')
-            .border({ width: 0.5, color: '#38FFFFFF' })
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 双指缩放倍率 HUD（对数对称刻度条：左端 0.25x 缩小 4 倍 <-> 中点 1.0x <-> 右端 4.0x 放大 4 倍）
           if (this.zoomHudVisible && this.gestureHudText === '' && !this.isDraggingSlider && this.fsSwipeHudText === '') {
-            Row({ space: 10 }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                .fontSize(16)
-                .fontColor(['#FFFFFF'])
-
-              Stack({ alignContent: Alignment.Center }) {
-                Row()
-                  .width(104)
-                  .height(4)
-                  .borderRadius(2)
-                  .backgroundColor('#4DFFFFFF')
-                Row()
-                  .width(1.5)
-                  .height(8)
-                  .borderRadius(1)
-                  .backgroundColor('#A6FFFFFF')
-                if (this.zoomHudBarWidth() > 0) {
-                  Row()
-                    .width(this.zoomHudBarWidth())
-                    .height(4)
-                    .borderRadius(2)
-                    .backgroundColor(Tokens.accent)
-                    .position({ x: this.zoomHudBarStartX(), y: 2 })
+            if (this.useNativeVideoCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerZoomHudTabBar())
                 }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(222)
+                .height(48)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
               }
-              .width(104)
-              .height(8)
-
-              Text(formatVideoScale(this.videoScale))
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(!this.isVideoZoomed() ? Tokens.accent : '#FFFFFF')
-                .width(46)
-                .textAlign(TextAlign.End)
+            } else {
+              this.playerZoomHudInner(false)
             }
-            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#C4000000')
-            .border({ width: 0.5, color: '#2EFFFFFF' })
-            .alignItems(VerticalAlign.Center)
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 三区双击连续累加跳转侧边 HUD（<< -20s / +30s >>）
           if (this.dblSeekSide !== '' && this.dblSeekAccumSec > 0) {
-            Row({ space: 6 }) {
-              if (this.dblSeekSide === 'left') {
-                SymbolGlyph($r('sys.symbol.backward_end_fill'))
-                  .fontSize(15)
-                  .fontColor(['#FFFFFF'])
-                Text('-' + this.dblSeekAccumSec + 's')
-                  .fontSize(Tokens.fsSub)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#FFFFFF')
-              } else {
-                Text('+' + this.dblSeekAccumSec + 's')
-                  .fontSize(Tokens.fsSub)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#FFFFFF')
-                SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                  .fontSize(15)
-                  .fontColor(['#FFFFFF'])
+            if (this.useNativeVideoCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerDblSeekHudTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(114)
+                .height(44)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .position({ x: this.dblSeekSide === 'left' ? '12%' : '68%', y: '42%' })
+                .hitTestBehavior(HitTestMode.None)
               }
+            } else {
+              Column() {
+                this.playerDblSeekHudInner(false)
+              }
+              .position({ x: this.dblSeekSide === 'left' ? '12%' : '68%', y: '42%' })
+              .hitTestBehavior(HitTestMode.None)
             }
-            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#C4000000')
-            .border({ width: 0.5, color: '#38FFFFFF' })
-            .position({ x: this.dblSeekSide === 'left' ? '12%' : '68%', y: '42%' })
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 中区竖滑进退全屏松手确认 HUD（PiliNara 防误触）
           if (this.fsSwipeHudText !== '') {
-            Row({ space: 7 }) {
-              SymbolGlyph(this.fsSwipeHudIsDown ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
-                .fontSize(14)
-                .fontColor([this.fsSwipeArmed ? Tokens.accent : '#FFFFFF'])
-              Text(this.fsSwipeHudText)
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.fsSwipeArmed ? Tokens.accent : '#FFFFFF')
+            if (this.useNativeVideoCtrlGlass()) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
+                  }
+                  .tabBar(this.playerFsSwipeHudTabBar())
+                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(214)
+                .height(46)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
+              }
+            } else {
+              this.playerFsSwipeHudInner(false)
             }
-            .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor('#CC000000')
-            .border({ width: this.fsSwipeArmed ? 1 : 0.5, color: this.fsSwipeArmed ? Tokens.accent : '#33FFFFFF' })
-            .hitTestBehavior(HitTestMode.None)
           }
 
           if (this.isDraggingSlider) {
-            Column({ space: 5 }) {
-              if (this.seekCancelArmed) {
-                Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.xmark'))
-                    .fontSize(14)
-                    .fontColor(['#F87171'])
-                  Text('松手取消跳转 · 保持原进度')
-                    .fontSize(Tokens.fsCaption)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor('#FCA5A5')
-                }
-              } else {
-                if (this.dragPreviewSheetUrl !== '') {
-                  VideoShotPreviewCanvas({
-                    cache: this.videoShotCache,
-                    sheetUrl: this.dragPreviewSheetUrl,
-                    col: this.dragPreviewCol,
-                    row: this.dragPreviewRow,
-                    renderRev: this.dragPreviewRev,
-                    boxW: this.previewShotBoxW(),
-                    boxH: this.previewShotBoxH()
-                  })
-                }
-                Text(Format.durationMs(this.dragPreviewMs) + ' / ' + Format.durationMs(this.durationMs))
-                  .fontSize(Tokens.fsSub)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor('#FFFFFF')
-                if (this.viewPointBadgeAt(this.dragPreviewMs) !== '') {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.list_bullet'))
-                      .fontSize(11)
-                      .fontColor([Tokens.accent])
-                    Text(this.viewPointBadgeAt(this.dragPreviewMs))
-                      .fontSize(11)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor('#FFFFFF')
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .constraintSize({ maxWidth: 200 })
+            if (this.useNativeVideoCtrlGlass() && !this.seekCancelArmed) {
+              WithTheme({ colorMode: ThemeColorMode.DARK }) {
+                Tabs({ barPosition: BarPosition.End }) {
+                  TabContent() {
+                    Column()
+                      .width('100%')
+                      .height('100%')
+                      .backgroundColor(Color.Transparent)
+                      .hitTestBehavior(HitTestMode.None)
                   }
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor('#33FFFFFF')
-                  .alignItems(VerticalAlign.Center)
+                  .tabBar(this.playerSeekPreviewTabBar())
                 }
-                if (this.dragMode === 'seek' && PrefsStore.settings().slideSeekCancelUp) {
-                  Text('上滑取消跳转')
-                    .fontSize(10.5)
-                    .fontColor('#B3FFFFFF')
-                }
+                .vertical(false)
+                .scrollable(false)
+                .barOverlap(true)
+                .barBackgroundColor(Color.Transparent)
+                .barBackgroundBlurStyle(BlurStyle.NONE)
+                .barWidth('100%')
+                .barHeight('100%')
+                .divider(null)
+                .width(Math.max(228, this.previewShotBoxW() + 40))
+                .height(this.dragPreviewSheetUrl !== '' ? (this.previewShotBoxH() + 88) : 78)
+                .clip(false)
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
               }
+            } else {
+              this.playerSeekPreviewInner(false)
             }
-            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-            .borderRadius(Tokens.rCard)
-            .backgroundColor(this.seekCancelArmed ? '#D92B0F14' : '#CC000000')
-            .border({ width: this.seekCancelArmed ? 1 : 0.5, color: this.seekCancelArmed ? '#EF4444' : '#33FFFFFF' })
-            .alignItems(HorizontalAlign.Center)
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 全屏防误触锁屏钮（左侧居中悬浮 + 可选右侧镜像锁屏钮）
@@ -17592,6 +18356,10 @@ export struct PlayerPage {
           .bindSheet($$this.sponsorSheetOpen, this.sponsorSubmitSheet(), this.cachedSheetOpts('sponsor', this.sponsorSheetOpen, () => this.toolSheetOpts(() => {
             this.sponsorSheetOpen = false;
           }, '空降助手 · 提交片段', 540, 0.74)))
+        Row().width(0).height(0)
+          .bindSheet($$this.shareSheetOpen, this.shareSheet(), this.cachedSheetOpts('share', this.shareSheetOpen, () => this.toolSheetOpts(() => {
+            this.shareSheetOpen = false;
+          }, '转发与分享', 580, 0.76)))
       }
       .id('balabala_player_key_host')
       .width('100%')
@@ -17773,6 +18541,7 @@ export struct PlayerPage {
         } catch (_fe) {
         }
       }
+      this.ensureAutoHideArmedIfNeeded();
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       if (reason !== VisibilityChangeReason.CONTENT_COVER) {

@@ -392,7 +392,7 @@ export struct DanmakuQuickPanel {
     Text(label)
       .fontSize(12)
       .fontWeight(this.activeTab === id ? FontWeight.Bold : FontWeight.Medium)
-      .fontColor(this.activeTab === id ? Tokens.accentInk : Tokens.dim)
+      .fontColor(this.activeTab === id ? Tokens.accentInk : Tokens.fg)
       .layoutWeight(1)
       .textAlign(TextAlign.Center)
       .padding({ top: 7, bottom: 7 })
@@ -417,7 +417,7 @@ export struct DanmakuQuickPanel {
         Blank()
         Text('恢复默认')
           .fontSize(11.5)
-          .fontColor(Tokens.dim)
+          .fontColor(Tokens.fg)
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.surface2)
@@ -482,7 +482,7 @@ export struct DanmakuQuickPanel {
         if (this.activeTab === 'style') {
           // 1. 场景一键预设
           Column({ space: 6 }) {
-            Text('一键风格预设').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2).width('100%')
+            Text('一键风格预设').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Medium).fontColor(Tokens.fg).width('100%')
             Row({ space: 8 }) {
               Text('极简观影')
                 .fontSize(12)
@@ -549,7 +549,7 @@ export struct DanmakuQuickPanel {
                 Text(sc === 0.65 ? '极小' : (sc === 0.8 ? '偏小' : (sc === 0.9 ? '标准' : (sc === 1.05 ? '偏大' : '超大'))))
                   .fontSize(11)
                   .fontWeight(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? FontWeight.Bold : FontWeight.Normal)
-                  .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.dim)
+                  .fontColor(Math.abs(this.cfg.danmakuFontScale - sc) < 0.04 ? Tokens.accentInk : Tokens.fg)
                   .layoutWeight(1)
                   .textAlign(TextAlign.Center)
                   .padding({ top: 5, bottom: 5 })
@@ -646,7 +646,7 @@ export struct DanmakuQuickPanel {
 
             if (this.cfg.danmakuStrokeStyle !== 'none') {
               Row() {
-                Text('描边 / 阴影强度').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                Text('描边 / 阴影强度').fontSize(Tokens.fsCaption).fontColor(Tokens.fg)
                 Blank()
                 Text(this.cfg.danmakuStrokeWidth.toFixed(1)).fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
               }.width('100%')
@@ -786,7 +786,7 @@ export struct DanmakuQuickPanel {
 
             if (this.cfg.danmakuMergeDup && this.cfg.danmakuMergeScaleOn) {
               Row() {
-                Text('放大起效阈值').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                Text('放大起效阈值').fontSize(Tokens.fsCaption).fontColor(Tokens.fg)
                 Blank()
                 Text(this.cfg.danmakuMergeThreshold + ' 条起').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
               }.width('100%')
@@ -797,7 +797,7 @@ export struct DanmakuQuickPanel {
                 })
 
               Row() {
-                Text('字号增长率').fontSize(Tokens.fsCaption).fontColor(Tokens.dim)
+                Text('字号增长率').fontSize(Tokens.fsCaption).fontColor(Tokens.fg)
                 Blank()
                 Text('+' + Math.round(this.cfg.danmakuMergeRate * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
               }.width('100%')
@@ -878,7 +878,7 @@ export struct DanmakuQuickPanel {
               Row({ space: 8 }) {
                 Text('已点选屏蔽发送者：' + this.cfg.danmakuBlockedHashes.length + ' 人')
                   .fontSize(11.5)
-                  .fontColor(Tokens.dim2)
+                  .fontColor(Tokens.dim)
                 Blank()
                 Text('清空')
                   .fontSize(11)

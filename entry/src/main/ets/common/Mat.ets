@@ -73,6 +73,7 @@ export class Mat {
   private static videoCtrlCache: uiMaterial.Material | undefined = undefined;
   private static videoCtrlStaticCache: uiMaterial.Material | undefined = undefined;
   private static overlayCache: uiMaterial.Material | undefined = undefined;
+  private static sheetCache: uiMaterial.Material | undefined = undefined;
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
   private static cachedDark: boolean = false;
@@ -91,6 +92,7 @@ export class Mat {
     Mat.videoCtrlCache = undefined;
     Mat.videoCtrlStaticCache = undefined;
     Mat.overlayCache = undefined;
+    Mat.sheetCache = undefined;
     Mat.thickCache = undefined;
     Mat.cachedQuality = '';
     Mat.cachedDockStrength = -1;
@@ -125,6 +127,7 @@ export class Mat {
       Mat.videoCtrlCache = undefined;
       Mat.videoCtrlStaticCache = undefined;
       Mat.overlayCache = undefined;
+      Mat.sheetCache = undefined;
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
       Mat.cachedDark = dark;
@@ -669,13 +672,40 @@ export class Mat {
       Mat.thickCache = Mat.make(
         uiMaterial.ImmersiveStyle.ULTRA_THICK,
         dark ? '#EB1C2333' : '#F5FFFFFF',
-        true,
+        false,
         true,
         dark ? '#8CFFFFFF' : '#FFFFFFFF',
         false
       );
     }
     return Mat.thickCache as uiMaterial.Material;
+  }
+
+  /** 半模态面板专用沉浸光感材质：常规场景采用高可读 THICK，全屏视频叠层（overVideo=true）升级为 ULTRA_THICK 严防视频底色透出致选项发浅难辨 */
+  static sheetMaterial(
+    glass: boolean,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    overVideo: boolean = false
+  ): uiMaterial.Material {
+    if (!Mat.useNativeGlass(glass, true, quality)) {
+      return uiMaterial.Material.empty;
+    }
+    if (overVideo) {
+      return Mat.thick(glass, dark, quality);
+    }
+    Mat.syncCache(dark, quality);
+    if (Mat.sheetCache === undefined) {
+      Mat.sheetCache = Mat.make(
+        uiMaterial.ImmersiveStyle.THICK,
+        dark ? '#D9171B24' : '#EBF7F9FC',
+        false,
+        true,
+        dark ? '#80FFFFFF' : '#F7FFFFFF',
+        false
+      );
+    }
+    return Mat.sheetCache as uiMaterial.Material;
   }
 
   /** 悬浮胶囊/圆钮主文字色：原生沉浸光感下返回系统可自动反色资源，否则按当前深浅主题返回静态令牌 */
@@ -987,17 +1017,18 @@ export class Mat {
     radius: number = 20,
     transition?: TransitionEffect
   ): CustomPopupOptions {
-    const native: boolean = glass && Mat.isNativeSupported();
+    const native: boolean = Mat.useNativeGlass(glass, true);
+    const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
     const opts: CustomPopupOptions = {
       builder: builder,
       placement: placement,
-      popupColor: glass
-        ? (native ? Color.Transparent : (Tokens.isDark ? '#66141A26' : '#73FFFFFF'))
-        : Tokens.surface,
-      backgroundBlurStyle: glass
-        ? (native ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN)
-        : BlurStyle.NONE,
-      systemMaterial: native ? Mat.overlay(true) : uiMaterial.Material.empty,
+      popupColor: (!glass || smoothOff)
+        ? Tokens.surface
+        : (native ? Color.Transparent : (Tokens.isDark ? '#CC141A26' : '#E0FFFFFF')),
+      backgroundBlurStyle: (!glass || native || smoothOff)
+        ? BlurStyle.NONE
+        : BlurStyle.COMPONENT_THICK,
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', false) : uiMaterial.Material.empty,
       enableArrow: false,
       radius: radius,
       offset: offset,
@@ -1016,26 +1047,33 @@ export class Mat {
     height: SheetSize | Length,
     onDisappear?: () => void,
     showClose: boolean = false,
-    dragBar: boolean = true
+    dragBar: boolean = true,
+    overVideo: boolean = false
   ): SheetOptions {
-    const native: boolean = glass && Mat.isNativeSupported();
+    const native: boolean = Mat.useNativeGlass(glass, true);
+    const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
     const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
+    const fallbackGlassBg: ResourceColor = overVideo
+      ? (Tokens.isDark ? '#EB171B24' : '#F2FFFFFF')
+      : (Tokens.isDark ? '#D9171B24' : '#E8FFFFFF');
     const opts: SheetOptions = {
       height: height,
       preferType: SheetType.BOTTOM,
       dragBar: dragBar,
       showClose: showClose,
       enableOutsideInteractive: false,
-      backgroundColor: glass
-        ? (native ? Color.Transparent : (Tokens.isDark ? '#66141A26' : '#73FFFFFF'))
-        : Tokens.surface,
-      blurStyle: glass ? (native ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN) : BlurStyle.NONE,
+      backgroundColor: (!glass || smoothOff)
+        ? Tokens.surface
+        : (native ? Color.Transparent : fallbackGlassBg),
+      blurStyle: (!glass || native || smoothOff)
+        ? BlurStyle.NONE
+        : (overVideo ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.COMPONENT_THICK),
       maskColor: glass
-        ? (Tokens.isDark ? '#2B000000' : '#140F172A')
+        ? (Tokens.isDark ? '#2B000000' : (overVideo ? '#24000000' : '#140F172A'))
         : (Tokens.isDark ? '#73000000' : '#400F172A'),
       borderWidth: 1,
       borderColor: glass ? Mat.floatBorderColor(true) : Tokens.line,
-      systemMaterial: native ? Mat.overlay(true) : uiMaterial.Material.empty,
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', overVideo) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
     if (winW >= BREAKPOINT_SM_END) {

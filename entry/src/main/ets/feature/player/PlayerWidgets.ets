@@ -334,7 +334,7 @@ export struct PlayerMoreToolTile {
       Text(this.label)
         .fontSize(11)
         .fontWeight(this.active ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.active ? Tokens.accent : Tokens.dim)
+        .fontColor(this.active ? Tokens.accent : Tokens.fg)
         .maxLines(1)
     }
     .width('25%')
