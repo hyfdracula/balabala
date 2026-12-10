@@ -357,7 +357,7 @@ export struct GlassSymbolButton {
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .borderRadius(Tokens.rPill)
           .backgroundColor('#EF4444')
-          .contentTransition(Motion.numTransitionIfPos(this.badgeCount))
+          .contentTransition(this.badgeCount <= 99 ? Motion.numTransitionIfPos(this.badgeCount) : undefined)
           .offset({ x: 4, y: -3 })
       }
     }

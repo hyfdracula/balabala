@@ -32,7 +32,8 @@ export struct SlidingSegment {
   @Prop capsuleWidth: number = 0;
   @Prop equalWidth: boolean = false;
   @Prop sizePreset: string = '';
-  @Prop badgeCounts: number[] = [];
+  @Prop @Watch('onBadgeCountsChange') badgeCounts: number[] = [];
+  @Prop showBadgeCount: boolean = false;
   onSelect: (id: string) => void = () => {};
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -51,6 +52,7 @@ export struct SlidingSegment {
   @State private viewportH: number = 0;
   @State private canScrollLeft: boolean = false;
   @State private canScrollRight: boolean = false;
+  @State private badgeRev: number = 0;
 
   private boxes: Map<string, SegBox> = new Map<string, SegBox>();
   private barScroller: Scroller = new Scroller();
@@ -101,6 +103,26 @@ export struct SlidingSegment {
       return;
     }
     this.syncThumb(true);
+  }
+
+  private onBadgeCountsChange(): void {
+    this.badgeRev += 1;
+  }
+
+  private badgeCountAt(idx: number): number {
+    if (this.badgeRev < 0 || idx < 0 || idx >= this.badgeCounts.length) {
+      return 0;
+    }
+    const v: number = this.badgeCounts[idx];
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  }
+
+  private badgeLabelAt(idx: number): string {
+    const cnt: number = this.badgeCountAt(idx);
+    if (cnt <= 0) {
+      return '';
+    }
+    return cnt > 99 ? '99+' : String(cnt);
   }
 
   private onOptionsChange(): void {
@@ -331,44 +353,89 @@ export struct SlidingSegment {
       Row({ space: this.itemGap() }) {
         ForEach(this.options, (opt: SegmentOption, idx: number) => {
           Stack({ alignContent: Alignment.TopEnd }) {
-            Text(opt.label)
-              .fontSize(this.resolvedFontSize())
-              .minFontSize(this.equalWidth && !this.scrollable ? 9 : this.resolvedFontSize())
-              .maxFontSize(this.resolvedFontSize())
-              .maxFontScale(1.2)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Clip })
-              .textAlign(TextAlign.Center)
+            if (this.showBadgeCount) {
+              Row({ space: 4 }) {
+                Text(opt.label)
+                  .fontSize(this.resolvedFontSize())
+                  .minFontSize(this.equalWidth && !this.scrollable ? 9 : this.resolvedFontSize())
+                  .maxFontSize(this.resolvedFontSize())
+                  .maxFontScale(1.2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Clip })
+                  .textAlign(TextAlign.Center)
+                  .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.visualSelectedId() === opt.id
+                    ? Tokens.accentInk
+                    : (this.floatingGlass
+                      ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
+                      : (this.themeDark ? '#A0A9B8' : '#61666D')))
+                  .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
+
+                if (this.badgeRev >= 0 && this.badgeCountAt(idx) > 0) {
+                  Text(this.badgeLabelAt(idx))
+                    .id('seg_badge_cnt_' + opt.id)
+                    .fontSize(9.5)
+                    .maxFontScale(1.15)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.visualSelectedId() === opt.id ? '#EF4444' : '#FFFFFF')
+                    .backgroundColor(this.visualSelectedId() === opt.id ? '#FFFFFF' : '#EF4444')
+                    .constraintSize({ minWidth: 16 })
+                    .height(16)
+                    .textAlign(TextAlign.Center)
+                    .padding({ left: 4.5, right: 4.5 })
+                    .borderRadius(8)
+                    .hitTestBehavior(HitTestMode.None)
+                }
+              }
               .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
-              .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.visualSelectedId() === opt.id
-                ? Tokens.accentInk
-                : (this.floatingGlass
-                  ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
-                  : (this.themeDark ? '#A0A9B8' : '#61666D')))
-              .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
               .padding({
                 left: this.hPad(),
-                right: this.hPad(),
+                right: (this.badgeRev >= 0 && this.badgeCountAt(idx) > 0) ? Math.max(7, this.hPad() - 3) : this.hPad(),
                 top: this.vPad(),
                 bottom: this.vPad()
               })
-
-            if (this.badgeCounts.length > idx && this.badgeCounts[idx] > 0) {
-              Row()
-                .id('seg_badge_dot_' + opt.id)
-                .width(7.5)
-                .height(7.5)
-                .borderRadius(3.75)
-                .backgroundColor('#EF4444')
-                .border({
-                  width: 1.2,
-                  color: this.visualSelectedId() === opt.id
-                    ? '#FFFFFF'
-                    : (this.themeDark ? '#242936' : '#F4F5F8')
+            } else {
+              Text(opt.label)
+                .fontSize(this.resolvedFontSize())
+                .minFontSize(this.equalWidth && !this.scrollable ? 9 : this.resolvedFontSize())
+                .maxFontSize(this.resolvedFontSize())
+                .maxFontScale(1.2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Clip })
+                .textAlign(TextAlign.Center)
+                .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
+                .fontWeight(this.visualSelectedId() === opt.id ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.visualSelectedId() === opt.id
+                  ? Tokens.accentInk
+                  : (this.floatingGlass
+                    ? Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)
+                    : (this.themeDark ? '#A0A9B8' : '#61666D')))
+                .animation(this.isThumbInstant() ? null : Motion.fadeOpts(140))
+                .padding({
+                  left: this.hPad(),
+                  right: this.hPad(),
+                  top: this.vPad(),
+                  bottom: this.vPad()
                 })
-                .margin({ top: 3, right: 3.5 })
-                .hitTestBehavior(HitTestMode.None)
+
+              if (this.badgeRev >= 0 && this.badgeCountAt(idx) > 0) {
+                Row()
+                  .id('seg_badge_dot_' + opt.id)
+                  .width(7.5)
+                  .height(7.5)
+                  .borderRadius(3.75)
+                  .backgroundColor('#EF4444')
+                  .border({
+                    width: 1.2,
+                    color: this.visualSelectedId() === opt.id
+                      ? '#FFFFFF'
+                      : (this.themeDark ? '#242936' : '#F4F5F8')
+                  })
+                  .margin({ top: 3, right: 3.5 })
+                  .hitTestBehavior(HitTestMode.None)
+              }
             }
           }
           .layoutWeight(this.equalWidth && !this.scrollable ? 1 : 0)

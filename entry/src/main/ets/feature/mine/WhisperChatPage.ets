@@ -11,7 +11,7 @@ import {
   WhisperChatRouteParam,
   WhisperMessageItem
 } from '../../common/Types';
-import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BiliUserApi, WhisperMessagesFetchResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 
 /**
@@ -39,23 +39,34 @@ export struct WhisperChatPage {
 
   private myMid: number = 0;
   private scroller: Scroller = new Scroller();
+  private latestAckSeqno: string = '';
 
   aboutToAppear(): void {
     this.myMid = BiliHttp.cookieMid();
+    this.latestAckSeqno = (this.param.maxSeqno ?? '').trim();
     void this.loadMessages();
+  }
+
+  aboutToDisappear(): void {
+    if (this.param.talkerId > 0) {
+      const seq: string = this.latestAckSeqno !== '' ? this.latestAckSeqno : (this.param.maxSeqno ?? '');
+      BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, this.param.sessionType ?? 1, seq);
+    }
   }
 
   private async loadMessages(): Promise<void> {
     this.loading = true;
-    const list: WhisperMessageItem[] = await BiliUserApi.fetchWhisperMessages(this.param.talkerId);
-    this.messages = list;
+    const sType: number = this.param.sessionType ?? 1;
+    const res: WhisperMessagesFetchResult = await BiliUserApi.fetchWhisperMessagesWithMeta(this.param.talkerId, sType);
+    this.messages = res.items;
     this.loading = false;
     if (this.param.talkerId > 0) {
-      void BiliUserApi.ackWhisperSession(
-        this.param.talkerId,
-        this.param.maxSeqno ?? '',
-        this.param.sessionType ?? 1
-      );
+      const bestSeq: string = res.maxSeqno !== '' ? res.maxSeqno : (this.param.maxSeqno ?? '').trim();
+      if (bestSeq !== '') {
+        this.latestAckSeqno = bestSeq;
+      }
+      BiliUserApi.markWhisperTalkerCleared(this.param.talkerId, sType, bestSeq);
+      void BiliUserApi.ackWhisperSession(this.param.talkerId, bestSeq, sType);
     }
     setTimeout(() => {
       try {

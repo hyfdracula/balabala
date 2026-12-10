@@ -368,6 +368,7 @@ export struct MineTabPage {
   }
 
   private clearMessageUnreadCounts(): void {
+    BiliUserApi.resetUnreadClearGuards();
     AppStorage.setOrCreate('msgUnreadWhisper', 0);
     AppStorage.setOrCreate('msgUnreadReply', 0);
     AppStorage.setOrCreate('msgUnreadAt', 0);
@@ -418,6 +419,7 @@ export struct MineTabPage {
           updatedAt: Date.now()
         });
       }
+      const unreadEpoch: number = BiliUserApi.unreadClearEpoch();
       const results = await Promise.all([
         BiliUserApi.fetchHistory(0, 0, 12),
         BiliUserApi.fetchWatchLater(1, 50),
@@ -432,7 +434,9 @@ export struct MineTabPage {
       this.watchLaterItems = results[1];
       this.watchLaterCount = results[1].length;
       this.favFolders = results[2];
-      this.applyMessageUnreadCounts(results[3]);
+      if (unreadEpoch === BiliUserApi.unreadClearEpoch()) {
+        this.applyMessageUnreadCounts(results[3]);
+      }
       this.todayCoinExp = results[4];
       if (this.mineModules.indexOf('bangumi') >= 0) {
         void this.loadBangumiPreview(res.profile.mid);
