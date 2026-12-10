@@ -1,6 +1,6 @@
 import { resolvePagePad } from './Adaptive';
 import { Haptics } from './Haptics';
-import { Mat } from './Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat, normalizeGlassStrength } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
@@ -115,59 +115,75 @@ export class FloatingBarSpec {
     return [['#73F4F6F9', 0.0], ['#4FF4F6F9', 0.26], ['#26F4F6F9', 0.54], ['#0AF4F6F9', 0.80], ['#00F4F6F9', 1.0]];
   }
 
-  /** 外层通透柔焦玻璃配置（极低底色浓度 + 适度提饱，让底层封面色彩自然透亮漫射） */
+  private static hexAlpha(alpha: number): string {
+    const clamped: number = Math.max(0, Math.min(255, Math.round(alpha)));
+    const hex: string = clamped.toString(16).toUpperCase();
+    return hex.length < 2 ? ('0' + hex) : hex;
+  }
+
+  /** 外层通透柔焦玻璃配置（极低底色浓度 + 适度提饱，同步响应 0%~100% 全局光感强度） */
   static topMaskBlurEffect(
     hdsOn: boolean,
     themeDark: boolean,
     pureBlackDark: boolean,
     quality: string = '',
-    immersive: boolean = false
+    immersive: boolean = false,
+    strength: number = GLASS_STRENGTH_DEFAULT
   ): BackgroundEffectOptions | undefined {
     if (!immersive && (!hdsOn || quality === 'smooth')) {
       return undefined;
     }
-    const radius: number = immersive
+    const t: number = normalizeGlassStrength(strength) / 100;
+    const baseRadius: number = immersive
       ? (!hdsOn || quality === 'smooth' ? 12 : (quality === 'soft' ? 15 : 22))
       : (quality === 'soft' ? 11 : 17);
-    const tint: string = themeDark
-      ? (pureBlackDark
-        ? (immersive ? '#21000000' : '#1A000000')
-        : (immersive ? '#1F0B0D12' : '#170B0D12'))
-      : (immersive ? '#17F4F6F9' : '#12F4F6F9');
+    const radius: number = Math.max(8, Math.round(baseRadius + (0.8 - t) * 5));
+    const baseAlpha: number = themeDark
+      ? (pureBlackDark ? (immersive ? 0x21 : 0x1A) : (immersive ? 0x1F : 0x17))
+      : (immersive ? 0x17 : 0x12);
+    const alpha: number = Math.max(0x0A, Math.min(0x40, Math.round(baseAlpha + (0.8 - t) * 0x16)));
+    const rgb: string = themeDark ? (pureBlackDark ? '000000' : '0B0D12') : 'F4F6F9';
+    const baseSat: number = themeDark ? (immersive ? 1.38 : 1.32) : (immersive ? 1.30 : 1.26);
+    const saturation: number = Number(Math.max(1.04, baseSat - (0.8 - t) * 0.24).toFixed(2));
     return {
       radius: radius,
-      saturation: themeDark ? (immersive ? 1.38 : 1.32) : (immersive ? 1.30 : 1.26),
+      saturation: saturation,
       brightness: themeDark ? 0.95 : 1.03,
-      color: tint,
+      color: '#' + FloatingBarSpec.hexAlpha(alpha) + rgb,
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
   }
 
-  /** 上层核心深柔焦配置（仅在沉浸光感非流畅档启用，形成顶部深雾→中部轻雾→底部全透的渐进层次） */
+  /** 上层核心深柔焦配置（仅在沉浸光感非流畅档启用，同步响应 0%~100% 全局光感强度） */
   static topMaskCoreBlurEffect(
     hdsOn: boolean,
     themeDark: boolean,
     pureBlackDark: boolean,
     quality: string = '',
-    immersive: boolean = false
+    immersive: boolean = false,
+    strength: number = GLASS_STRENGTH_DEFAULT
   ): BackgroundEffectOptions | undefined {
     if (!hdsOn || quality === 'smooth') {
       return undefined;
     }
-    const radius: number = immersive
+    const t: number = normalizeGlassStrength(strength) / 100;
+    const baseRadius: number = immersive
       ? (quality === 'soft' ? 22 : 34)
       : (quality === 'soft' ? 18 : 28);
-    const tint: string = themeDark
-      ? (pureBlackDark
-        ? (immersive ? '#26000000' : '#1F000000')
-        : (immersive ? '#240B0D12' : '#1C0B0D12'))
-      : (immersive ? '#1CF4F6F9' : '#14F4F6F9');
+    const radius: number = Math.max(12, Math.round(baseRadius + (0.8 - t) * 6));
+    const baseAlpha: number = themeDark
+      ? (pureBlackDark ? (immersive ? 0x26 : 0x1F) : (immersive ? 0x24 : 0x1C))
+      : (immersive ? 0x1C : 0x14);
+    const alpha: number = Math.max(0x0C, Math.min(0x48, Math.round(baseAlpha + (0.8 - t) * 0x18)));
+    const rgb: string = themeDark ? (pureBlackDark ? '000000' : '0B0D12') : 'F4F6F9';
+    const baseSat: number = themeDark ? (immersive ? 1.44 : 1.38) : (immersive ? 1.34 : 1.30);
+    const saturation: number = Number(Math.max(1.06, baseSat - (0.8 - t) * 0.26).toFixed(2));
     return {
       radius: radius,
-      saturation: themeDark ? (immersive ? 1.44 : 1.38) : (immersive ? 1.34 : 1.30),
+      saturation: saturation,
       brightness: themeDark ? 0.94 : 1.03,
-      color: tint,
+      color: '#' + FloatingBarSpec.hexAlpha(alpha) + rgb,
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
@@ -188,19 +204,20 @@ export struct TopGradientBlurBackdrop {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('windowRotating') windowRotating: boolean = false;
 
   private outerBlurEffect(): BackgroundEffectOptions | undefined {
     return FloatingBarSpec.topMaskBlurEffect(
-      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive, this.glassStrength
     );
   }
 
   private coreBlurEffect(): BackgroundEffectOptions | undefined {
     return FloatingBarSpec.topMaskCoreBlurEffect(
-      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive
+      this.hdsOn, this.themeDark, this.pureBlackDark, this.materialQuality, this.immersive, this.glassStrength
     );
   }
 
@@ -287,6 +304,7 @@ export struct GlassSymbolButton {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -312,7 +330,7 @@ export struct GlassSymbolButton {
       };
       return lit;
     }
-    return Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality);
+    return Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength);
   }
 
   build() {
@@ -324,7 +342,7 @@ export struct GlassSymbolButton {
             .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
+              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .symbolEffect(Motion.replaceEffect(), this.replaceTrigger)
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode))
@@ -334,7 +352,7 @@ export struct GlassSymbolButton {
             .maxFontScale(1.15)
             .fontColor([this.accentTint
               ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
+              : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
             .rotate({ z: 1, angle: this.spinAngle })
             .animation(Motion.iconTapSpinAnim(this.motionMode))
         }
@@ -343,10 +361,10 @@ export struct GlassSymbolButton {
       .height(this.btnSize)
       .borderRadius(Tokens.rPill)
       .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
       .border(this.rimBorder())
       .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
 
       if (this.badgeCount > 0) {
         Text(this.badgeText())
@@ -401,6 +419,7 @@ export struct FloatingTitlePill {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
@@ -412,7 +431,7 @@ export struct FloatingTitlePill {
             .fontSize(this.subtitle !== '' ? 14.5 : 16)
             .maxFontScale(1.15)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+            .fontColor(Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .constraintSize({ maxWidth: this.maxWidthVp - (this.trailingSymbol !== undefined ? 40 : 28) })
@@ -421,7 +440,7 @@ export struct FloatingTitlePill {
             SymbolGlyph(this.trailingSymbol)
               .fontSize(12)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
           }
         }
         .alignItems(VerticalAlign.Center)
@@ -439,7 +458,7 @@ export struct FloatingTitlePill {
               .fontSize(10.5)
               .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingSubFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingSubFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .constraintSize({ maxWidth: this.maxWidthVp - 34 })
@@ -454,10 +473,10 @@ export struct FloatingTitlePill {
     .constraintSize({ maxWidth: this.maxWidthVp })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
-    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.titlePill(this.hdsOn, this.clickable, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.titlePill(this.hdsOn, this.clickable, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .clickEffect(this.clickable ? { level: ClickEffectLevel.LIGHT, scale: 0.95 } : null)
     .onClick(() => {
@@ -482,6 +501,7 @@ export struct FloatingTextPill {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
@@ -493,7 +513,7 @@ export struct FloatingTextPill {
           .maxFontScale(1.15)
           .fontColor([this.accentText
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-            : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality)])
+            : Mat.floatingIcon(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       Text(this.label)
         .fontSize(Tokens.fsFoot)
@@ -501,17 +521,17 @@ export struct FloatingTextPill {
         .fontWeight(FontWeight.Medium)
         .fontColor(this.accentText
           ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-          : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+          : Mat.floatingFg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .maxLines(1)
     }
     .height(40)
     .padding({ left: 14, right: 14 })
     .borderRadius(Tokens.rPill)
     .backgroundColor(Mat.floatingBg(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality))
-    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .shadow(Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
-    .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
     .onClick(() => {

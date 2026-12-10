@@ -19,7 +19,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -125,6 +125,7 @@ export struct WatchLaterPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
@@ -326,19 +327,19 @@ export struct WatchLaterPage {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({ text: this.keyword, placeholder: '搜索稍后再看标题或 UP 主...' })
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .onChange((v: string) => { this.keyword = v; })
             if (this.keyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .onClick(() => {
                   Haptics.tap();
                   this.keyword = '';
@@ -350,10 +351,10 @@ export struct WatchLaterPage {
           .padding({ left: 12, right: 12 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
           .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
         }
@@ -508,6 +509,7 @@ export struct HistoryPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
@@ -1550,10 +1552,10 @@ export struct HistoryPage {
               .padding({ left: 13, right: 14 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .accessibilityText('清空观看历史')
@@ -1593,7 +1595,7 @@ export struct HistoryPage {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({
               text: this.draftKeyword,
               placeholder: '搜索历史标题或 UP 主...',
@@ -1603,8 +1605,8 @@ export struct HistoryPage {
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .enterKeyType(EnterKeyType.Search)
               .onFocus(() => {
@@ -1628,7 +1630,7 @@ export struct HistoryPage {
             if (this.draftKeyword !== '' || this.appliedKeyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .accessibilityText('清空搜索关键词')
                 .onClick(() => {
                   Haptics.tap();
@@ -1656,10 +1658,10 @@ export struct HistoryPage {
           .padding({ left: 12, right: this.draftKeyword.trim() !== '' ? 8 : 12 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
           .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
         }
@@ -2296,6 +2298,7 @@ export struct FavDetailPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
@@ -2770,22 +2773,22 @@ export struct FavDetailPage {
             SymbolGlyph($r('sys.symbol.square_and_pencil'))
               .fontSize(12.5)
               .maxFontScale(1.15)
-              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
             Text('编辑')
               .fontSize(Tokens.fsCaption)
               .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .maxLines(1)
           }
           .height(32)
           .padding({ left: 11, right: 12 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
@@ -2803,20 +2806,20 @@ export struct FavDetailPage {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
-            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           TextInput({ text: this.keyword, placeholder: '夹内搜索...' })
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsFoot)
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .onChange((v: string) => { this.keyword = v; })
             .onSubmit(() => { void this.load(true); })
           if (this.keyword !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
                 this.keyword = '';
@@ -2829,10 +2832,10 @@ export struct FavDetailPage {
         .padding({ left: 12, right: 12 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .alignItems(VerticalAlign.Center)
       }
       .width('100%')
@@ -6340,6 +6343,7 @@ export struct PersonalHubPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
@@ -7419,10 +7423,10 @@ export struct PersonalHubPage {
             .padding({ left: 12, right: 14 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {

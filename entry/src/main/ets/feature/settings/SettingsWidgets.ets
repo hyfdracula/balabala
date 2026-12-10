@@ -1,7 +1,7 @@
 import { resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTitlePill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { VividSpinIcon } from '../../common/MotionWidgets';
 import { Tokens } from '../../common/Tokens';
@@ -33,6 +33,7 @@ export struct SettingsHeader {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
@@ -110,8 +111,8 @@ export struct SettingsHeader {
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsBody)
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .defaultFocus(true)
             .onChange((v: string) => {
@@ -120,7 +121,7 @@ export struct SettingsHeader {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(14)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .width(26)
           .height(26)
@@ -136,10 +137,10 @@ export struct SettingsHeader {
         .padding({ left: 14, right: 10 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .geometryTransition(this.searchGeoId !== '' ? Motion.geoId(this.searchGeoId) : '', { follow: false })
         .alignItems(VerticalAlign.Center)
       } else {

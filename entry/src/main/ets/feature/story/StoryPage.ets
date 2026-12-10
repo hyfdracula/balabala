@@ -13,7 +13,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
@@ -289,6 +289,7 @@ export struct StoryPage {
   @StorageLink('windowRotating') @Watch('onWindowRotatingChange') windowRotating: boolean = false;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
@@ -1863,7 +1864,7 @@ export struct StoryPage {
 
   /** 是否启用 Story 顶部/画面控制按钮沉浸光感（默认关闭即原始黑色模糊，受「播放画面控制按钮样式」统一控制） */
   private isStoryControlsImmersiveActive(): boolean {
-    return this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   private useNativeStoryCtrlGlass(): boolean {
@@ -4619,16 +4620,16 @@ export struct StoryPage {
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
             .fontColor([this.isLiked(item)
               ? Tokens.accent
-              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
+              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength)])
         }
         .width(this.storyOrbSize())
         .height(this.storyOrbSize())
         .borderRadius(this.storyOrbSize() / 2)
         .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
-        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
-        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
-        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport() || item.likeCount > 0) {
           Text(item.likeCount > 0 ? Format.count(item.likeCount) : '点赞')
@@ -4645,16 +4646,16 @@ export struct StoryPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.message_fill'))
             .fontSize(this.isUltraShortStoryViewport() ? 15.5 : (this.isCompactStoryViewport() ? 17 : 18.5))
-            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
+            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength)])
         }
         .width(this.storyOrbSize())
         .height(this.storyOrbSize())
         .borderRadius(this.storyOrbSize() / 2)
         .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
-        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
-        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
-        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('评论')
@@ -4673,16 +4674,16 @@ export struct StoryPage {
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 18 : 20))
             .fontColor([this.isFaved(item)
               ? Tokens.accent
-              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
+              : Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength)])
         }
         .width(this.storyOrbSize())
         .height(this.storyOrbSize())
         .borderRadius(this.storyOrbSize() / 2)
         .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
-        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
-        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
-        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('收藏')
@@ -4711,16 +4712,16 @@ export struct StoryPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.info_circle'))
             .fontSize(this.isUltraShortStoryViewport() ? 16 : (this.isCompactStoryViewport() ? 17.5 : 19.5))
-            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality)])
+            .fontColor([Mat.storyOrbIcon(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength)])
         }
         .width(this.storyOrbSize())
         .height(this.storyOrbSize())
         .borderRadius(this.storyOrbSize() / 2)
         .backgroundColor(Mat.storyOrbBg(this.hdsOn, inMaterialScope, this.materialQuality))
-        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality))
-        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality))
+        .backgroundEffect(Mat.storyOrbEffect(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
+        .border(Mat.storyOrbBorder(this.hdsOn, inMaterialScope, this.materialQuality, this.glassStrength))
         .shadow(Mat.storyOrbShadow(this.hdsOn, inMaterialScope, this.materialQuality))
-        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.storyOrb(this.hdsOn, inMaterialScope, this.themeDark, this.materialQuality, this.glassStrength))
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         if (!this.isUltraShortStoryViewport()) {
           Text('详情')

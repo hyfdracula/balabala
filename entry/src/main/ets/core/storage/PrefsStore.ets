@@ -241,7 +241,7 @@ export interface AppSettings extends DockCustomSnapshot {
   uiScale: number; // 0 跟随系统 | 0.75~1.25 界面显示缩放倍率
   hdsOn: boolean;
   materialQuality: string; // 'exquisite' | 'soft' | 'smooth'
-  dockGlassStrength: number; // 0~100 底部导航栏沉浸光感强度（默认 80；≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
+  dockGlassStrength: number; // 0~100 全局沉浸光感强度（兼容沿用 dockGlassStrength 键名；默认 80，≥60 开启随底色自动变深反色，<60 切换固定高对比磨砂）
   motionMode: string; // 'vivid' | 'classic'
   longTakeTransitionOn: boolean; // 一镜到底共享元素转场（视频卡片进播放页 / 搜索键弹出搜索页 / 图片全屏查看，关闭则保留原默认转场）
   itemEnterAnim: string; // 'scale' | 'glow' | 'float' | 'off'

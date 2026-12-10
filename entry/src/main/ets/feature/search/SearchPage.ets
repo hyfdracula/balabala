@@ -4,7 +4,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -68,6 +68,7 @@ export struct SearchPage {
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
@@ -1547,12 +1548,12 @@ export struct SearchPage {
             Row()
               .width(1)
               .height(14)
-              .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .opacity(0.28)
           } else {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(16)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
 
           TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
@@ -1561,8 +1562,8 @@ export struct SearchPage {
             .height(38)
             .padding({ left: 2, right: 2 })
             .fontSize(Tokens.fsBody)
-            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
             .enterKeyType(EnterKeyType.Search)
             .defaultFocus(this.autoFocusInput)
@@ -1589,7 +1590,7 @@ export struct SearchPage {
           if (this.query !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(16)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
                 this.query = '';
@@ -1604,10 +1605,10 @@ export struct SearchPage {
         .padding({ left: 12, right: 12 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .alignItems(VerticalAlign.Center)
 
         FloatingTextPill({
@@ -1633,7 +1634,7 @@ export struct SearchPage {
                   .fontWeight(this.videoOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.videoOrder === o.id
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(this.videoOrder === o.id
@@ -1653,7 +1654,7 @@ export struct SearchPage {
                 .width(1)
                 .height(14)
                 .margin({ left: 4, right: 4 })
-                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .opacity(0.28)
 
               ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
@@ -1662,7 +1663,7 @@ export struct SearchPage {
                   .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(String(this.videoDuration) === d.id
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                   .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
                   .borderRadius(Tokens.rPill)
                   .backgroundColor(String(this.videoDuration) === d.id
@@ -1683,7 +1684,7 @@ export struct SearchPage {
                 .width(1)
                 .height(14)
                 .margin({ left: 4, right: 4 })
-                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .opacity(0.28)
 
               Row({ space: 4 }) {
@@ -1691,13 +1692,13 @@ export struct SearchPage {
                   .fontSize(11.5)
                   .fontColor([this.isWordFilterActive()
                     ? Tokens.accentInk
-                    : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                    : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(this.isWordFilterActive() ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.isWordFilterActive()
                     ? Tokens.accentInk
-                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               }
               .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
               .borderRadius(Tokens.rPill)
@@ -1718,10 +1719,10 @@ export struct SearchPage {
           .padding(3)
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -1736,8 +1737,8 @@ export struct SearchPage {
               .width('100%')
               .height(34)
               .fontSize(Tokens.fsCaption)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .padding({ left: 2, right: 2 })
               .onChange((v: string) => { this.includeKw = v; })
@@ -1747,10 +1748,10 @@ export struct SearchPage {
           .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
 
           Row() {
@@ -1758,8 +1759,8 @@ export struct SearchPage {
               .width('100%')
               .height(34)
               .fontSize(Tokens.fsCaption)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
               .padding({ left: 2, right: 2 })
               .onChange((v: string) => { this.excludeKw = v; })
@@ -1769,10 +1770,10 @@ export struct SearchPage {
           .padding({ left: 10, right: 10 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
           .alignItems(VerticalAlign.Center)
 
           if (this.includeKw !== '' || this.excludeKw !== '') {
@@ -1786,10 +1787,10 @@ export struct SearchPage {
             .padding({ left: 12, right: 12 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .alignItems(VerticalAlign.Center)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
             .onClick(() => {
@@ -2335,7 +2336,7 @@ export struct SearchPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.magnifyingglass'))
                 .fontSize(21)
-                .fontColor([Mat.floatingIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
+                .fontColor([Mat.floatingIcon(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength)])
             }
             .width('100%')
             .height('100%')

@@ -3,46 +3,59 @@ import { hdsMaterial } from '@kit.UIDesignKit';
 import { BREAKPOINT_SM_END } from './Adaptive';
 import { Tokens } from './Tokens';
 
-export const DOCK_GLASS_STRENGTH_MIN: number = 0;
-export const DOCK_GLASS_STRENGTH_MAX: number = 100;
-export const DOCK_GLASS_STRENGTH_DEFAULT: number = 80;
-/** 底部沉浸光感开启系统自动随底色变深反色的强度阈值（≥60% 启用自动反色，<60% 采用固定高对比磨砂） */
-export const DOCK_GLASS_INVERT_THRESHOLD: number = 60;
+export const GLASS_STRENGTH_MIN: number = 0;
+export const GLASS_STRENGTH_MAX: number = 100;
+export const GLASS_STRENGTH_DEFAULT: number = 80;
+/** 全局沉浸光感开启系统自动随底色变深反色的强度阈值（≥60% 启用自动反色，<60% 采用固定高对比磨砂） */
+export const GLASS_INVERT_THRESHOLD: number = 60;
 
-export interface DockGlassPreset {
+export const DOCK_GLASS_STRENGTH_MIN: number = GLASS_STRENGTH_MIN;
+export const DOCK_GLASS_STRENGTH_MAX: number = GLASS_STRENGTH_MAX;
+export const DOCK_GLASS_STRENGTH_DEFAULT: number = GLASS_STRENGTH_DEFAULT;
+export const DOCK_GLASS_INVERT_THRESHOLD: number = GLASS_INVERT_THRESHOLD;
+
+export interface GlassStrengthPreset {
   strength: number;
   label: string;
   shortLabel: string;
   desc: string;
 }
 
-export const DOCK_GLASS_PRESETS: DockGlassPreset[] = [
-  { strength: 0, label: '磨砂清晰', shortLabel: '0%', desc: '厚磨砂固定高对比，弱化透底折射，文字图标最醒目' },
-  { strength: 25, label: '高对比', shortLabel: '25%', desc: '柔和半透底衬 + 固定前景色，兼顾质感与防误反色' },
-  { strength: 50, label: '柔和均衡', shortLabel: '50%', desc: '轻柔通透与稳定高对比并存，日常浏览舒适耐看' },
-  { strength: 80, label: '晶透光感', shortLabel: '80%', desc: '推荐默认：超薄液态玻璃 + 随底色自动变深与反色' },
-  { strength: 100, label: '极致通透', shortLabel: '100%', desc: '零赋色纯原生液态玻璃折射，还原最强沉浸光感' }
+export type DockGlassPreset = GlassStrengthPreset;
+
+export const GLASS_STRENGTH_PRESETS: GlassStrengthPreset[] = [
+  { strength: 0, label: '磨砂清晰', shortLabel: '0%', desc: '全局厚磨砂固定高对比，弱化透底折射，文字图标最醒目' },
+  { strength: 25, label: '高对比', shortLabel: '25%', desc: '全局柔和半透底衬 + 固定前景色，兼顾质感与防误反色' },
+  { strength: 50, label: '柔和均衡', shortLabel: '50%', desc: '全局轻柔通透与稳定高对比并存，日常浏览舒适耐看' },
+  { strength: 80, label: '晶透光感', shortLabel: '80%', desc: '推荐默认：全局超薄液态玻璃 + 随底色自动变深与反色' },
+  { strength: 100, label: '极致通透', shortLabel: '100%', desc: '全局零赋色纯原生液态玻璃折射，还原最强沉浸光感' }
 ];
 
-export function normalizeDockGlassStrength(raw: number): number {
+export const DOCK_GLASS_PRESETS: DockGlassPreset[] = GLASS_STRENGTH_PRESETS;
+
+export function normalizeGlassStrength(raw: number): number {
   if (!Number.isFinite(raw)) {
-    return DOCK_GLASS_STRENGTH_DEFAULT;
+    return GLASS_STRENGTH_DEFAULT;
   }
-  const clamped: number = Math.max(DOCK_GLASS_STRENGTH_MIN, Math.min(DOCK_GLASS_STRENGTH_MAX, raw));
+  const clamped: number = Math.max(GLASS_STRENGTH_MIN, Math.min(GLASS_STRENGTH_MAX, raw));
   return Math.round(clamped);
 }
 
-export function dockGlassStrengthTierLabel(raw: number): string {
-  const s: number = normalizeDockGlassStrength(raw);
-  for (let i = 0; i < DOCK_GLASS_PRESETS.length; i++) {
-    if (DOCK_GLASS_PRESETS[i].strength === s) {
-      return DOCK_GLASS_PRESETS[i].label;
+export function normalizeDockGlassStrength(raw: number): number {
+  return normalizeGlassStrength(raw);
+}
+
+export function glassStrengthTierLabel(raw: number): string {
+  const s: number = normalizeGlassStrength(raw);
+  for (let i = 0; i < GLASS_STRENGTH_PRESETS.length; i++) {
+    if (GLASS_STRENGTH_PRESETS[i].strength === s) {
+      return GLASS_STRENGTH_PRESETS[i].label;
     }
   }
   if (s >= 90) {
     return '极致通透';
   }
-  if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+  if (s >= GLASS_INVERT_THRESHOLD) {
     return '晶透光感';
   }
   if (s >= 35) {
@@ -54,9 +67,17 @@ export function dockGlassStrengthTierLabel(raw: number): string {
   return '磨砂清晰';
 }
 
+export function dockGlassStrengthTierLabel(raw: number): string {
+  return glassStrengthTierLabel(raw);
+}
+
+export function glassStrengthSummary(raw: number): string {
+  const s: number = normalizeGlassStrength(raw);
+  return glassStrengthTierLabel(s) + ' · ' + String(s) + '%';
+}
+
 export function dockGlassStrengthSummary(raw: number): string {
-  const s: number = normalizeDockGlassStrength(raw);
-  return dockGlassStrengthTierLabel(s) + ' · ' + String(s) + '%';
+  return glassStrengthSummary(raw);
 }
 
 /**
@@ -77,7 +98,7 @@ export class Mat {
   private static thickCache: uiMaterial.Material | undefined = undefined;
   private static cachedQuality: string = '';
   private static cachedDark: boolean = false;
-  private static cachedDockStrength: number = -1;
+  private static cachedGlassStrength: number = -1;
 
   private static hwImmersive: boolean | undefined = undefined;
   private static hwMaterial: boolean | undefined = undefined;
@@ -95,7 +116,7 @@ export class Mat {
     Mat.sheetCache = undefined;
     Mat.thickCache = undefined;
     Mat.cachedQuality = '';
-    Mat.cachedDockStrength = -1;
+    Mat.cachedGlassStrength = -1;
   }
 
   private static hexAlpha(alpha: number): string {
@@ -104,21 +125,26 @@ export class Mat {
     return hex.length < 2 ? ('0' + hex) : hex;
   }
 
-  static resolveDockGlassStrength(strength?: number): number {
+  static resolveGlassStrength(strength?: number): number {
     if (strength !== undefined && Number.isFinite(strength)) {
-      return normalizeDockGlassStrength(strength);
+      return normalizeGlassStrength(strength);
     }
     const stored: number | undefined = AppStorage.get<number>('dockGlassStrength');
-    return stored !== undefined ? normalizeDockGlassStrength(stored) : DOCK_GLASS_STRENGTH_DEFAULT;
+    return stored !== undefined ? normalizeGlassStrength(stored) : GLASS_STRENGTH_DEFAULT;
+  }
+
+  static resolveDockGlassStrength(strength?: number): number {
+    return Mat.resolveGlassStrength(strength);
   }
 
   private static resolveQuality(quality: string = ''): string {
     return quality !== '' ? quality : (AppStorage.get<string>('materialQuality') ?? 'exquisite');
   }
 
-  private static syncCache(dark: boolean = Tokens.isDark, quality: string = ''): string {
+  private static syncCache(dark: boolean = Tokens.isDark, quality: string = '', strength?: number): string {
     const q: string = Mat.resolveQuality(quality);
-    if (q !== Mat.cachedQuality || dark !== Mat.cachedDark) {
+    const s: number = Mat.resolveGlassStrength(strength);
+    if (q !== Mat.cachedQuality || dark !== Mat.cachedDark || s !== Mat.cachedGlassStrength) {
       Mat.barCache = undefined;
       Mat.capsuleCache = undefined;
       Mat.titlePillCache = undefined;
@@ -131,7 +157,7 @@ export class Mat {
       Mat.thickCache = undefined;
       Mat.cachedQuality = q;
       Mat.cachedDark = dark;
-      Mat.cachedDockStrength = -1;
+      Mat.cachedGlassStrength = s;
     }
     return q;
   }
@@ -219,81 +245,179 @@ export class Mat {
     }
   }
 
-  static bar(dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
-    Mat.syncCache(dark, quality);
+  private static resolveGlassStyle(isSoft: boolean, s: number): uiMaterial.ImmersiveStyle {
+    if (s >= 75) {
+      return (isSoft && s < 90) ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN;
+    }
+    if (s >= 45) {
+      return uiMaterial.ImmersiveStyle.THIN;
+    }
+    if (s >= 20) {
+      return uiMaterial.ImmersiveStyle.REGULAR;
+    }
+    return uiMaterial.ImmersiveStyle.THICK;
+  }
+
+  /** 全局统一的悬浮胶囊/圆钮/标题胶囊原生沉浸光感材质构造器（0%~100% 实时响应强度） */
+  private static makeFloatingGlass(
+    dark: boolean,
+    isSoft: boolean,
+    s: number,
+    interactive: boolean,
+    lightScale: number = 1.0
+  ): uiMaterial.Material {
+    const invert: boolean = !Mat.isLowComputeLevel() && s >= GLASS_INVERT_THRESHOLD;
+    const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
+
+    let tint: string | undefined = undefined;
+    if (Mat.isLowComputeLevel()) {
+      const tLow: number = s / 100;
+      const lowAlpha: number = dark
+        ? (0xE6 - tLow * (0xE6 - 0xB8))
+        : (0xEB - tLow * (0xEB - 0xC2));
+      tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
+    } else if (s < 95) {
+      if (s >= GLASS_INVERT_THRESHOLD) {
+        const frac: number = (95 - s) / 35;
+        const baseAlpha: number = dark
+          ? (0x0A + frac * (0x3A - 0x0A))
+          : (0x0A + frac * (0x3D - 0x0A));
+        const softBoost: number = isSoft ? 0x10 : 0;
+        tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + (dark ? '141A26' : 'FFFFFF');
+      } else {
+        const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+        const baseAlpha: number = dark
+          ? (0x66 + frac * (0xCC - 0x66))
+          : (0x64 + frac * (0xCC - 0x64));
+        const softBoost: number = isSoft ? 0x0C : 0;
+        tint = '#' + Mat.hexAlpha(Math.min(0xDC, baseAlpha + softBoost)) + (dark ? '141A26' : 'FFFFFF');
+      }
+    }
+
+    const t: number = s / 100;
+    const lightAlpha: number = (dark
+      ? (0x47 + t * (0xB8 - 0x47))
+      : (0x80 + t * (0xFF - 0x80))) * lightScale;
+    const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+
+    return Mat.make(style, tint, interactive, true, lightColor, invert);
+  }
+
+  /** 视频舞台浮层（Story 互动圆钮 / 播放控制按钮）原生沉浸光感材质构造器：始终暗色底衬防浅色主题泛白，响应 0%~100% 全局强度 */
+  private static makeVideoStageGlass(
+    isSoft: boolean,
+    s: number,
+    interactive: boolean,
+    darkRgbHex: string
+  ): uiMaterial.Material {
+    const lowCompute: boolean = Mat.isLowComputeLevel();
+    const invert: boolean = !lowCompute && s >= GLASS_INVERT_THRESHOLD;
+    const style: uiMaterial.ImmersiveStyle = Mat.resolveGlassStyle(isSoft, s);
+
+    let tint: string | undefined = undefined;
+    if (lowCompute) {
+      const tLow: number = s / 100;
+      const lowAlpha: number = 0xC8 - tLow * (0xC8 - 0x8C);
+      tint = '#' + Mat.hexAlpha(lowAlpha) + darkRgbHex;
+    } else if (s < 95) {
+      if (s >= GLASS_INVERT_THRESHOLD) {
+        const frac: number = (95 - s) / 35;
+        const baseAlpha: number = 0x0A + frac * (0x36 - 0x0A);
+        const softBoost: number = isSoft ? 0x14 : 0;
+        tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + darkRgbHex;
+      } else {
+        const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
+        const baseAlpha: number = 0x6B + frac * (0xB8 - 0x6B);
+        const softBoost: number = isSoft ? 0x0C : 0;
+        tint = '#' + Mat.hexAlpha(Math.min(0xCC, baseAlpha + softBoost)) + darkRgbHex;
+      }
+    }
+
+    const t: number = s / 100;
+    const lightAlpha: number = 0x52 + t * (0xD9 - 0x52);
+    const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
+
+    return Mat.make(style, tint, interactive, true, lightColor, invert);
+  }
+
+  static bar(dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
+    Mat.syncCache(dark, quality, strength);
     if (Mat.barCache === undefined) {
+      const s: number = Mat.resolveGlassStrength(strength);
+      const t: number = s / 100;
+      const alpha: number = dark
+        ? (0xC4 - t * (0xC4 - 0x7A))
+        : (0xD6 - t * (0xD6 - 0x94));
       Mat.barCache = Mat.make(
         uiMaterial.ImmersiveStyle.REGULAR,
-        dark ? '#8C121620' : '#A6FFFFFF',
+        '#' + Mat.hexAlpha(alpha) + (dark ? '121620' : 'FFFFFF'),
         false,
         false,
-        dark ? '#66FFFFFF' : '#CCFFFFFF',
+        '#' + Mat.hexAlpha(dark ? (0x40 + t * (0x73 - 0x40)) : (0x80 + t * (0xD9 - 0x80))) + 'FFFFFF',
         false
       );
     }
     return Mat.barCache as uiMaterial.Material;
   }
 
-  /** 顶部/底部可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感 + 随底色自动黑白反色） */
-  static capsule(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、非低算力档且全局光感强度 ≥ 60%） */
+  static floatingUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
+    if (!Mat.useNativeGlass(on, inScope, quality) || Mat.isLowComputeLevel()) {
+      return false;
+    }
+    return Mat.resolveGlassStrength(strength) >= GLASS_INVERT_THRESHOLD;
+  }
+
+  /** 顶部/底部/页内可交互悬浮圆钮与胶囊（导航标题栏 / 底部 TabBar 作用域内生效原生折射光感，统一响应 0%~100% 全局强度） */
+  static capsule(
+    on: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.capsuleCache === undefined) {
-      const isSoft: boolean = q === 'soft';
-      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
-        ? (dark ? '#2B161B26' : '#33FFFFFF')
-        : undefined;
-      Mat.capsuleCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        tint,
-        true,
-        true,
-        dark ? '#99FFFFFF' : '#FFFFFFFF',
-        true
-      );
+      const s: number = Mat.resolveGlassStrength(strength);
+      Mat.capsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0);
     }
     return Mat.capsuleCache as uiMaterial.Material;
   }
 
-  /** 顶部非交互/展示型悬浮标题胶囊（轻盈通透折射 + 随底色自动黑白反色） */
-  static titlePill(on: boolean, interactive: boolean = false, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  /** 顶部非交互/展示型悬浮标题胶囊（统一响应 0%~100% 全局光感强度与自动反色阈值） */
+  static titlePill(
+    on: boolean,
+    interactive: boolean = false,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): uiMaterial.Material {
     if (interactive) {
-      return Mat.capsule(on, inScope, dark, quality);
+      return Mat.capsule(on, inScope, dark, quality, strength);
     }
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.titlePillCache === undefined) {
-      const isSoft: boolean = q === 'soft';
-      const tint: string | undefined = isSoft && !Mat.isLowComputeLevel()
-        ? (dark ? '#2E161B26' : '#36FFFFFF')
-        : undefined;
-      Mat.titlePillCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        tint,
-        false,
-        true,
-        dark ? '#8CFFFFFF' : '#FFFFFFFF',
-        true
-      );
+      const s: number = Mat.resolveGlassStrength(strength);
+      Mat.titlePillCache = Mat.makeFloatingGlass(dark, q === 'soft', s, false, 0.94);
     }
     return Mat.titlePillCache as uiMaterial.Material;
   }
 
-  /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、非低算力档且光感强度 ≥ 60%） */
+  /** 当前底部 Dock 栏是否启用原生随底色自动变深反色（与全局悬浮胶囊共享阈值与算力判定） */
   static dockUsesColorInvert(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): boolean {
-    if (!Mat.useNativeGlass(on, inScope, quality) || Mat.isLowComputeLevel()) {
-      return false;
-    }
-    return Mat.resolveDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD;
+    return Mat.floatingUsesColorInvert(on, inScope, quality, strength);
   }
 
   /**
    * 底部悬浮主导航胶囊与底栏快捷圆钮（横向 Tabs BarPosition.End TabBar 作用域内原生折射光感）：
-   * - 支持 0%~100% 底部沉浸光感强度实时无级调节；
+   * - 统一响应 0%~100% 全局沉浸光感强度实时无级调节；
    * - ≥ 60%（默认 80%）：ULTRA_THIN/THIN 超薄液态玻璃 + 极轻/零赋色 + 系统自动随底色变深反色（100% 还原零赋色纯原生折射）；
    * - < 60%：渐进增强半透明磨砂底衬并固定高对比前景色，兼顾可读性与防异质封面反色干扰。
    */
@@ -307,101 +431,40 @@ export class Mat {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality);
-    const s: number = Mat.resolveDockGlassStrength(strength);
-    if (s !== Mat.cachedDockStrength) {
-      Mat.dockCapsuleCache = undefined;
-      Mat.cachedDockStrength = s;
-    }
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.dockCapsuleCache === undefined) {
-      const isSoft: boolean = q === 'soft';
-      const invert: boolean = !Mat.isLowComputeLevel() && s >= DOCK_GLASS_INVERT_THRESHOLD;
-      let style: uiMaterial.ImmersiveStyle;
-      if (s >= 75) {
-        style = (isSoft && s < 90) ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN;
-      } else if (s >= 45) {
-        style = uiMaterial.ImmersiveStyle.THIN;
-      } else if (s >= 20) {
-        style = uiMaterial.ImmersiveStyle.REGULAR;
-      } else {
-        style = uiMaterial.ImmersiveStyle.THICK;
-      }
-
-      let tint: string | undefined = undefined;
-      if (Mat.isLowComputeLevel()) {
-        const tLow: number = s / 100;
-        const lowAlpha: number = dark
-          ? (0xE6 - tLow * (0xE6 - 0xB8))
-          : (0xEB - tLow * (0xEB - 0xC2));
-        tint = '#' + Mat.hexAlpha(lowAlpha) + (dark ? '161B26' : 'FFFFFF');
-      } else if (s < 95) {
-        if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-          const frac: number = (95 - s) / 35;
-          const baseAlpha: number = dark
-            ? (0x0A + frac * (0x3A - 0x0A))
-            : (0x0A + frac * (0x3D - 0x0A));
-          const softBoost: number = isSoft ? 0x10 : 0;
-          tint = '#' + Mat.hexAlpha(baseAlpha + softBoost) + (dark ? '141A26' : 'FFFFFF');
-        } else {
-          const frac: number = (DOCK_GLASS_INVERT_THRESHOLD - s) / DOCK_GLASS_INVERT_THRESHOLD;
-          const baseAlpha: number = dark
-            ? (0x66 + frac * (0xCC - 0x66))
-            : (0x64 + frac * (0xCC - 0x64));
-          const softBoost: number = isSoft ? 0x0C : 0;
-          tint = '#' + Mat.hexAlpha(Math.min(0xDC, baseAlpha + softBoost)) + (dark ? '141A26' : 'FFFFFF');
-        }
-      }
-
-      const t: number = s / 100;
-      const lightAlpha: number = dark
-        ? (0x47 + t * (0xB8 - 0x47))
-        : (0x80 + t * (0xFF - 0x80));
-      const lightColor: string = '#' + Mat.hexAlpha(lightAlpha) + 'FFFFFF';
-
-      Mat.dockCapsuleCache = Mat.make(
-        style,
-        tint,
-        true,
-        true,
-        lightColor,
-        invert
-      );
+      const s: number = Mat.resolveGlassStrength(strength);
+      Mat.dockCapsuleCache = Mat.makeFloatingGlass(dark, q === 'soft', s, true, 1.0);
     }
     return Mat.dockCapsuleCache as uiMaterial.Material;
   }
 
   /**
    * 竖屏 Story 视频浮层互动圆钮原生沉浸光感材质（需置于横向 Tabs BarPosition.End 作用域内生效）：
-   * - 精美档（高/中算力）：零赋色 ULTRA_THIN 液态玻璃折射 + 实时视频底色映射与自动反色 + 触控形变与光感反馈；
-   * - 轻柔档：THIN 轻暗玻璃底衬，降低高对比画面折射干扰；
+   * - 统一响应 0%~100% 全局光感强度（≥60% 开启实时视频底色自动反色，100% 零赋色纯折射；<60% 增强暗色磨砂底衬并固定纯白高对比图标）；
    * - 低算力设备：深半透赋色并关闭反色，确保视频画面上图标始终清晰可读。
    */
-  static storyOrb(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  static storyOrb(
+    on: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.storyOrbCache === undefined) {
-      const isSoft: boolean = q === 'soft';
-      const lowCompute: boolean = Mat.isLowComputeLevel();
-      const tint: string | undefined = lowCompute
-        ? '#99141A26'
-        : (isSoft ? '#2E101622' : undefined);
-      Mat.storyOrbCache = Mat.make(
-        isSoft ? uiMaterial.ImmersiveStyle.THIN : uiMaterial.ImmersiveStyle.ULTRA_THIN,
-        tint,
-        true,
-        true,
-        '#CCFFFFFF',
-        !lowCompute
-      );
+      const s: number = Mat.resolveGlassStrength(strength);
+      Mat.storyOrbCache = Mat.makeVideoStageGlass(q === 'soft', s, true, '101622');
     }
     return Mat.storyOrbCache as uiMaterial.Material;
   }
 
-  /** Story 浮层互动圆钮默认图标色：采用系统可反色高对比资源 font_on_primary（浅深色默认纯白，高光背景由原生 colorInvert 智能反色），彻底规避浅色模式下暗底/黑边图标变黑不可读 */
-  static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = ''): ResourceColor {
-    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+  /** Story 浮层互动圆钮默认图标色：高强度原生光感开启自动反色时采用系统可反色 font_on_primary，低强度磨砂/低算力下固定纯白 */
+  static storyOrbIcon(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): ResourceColor {
+    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return '#FFFFFF';
@@ -418,8 +481,13 @@ export class Mat {
     return Color.Transparent;
   }
 
-  /** Story 浮层互动圆钮 Rosen GPU 实时背景映射模糊回退（非原生设备开启沉浸光感时实时采样映射视频画面，原生时返回 undefined 严防双重模糊） */
-  static storyOrbEffect(on: boolean, inScope: boolean = true, quality: string = ''): BackgroundEffectOptions | undefined {
+  /** Story 浮层互动圆钮 Rosen GPU 实时背景映射模糊回退（非原生设备开启沉浸光感时同步响应 0%~100% 全局强度，原生时返回 undefined 严防双重模糊） */
+  static storyOrbEffect(
+    on: boolean,
+    inScope: boolean = true,
+    quality: string = '',
+    strength?: number
+  ): BackgroundEffectOptions | undefined {
     if (Mat.useNativeGlass(on, inScope, quality)) {
       return undefined;
     }
@@ -431,19 +499,23 @@ export class Mat {
       return undefined;
     }
     const isSoft: boolean = q === 'soft';
+    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
+    const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
+    const alpha: number = Math.round((isSoft ? 0xB8 : 0xAD) - t * ((isSoft ? 0xB8 : 0xAD) - (isSoft ? 0x45 : 0x29)));
     const opts: BackgroundEffectOptions = {
-      radius: isSoft ? 14 : 22,
-      saturation: isSoft ? 1.25 : 1.5,
+      radius: radius,
+      saturation: saturation,
       brightness: 1.0,
-      color: isSoft ? '#52101622' : '#36101622',
+      color: '#' + Mat.hexAlpha(alpha) + '101622',
       adaptiveColor: AdaptiveColor.AVERAGE,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
     return opts;
   }
 
-  /** Story 浮层互动圆钮描边：原生材质自带光学折射高光环不再叠加硬边框，GPU 回退态提供轻盈透亮光边 */
-  static storyOrbBorder(on: boolean, inScope: boolean = true, quality: string = ''): BorderOptions {
+  /** Story 浮层互动圆钮描边：原生材质自带光学折射高光环不再叠加硬边框，GPU 回退态随全局强度调节光边明度 */
+  static storyOrbBorder(on: boolean, inScope: boolean = true, quality: string = '', strength?: number): BorderOptions {
     if (Mat.useNativeGlass(on, inScope, quality)) {
       const none: BorderOptions = { width: 0, color: Color.Transparent };
       return none;
@@ -452,7 +524,9 @@ export class Mat {
       const flat: BorderOptions = { width: 0.5, color: '#26FFFFFF' };
       return flat;
     }
-    const rim: BorderOptions = { width: 0.85, color: '#59FFFFFF' };
+    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const rimAlpha: number = 0x33 + t * (0x6B - 0x33);
+    const rim: BorderOptions = { width: 0.85, color: '#' + Mat.hexAlpha(rimAlpha) + 'FFFFFF' };
     return rim;
   }
 
@@ -475,8 +549,7 @@ export class Mat {
 
   /**
    * 播放画面悬浮控制按钮与胶囊沉浸光感材质（PlayerPage / StoryPage 共用，可选开启，默认保持原始黑色模糊以控制功耗）：
-   * - 精美档（高/中算力）：零赋色 ULTRA_THIN 原生液态玻璃折射 + 实时画面底色映射与自动反色 + 触控形变与光感反馈（与 storyOrb 完全统一）；
-   * - 轻柔档：THIN 轻暗玻璃底衬，降低高对比画面折射干扰；
+   * - 统一响应 0%~100% 全局沉浸光感强度（≥60% 开启实时画面底色自动反色，100% 零赋色纯折射；<60% 增强暗色磨砂底衬并固定高对比浅色）；
    * - 低算力设备：深半透赋色并关闭反色，确保视频画面上图标与文案清晰可读。
    */
   static videoCtrl(
@@ -484,28 +557,23 @@ export class Mat {
     interactive: boolean = true,
     inScope: boolean = true,
     dark: boolean = Tokens.isDark,
-    quality: string = ''
+    quality: string = '',
+    strength?: number
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(on, inScope, quality)) {
       return uiMaterial.Material.empty;
     }
-    const q: string = Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     const isSoft: boolean = q === 'soft';
-    const lowCompute: boolean = Mat.isLowComputeLevel();
-    const tint: string | undefined = lowCompute
-      ? '#99141A26'
-      : (isSoft ? '#2E101622' : undefined);
-    const style: uiMaterial.ImmersiveStyle = isSoft
-      ? uiMaterial.ImmersiveStyle.THIN
-      : uiMaterial.ImmersiveStyle.ULTRA_THIN;
+    const s: number = Mat.resolveGlassStrength(strength);
     if (interactive) {
       if (Mat.videoCtrlCache === undefined) {
-        Mat.videoCtrlCache = Mat.make(style, tint, true, true, '#CCFFFFFF', !lowCompute);
+        Mat.videoCtrlCache = Mat.makeVideoStageGlass(isSoft, s, true, '141A26');
       }
       return Mat.videoCtrlCache as uiMaterial.Material;
     }
     if (Mat.videoCtrlStaticCache === undefined) {
-      Mat.videoCtrlStaticCache = Mat.make(style, tint, false, true, '#CCFFFFFF', !lowCompute);
+      Mat.videoCtrlStaticCache = Mat.makeVideoStageGlass(isSoft, s, false, '141A26');
     }
     return Mat.videoCtrlStaticCache as uiMaterial.Material;
   }
@@ -514,9 +582,10 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    fallback: string = '#FFFFFF'
+    fallback: string = '#FFFFFF',
+    strength?: number
   ): ResourceColor {
-    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -526,9 +595,10 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    fallback: string = '#CCFFFFFF'
+    fallback: string = '#CCFFFFFF',
+    strength?: number
   ): ResourceColor {
-    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -538,9 +608,10 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    fallback: string = '#FFFFFF'
+    fallback: string = '#FFFFFF',
+    strength?: number
   ): ResourceColor {
-    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -550,9 +621,10 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    fallback: string = '#CCFFFFFF'
+    fallback: string = '#CCFFFFFF',
+    strength?: number
   ): ResourceColor {
-    if (Mat.useNativeGlass(on, inScope, quality) && !Mat.isLowComputeLevel()) {
+    if (Mat.floatingUsesColorInvert(on, inScope, quality, strength)) {
       return $r('sys.color.font_on_primary');
     }
     return fallback;
@@ -586,7 +658,8 @@ export class Mat {
   static videoCtrlEffect(
     on: boolean,
     inScope: boolean = true,
-    quality: string = ''
+    quality: string = '',
+    strength?: number
   ): BackgroundEffectOptions | undefined {
     if (!on || Mat.useNativeGlass(on, inScope, quality)) {
       return undefined;
@@ -596,11 +669,15 @@ export class Mat {
       return undefined;
     }
     const isSoft: boolean = q === 'soft';
+    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const radius: number = Math.round((isSoft ? 22 : 28) - t * 8);
+    const saturation: number = Number(((isSoft ? 1.06 : 1.12) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
+    const alpha: number = Math.round((isSoft ? 0xC2 : 0xB8) - t * ((isSoft ? 0xC2 : 0xB8) - (isSoft ? 0x54 : 0x3D)));
     const opts: BackgroundEffectOptions = {
-      radius: isSoft ? 14 : 22,
-      saturation: isSoft ? 1.25 : 1.5,
+      radius: radius,
+      saturation: saturation,
       brightness: 0.96,
-      color: isSoft ? '#66141A26' : '#52141A26',
+      color: '#' + Mat.hexAlpha(alpha) + '141A26',
       adaptiveColor: AdaptiveColor.AVERAGE,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
@@ -611,7 +688,8 @@ export class Mat {
     on: boolean,
     inScope: boolean = true,
     quality: string = '',
-    legacyBorder?: BorderOptions
+    legacyBorder?: BorderOptions,
+    strength?: number
   ): BorderOptions {
     if (!on || Mat.resolveQuality(quality) === 'smooth') {
       if (legacyBorder !== undefined) {
@@ -624,7 +702,9 @@ export class Mat {
       const nativeNone: BorderOptions = { width: 0, color: Color.Transparent };
       return nativeNone;
     }
-    const rim: BorderOptions = { width: 0.9, color: '#6BFFFFFF' };
+    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    const rimAlpha: number = 0x38 + t * (0x75 - 0x38);
+    const rim: BorderOptions = { width: 0.9, color: '#' + Mat.hexAlpha(rimAlpha) + 'FFFFFF' };
     return rim;
   }
 
@@ -645,96 +725,153 @@ export class Mat {
     return s;
   }
 
-  static overlay(glass: boolean, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  static overlay(glass: boolean, dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
-    Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.overlayCache === undefined) {
+      const s: number = Mat.resolveGlassStrength(strength);
+      const t: number = s / 100;
+      const isSoft: boolean = q === 'soft';
+      const style: uiMaterial.ImmersiveStyle = s >= 65
+        ? uiMaterial.ImmersiveStyle.THIN
+        : (s >= 25 ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THICK);
+      const alpha: number = dark
+        ? (0xB8 - t * (0xB8 - (isSoft ? 0x45 : 0x2E)))
+        : (0xBD - t * (0xBD - (isSoft ? 0x4D : 0x30)));
       Mat.overlayCache = Mat.make(
-        uiMaterial.ImmersiveStyle.THIN,
-        dark ? '#38141A26' : '#3BFFFFFF',
+        style,
+        '#' + Mat.hexAlpha(alpha) + (dark ? '141A26' : 'FFFFFF'),
         false,
         true,
-        dark ? '#73FFFFFF' : '#F2FFFFFF',
+        '#' + Mat.hexAlpha(dark ? (0x40 + t * (0x85 - 0x40)) : (0x99 + t * (0xFF - 0x99))) + 'FFFFFF',
         false
       );
     }
     return Mat.overlayCache as uiMaterial.Material;
   }
 
-  static thick(glass: boolean, dark: boolean = Tokens.isDark, quality: string = ''): uiMaterial.Material {
+  static thick(glass: boolean, dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
-    Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.thickCache === undefined) {
+      const s: number = Mat.resolveGlassStrength(strength);
+      const t: number = s / 100;
+      const isSoft: boolean = q === 'soft';
+      const style: uiMaterial.ImmersiveStyle = (s >= 90 && !isSoft)
+        ? uiMaterial.ImmersiveStyle.THICK
+        : uiMaterial.ImmersiveStyle.ULTRA_THICK;
+      const alpha: number = dark
+        ? (0xF7 - t * (0xF7 - (isSoft ? 0xE5 : 0xDB)))
+        : (0xFC - t * (0xFC - (isSoft ? 0xEE : 0xE6)));
       Mat.thickCache = Mat.make(
-        uiMaterial.ImmersiveStyle.ULTRA_THICK,
-        dark ? '#EB1C2333' : '#F5FFFFFF',
+        style,
+        '#' + Mat.hexAlpha(alpha) + (dark ? '1C2333' : 'FFFFFF'),
         false,
         true,
-        dark ? '#8CFFFFFF' : '#FFFFFFFF',
+        '#' + Mat.hexAlpha(dark ? (0x4D + t * (0x99 - 0x4D)) : (0xA6 + t * (0xFF - 0xA6))) + 'FFFFFF',
         false
       );
     }
     return Mat.thickCache as uiMaterial.Material;
   }
 
-  /** 半模态面板专用沉浸光感材质：常规场景采用高可读 THICK，全屏视频叠层（overVideo=true）升级为 ULTRA_THICK 严防视频底色透出致选项发浅难辨 */
+  /** 半模态面板专用沉浸光感材质：温和响应全局强度同时严守面板文字可读性，全屏视频叠层（overVideo=true）保持高遮盖防画面透出 */
   static sheetMaterial(
     glass: boolean,
     dark: boolean = Tokens.isDark,
     quality: string = '',
-    overVideo: boolean = false
+    overVideo: boolean = false,
+    strength?: number
   ): uiMaterial.Material {
     if (!Mat.useNativeGlass(glass, true, quality)) {
       return uiMaterial.Material.empty;
     }
     if (overVideo) {
-      return Mat.thick(glass, dark, quality);
+      return Mat.thick(glass, dark, quality, strength);
     }
-    Mat.syncCache(dark, quality);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.sheetCache === undefined) {
+      const s: number = Mat.resolveGlassStrength(strength);
+      const t: number = s / 100;
+      const isSoft: boolean = q === 'soft';
+      let style: uiMaterial.ImmersiveStyle;
+      if (s >= 90 && !isSoft) {
+        style = uiMaterial.ImmersiveStyle.REGULAR;
+      } else if (s >= 25) {
+        style = uiMaterial.ImmersiveStyle.THICK;
+      } else {
+        style = uiMaterial.ImmersiveStyle.ULTRA_THICK;
+      }
+      const alpha: number = dark
+        ? Math.min(0xF5, (0xF2 - t * (0xF2 - 0xC2)) + (isSoft ? 0x0A : 0))
+        : Math.min(0xFA, (0xFA - t * (0xFA - 0xCF)) + (isSoft ? 0x0A : 0));
       Mat.sheetCache = Mat.make(
-        uiMaterial.ImmersiveStyle.THICK,
-        dark ? '#D9171B24' : '#EBF7F9FC',
+        style,
+        '#' + Mat.hexAlpha(alpha) + (dark ? '171B24' : 'F7F9FC'),
         false,
         true,
-        dark ? '#80FFFFFF' : '#F7FFFFFF',
+        '#' + Mat.hexAlpha(dark ? (0x47 + t * (0x99 - 0x47)) : (0x99 + t * (0xFF - 0x99))) + 'FFFFFF',
         false
       );
     }
     return Mat.sheetCache as uiMaterial.Material;
   }
 
-  /** 悬浮胶囊/圆钮主文字色：原生沉浸光感下返回系统可自动反色资源，否则按当前深浅主题返回静态令牌 */
-  static floatingFg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
-    if (Mat.useNativeGlass(glass, inScope, quality)) {
+  /** 悬浮胶囊/圆钮主文字色：高强度原生光感开启自动反色时返回系统反色资源，低强度磨砂/实色下固定高对比主题纯色 */
+  static floatingFg(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
       return $r('sys.color.font_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 悬浮胶囊/圆钮次级文字色：原生沉浸光感下返回系统可自动反色资源 */
-  static floatingSubFg(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
-    if (Mat.useNativeGlass(glass, inScope, quality)) {
+  /** 悬浮胶囊/圆钮次级文字色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比次级色 */
+  static floatingSubFg(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
       return $r('sys.color.font_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
   }
 
-  /** 悬浮胶囊/圆钮主图标色：原生沉浸光感下返回系统可自动反色资源 */
-  static floatingIcon(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
-    if (Mat.useNativeGlass(glass, inScope, quality)) {
+  /** 悬浮胶囊/圆钮主图标色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比主题纯色 */
+  static floatingIcon(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
       return $r('sys.color.icon_primary');
     }
     return dark ? '#F2F4F8' : '#18191C';
   }
 
-  /** 悬浮胶囊/圆钮次级图标色：原生沉浸光感下返回系统可自动反色资源 */
-  static floatingSubIcon(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
-    if (Mat.useNativeGlass(glass, inScope, quality)) {
+  /** 悬浮胶囊/圆钮次级图标色：高强度原生光感开启自动反色时返回系统反色资源，低强度下固定高对比次级色 */
+  static floatingSubIcon(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): ResourceColor {
+    if (Mat.floatingUsesColorInvert(glass, inScope, quality, strength)) {
       return $r('sys.color.icon_secondary');
     }
     return dark ? '#A0A9B8' : '#61666D';
@@ -800,14 +937,19 @@ export class Mat {
     return Mat.buildDockBlurEffect(dark, q === 'soft', Mat.resolveDockGlassStrength(strength));
   }
 
-  /** 外观设置预览舞台专用底栏光感模糊参数（直观实时呈现不同强度档位的通透与磨砂变化） */
-  static dockPreviewEffect(dark: boolean, strength: number, quality: string = ''): BackgroundEffectOptions {
+  /** 外观设置预览舞台专用全局光感模糊参数（直观实时呈现不同强度档位的通透与磨砂变化） */
+  static glassPreviewEffect(dark: boolean, strength: number, quality: string = ''): BackgroundEffectOptions {
     const q: string = Mat.resolveQuality(quality);
-    return Mat.buildDockBlurEffect(dark, q === 'soft', normalizeDockGlassStrength(strength));
+    return Mat.buildDockBlurEffect(dark, q === 'soft', normalizeGlassStrength(strength));
+  }
+
+  /** 兼容旧调用：外观设置预览舞台光感模糊参数 */
+  static dockPreviewEffect(dark: boolean, strength: number, quality: string = ''): BackgroundEffectOptions {
+    return Mat.glassPreviewEffect(dark, strength, quality);
   }
 
   private static buildDockBlurEffect(dark: boolean, isSoft: boolean, strength: number): BackgroundEffectOptions {
-    const t: number = normalizeDockGlassStrength(strength) / 100;
+    const t: number = normalizeGlassStrength(strength) / 100;
     const radius: number = Math.round((isSoft ? 26 : 32) - t * (isSoft ? 10 : 15));
     const saturation: number = Number(((isSoft ? 1.04 : 1.06) + t * (isSoft ? 0.24 : 0.46)).toFixed(2));
     const brightness: number = dark
@@ -842,8 +984,15 @@ export class Mat {
     return Color.Transparent;
   }
 
-  /** 悬浮胶囊/圆钮模糊回退：原生沉浸光感开启时返回 undefined，严格杜绝重复叠加模糊 */
-  static floatingEffect(glass: boolean, inScope: boolean = true, dense: boolean = false, dark: boolean = Tokens.isDark, quality: string = ''): BackgroundEffectOptions | undefined {
+  /** 悬浮胶囊/圆钮模糊回退：原生沉浸光感开启时返回 undefined，严格杜绝重复叠加模糊；非原生回退同步响应 0%~100% 全局强度 */
+  static floatingEffect(
+    glass: boolean,
+    inScope: boolean = true,
+    dense: boolean = false,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): BackgroundEffectOptions | undefined {
     if (Mat.useNativeGlass(glass, inScope, quality)) {
       return undefined;
     }
@@ -854,16 +1003,22 @@ export class Mat {
     if (q === 'smooth') {
       return undefined;
     }
-    return Mat.glassEffect(true, dense, dark, q);
+    return Mat.glassEffect(true, dense, dark, q, strength);
   }
 
-  /** 悬浮胶囊/圆钮描边：原生沉浸光感自带光学折射高光环，不再叠加硬边框 */
-  static floatingBorder(glass: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): BorderOptions {
+  /** 悬浮胶囊/圆钮描边：原生沉浸光感自带光学折射高光环，不再叠加硬边框；非原生回退随全局强度调节高光描边 */
+  static floatingBorder(
+    glass: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): BorderOptions {
     if (Mat.useNativeGlass(glass, inScope, quality)) {
       const none: BorderOptions = { width: 0, color: Color.Transparent };
       return none;
     }
-    return Mat.glassRimBorder(glass, dark);
+    return Mat.glassRimBorder(glass, dark, strength);
   }
 
   /** 悬浮胶囊/圆钮阴影：原生沉浸光感开启 applyShadow 时返回 undefined，杜绝双重阴影 */
@@ -881,21 +1036,49 @@ export class Mat {
     return Mat.glassFloatShadow(true, dark);
   }
 
-  /** 页面内悬浮玻璃材质（支持 精美/轻柔/流畅 三档实时切换） */
-  static glassEffect(glass: boolean, dense: boolean = false, dark: boolean = Tokens.isDark, quality: string = ''): BackgroundEffectOptions {
+  /** 页面内悬浮玻璃材质（支持 精美/轻柔/流畅 三档 + 0%~100% 全局光感强度实时响应） */
+  static glassEffect(
+    glass: boolean,
+    dense: boolean = false,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): BackgroundEffectOptions {
     const q: string = Mat.resolveQuality(quality);
     if (!glass || q === 'smooth') {
       const off: BackgroundEffectOptions = { radius: 0, color: Color.Transparent };
       return off;
     }
     const isSoft: boolean = q === 'soft';
+    const t: number = Mat.resolveGlassStrength(strength) / 100;
+    let radius: number;
+    let saturation: number;
+    let brightness: number;
+    let alpha: number;
+    if (dense) {
+      radius = Math.round((isSoft ? 24 : 34) - t * (isSoft ? 8 : 10));
+      saturation = Number(((isSoft ? 1.06 : 1.10) + t * (isSoft ? 0.20 : 0.42)).toFixed(2));
+      brightness = dark
+        ? Number((0.98 - t * 0.03).toFixed(2))
+        : Number((1.00 + t * 0.03).toFixed(2));
+      alpha = dark
+        ? Math.round((isSoft ? 0xE6 : 0xDE) - t * ((isSoft ? 0xE6 : 0xDE) - (isSoft ? 0x8F : 0x73)))
+        : Math.round((isSoft ? 0xEB : 0xE6) - t * ((isSoft ? 0xEB : 0xE6) - (isSoft ? 0x9E : 0x80)));
+    } else {
+      radius = Math.round((isSoft ? 24 : 30) - t * (isSoft ? 10 : 12));
+      saturation = Number(((isSoft ? 1.04 : 1.08) + t * (isSoft ? 0.22 : 0.44)).toFixed(2));
+      brightness = dark
+        ? Number((0.98 - t * 0.04).toFixed(2))
+        : Number((1.00 + t * 0.03).toFixed(2));
+      alpha = dark
+        ? Math.round((isSoft ? 0xD4 : 0xC8) - t * ((isSoft ? 0xD4 : 0xC8) - (isSoft ? 0x45 : 0x2E)))
+        : Math.round((isSoft ? 0xDE : 0xD2) - t * ((isSoft ? 0xDE : 0xD2) - (isSoft ? 0x5C : 0x38)));
+    }
     const opts: BackgroundEffectOptions = {
-      radius: isSoft ? (dense ? 18 : 14) : (dense ? 30 : 22),
-      saturation: isSoft ? (dark ? 1.18 : 1.12) : (dark ? 1.45 : 1.35),
-      brightness: dark ? 0.96 : 1.02,
-      color: dense
-        ? (dark ? (isSoft ? '#B3141A26' : '#9E141A26') : (isSoft ? '#BDFFFFFF' : '#A6FFFFFF'))
-        : (dark ? (isSoft ? '#5A161B26' : '#42161B26') : (isSoft ? '#78FFFFFF' : '#52FFFFFF')),
+      radius: radius,
+      saturation: saturation,
+      brightness: brightness,
+      color: '#' + Mat.hexAlpha(alpha) + (dark ? '141A26' : 'FFFFFF'),
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
     };
@@ -928,10 +1111,20 @@ export class Mat {
     return Mat.headerBarEffect(false, false);
   }
 
-  static glassRimBorder(glass: boolean, dark: boolean = Tokens.isDark): BorderOptions {
+  static glassRimBorder(glass: boolean, dark: boolean = Tokens.isDark, strength?: number): BorderOptions {
+    let rimColor: string;
+    if (glass) {
+      const t: number = Mat.resolveGlassStrength(strength) / 100;
+      const alpha: number = dark
+        ? (0x28 + t * (0x5E - 0x28))
+        : (0x8C + t * (0xE0 - 0x8C));
+      rimColor = '#' + Mat.hexAlpha(alpha) + 'FFFFFF';
+    } else {
+      rimColor = dark ? '#262D3B' : '#E4E8F0';
+    }
     const b: BorderOptions = {
       width: 1,
-      color: glass ? (dark ? '#4DFFFFFF' : '#CCFFFFFF') : (dark ? '#262D3B' : '#E4E8F0')
+      color: rimColor
     };
     return b;
   }
@@ -1015,20 +1208,26 @@ export class Mat {
     offset: Position,
     onStateChange: (visible: boolean) => void,
     radius: number = 20,
-    transition?: TransitionEffect
+    transition?: TransitionEffect,
+    strength?: number
   ): CustomPopupOptions {
     const native: boolean = Mat.useNativeGlass(glass, true);
     const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
+    const fallbackPopupBg: string = Tokens.isDark
+      ? ('#' + Mat.hexAlpha(0xEB - t * (0xEB - 0xBA)) + '141A26')
+      : ('#' + Mat.hexAlpha(0xF5 - t * (0xF5 - 0xCC)) + 'FFFFFF');
     const opts: CustomPopupOptions = {
       builder: builder,
       placement: placement,
       popupColor: (!glass || smoothOff)
         ? Tokens.surface
-        : (native ? Color.Transparent : (Tokens.isDark ? '#CC141A26' : '#E0FFFFFF')),
+        : (native ? Color.Transparent : fallbackPopupBg),
       backgroundBlurStyle: (!glass || native || smoothOff)
         ? BlurStyle.NONE
-        : BlurStyle.COMPONENT_THICK,
-      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', false) : uiMaterial.Material.empty,
+        : (s >= 85 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK),
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', false, s) : uiMaterial.Material.empty,
       enableArrow: false,
       radius: radius,
       offset: offset,
@@ -1048,14 +1247,21 @@ export class Mat {
     onDisappear?: () => void,
     showClose: boolean = false,
     dragBar: boolean = true,
-    overVideo: boolean = false
+    overVideo: boolean = false,
+    strength?: number
   ): SheetOptions {
     const native: boolean = Mat.useNativeGlass(glass, true);
     const smoothOff: boolean = glass && Mat.resolveQuality('') === 'smooth';
+    const s: number = Mat.resolveGlassStrength(strength);
+    const t: number = s / 100;
     const winW: number = AppStorage.get<number>('playerWinWidthVp') ?? AppStorage.get<number>('winWidthVp') ?? 390;
     const fallbackGlassBg: ResourceColor = overVideo
-      ? (Tokens.isDark ? '#EB171B24' : '#F2FFFFFF')
-      : (Tokens.isDark ? '#D9171B24' : '#E8FFFFFF');
+      ? (Tokens.isDark
+        ? ('#' + Mat.hexAlpha(0xF5 - t * (0xF5 - 0xDB)) + '171B24')
+        : ('#' + Mat.hexAlpha(0xFA - t * (0xFA - 0xE6)) + 'FFFFFF'))
+      : (Tokens.isDark
+        ? ('#' + Mat.hexAlpha(0xF0 - t * (0xF0 - 0xC2)) + '171B24')
+        : ('#' + Mat.hexAlpha(0xF7 - t * (0xF7 - 0xD1)) + 'FFFFFF'));
     const opts: SheetOptions = {
       height: height,
       preferType: SheetType.BOTTOM,
@@ -1067,13 +1273,15 @@ export class Mat {
         : (native ? Color.Transparent : fallbackGlassBg),
       blurStyle: (!glass || native || smoothOff)
         ? BlurStyle.NONE
-        : (overVideo ? BlurStyle.COMPONENT_ULTRA_THICK : BlurStyle.COMPONENT_THICK),
+        : (overVideo
+          ? (s >= 90 ? BlurStyle.COMPONENT_THICK : BlurStyle.COMPONENT_ULTRA_THICK)
+          : (s >= 90 ? BlurStyle.COMPONENT_REGULAR : BlurStyle.COMPONENT_THICK)),
       maskColor: glass
         ? (Tokens.isDark ? '#2B000000' : (overVideo ? '#24000000' : '#140F172A'))
         : (Tokens.isDark ? '#73000000' : '#400F172A'),
       borderWidth: 1,
       borderColor: glass ? Mat.floatBorderColor(true) : Tokens.line,
-      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', overVideo) : uiMaterial.Material.empty,
+      systemMaterial: native ? Mat.sheetMaterial(true, Tokens.isDark, '', overVideo, s) : uiMaterial.Material.empty,
       onDisappear: onDisappear
     };
     if (winW >= BREAKPOINT_SM_END) {

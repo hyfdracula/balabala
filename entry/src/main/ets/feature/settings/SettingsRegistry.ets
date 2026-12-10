@@ -237,10 +237,10 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_advanced_visual',
-    title: '高级视觉与光感（视觉皮肤 / 材质档位 / 底部光感强度 / 一键省电）',
+    title: '高级视觉与光感（视觉皮肤 / 材质档位 / 全局光感强度 / 一键省电）',
     simpleTitle: '高级视觉与光感（功耗相关视觉选项）',
     subtitle: '外观与显示 → 高级视觉与光感',
-    keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 沉浸光感 液态玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 强度',
+    keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 全局光感 沉浸光感 液态玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 顶栏 强度',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'skin',

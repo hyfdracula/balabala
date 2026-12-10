@@ -31,7 +31,7 @@ import {
   KEY_SPACE,
   KeyboardShortcuts
 } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SafeArea, DeviceGravityOrient } from '../../common/SafeArea';
 import { ShareHelper } from '../../common/ShareHelper';
@@ -218,6 +218,7 @@ export struct PlayerPage {
   @StorageLink('foldChangeRev') @Watch('onFoldChange') foldChangeRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
@@ -13452,7 +13453,7 @@ export struct PlayerPage {
 
   /** 是否启用播放画面悬浮控制按钮沉浸光感（默认关闭保留原始黑色模糊，需外观皮肤为沉浸光感且非流畅档） */
   private isPlayerControlsImmersiveActive(): boolean {
-    return this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+    return this.glassStrength >= 0 && this.playerControlsImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
   /** 是否在视频画面控制区域挂载 API 26 原生 ImmersiveMaterial TabBar 作用域 */
@@ -15408,7 +15409,7 @@ export struct PlayerPage {
                 Text('简介')
                   .fontSize(Tokens.fsCaption)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                  .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                   .maxLines(1)
                 if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
                   Text('· 推荐')
@@ -15421,10 +15422,10 @@ export struct PlayerPage {
               .padding({ left: 12, right: 12 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
@@ -15465,17 +15466,17 @@ export struct PlayerPage {
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                       .fontSize(17)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   }
                 }
                 .width(36)
                 .height(36)
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .accessibilityText('下载缓存')
                 .onClick(() => {
@@ -15485,12 +15486,12 @@ export struct PlayerPage {
                 Row({ space: 4 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
-                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   if (this.showDualRightDanmakuLabel()) {
                     Text('发弹幕')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                       .maxLines(1)
                   }
                 }
@@ -15501,10 +15502,10 @@ export struct PlayerPage {
                 .padding(this.showDualRightDanmakuLabel() ? { left: 11, right: 11 } : 0)
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .accessibilityText('发送弹幕')
                 .onClick(() => {
@@ -15550,17 +15551,17 @@ export struct PlayerPage {
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                       .fontSize(17)
-                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                      .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   }
                 }
                 .width(36)
                 .height(36)
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .accessibilityText('下载缓存')
                 .onClick(() => {
@@ -15570,12 +15571,12 @@ export struct PlayerPage {
                 Row({ space: 4 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
-                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                    .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
                     Text('发弹幕')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
-                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                      .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                       .maxLines(1)
                   }
                 }
@@ -15586,10 +15587,10 @@ export struct PlayerPage {
                 .padding(this.shouldCollapseSinglePanelDanmakuLabel() ? 0 : { left: 11, right: 11 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .accessibilityText('发送弹幕')
                 .onClick(() => {
@@ -15641,14 +15642,14 @@ export struct PlayerPage {
                         .fontSize(13)
                         .fontColor([this.isVideoCollapsedActive()
                           ? Tokens.accent
-                          : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                          : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
                         Text(this.isVideoCollapsedActive() ? '展开视频' : '收起视频')
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.isVideoCollapsedActive()
                             ? Tokens.accent
-                            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                           .maxLines(1)
                       }
                     }
@@ -15660,10 +15661,10 @@ export struct PlayerPage {
                     .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .flexShrink(0)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .accessibilityText(this.isVideoCollapsedActive() ? '展开视频窗口' : '收起视频增大评论区')
@@ -15677,12 +15678,12 @@ export struct PlayerPage {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.square_and_pencil'))
                         .fontSize(13.5)
-                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
                         Text('记笔记')
                           .fontSize(Tokens.fsCaption)
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                           .maxLines(1)
                       }
                     }
@@ -15693,10 +15694,10 @@ export struct PlayerPage {
                     .padding((this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel()) ? 0 : { left: 10, right: 10 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .flexShrink(0)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .accessibilityText('记笔记')
@@ -15710,21 +15711,21 @@ export struct PlayerPage {
                     Row({ space: 3 }) {
                       SymbolGlyph($r('sys.symbol.square_and_pencil'))
                         .fontSize(12)
-                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+                        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       Text('写评论')
                         .fontSize(11.5)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                        .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                         .maxLines(1)
                     }
                     .height(33)
                     .padding({ left: 10, right: 10 })
                     .borderRadius(Tokens.rPill)
                     .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .alignItems(VerticalAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                     .onClick(() => {
@@ -15774,17 +15775,17 @@ export struct PlayerPage {
                   Text('重新总结')
                     .fontSize(Tokens.fsCaption)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+                    .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .maxLines(1)
                 }
                 .height(33)
                 .padding({ left: 12, right: 12 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+                .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+                .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                 .alignItems(VerticalAlign.Center)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -15828,7 +15829,7 @@ export struct PlayerPage {
           .fontSize((this.isShortCommentViewport() && !this.isCompactPanelHeight()) ? 18 : 21)
         .fontColor([this.fabOrbKind === 'compose'
           ? (immersive
-            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)
+            ? Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
             : Tokens.fg)
           : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
     }
@@ -15839,16 +15840,16 @@ export struct PlayerPage {
       ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
       : (this.hdsOn ? Color.Transparent : Tokens.surface))
     .backgroundEffect(immersive
-      ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality)
-      : Mat.glassEffect(this.hdsOn, true))
+      ? Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength)
+      : Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
     .border(immersive
-      ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
-      : Mat.glassRimBorder(this.hdsOn))
+      ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+      : Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
     .shadow(immersive
       ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
       : Mat.glassFloatShadow(this.hdsOn))
     .systemMaterial(immersive
-      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+      ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
       : Mat.empty())
     .animation(null)
     .opacity(this.fabVisualVisible ? 1 : 0)

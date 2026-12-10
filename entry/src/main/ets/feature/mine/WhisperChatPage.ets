@@ -2,7 +2,7 @@ import { resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -28,6 +28,7 @@ export struct WhisperChatPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
 
   @State private messages: WhisperMessageItem[] = [];
@@ -318,7 +319,7 @@ export struct WhisperChatPage {
         .width('100%')
         .padding({ left: this.pagePad(), right: this.pagePad(), top: 8, bottom: this.bottomInset + 12 })
         .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.bg)
-        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         .border({ width: { top: 0.5 }, color: this.hdsOn ? Mat.cardBorderColor(true) : Tokens.lineSoft })
       }
       .width('100%')

@@ -16,7 +16,7 @@ import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '..
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
@@ -67,6 +67,7 @@ export struct DynamicTabPage {
   @StorageLink('navStackDepth') @Watch('onDynVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -2171,10 +2172,10 @@ export struct DynamicTabPage {
         .padding({ left: 10, right: 12, top: 8, bottom: 8 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality, this.glassStrength))
         .border(this.dragArmed
           ? { width: 1.5, color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent }
-          : Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality))
+          : Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.hdsOn, false, this.themeDark, this.materialQuality))
         .alignItems(VerticalAlign.Center)
         .scale({

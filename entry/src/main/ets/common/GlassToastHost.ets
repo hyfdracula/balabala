@@ -1,4 +1,4 @@
-import { Mat } from './Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
 
@@ -13,6 +13,8 @@ export struct GlassToastHost {
   @StorageLink('glassToastDur') toastDur: number = 1800;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -86,9 +88,9 @@ export struct GlassToastHost {
         .padding({ left: 15, right: 17, top: 10, bottom: 10 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-        .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-        .border(Mat.glassRimBorder(this.hdsOn))
-        .shadow(Mat.glassFloatShadow(this.hdsOn))
+        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
+        .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
         .alignItems(VerticalAlign.Center)
         .margin({ bottom: this.bottomInset + 96 })
         .transition(

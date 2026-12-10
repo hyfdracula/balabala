@@ -1,5 +1,5 @@
 import { Haptics } from './Haptics';
-import { Mat } from './Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { AiCommentGuard, CommentHitUser, ScopeCleanSnapshot } from '../core/filter/AiCommentGuard';
@@ -68,6 +68,7 @@ export struct DafeiyuCommentBanner {
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -582,14 +583,14 @@ export struct DafeiyuCommentBanner {
             SymbolGlyph($r('sys.symbol.funnel'))
               .fontSize(13)
               .fontColor([this.aiCommentFilterMode === 'off'
-                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim2)
+                ? (this.floatingGlass ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Tokens.dim2)
                 : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
               .flexShrink(0)
 
             Text(this.bannerSummaryText())
               .fontSize(this.compact ? 11.5 : 12)
               .fontColor(this.floatingGlass
-                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
                 : Tokens.dim)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -601,7 +602,7 @@ export struct DafeiyuCommentBanner {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.aiCommentFilterMode === 'hide'
                   ? Tokens.accentInk
-                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality) : Tokens.dim))
+                  : (this.floatingGlass ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength) : Tokens.dim))
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(this.aiCommentFilterMode === 'hide'
@@ -620,7 +621,7 @@ export struct DafeiyuCommentBanner {
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.floatingGlass
-                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
+                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
                 : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent))
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .borderRadius(Tokens.rPill)
@@ -634,7 +635,7 @@ export struct DafeiyuCommentBanner {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(this.compact ? 11 : 12)
                   .fontColor([this.floatingGlass
-                    ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)
+                    ? Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
                     : Tokens.dim2])
               }
               .width(this.compact ? 24 : 26)
@@ -663,16 +664,16 @@ export struct DafeiyuCommentBanner {
             ? Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality)
             : Tokens.surface2)
           .backgroundEffect(this.floatingGlass
-            ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality)
+            ? Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength)
             : undefined)
           .border(this.floatingGlass
-            ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality)
+            ? Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
             : { width: 0.5, color: Tokens.lineSoft })
           .shadow(this.floatingGlass
             ? Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality)
             : undefined)
           .systemMaterial(this.floatingGlass
-            ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality)
+            ? Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
             : Mat.empty())
           .alignItems(VerticalAlign.Center)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })

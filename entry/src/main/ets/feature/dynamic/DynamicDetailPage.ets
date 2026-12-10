@@ -11,7 +11,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
@@ -65,6 +65,8 @@ export struct DynamicDetailPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('smartGripOn') smartGripOn: boolean = false;
@@ -2658,9 +2660,9 @@ export struct DynamicDetailPage {
           .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
           .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
           .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-          .border(Mat.glassRimBorder(this.hdsOn))
-          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
+          .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
           .align(Alignment.Center)
           .position({
             left: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,
@@ -2683,9 +2685,9 @@ export struct DynamicDetailPage {
           .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
           .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
           .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true))
-          .border(Mat.glassRimBorder(this.hdsOn))
-          .shadow(Mat.glassFloatShadow(this.hdsOn))
+          .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
+          .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
           .align(Alignment.Center)
           .position({
             right: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,

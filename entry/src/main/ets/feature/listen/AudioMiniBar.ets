@@ -1,6 +1,6 @@
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Tokens } from '../../common/Tokens';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
@@ -39,6 +39,7 @@ export struct AudioMiniBar {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -233,8 +234,8 @@ export struct AudioMiniBar {
         .height(56)
         .borderRadius(Tokens.rPill)
         .backgroundColor(Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality))
-        .border(Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength))
         .shadow(Mat.floatingShadow(this.hdsOn, false, this.themeDark, this.materialQuality))
         .clip(true)
         .margin({ bottom: this.resolvedBottomOffset() })

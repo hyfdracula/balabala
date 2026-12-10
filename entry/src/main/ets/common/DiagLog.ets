@@ -207,7 +207,7 @@ export class DiagLog {
       const rcmdTag: string = s.rcmdSourceMode !== '' ? s.rcmdSourceMode : (s.useAppRcmd ? 'app' : 'web');
       return 'auth=' + (loggedIn ? 'in' : 'out') +
         ' | theme=' + s.themeMode + '/' + (dark ? (s.pureBlackDark ? 'amoled' : 'dark') : 'light') +
-        ' | skin=' + (s.hdsOn ? 'glass' : 'solid') + '/' + s.materialQuality + '/dockGlow=' + String(s.dockGlassStrength) +
+        ' | skin=' + (s.hdsOn ? 'glass' : 'solid') + '/' + s.materialQuality + '/glow=' + String(s.dockGlassStrength) +
         ' | motion=' + s.motionMode +
         ' | player=' + s.playerEngine + '/' + s.preferVideoCodec +
         '/wifi=' + String(s.wifiQuality) + '/cell=' + String(s.cellularQuality) +

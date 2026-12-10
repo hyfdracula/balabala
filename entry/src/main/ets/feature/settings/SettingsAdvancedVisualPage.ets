@@ -2,16 +2,16 @@ import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import {
-  DOCK_GLASS_INVERT_THRESHOLD,
-  DOCK_GLASS_PRESETS,
-  DOCK_GLASS_STRENGTH_DEFAULT,
-  DOCK_GLASS_STRENGTH_MAX,
-  DOCK_GLASS_STRENGTH_MIN,
-  DockGlassPreset,
+  GLASS_INVERT_THRESHOLD,
+  GLASS_STRENGTH_DEFAULT,
+  GLASS_STRENGTH_MAX,
+  GLASS_STRENGTH_MIN,
+  GLASS_STRENGTH_PRESETS,
+  GlassStrengthPreset,
   Mat,
-  dockGlassStrengthSummary,
-  dockGlassStrengthTierLabel,
-  normalizeDockGlassStrength
+  glassStrengthSummary,
+  glassStrengthTierLabel,
+  normalizeGlassStrength
 } from '../../common/Mat';
 import {
   BloomWaveTracker,
@@ -111,7 +111,7 @@ export struct SettingsAdvancedVisualPage {
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private activeSheet: string = ''; // '' | 'material' | 'dockGlass' | 'anim'
   @State private sheetOpen: boolean = false;
-  @State private dockGlowSlider: number = DOCK_GLASS_STRENGTH_DEFAULT;
+  @State private dockGlowSlider: number = GLASS_STRENGTH_DEFAULT;
   @State private motionPopupOpen: boolean = false;
   @State private skinPopupOpen: boolean = false;
   @State private playerCtrlPopupOpen: boolean = false;
@@ -220,55 +220,55 @@ export struct SettingsAdvancedVisualPage {
 
   private openSheet(kind: string): void {
     if (kind === 'dockGlass') {
-      this.dockGlowSlider = normalizeDockGlassStrength(this.cfg.dockGlassStrength);
+      this.dockGlowSlider = normalizeGlassStrength(this.cfg.dockGlassStrength);
     }
     this.activeSheet = kind;
     this.sheetOpen = true;
   }
 
   private commitDockGlassStrength(nextVal: number, showTip: boolean = false): void {
-    const normalized: number = normalizeDockGlassStrength(nextVal);
+    const normalized: number = normalizeGlassStrength(nextVal);
     this.dockGlowSlider = normalized;
     Mat.invalidate();
     this.save((c: AppSettings) => {
       c.dockGlassStrength = normalized;
     });
     if (showTip) {
-      Toast.ok('底部沉浸光感已设为「' + dockGlassStrengthSummary(normalized) + '」');
+      Toast.ok('全局沉浸光感已设为「' + glassStrengthSummary(normalized) + '」');
     }
   }
 
   private dockGlowDescOf(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    for (let i = 0; i < DOCK_GLASS_PRESETS.length; i++) {
-      if (DOCK_GLASS_PRESETS[i].strength === s) {
-        return DOCK_GLASS_PRESETS[i].desc;
+    const s: number = normalizeGlassStrength(strength);
+    for (let i = 0; i < GLASS_STRENGTH_PRESETS.length; i++) {
+      if (GLASS_STRENGTH_PRESETS[i].strength === s) {
+        return GLASS_STRENGTH_PRESETS[i].desc;
       }
     }
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      return '超薄通透液态玻璃，自动随下方深浅视频封面变深并智能反色';
+    if (s >= GLASS_INVERT_THRESHOLD) {
+      return '全局超薄通透液态玻璃，顶栏、底栏、悬浮胶囊与播放浮层自动随底色变深并智能反色';
     }
-    return '增强半透明磨砂底衬并固定高对比前景色，优先保证图标文字清晰易读';
+    return '全局增强半透明磨砂底衬并固定高对比前景色，优先保证文字与图标在各类画面下清晰易读';
   }
 
   private dockPreviewCapsuleBg(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
+    const s: number = normalizeGlassStrength(strength);
+    if (s >= GLASS_INVERT_THRESHOLD) {
+      const frac: number = (100 - s) / (100 - GLASS_INVERT_THRESHOLD);
       const a: number = Math.round(0x28 + frac * (0x4D - 0x28));
       const h: string = a.toString(16).toUpperCase().padStart(2, '0');
       return '#' + h + '0F172A';
     }
-    const frac: number = (DOCK_GLASS_INVERT_THRESHOLD - s) / DOCK_GLASS_INVERT_THRESHOLD;
+    const frac: number = (GLASS_INVERT_THRESHOLD - s) / GLASS_INVERT_THRESHOLD;
     const a: number = Math.round(0x75 + frac * (0xDE - 0x75));
     const h: string = a.toString(16).toUpperCase().padStart(2, '0');
     return '#' + h + (this.themeDark ? '141A26' : 'FFFFFF');
   }
 
   private dockPreviewOrbBg(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
-      const frac: number = (100 - s) / (100 - DOCK_GLASS_INVERT_THRESHOLD);
+    const s: number = normalizeGlassStrength(strength);
+    if (s >= GLASS_INVERT_THRESHOLD) {
+      const frac: number = (100 - s) / (100 - GLASS_INVERT_THRESHOLD);
       const a: number = Math.round(0x2E + frac * (0x54 - 0x2E));
       const h: string = a.toString(16).toUpperCase().padStart(2, '0');
       return '#' + h + 'FFFFFF';
@@ -277,22 +277,22 @@ export struct SettingsAdvancedVisualPage {
   }
 
   private dockPreviewBorderColor(strength: number): string {
-    const s: number = normalizeDockGlassStrength(strength);
-    if (s >= DOCK_GLASS_INVERT_THRESHOLD) {
+    const s: number = normalizeGlassStrength(strength);
+    if (s >= GLASS_INVERT_THRESHOLD) {
       return '#8CFFFFFF';
     }
     return this.themeDark ? '#40FFFFFF' : '#CCFFFFFF';
   }
 
   private dockPreviewTabFg(strength: number): string {
-    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
+    if (normalizeGlassStrength(strength) >= GLASS_INVERT_THRESHOLD) {
       return '#F8FAFC';
     }
     return this.themeDark ? '#DCE2EC' : '#262A33';
   }
 
   private dockPreviewOrbFg(strength: number): string {
-    if (normalizeDockGlassStrength(strength) >= DOCK_GLASS_INVERT_THRESHOLD) {
+    if (normalizeGlassStrength(strength) >= GLASS_INVERT_THRESHOLD) {
       return '#18191C';
     }
     return this.themeDark ? '#F2F4F8' : '#18191C';
@@ -405,13 +405,13 @@ export struct SettingsAdvancedVisualPage {
       Scroll() {
         Column({ space: 14 }) {
           Row() {
-            Text('底部沉浸光感强度')
+            Text('全局沉浸光感强度')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
               .maxFontScale(1.15)
             Blank()
-            if (this.dockGlowSlider !== DOCK_GLASS_STRENGTH_DEFAULT) {
+            if (this.dockGlowSlider !== GLASS_STRENGTH_DEFAULT) {
               Text('恢复默认')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
@@ -424,10 +424,10 @@ export struct SettingsAdvancedVisualPage {
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
-                  this.commitDockGlassStrength(DOCK_GLASS_STRENGTH_DEFAULT, true);
+                  this.commitDockGlassStrength(GLASS_STRENGTH_DEFAULT, true);
                 })
             }
-            Text(dockGlassStrengthTierLabel(this.dockGlowSlider) + ' · ' + String(this.dockGlowSlider) + '%')
+            Text(glassStrengthTierLabel(this.dockGlowSlider) + ' · ' + String(this.dockGlowSlider) + '%')
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.accent)
@@ -447,7 +447,7 @@ export struct SettingsAdvancedVisualPage {
               }
               .layoutWeight(68)
               .height('100%')
-              .padding({ left: 12, top: 34 })
+              .padding({ left: 12, top: 52 })
               .alignItems(HorizontalAlign.Start)
               .linearGradient({
                 angle: 135,
@@ -460,7 +460,7 @@ export struct SettingsAdvancedVisualPage {
               }
               .layoutWeight(32)
               .height('100%')
-              .padding({ right: 12, top: 34 })
+              .padding({ right: 12, top: 52 })
               .alignItems(HorizontalAlign.End)
               .linearGradient({
                 angle: 135,
@@ -470,20 +470,60 @@ export struct SettingsAdvancedVisualPage {
             .width('100%')
             .height('100%')
 
-            Row() {
-              Text(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? '自动随底色变深反色' : '固定高对比磨砂')
-                .fontSize(10.5)
+            // 模拟顶栏悬浮返回钮 + 顶栏分段胶囊 + 全局反色状态徽标
+            Row({ space: 6 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(12)
+                  .maxFontScale(1.1)
+                  .fontColor([this.dockPreviewTabFg(this.dockGlowSlider)])
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.dockPreviewCapsuleBg(this.dockGlowSlider))
+              .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
+
+              Row({ space: 4 }) {
+                Text('推荐')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+                  .maxFontScale(1.1)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                Text('热门')
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.dockPreviewTabFg(this.dockGlowSlider))
+                  .maxFontScale(1.1)
+                  .padding({ left: 5, right: 7, top: 3, bottom: 3 })
+              }
+              .height(28)
+              .padding({ left: 3, right: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.dockPreviewCapsuleBg(this.dockGlowSlider))
+              .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
+              .alignItems(VerticalAlign.Center)
+
+              Blank()
+
+              Text(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? '全局自动反色' : '固定高对比磨砂')
+                .fontSize(10)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
                 .maxFontScale(1.1)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor('#730F172A')
-              Blank()
             }
             .width('100%')
-            .position({ x: 0, y: 8 })
+            .position({ x: 0, y: 10 })
             .padding({ left: 10, right: 10 })
+            .alignItems(VerticalAlign.Center)
 
             Row({ space: 8 }) {
               Row() {
@@ -521,7 +561,7 @@ export struct SettingsAdvancedVisualPage {
               .padding({ left: 4, right: 4, top: 3, bottom: 3 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(this.dockPreviewCapsuleBg(this.dockGlowSlider))
-              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
               .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
 
               Stack({ alignContent: Alignment.Center }) {
@@ -534,14 +574,14 @@ export struct SettingsAdvancedVisualPage {
               .height(44)
               .borderRadius(22)
               .backgroundColor(this.dockPreviewOrbBg(this.dockGlowSlider))
-              .backgroundEffect(Mat.dockPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
+              .backgroundEffect(Mat.glassPreviewEffect(this.themeDark, this.dockGlowSlider, this.cfg.materialQuality))
               .border({ width: 1, color: this.dockPreviewBorderColor(this.dockGlowSlider) })
             }
             .margin({ bottom: 12 })
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .height(116)
+          .height(142)
           .borderRadius(Tokens.rCard)
           .border({ width: 0.5, color: Tokens.line })
           .clip(true)
@@ -599,14 +639,14 @@ export struct SettingsAdvancedVisualPage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
-                const nextVal: number = Math.max(DOCK_GLASS_STRENGTH_MIN, this.dockGlowSlider - 5);
+                const nextVal: number = Math.max(GLASS_STRENGTH_MIN, this.dockGlowSlider - 5);
                 this.commitDockGlassStrength(nextVal, false);
               })
 
               Slider({
                 value: this.dockGlowSlider,
-                min: DOCK_GLASS_STRENGTH_MIN,
-                max: DOCK_GLASS_STRENGTH_MAX,
+                min: GLASS_STRENGTH_MIN,
+                max: GLASS_STRENGTH_MAX,
                 step: 5,
                 style: SliderStyle.OutSet
               })
@@ -616,8 +656,8 @@ export struct SettingsAdvancedVisualPage {
                 .trackColor(Tokens.surface3)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   const snapped: number = Math.max(
-                    DOCK_GLASS_STRENGTH_MIN,
-                    Math.min(DOCK_GLASS_STRENGTH_MAX, Math.round(v / 5) * 5)
+                    GLASS_STRENGTH_MIN,
+                    Math.min(GLASS_STRENGTH_MAX, Math.round(v / 5) * 5)
                   );
                   this.dockGlowSlider = snapped;
                   if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
@@ -638,7 +678,7 @@ export struct SettingsAdvancedVisualPage {
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
               .onClick(() => {
                 Haptics.tick();
-                const nextVal: number = Math.min(DOCK_GLASS_STRENGTH_MAX, this.dockGlowSlider + 5);
+                const nextVal: number = Math.min(GLASS_STRENGTH_MAX, this.dockGlowSlider + 5);
                 this.commitDockGlassStrength(nextVal, false);
               })
             }
@@ -650,7 +690,7 @@ export struct SettingsAdvancedVisualPage {
               Blank()
               Text('60% 开启自动反色')
                 .fontSize(11)
-                .fontColor(this.dockGlowSlider >= DOCK_GLASS_INVERT_THRESHOLD ? Tokens.accent : Tokens.dim2)
+                .fontColor(this.dockGlowSlider >= GLASS_INVERT_THRESHOLD ? Tokens.accent : Tokens.dim2)
                 .maxFontScale(1.1)
               Blank()
               Text('100% 极致').fontSize(11).fontColor(Tokens.dim2).maxFontScale(1.1)
@@ -661,7 +701,7 @@ export struct SettingsAdvancedVisualPage {
           .width('100%')
 
           Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(DOCK_GLASS_PRESETS, (p: DockGlassPreset) => {
+            ForEach(GLASS_STRENGTH_PRESETS, (p: GlassStrengthPreset) => {
               Text(p.label + ' ' + p.shortLabel)
                 .fontSize(Tokens.fsCaption)
                 .maxFontScale(1.15)
@@ -676,7 +716,7 @@ export struct SettingsAdvancedVisualPage {
                   Haptics.tick();
                   this.commitDockGlassStrength(p.strength, false);
                 })
-            }, (p: DockGlassPreset) => 'adv_dg_' + p.shortLabel)
+            }, (p: GlassStrengthPreset) => 'adv_dg_' + p.shortLabel)
           }
           .width('100%')
         }
@@ -801,10 +841,10 @@ export struct SettingsAdvancedVisualPage {
               SettingsDivider()
               SettingsLinkRow({
                 icon: $r('sys.symbol.sun_max'),
-                title: '底部沉浸光感强度',
-                subtitle: '自由调节底栏液态玻璃通透度与随底色变深反色强度',
+                title: '全局沉浸光感强度',
+                subtitle: '统一调节顶栏、底栏、悬浮胶囊、播放浮层与弹窗液态玻璃通透度及自动反色强度',
                 valueText: this.dockGlowActive()
-                  ? dockGlassStrengthSummary(this.cfg.dockGlassStrength)
+                  ? glassStrengthSummary(this.cfg.dockGlassStrength)
                   : '实色模式未启用',
                 showArrow: false,
                 entered: this.entered,
