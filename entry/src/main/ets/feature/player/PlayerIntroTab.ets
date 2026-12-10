@@ -145,6 +145,7 @@ export struct PlayerIntroTabView {
   onLike: () => void = () => {};
   onCoin: () => void = () => {};
   onOpenFavSheet: () => void = () => {};
+  onLongPressFavSheet: () => void = () => {};
   onTriple: () => void = () => {};
   onOpenShareSheet: () => void = () => {};
   onAddWatchLater: () => void = () => {};
@@ -163,6 +164,7 @@ export struct PlayerIntroTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  private lastFavLongPressAt: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
 
@@ -445,7 +447,17 @@ export struct PlayerIntroTabView {
             .padding({ top: 8, bottom: 8 })
             .borderRadius(Tokens.rMd)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .gesture(
+              LongPressGesture({ repeat: false, duration: 350 })
+                .onAction(() => {
+                  this.lastFavLongPressAt = Date.now();
+                  this.onLongPressFavSheet();
+                })
+            )
             .onClick(() => {
+              if (Date.now() - this.lastFavLongPressAt < 450) {
+                return;
+              }
               this.onOpenFavSheet();
             })
 

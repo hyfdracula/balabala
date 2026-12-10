@@ -33,6 +33,12 @@ import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngi
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
 
+export interface DealFavoriteResult {
+  ok: boolean;
+  code: number;
+  message: string;
+}
+
 export interface PlayerV2Meta {
   subtitles: SubtitleTrackMeta[];
   viewPoints: VideoViewPoint[];
@@ -1671,24 +1677,86 @@ export class BiliVideoApi {
   }
 
   static async favoriteVideo(aid: number, addMediaId: number, remove: boolean = false): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '' || aid <= 0 || addMediaId <= 0) {
+    if (addMediaId <= 0) {
       return false;
     }
+    return await BiliVideoApi.dealFavoriteFolders(
+      aid,
+      remove ? [] : [addMediaId],
+      remove ? [addMediaId] : []
+    );
+  }
+
+  /** 批量更新视频所在收藏夹（返回详细状态码与文案，对齐 B 站 Web 端表单字段并兼容 11201/11202 幂等态） */
+  static async dealFavoriteFoldersDetailed(
+    aid: number,
+    addMediaIds: number[],
+    delMediaIds: number[]
+  ): Promise<DealFavoriteResult> {
+    const csrf: string = BiliHttp.csrfToken();
+    if (csrf === '') {
+      return { ok: false, code: -111, message: '登录校验失效，请重新登录' };
+    }
+    const cleanAid: number = Math.floor(aid);
+    if (!Number.isFinite(cleanAid) || cleanAid <= 0) {
+      return { ok: false, code: -400, message: '未能解析视频 ID，暂无法收藏' };
+    }
+    const cleanAdd: number[] = [];
+    for (let i = 0; i < addMediaIds.length; i++) {
+      const id: number = Math.floor(addMediaIds[i]);
+      if (Number.isFinite(id) && id > 0 && cleanAdd.indexOf(id) < 0) {
+        cleanAdd.push(id);
+      }
+    }
+    const cleanDel: number[] = [];
+    for (let i = 0; i < delMediaIds.length; i++) {
+      const id: number = Math.floor(delMediaIds[i]);
+      if (Number.isFinite(id) && id > 0 && cleanDel.indexOf(id) < 0 && cleanAdd.indexOf(id) < 0) {
+        cleanDel.push(id);
+      }
+    }
+    if (cleanAdd.length === 0 && cleanDel.length === 0) {
+      return { ok: true, code: 0, message: '' };
+    }
     const params: Record<string, string> = {
-      'rid': String(aid),
+      'rid': String(cleanAid),
       'type': '2',
+      'add_media_ids': cleanAdd.join(','),
+      'del_media_ids': cleanDel.join(','),
+      'platform': 'web',
       'csrf': csrf
     };
-    if (remove) {
-      params['del_media_ids'] = String(addMediaId);
-    } else {
-      params['add_media_ids'] = String(addMediaId);
-    }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/v3/fav/resource/deal',
       params
     );
+    const idempotentOk: boolean =
+      (res.code === 11201 && cleanDel.length === 0) ||
+      (res.code === 11202 && cleanAdd.length === 0);
+    if (res.ok || idempotentOk) {
+      return { ok: true, code: 0, message: '' };
+    }
+    let errMsg: string = res.message !== '' ? res.message : '收藏更新失败，请稍后重试';
+    if (res.code === -101) {
+      errMsg = '登录状态已过期，请重新登录';
+    } else if (res.code === -111) {
+      errMsg = '登录校验失效，请重新登录';
+    } else if (res.code === 11203) {
+      errMsg = '收藏夹已达上限，请换一个收藏夹';
+    } else if (res.code === 11010) {
+      errMsg = '当前内容暂不可收藏';
+    }
+    DiagLog.record('FAV', 'dealFavoriteFolders fail aid=' + String(cleanAid) + ' add=' + cleanAdd.join(',') + ' del=' + cleanDel.join(',') + ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, message: errMsg };
+  }
+
+  /** 批量更新视频所在收藏夹（一次提交同时加入/移出多个收藏夹） */
+  static async dealFavoriteFolders(
+    aid: number,
+    addMediaIds: number[],
+    delMediaIds: number[]
+  ): Promise<boolean> {
+    const res: DealFavoriteResult = await BiliVideoApi.dealFavoriteFoldersDetailed(aid, addMediaIds, delMediaIds);
     return res.ok;
   }
 

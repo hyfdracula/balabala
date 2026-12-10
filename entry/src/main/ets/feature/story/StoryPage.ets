@@ -22,6 +22,7 @@ import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  AccountProfile,
   CommentItem,
   CommentJumpLink,
   DanmakuItem,
@@ -36,8 +37,8 @@ import {
   VideoStreamTrack
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
-import { BiliUserApi, UpSpaceInfo } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentFetchMeta } from '../../core/api/BiliVideoApi';
+import { BiliUserApi, FavFoldersResult, UpSpaceInfo } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, CommentFetchMeta, DealFavoriteResult } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
 import {
@@ -63,6 +64,14 @@ import {
 } from '../../core/player/VrController';
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  applyFavDeltaToFolders,
+  buildFavCommitToast,
+  computeFavDiff,
+  FavSelectionDiff,
+  mergeFavFolderCovers,
+  PlayerFavPickSheetView
+} from '../player/PlayerMediaSheets';
 
 const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
 
@@ -308,7 +317,12 @@ export struct StoryPage {
   @State private favedIds: string[] = [];
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
+  @State private favSelectedIds: number[] = [];
+  @State private favInitialIds: number[] = [];
   @State private favLoading: boolean = false;
+  @State private favSubmitting: boolean = false;
+  @State private favLoadError: boolean = false;
+  @State private favLoadErrorMsg: string = '';
   @State private stageW: number = 390;
   @State private stageH: number = 844;
   @State private stageMeasured: boolean = false;
@@ -497,7 +511,12 @@ export struct StoryPage {
   private commentReqSeq: number = 0;
   private subPage: number = 1;
   private favTargetAid: number = 0;
+  private favTargetMid: number = 0;
   private favTargetKey: string = '';
+  private favSessionToken: number = 0;
+  private favPendingCommitted: boolean = false;
+  private favInFlightCommit: Promise<void> | null = null;
+  private lastFavLongPressAt: number = 0;
 
   private dataSource: StoryFeedDataSource = new StoryFeedDataSource();
   private slots: Map<string, StoryPlayerSlot> = new Map<string, StoryPlayerSlot>();
@@ -1741,6 +1760,7 @@ export struct StoryPage {
     if (on) {
       this.commentSheetOpen = false;
       this.favSheetOpen = false;
+      this.flushStoryFavSelectionOnDismiss();
       this.dmComposeOpen = false;
       this.dmSettingsSheetOpen = false;
       this.qualitySheetOpen = false;
@@ -3314,6 +3334,7 @@ export struct StoryPage {
   }
 
   aboutToDisappear(): void {
+    this.flushStoryFavSelectionOnDismiss();
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     this.reportActiveStoryHeartbeat();
     this.pageActive = false;
@@ -3436,7 +3457,196 @@ export struct StoryPage {
     return this.favedIds.indexOf(key) >= 0;
   }
 
-  private async openFavCurrent(): Promise<void> {
+  private storyFavListMaxHeight(): number {
+    const h: number = this.stageH > 100 ? this.stageH : 800;
+    if (h < 460) {
+      return Math.max(132, Math.round(h * 0.42));
+    }
+    return Math.max(220, Math.min(340, Math.round(h * 0.46)));
+  }
+
+  private resolveCurrentUserMid(): number {
+    const cookieMid: number = BiliHttp.cookieMid();
+    if (cookieMid > 0) {
+      return cookieMid;
+    }
+    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+    if (cached !== null && cached.isLogin && cached.mid > 0) {
+      return cached.mid;
+    }
+    return 0;
+  }
+
+  private storyFavSheetOpts(): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+      this.favSheetOpen = false;
+      this.flushStoryFavSelectionOnDismiss();
+    }, false, false, true);
+    opts.onWillDisappear = () => {
+      this.flushStoryFavSelectionOnDismiss();
+    };
+    return opts;
+  }
+
+  private setStoryFavedKey(key: string, faved: boolean): void {
+    if (key === '') {
+      return;
+    }
+    const idx: number = this.favedIds.indexOf(key);
+    if (faved && idx < 0) {
+      this.favedIds = this.favedIds.concat([key]);
+    } else if (!faved && idx >= 0) {
+      const next: string[] = this.favedIds.slice();
+      next.splice(idx, 1);
+      this.favedIds = next;
+    }
+  }
+
+  private openStoryFavPicker(mid: number, aid: number, key: string): void {
+    this.favSessionToken += 1;
+    const token: number = this.favSessionToken;
+    this.favTargetAid = aid;
+    this.favTargetMid = mid;
+    this.favTargetKey = key;
+    this.favLoading = true;
+    this.favSubmitting = false;
+    this.favLoadError = false;
+    this.favLoadErrorMsg = '';
+    this.favPendingCommitted = false;
+    this.favInitialIds = [];
+    this.favSelectedIds = [];
+    this.favSheetOpen = true;
+    const prevCommit: Promise<void> | null = this.favInFlightCommit;
+    const loadFolders = async (): Promise<void> => {
+      if (prevCommit !== null) {
+        try {
+          await prevCommit;
+        } catch (_e) {
+        }
+      }
+      const res: FavFoldersResult = await BiliUserApi.fetchFavFoldersDetailed(mid, aid);
+      if (this.pageDisposed || token !== this.favSessionToken) {
+        return;
+      }
+      if (!res.ok) {
+        this.favLoadError = true;
+        this.favLoadErrorMsg = res.message;
+        this.favLoading = false;
+        return;
+      }
+      const merged: FavFolderItem[] = mergeFavFolderCovers(res.folders, this.favFolders);
+      const initIds: number[] = [];
+      for (let i = 0; i < merged.length; i++) {
+        if (merged[i].favState === 1) {
+          initIds.push(merged[i].id);
+        }
+      }
+      this.favFolders = merged;
+      this.favInitialIds = initIds.slice();
+      this.favSelectedIds = initIds.slice();
+      this.favLoadError = false;
+      this.favLoadErrorMsg = '';
+      this.favLoading = false;
+      this.setStoryFavedKey(key, initIds.length > 0);
+      let needCovers: boolean = false;
+      const limit: number = Math.min(16, merged.length);
+      for (let i = 0; i < limit; i++) {
+        if (merged[i].mediaCount > 0 && merged[i].cover === '') {
+          needCovers = true;
+          break;
+        }
+      }
+      if (needCovers) {
+        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 16);
+        if (!this.pageDisposed && token === this.favSessionToken) {
+          this.favFolders = filled;
+        }
+      }
+    };
+    void loadFolders();
+  }
+
+  private toggleStoryFavFolder(folder: FavFolderItem): void {
+    if (this.favLoading || this.favSubmitting || folder.id <= 0) {
+      return;
+    }
+    const next: number[] = this.favSelectedIds.slice();
+    const idx: number = next.indexOf(folder.id);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(folder.id);
+    }
+    this.favSelectedIds = next;
+    Haptics.tick();
+  }
+
+  private commitStoryFavSelection(closeAfterCommit: boolean): void {
+    if (this.favPendingCommitted || this.favLoading || this.favSubmitting || this.favLoadError) {
+      return;
+    }
+    const aid: number = this.favTargetAid;
+    const key: string = this.favTargetKey;
+    const diff: FavSelectionDiff = computeFavDiff(this.favInitialIds, this.favSelectedIds);
+    if (aid <= 0 || (diff.addIds.length === 0 && diff.delIds.length === 0)) {
+      this.favPendingCommitted = true;
+      if (closeAfterCommit) {
+        this.favSheetOpen = false;
+      }
+      return;
+    }
+    this.favPendingCommitted = true;
+    const finalSelected: number[] = this.favSelectedIds.slice();
+    const foldersSnapshot: FavFolderItem[] = this.favFolders.slice();
+    if (closeAfterCommit) {
+      this.favSubmitting = true;
+    }
+    const task: Promise<void> = BiliVideoApi.dealFavoriteFoldersDetailed(aid, diff.addIds, diff.delIds).then((res: DealFavoriteResult) => {
+      if (res.ok) {
+        if (!this.pageDisposed) {
+          this.favFolders = applyFavDeltaToFolders(this.favFolders, diff.addIds, diff.delIds);
+          if (this.favTargetAid === aid) {
+            this.favInitialIds = finalSelected.slice();
+          }
+          this.setStoryFavedKey(key, finalSelected.length > 0);
+          if (closeAfterCommit) {
+            this.favSubmitting = false;
+            this.favSheetOpen = false;
+          }
+        }
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.success();
+        const msg: string = buildFavCommitToast(foldersSnapshot, diff.addIds, diff.delIds);
+        if (msg !== '') {
+          Toast.ok(msg);
+        }
+      } else {
+        if (!this.pageDisposed && closeAfterCommit) {
+          this.favSubmitting = false;
+          this.favPendingCommitted = false;
+        }
+        Toast.err(res.message !== '' ? res.message : '收藏更新失败，请稍后重试');
+      }
+    }).catch(() => {
+      if (!this.pageDisposed && closeAfterCommit) {
+        this.favSubmitting = false;
+        this.favPendingCommitted = false;
+      }
+      Toast.err('收藏更新失败，请稍后重试');
+    }).finally(() => {
+      if (this.favInFlightCommit === task) {
+        this.favInFlightCommit = null;
+      }
+    });
+    this.favInFlightCommit = task;
+    void task;
+  }
+
+  private flushStoryFavSelectionOnDismiss(): void {
+    this.commitStoryFavSelection(false);
+  }
+
+  private async openFavCurrent(forcePicker: boolean = false): Promise<void> {
     const it: VideoCardItem | null = this.currentItem();
     if (it === null) {
       return;
@@ -3458,53 +3668,50 @@ export struct StoryPage {
       Toast.err('未能解析视频 ID，暂无法收藏');
       return;
     }
-    this.favTargetAid = aid;
-    this.favTargetKey = key;
-    const mid: number = BiliHttp.cookieMid();
+    const mid: number = this.resolveCurrentUserMid();
     if (mid <= 0) {
       Toast.err('登录态缺少用户 ID，请重新登录');
       return;
     }
-    this.favLoading = true;
-    const folders: FavFolderItem[] = await BiliUserApi.fetchFavFoldersWithFirstCovers(mid);
-    this.favFolders = folders;
-    this.favLoading = false;
-    if (PrefsStore.settings().quickFavDefault && folders.length > 0) {
-      const ok: boolean = await BiliVideoApi.favoriteVideo(aid, folders[0].id, false);
-      if (ok) {
-        if (this.favedIds.indexOf(key) < 0) {
-          this.favedIds = this.favedIds.concat([key]);
-        }
-        AppStorage.setOrCreate('mineAssetsTick', Date.now());
-        Haptics.success();
-        Toast.ok('已收藏至「' + folders[0].title + '」');
-      } else {
-        Toast.err('收藏失败，请稍后重试');
+    if (PrefsStore.settings().quickFavDefault && !forcePicker) {
+      const res: FavFoldersResult = await BiliUserApi.fetchFavFoldersDetailed(mid, aid);
+      if (this.pageDisposed) {
+        return;
       }
-      return;
-    }
-    this.favSheetOpen = true;
-  }
-
-  private applyFavToFolder(folder: FavFolderItem): void {
-    if (this.favTargetAid <= 0) {
-      return;
-    }
-    const key: string = this.favTargetKey;
-    Haptics.confirm();
-    void BiliVideoApi.favoriteVideo(this.favTargetAid, folder.id, false).then((ok: boolean) => {
-      if (ok) {
-        if (key !== '' && this.favedIds.indexOf(key) < 0) {
-          this.favedIds = this.favedIds.concat([key]);
+      if (res.ok && res.folders.length > 0) {
+        this.favFolders = mergeFavFolderCovers(res.folders, this.favFolders);
+        const defaultFolder: FavFolderItem = res.folders[0];
+        const alreadyInDefault: boolean = defaultFolder.favState === 1;
+        const dealRes: DealFavoriteResult = await BiliVideoApi.dealFavoriteFoldersDetailed(
+          aid,
+          alreadyInDefault ? [] : [defaultFolder.id],
+          alreadyInDefault ? [defaultFolder.id] : []
+        );
+        if (dealRes.ok) {
+          if (!this.pageDisposed) {
+            let stillFaved: boolean = !alreadyInDefault;
+            if (alreadyInDefault) {
+              for (let i = 1; i < res.folders.length; i++) {
+                if (res.folders[i].favState === 1) {
+                  stillFaved = true;
+                  break;
+                }
+              }
+            }
+            this.setStoryFavedKey(key, stillFaved);
+          }
+          AppStorage.setOrCreate('mineAssetsTick', Date.now());
+          Haptics.success();
+          Toast.ok(alreadyInDefault
+            ? ('已从「' + defaultFolder.title + '」移出')
+            : ('已收藏至「' + defaultFolder.title + '」'));
+        } else {
+          Toast.err(dealRes.message !== '' ? dealRes.message : '收藏失败，请稍后重试');
         }
-        this.favSheetOpen = false;
-        AppStorage.setOrCreate('mineAssetsTick', Date.now());
-        Haptics.success();
-        Toast.ok('已收藏至「' + folder.title + '」');
-      } else {
-        Toast.err('收藏失败，请稍后重试');
+        return;
       }
-    });
+    }
+    this.openStoryFavPicker(mid, aid, key);
   }
 
   private isLongCommentText(content: string): boolean {
@@ -4379,76 +4586,28 @@ export struct StoryPage {
 
   @Builder
   storyFavSheet() {
-    Column({ space: 10 }) {
-      Text('收藏到收藏夹')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-        .padding({ bottom: 2 })
-
-      if (this.favLoading) {
-        Row() {
-          LoadingProgress().width(24).height(24).color(Tokens.accent)
+    PlayerFavPickSheetView({
+      favFolders: this.favFolders,
+      selectedIds: this.favSelectedIds,
+      initialIds: this.favInitialIds,
+      loading: this.favLoading,
+      submitting: this.favSubmitting,
+      loadError: this.favLoadError,
+      loadErrorMsg: this.favLoadErrorMsg,
+      listMaxHeight: this.storyFavListMaxHeight(),
+      onToggleFolder: (f: FavFolderItem) => {
+        this.toggleStoryFavFolder(f);
+      },
+      onConfirm: () => {
+        this.commitStoryFavSelection(true);
+      },
+      onRetry: () => {
+        const mid: number = this.favTargetMid > 0 ? this.favTargetMid : this.resolveCurrentUserMid();
+        if (mid > 0 && this.favTargetAid > 0) {
+          this.openStoryFavPicker(mid, this.favTargetAid, this.favTargetKey);
         }
-        .width('100%')
-        .height(72)
-        .justifyContent(FlexAlign.Center)
-      } else if (this.favFolders.length === 0) {
-        Text('暂未拉取到收藏夹，请确认账号登录状态')
-          .fontSize(Tokens.fsFoot)
-          .fontColor(Tokens.dim2)
-          .padding({ top: 14, bottom: 14 })
-      } else {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(this.favFolders, (f: FavFolderItem) => {
-              Row({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.star_fill'))
-                  .fontSize(17)
-                  .fontColor([Tokens.accent])
-                Column({ space: 2 }) {
-                  Text(f.title)
-                    .fontSize(Tokens.fsBody)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.fg)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(f.mediaCount + ' 个内容')
-                    .fontSize(11.5)
-                    .fontColor(Tokens.dim2)
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-
-                Text('收藏')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-              }
-              .width('100%')
-              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-              .borderRadius(Tokens.rMd)
-              .backgroundColor(Tokens.surface2)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-              .onClick(() => {
-                this.applyFavToFolder(f);
-              })
-            }, (f: FavFolderItem) => String(f.id))
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .constraintSize({ maxHeight: 340 })
-        .scrollBar(BarState.Off)
       }
-    }
-    .width('100%')
-    .padding({ left: 18, right: 18, top: 14, bottom: 26 })
-    .backgroundColor(Tokens.bg)
+    })
   }
 
   @Builder
@@ -4534,7 +4693,19 @@ export struct StoryPage {
         }
       }
       .accessibilityText('收藏')
-      .onClick(() => { void this.openFavCurrent(); })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 350 })
+          .onAction(() => {
+            this.lastFavLongPressAt = Date.now();
+            void this.openFavCurrent(true);
+          })
+      )
+      .onClick(() => {
+        if (Date.now() - this.lastFavLongPressAt < 450) {
+          return;
+        }
+        void this.openFavCurrent(false);
+      })
 
       Column({ space: this.isUltraShortStoryViewport() ? 1.5 : 2.5 }) {
         Stack({ alignContent: Alignment.Center }) {
@@ -7441,9 +7612,7 @@ export struct StoryPage {
         Row().width(0).height(0)
           .bindSheet($$this.commentSheetOpen, this.storyCommentSheet(), this.storyCommentSheetOpts())
         Row().width(0).height(0)
-          .bindSheet($$this.favSheetOpen, this.storyFavSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-            this.favSheetOpen = false;
-          }, false, true, true))
+          .bindSheet($$this.favSheetOpen, this.storyFavSheet(), this.storyFavSheetOpts())
         Row().width(0).height(0)
           .bindSheet($$this.qualitySheetOpen, this.storyQualitySheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.qualitySheetOpen = false;
@@ -7600,6 +7769,7 @@ export struct StoryPage {
         }
         if (this.favSheetOpen) {
           this.favSheetOpen = false;
+          this.flushStoryFavSelectionOnDismiss();
           return true;
         }
         if (this.dmComposeOpen) {
@@ -7730,6 +7900,7 @@ export struct StoryPage {
       }
       if (this.favSheetOpen) {
         this.favSheetOpen = false;
+        this.flushStoryFavSelectionOnDismiss();
         return true;
       }
       if (this.dmComposeOpen) {

@@ -209,6 +209,12 @@ export interface RelationActionResult {
   message: string;
 }
 
+export interface FavFoldersResult {
+  ok: boolean;
+  folders: FavFolderItem[];
+  message: string;
+}
+
 function asObj(v: Object | undefined | null): Record<string, Object> | null {
   if (v !== undefined && v !== null && typeof v === 'object' && !Array.isArray(v)) {
     return v as Record<string, Object>;
@@ -2053,24 +2059,33 @@ export class BiliUserApi {
   }
 
   /**
-   * 获取用户创建的收藏夹，并自动为前 8 个有内容的收藏夹拉取「首个视频真实封面」，
-   * 彻底取代纯色列表图标（解决反馈群里 Xun_Yan 提出的“收藏夹 AI 味重”问题）。
+   * 轻量拉取用户创建的全部收藏夹（可选传入视频 aid 作为 rid，由 B 站直接返回每个收藏夹的 fav_state），
+   * 返回详细成功态与错误原因，避免网络波动被误判为空收藏夹或覆盖已收藏状态。
    */
-  static async fetchFavFoldersWithFirstCovers(mid: number): Promise<FavFolderItem[]> {
-    if (mid <= 0) {
-      return [];
+  static async fetchFavFoldersDetailed(mid: number, rid: number = 0): Promise<FavFoldersResult> {
+    const cleanMid: number = Math.floor(mid);
+    if (!Number.isFinite(cleanMid) || cleanMid <= 0) {
+      return { ok: false, folders: [], message: '登录态缺少用户 ID，请重新登录' };
+    }
+    const params: Record<string, string> = { 'up_mid': String(cleanMid), 'type': '2' };
+    const cleanRid: number = Math.floor(rid);
+    if (Number.isFinite(cleanRid) && cleanRid > 0) {
+      params['rid'] = String(cleanRid);
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/v3/fav/folder/created/list-all',
-      { 'up_mid': String(mid), 'type': '2' }
+      params
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      const msg: string = res.code === -101
+        ? '登录状态已过期，请重新登录'
+        : (res.message !== '' ? res.message : '收藏夹加载失败，请稍后重试');
+      return { ok: false, folders: [], message: msg };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const list = data !== null ? data['list'] : undefined;
     if (!Array.isArray(list)) {
-      return [];
+      return { ok: true, folders: [], message: '' };
     }
     const folders: FavFolderItem[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -2085,16 +2100,44 @@ export class BiliUserApi {
         title: asStr(obj['title']),
         mediaCount: asNum(obj['media_count']),
         cover: '',
-        intro: ''
+        intro: '',
+        favState: cleanRid > 0 ? asNum(obj['fav_state']) : undefined
       });
     }
+    return { ok: true, folders: folders, message: '' };
+  }
 
-    // 并行拉取前 16 个非空收藏夹的首个视频真实封面
+  /**
+   * 轻量拉取用户创建的全部收藏夹（可选传入视频 aid 作为 rid，由 B 站直接返回每个收藏夹的 fav_state）。
+   */
+  static async fetchFavFolders(mid: number, rid: number = 0): Promise<FavFolderItem[]> {
+    const r: FavFoldersResult = await BiliUserApi.fetchFavFoldersDetailed(mid, rid);
+    return r.folders;
+  }
+
+  /**
+   * 为缺少封面的非空收藏夹并行补全首个视频真实封面，返回新数组便于 ArkUI 响应式刷新。
+   */
+  static async fillFavFolderCovers(folders: FavFolderItem[], maxCount: number = 16): Promise<FavFolderItem[]> {
+    const out: FavFolderItem[] = [];
+    for (let i = 0; i < folders.length; i++) {
+      const src: FavFolderItem = folders[i];
+      out.push({
+        id: src.id,
+        fid: src.fid,
+        mid: src.mid,
+        title: src.title,
+        mediaCount: src.mediaCount,
+        cover: src.cover,
+        intro: src.intro,
+        favState: src.favState
+      });
+    }
     const tasks: Array<Promise<void>> = [];
-    const maxCoverFetch: number = Math.min(16, folders.length);
-    for (let i = 0; i < maxCoverFetch; i++) {
-      const folder: FavFolderItem = folders[i];
-      if (folder.mediaCount <= 0) {
+    const limit: number = Math.min(maxCount, out.length);
+    for (let i = 0; i < limit; i++) {
+      const folder: FavFolderItem = out[i];
+      if (folder.mediaCount <= 0 || folder.cover !== '') {
         continue;
       }
       tasks.push(BiliUserApi.fetchFavFolderFirstCover(folder.id).then((cov: string) => {
@@ -2103,8 +2146,22 @@ export class BiliUserApi {
         }
       }));
     }
-    await Promise.all(tasks);
-    return folders;
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+    return out;
+  }
+
+  /**
+   * 获取用户创建的收藏夹，并自动为前 16 个有内容的收藏夹拉取「首个视频真实封面」，
+   * 彻底取代纯色列表图标（解决反馈群里 Xun_Yan 提出的“收藏夹 AI 味重”问题）。
+   */
+  static async fetchFavFoldersWithFirstCovers(mid: number, rid: number = 0): Promise<FavFolderItem[]> {
+    const folders: FavFolderItem[] = await BiliUserApi.fetchFavFolders(mid, rid);
+    if (folders.length === 0) {
+      return [];
+    }
+    return await BiliUserApi.fillFavFolderCovers(folders, 16);
   }
 
   private static async fetchFavFolderFirstCover(mediaId: number): Promise<string> {

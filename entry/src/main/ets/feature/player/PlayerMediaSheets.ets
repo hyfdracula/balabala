@@ -1440,63 +1440,437 @@ export struct PlayerNoteSheetView {
   }
 }
 
-/** 播放页收藏夹选择浮层 */
-@Component
-export struct PlayerFavPickSheetView {
-  @Prop favFolders: FavFolderItem[] = [];
-  onSelectFolder: (f: FavFolderItem) => void = () => {};
+export interface FavSelectionDiff {
+  addIds: number[];
+  delIds: number[];
+}
 
+export function computeFavDiff(initialIds: number[], selectedIds: number[]): FavSelectionDiff {
+  const addIds: number[] = [];
+  const delIds: number[] = [];
+  for (let i = 0; i < selectedIds.length; i++) {
+    const id: number = selectedIds[i];
+    if (id > 0 && initialIds.indexOf(id) < 0 && addIds.indexOf(id) < 0) {
+      addIds.push(id);
+    }
+  }
+  for (let i = 0; i < initialIds.length; i++) {
+    const id: number = initialIds[i];
+    if (id > 0 && selectedIds.indexOf(id) < 0 && delIds.indexOf(id) < 0) {
+      delIds.push(id);
+    }
+  }
+  return { addIds: addIds, delIds: delIds };
+}
+
+export function buildFavCommitToast(folders: FavFolderItem[], addIds: number[], delIds: number[]): string {
+  const findTitle = (id: number): string => {
+    for (let i = 0; i < folders.length; i++) {
+      if (folders[i].id === id && folders[i].title !== '') {
+        return folders[i].title;
+      }
+    }
+    return '收藏夹';
+  };
+  if (addIds.length > 0 && delIds.length === 0) {
+    if (addIds.length === 1) {
+      return '已收藏至「' + findTitle(addIds[0]) + '」';
+    }
+    return '已收藏至 ' + String(addIds.length) + ' 个收藏夹';
+  }
+  if (addIds.length === 0 && delIds.length > 0) {
+    if (delIds.length === 1) {
+      return '已从「' + findTitle(delIds[0]) + '」移出';
+    }
+    return '已从 ' + String(delIds.length) + ' 个收藏夹移出';
+  }
+  if (addIds.length > 0 && delIds.length > 0) {
+    return '已更新收藏夹（加入 ' + String(addIds.length) + ' 个，移出 ' + String(delIds.length) + ' 个）';
+  }
+  return '';
+}
+
+export function mergeFavFolderCovers(incoming: FavFolderItem[], cached: FavFolderItem[]): FavFolderItem[] {
+  const out: FavFolderItem[] = [];
+  for (let i = 0; i < incoming.length; i++) {
+    const src: FavFolderItem = incoming[i];
+    let cover: string = src.cover;
+    if (cover === '' && src.mediaCount > 0) {
+      for (let j = 0; j < cached.length; j++) {
+        if (cached[j].id === src.id && cached[j].cover !== '') {
+          cover = cached[j].cover;
+          break;
+        }
+      }
+    }
+    out.push({
+      id: src.id,
+      fid: src.fid,
+      mid: src.mid,
+      title: src.title,
+      mediaCount: src.mediaCount,
+      cover: cover,
+      intro: src.intro,
+      favState: src.favState
+    });
+  }
+  return out;
+}
+
+export function applyFavDeltaToFolders(
+  folders: FavFolderItem[],
+  addIds: number[],
+  delIds: number[]
+): FavFolderItem[] {
+  const out: FavFolderItem[] = [];
+  for (let i = 0; i < folders.length; i++) {
+    const src: FavFolderItem = folders[i];
+    let count: number = src.mediaCount;
+    let state: number | undefined = src.favState;
+    if (addIds.indexOf(src.id) >= 0) {
+      count += 1;
+      state = 1;
+    } else if (delIds.indexOf(src.id) >= 0) {
+      count = Math.max(0, count - 1);
+      state = 0;
+    }
+    out.push({
+      id: src.id,
+      fid: src.fid,
+      mid: src.mid,
+      title: src.title,
+      mediaCount: count,
+      cover: src.cover,
+      intro: src.intro,
+      favState: state
+    });
+  }
+  return out;
+}
+
+@Component
+struct PlayerFavFolderRow {
+  folderId: number = 0;
+  fallbackFolder: FavFolderItem = {
+    id: 0,
+    fid: 0,
+    mid: 0,
+    title: '',
+    mediaCount: 0,
+    cover: '',
+    intro: ''
+  };
+  onToggle: (f: FavFolderItem) => void = () => {};
+
+  @Consume('favPickFolders') folders: FavFolderItem[];
+  @Consume('favPickSel') selectedIds: number[];
+  @Consume('favPickInit') initialIds: number[];
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
+  private liveFolder(): FavFolderItem {
+    for (let i = 0; i < this.folders.length; i++) {
+      if (this.folders[i].id === this.folderId) {
+        return this.folders[i];
+      }
+    }
+    return this.fallbackFolder;
+  }
+
+  private isSelected(): boolean {
+    return this.selectedIds.indexOf(this.folderId) >= 0;
+  }
+
+  private wasInitial(): boolean {
+    return this.initialIds.indexOf(this.folderId) >= 0;
+  }
+
   build() {
-    Column({ space: 10 }) {
-      Text('收藏到收藏夹')
-        .fontSize(Tokens.fsSection)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Tokens.fg)
-        .width('100%')
-
-      ForEach(this.favFolders, (f: FavFolderItem) => {
-        Row({ space: 10 }) {
-          if (f.cover !== '') {
-            Image(f.cover)
-              .width(56)
-              .height(36)
-              .borderRadius(6)
-              .objectFit(ImageFit.Cover)
-          }
-          Column({ space: 2 }) {
-            Text(f.title)
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
-            Text(f.mediaCount + ' 个内容')
-              .fontSize(11)
-              .fontColor(Tokens.dim2)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          Text('加入')
-            .fontSize(Tokens.fsCaption)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Tokens.accentSoft)
+    Row({ space: 10 }) {
+      if (this.liveFolder().cover !== '') {
+        Image(this.liveFolder().cover)
+          .width(56)
+          .height(36)
+          .borderRadius(6)
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(Tokens.surface3)
+          .flexShrink(0)
+      } else {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.folder_fill'))
+            .fontSize(17)
+            .fontColor([this.isSelected() && this.accentRev >= 0 ? Tokens.accent : Tokens.dim])
         }
-        .width('100%')
-        .padding(10)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor(Tokens.surface2)
-        .onClick(() => {
-          this.onSelectFolder(f);
-        })
-      }, (f: FavFolderItem) => String(f.id))
+        .width(56)
+        .height(36)
+        .borderRadius(6)
+        .backgroundColor(this.isSelected() ? Tokens.accentSoft : Tokens.surface3)
+        .flexShrink(0)
+      }
+
+      Column({ space: 2 }) {
+        Text(this.liveFolder().title)
+          .fontSize(Tokens.fsBody)
+          .fontWeight(this.isSelected() ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.isSelected() && this.accentRev >= 0 ? Tokens.accent : Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 6 }) {
+          Text(this.liveFolder().mediaCount + ' 个内容')
+            .fontSize(11.5)
+            .fontColor(Tokens.dim)
+          if (this.wasInitial() && this.isSelected()) {
+            Text('已在此夹')
+              .fontSize(10.5)
+              .fontColor(Tokens.dim)
+          } else if (!this.wasInitial() && this.isSelected()) {
+            Text('待加入')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          } else if (this.wasInitial() && !this.isSelected()) {
+            Text('将移出')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.err)
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.isSelected()) {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(13)
+            .fontColor([Tokens.accentInk])
+        }
+      }
+      .width(24)
+      .height(24)
+      .borderRadius(12)
+      .backgroundColor(this.isSelected() && this.accentRev >= 0 ? Tokens.accent : (this.themeDark ? Tokens.surface3 : Tokens.surface))
+      .border({ width: 1.2, color: this.isSelected() ? Tokens.accent : Tokens.line })
+      .flexShrink(0)
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+    .padding({ left: 10, right: 12, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rMd)
+    .backgroundColor(this.isSelected() ? Tokens.accentTintCard : Tokens.surface2)
+    .border({ width: this.isSelected() ? 1 : 0, color: Tokens.accentTintBorder })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
+    .onClick(() => {
+      this.onToggle(this.liveFolder());
+    })
+  }
+}
+
+/** 播放页收藏夹多选浮层（支持连续勾选多个收藏夹，点完成或下滑返回自动提交） */
+@Component
+export struct PlayerFavPickSheetView {
+  @Prop @Watch('onFoldersChange') favFolders: FavFolderItem[] = [];
+  @Prop @Watch('onSelectedIdsChange') selectedIds: number[] = [];
+  @Prop @Watch('onInitialIdsChange') initialIds: number[] = [];
+  @Prop loading: boolean = false;
+  @Prop submitting: boolean = false;
+  @Prop loadError: boolean = false;
+  @Prop loadErrorMsg: string = '';
+  @Prop listMaxHeight: number = 340;
+  onToggleFolder: (f: FavFolderItem) => void = () => {};
+  onConfirm: () => void = () => {};
+  onRetry: () => void = () => {};
+
+  @Provide('favPickFolders') providedFolders: FavFolderItem[] = [];
+  @Provide('favPickSel') providedSelectedIds: number[] = [];
+  @Provide('favPickInit') providedInitialIds: number[] = [];
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  aboutToAppear(): void {
+    this.providedFolders = this.favFolders.slice();
+    this.providedSelectedIds = this.selectedIds.slice();
+    this.providedInitialIds = this.initialIds.slice();
+  }
+
+  private onFoldersChange(): void {
+    this.providedFolders = this.favFolders.slice();
+  }
+
+  private onSelectedIdsChange(): void {
+    this.providedSelectedIds = this.selectedIds.slice();
+  }
+
+  private onInitialIdsChange(): void {
+    this.providedInitialIds = this.initialIds.slice();
+  }
+
+  private currentDiff(): FavSelectionDiff {
+    return computeFavDiff(this.initialIds, this.selectedIds);
+  }
+
+  private hasChanges(): boolean {
+    const diff: FavSelectionDiff = this.currentDiff();
+    return diff.addIds.length > 0 || diff.delIds.length > 0;
+  }
+
+  private confirmButtonLabel(): string {
+    if (this.submitting) {
+      return '保存中...';
+    }
+    const diff: FavSelectionDiff = this.currentDiff();
+    if (diff.addIds.length === 0 && diff.delIds.length === 0) {
+      return '完成';
+    }
+    if (diff.addIds.length > 0 && diff.delIds.length === 0) {
+      return '完成（加入 ' + String(diff.addIds.length) + ' 个收藏夹）';
+    }
+    if (diff.addIds.length === 0 && diff.delIds.length > 0) {
+      return '完成（移出 ' + String(diff.delIds.length) + ' 个收藏夹）';
+    }
+    return '完成（+' + String(diff.addIds.length) + ' / -' + String(diff.delIds.length) + '）';
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      // 顶部下拉指示把手：明确提示支持下拉返回并自动保存
+      Row()
+        .width(36)
+        .height(4)
+        .borderRadius(2)
+        .backgroundColor(this.themeDark ? '#47FFFFFF' : '#260F172A')
+        .margin({ top: 2, bottom: 2 })
+
+      Column({ space: 3 }) {
+        Row({ space: 8 }) {
+          Text('收藏到收藏夹')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.themeDark ? Tokens.fg : Tokens.fg)
+          Blank()
+          if (!this.loading && this.favFolders.length > 0) {
+            Text(this.selectedIds.length > 0 ? ('已选 ' + String(this.selectedIds.length) + ' 个') : '可多选')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.hasChanges() && this.accentRev >= 0 ? Tokens.accent : Tokens.dim)
+              .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.hasChanges() ? Tokens.accentSoft : Tokens.surface2)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Text('支持连续勾选多个收藏夹，点完成或下滑返回自动保存')
+          .fontSize(11.5)
+          .fontColor(Tokens.dim)
+          .width('100%')
+      }
+      .width('100%')
+
+      if (this.loading) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(22)
+            .height(22)
+            .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          Text('正在加载收藏夹...')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim)
+        }
+        .width('100%')
+        .height(84)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+      } else if (this.loadError) {
+        Column({ space: 10 }) {
+          Text(this.loadErrorMsg !== '' ? this.loadErrorMsg : '收藏夹加载失败，请检查网络')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim)
+            .textAlign(TextAlign.Center)
+          Text('重新加载')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              this.onRetry();
+            })
+        }
+        .width('100%')
+        .padding({ top: 18, bottom: 18 })
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.favFolders.length === 0) {
+        Text('暂无可用收藏夹，请确认账号登录状态或先新建收藏夹')
+          .fontSize(Tokens.fsFoot)
+          .fontColor(Tokens.dim)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 20, bottom: 20 })
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(
+              this.favFolders,
+              (f: FavFolderItem) => {
+                PlayerFavFolderRow({
+                  folderId: f.id,
+                  fallbackFolder: f,
+                  onToggle: (target: FavFolderItem) => {
+                    this.onToggleFolder(target);
+                  }
+                })
+              },
+              (f: FavFolderItem) => String(f.id)
+            )
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: this.listMaxHeight })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.None)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.PARENT_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+
+        Row({ space: 6 }) {
+          if (this.submitting) {
+            LoadingProgress()
+              .width(16)
+              .height(16)
+              .color(Tokens.accentInk)
+          }
+          Text(this.confirmButtonLabel())
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.hasChanges() ? Tokens.accentInk : Tokens.fg)
+        }
+        .width('100%')
+        .height(42)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.hasChanges() && this.accentRev >= 0 ? Tokens.accent : Tokens.surface2)
+        .opacity(this.submitting ? 0.72 : 1)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+        .onClick(() => {
+          if (!this.submitting) {
+            this.onConfirm();
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('auto')
+    .alignItems(HorizontalAlign.Center)
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(20, this.bottomInset + 12) })
   }
 }
 

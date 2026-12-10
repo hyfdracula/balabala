@@ -153,6 +153,7 @@ export interface FavFolderItem {
   mediaCount: number;
   cover: string;
   intro: string;
+  favState?: number;
 }
 
 export interface DynamicUpItem {

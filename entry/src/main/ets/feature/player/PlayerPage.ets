@@ -40,6 +40,7 @@ import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  AccountProfile,
   ActiveContinuePayload,
   AiSummaryItem,
   CommentItem,
@@ -75,8 +76,8 @@ import {
   WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi } from '../../core/api/AiClientApi';
-import { BiliUserApi, LiveRoomBrief, OwnerCardStats, RepostVideoResult } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
+import { BiliUserApi, FavFoldersResult, LiveRoomBrief, OwnerCardStats, RepostVideoResult } from '../../core/api/BiliUserApi';
+import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, DealFavoriteResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
   SponsorSubmitResult,
@@ -159,6 +160,11 @@ import { PlayerCastSheetView } from './PlayerCastSheet';
 import { PlayerDanmakuComposeSheetView, PlayerDanmakuListSheetView } from './PlayerDanmakuSheets';
 import { PlayerCommentComposeSheetView, PlayerSubReplySheetView } from './PlayerCommentSheets';
 import {
+  applyFavDeltaToFolders,
+  buildFavCommitToast,
+  computeFavDiff,
+  FavSelectionDiff,
+  mergeFavFolderCovers,
   PlayerDownloadSheetView,
   PlayerEpisodeListSheetView,
   PlayerFansMedalSheetView,
@@ -657,6 +663,17 @@ export struct PlayerPage {
   @State private noteDraft: string = '';
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
+  @State private favSelectedIds: number[] = [];
+  @State private favInitialIds: number[] = [];
+  @State private favLoading: boolean = false;
+  @State private favSubmitting: boolean = false;
+  @State private favLoadError: boolean = false;
+  @State private favLoadErrorMsg: string = '';
+  private favTargetAid: number = 0;
+  private favTargetMid: number = 0;
+  private favSessionToken: number = 0;
+  private favPendingCommitted: boolean = false;
+  private favInFlightCommit: Promise<void> | null = null;
   @State private downloadSheetOpen: boolean = false;
   @State private downloadQn: number = 80;
   @State private downloadFolderId: string = '';
@@ -2038,6 +2055,7 @@ export struct PlayerPage {
   }
 
   aboutToDisappear(): void {
+    this.flushFavSelectionOnDismiss();
     this.unregisterPlayerShortcuts();
     this.pageActive = false;
     this.pageDisposed = true;
@@ -4123,6 +4141,7 @@ export struct PlayerPage {
     }
     if (this.favSheetOpen) {
       this.favSheetOpen = false;
+      this.flushFavSelectionOnDismiss();
       return true;
     }
     if (this.downloadSheetOpen) {
@@ -11576,38 +11595,250 @@ export struct PlayerPage {
     });
   }
 
-  private openFavSheet(): void {
+  private currentTargetMatchesAid(aid: number): boolean {
+    if (aid <= 0) {
+      return false;
+    }
+    if (this.detail !== null && this.detail.aid > 0) {
+      return this.detail.aid === aid;
+    }
+    if (this.currentAid > 0) {
+      return this.currentAid === aid;
+    }
+    return this.param.aid === aid;
+  }
+
+  private favSheetListMaxHeight(): number {
+    const h: number = this.sheetViewportHeightVp();
+    if (h < 460) {
+      return Math.max(132, Math.round(h * 0.42));
+    }
+    return Math.max(220, Math.min(360, Math.round(h * 0.48)));
+  }
+
+  private resolveCurrentUserMid(): number {
+    const cookieMid: number = BiliHttp.cookieMid();
+    if (cookieMid > 0) {
+      return cookieMid;
+    }
+    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+    if (cached !== null && cached.isLogin && cached.mid > 0) {
+      return cached.mid;
+    }
+    return 0;
+  }
+
+  private openFavPickerSheet(mid: number, aid: number): void {
+    if (aid <= 0) {
+      Toast.err('未能解析视频 ID，暂无法收藏');
+      return;
+    }
+    this.favSessionToken += 1;
+    const token: number = this.favSessionToken;
+    this.favTargetAid = aid;
+    this.favTargetMid = mid;
+    this.favLoading = true;
+    this.favSubmitting = false;
+    this.favLoadError = false;
+    this.favLoadErrorMsg = '';
+    this.favPendingCommitted = false;
+    this.favInitialIds = [];
+    this.favSelectedIds = [];
+    this.favSheetOpen = true;
+    if (mid <= 0) {
+      this.favLoading = false;
+      this.favLoadError = true;
+      this.favLoadErrorMsg = '登录态缺少用户 ID，请重新登录';
+      return;
+    }
+    const prevCommit: Promise<void> | null = this.favInFlightCommit;
+    const loadFolders = async (): Promise<void> => {
+      if (prevCommit !== null) {
+        try {
+          await prevCommit;
+        } catch (_e) {
+        }
+      }
+      const res: FavFoldersResult = await BiliUserApi.fetchFavFoldersDetailed(mid, aid);
+      if (this.pageDisposed || token !== this.favSessionToken) {
+        return;
+      }
+      if (!res.ok) {
+        this.favLoadError = true;
+        this.favLoadErrorMsg = res.message;
+        this.favLoading = false;
+        return;
+      }
+      const merged: FavFolderItem[] = mergeFavFolderCovers(res.folders, this.favFolders);
+      const initIds: number[] = [];
+      for (let i = 0; i < merged.length; i++) {
+        if (merged[i].favState === 1) {
+          initIds.push(merged[i].id);
+        }
+      }
+      this.favFolders = merged;
+      this.favInitialIds = initIds.slice();
+      this.favSelectedIds = initIds.slice();
+      this.favLoadError = false;
+      this.favLoadErrorMsg = '';
+      this.favLoading = false;
+      if (this.currentTargetMatchesAid(aid)) {
+        this.faved = initIds.length > 0;
+      }
+      // 异步补全尚未缓存封面的收藏夹首图，避免阻塞列表交互
+      let needCovers: boolean = false;
+      const limit: number = Math.min(16, merged.length);
+      for (let i = 0; i < limit; i++) {
+        if (merged[i].mediaCount > 0 && merged[i].cover === '') {
+          needCovers = true;
+          break;
+        }
+      }
+      if (needCovers) {
+        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 16);
+        if (!this.pageDisposed && token === this.favSessionToken) {
+          this.favFolders = filled;
+        }
+      }
+    };
+    void loadFolders();
+  }
+
+  private toggleFavFolderSelection(f: FavFolderItem): void {
+    if (this.favLoading || this.favSubmitting || f.id <= 0) {
+      return;
+    }
+    const next: number[] = this.favSelectedIds.slice();
+    const idx: number = next.indexOf(f.id);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(f.id);
+    }
+    this.favSelectedIds = next;
+    Haptics.tick();
+  }
+
+  private commitFavSelection(closeAfterCommit: boolean): void {
+    if (this.favPendingCommitted || this.favLoading || this.favSubmitting || this.favLoadError) {
+      return;
+    }
+    const aid: number = this.favTargetAid;
+    const diff: FavSelectionDiff = computeFavDiff(this.favInitialIds, this.favSelectedIds);
+    if (aid <= 0 || (diff.addIds.length === 0 && diff.delIds.length === 0)) {
+      this.favPendingCommitted = true;
+      if (closeAfterCommit) {
+        this.favSheetOpen = false;
+      }
+      return;
+    }
+    this.favPendingCommitted = true;
+    const finalSelected: number[] = this.favSelectedIds.slice();
+    const foldersSnapshot: FavFolderItem[] = this.favFolders.slice();
+    if (closeAfterCommit) {
+      this.favSubmitting = true;
+    }
+    const task: Promise<void> = BiliVideoApi.dealFavoriteFoldersDetailed(aid, diff.addIds, diff.delIds).then((res: DealFavoriteResult) => {
+      if (res.ok) {
+        if (!this.pageDisposed) {
+          this.favFolders = applyFavDeltaToFolders(this.favFolders, diff.addIds, diff.delIds);
+          if (this.favTargetAid === aid) {
+            this.favInitialIds = finalSelected.slice();
+          }
+          if (this.currentTargetMatchesAid(aid)) {
+            this.faved = finalSelected.length > 0;
+          }
+          if (closeAfterCommit) {
+            this.favSubmitting = false;
+            this.favSheetOpen = false;
+          }
+        }
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.success();
+        const msg: string = buildFavCommitToast(foldersSnapshot, diff.addIds, diff.delIds);
+        if (msg !== '') {
+          Toast.ok(msg);
+        }
+      } else {
+        if (!this.pageDisposed && closeAfterCommit) {
+          this.favSubmitting = false;
+          this.favPendingCommitted = false;
+        }
+        Toast.err(res.message !== '' ? res.message : '收藏更新失败，请稍后重试');
+      }
+    }).catch(() => {
+      if (!this.pageDisposed && closeAfterCommit) {
+        this.favSubmitting = false;
+        this.favPendingCommitted = false;
+      }
+      Toast.err('收藏更新失败，请稍后重试');
+    }).finally(() => {
+      if (this.favInFlightCommit === task) {
+        this.favInFlightCommit = null;
+      }
+    });
+    this.favInFlightCommit = task;
+    void task;
+  }
+
+  private flushFavSelectionOnDismiss(): void {
+    this.commitFavSelection(false);
+  }
+
+  private openFavSheet(forcePicker: boolean = false): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可收藏到收藏夹');
       return;
     }
     Haptics.tap();
-    const mid: number = BiliHttp.cookieMid();
-    if (PrefsStore.settings().quickFavDefault && mid > 0 && this.detail !== null && this.detail.aid > 0) {
-      void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
-        this.favFolders = list;
-        if (list.length > 0 && this.detail !== null) {
-          void BiliVideoApi.favoriteVideo(this.detail.aid, list[0].id, false).then((ok: boolean) => {
-            if (ok) {
-              this.faved = true;
+    const mid: number = this.resolveCurrentUserMid();
+    const aid: number = this.detail !== null && this.detail.aid > 0
+      ? this.detail.aid
+      : (this.currentAid > 0 ? this.currentAid : this.param.aid);
+    if (PrefsStore.settings().quickFavDefault && !forcePicker && mid > 0 && aid > 0) {
+      void BiliUserApi.fetchFavFoldersDetailed(mid, aid).then((res: FavFoldersResult) => {
+        if (this.pageDisposed) {
+          return;
+        }
+        const list: FavFolderItem[] = res.folders;
+        if (res.ok && list.length > 0) {
+          this.favFolders = mergeFavFolderCovers(list, this.favFolders);
+          const defaultFolder: FavFolderItem = list[0];
+          const alreadyInDefault: boolean = defaultFolder.favState === 1;
+          void BiliVideoApi.dealFavoriteFoldersDetailed(
+            aid,
+            alreadyInDefault ? [] : [defaultFolder.id],
+            alreadyInDefault ? [defaultFolder.id] : []
+          ).then((dealRes: DealFavoriteResult) => {
+            if (dealRes.ok) {
+              if (!this.pageDisposed && this.currentTargetMatchesAid(aid)) {
+                let stillFaved: boolean = !alreadyInDefault;
+                if (alreadyInDefault) {
+                  for (let i = 1; i < list.length; i++) {
+                    if (list[i].favState === 1) {
+                      stillFaved = true;
+                      break;
+                    }
+                  }
+                }
+                this.faved = stillFaved;
+              }
+              AppStorage.setOrCreate('mineAssetsTick', Date.now());
               Haptics.success();
-              Toast.ok('已快速收藏至「' + list[0].title + '」');
-            } else {
-              this.favSheetOpen = true;
+              Toast.ok(alreadyInDefault
+                ? ('已从「' + defaultFolder.title + '」移出')
+                : ('已快速收藏至「' + defaultFolder.title + '」'));
+            } else if (!this.pageDisposed) {
+              this.openFavPickerSheet(mid, aid);
             }
           });
         } else {
-          this.favSheetOpen = true;
+          this.openFavPickerSheet(mid, aid);
         }
       });
       return;
     }
-    this.favSheetOpen = true;
-    if (mid > 0) {
-      void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
-        this.favFolders = list;
-      });
-    }
+    this.openFavPickerSheet(mid, aid);
   }
 
   private saveNoteNow(): void {
@@ -12366,18 +12597,21 @@ export struct PlayerPage {
   favPickSheet() {
     PlayerFavPickSheetView({
       favFolders: this.favFolders,
-      onSelectFolder: (f: FavFolderItem) => {
-        const aid: number = this.detail !== null ? this.detail.aid : this.param.aid;
-        void BiliVideoApi.favoriteVideo(aid, f.id, false).then((ok: boolean) => {
-          this.favSheetOpen = false;
-          if (ok) {
-            this.faved = true;
-            Haptics.success();
-            Toast.ok('已收藏至「' + f.title + '」');
-          } else {
-            Toast.err('收藏失败');
-          }
-        });
+      selectedIds: this.favSelectedIds,
+      initialIds: this.favInitialIds,
+      loading: this.favLoading,
+      submitting: this.favSubmitting,
+      loadError: this.favLoadError,
+      loadErrorMsg: this.favLoadErrorMsg,
+      listMaxHeight: this.favSheetListMaxHeight(),
+      onToggleFolder: (f: FavFolderItem) => {
+        this.toggleFavFolderSelection(f);
+      },
+      onConfirm: () => {
+        this.commitFavSelection(true);
+      },
+      onRetry: () => {
+        this.openFavPickerSheet(this.favTargetMid > 0 ? this.favTargetMid : this.resolveCurrentUserMid(), this.favTargetAid);
       }
     })
   }
@@ -12738,6 +12972,19 @@ export struct PlayerPage {
       opts.preferType = SheetType.BOTTOM;
     }
     opts.title = { title: titleText };
+    return opts;
+  }
+
+  /** 收藏夹多选弹窗：不注册 onWillDismiss 以保留系统原生跟手无回弹下滑关闭，在 onWillDisappear 立即触发幂等批量提交 */
+  private favSheetOpts(): SheetOptions {
+    const opts: SheetOptions = this.modalFitSheetOpts(() => {
+      this.favSheetOpen = false;
+      this.flushFavSelectionOnDismiss();
+    });
+    opts.dragBar = false;
+    opts.onWillDisappear = () => {
+      this.flushFavSelectionOnDismiss();
+    };
     return opts;
   }
 
@@ -15752,7 +15999,10 @@ export struct PlayerPage {
         this.handleCoin();
       },
       onOpenFavSheet: () => {
-        this.openFavSheet();
+        this.openFavSheet(false);
+      },
+      onLongPressFavSheet: () => {
+        this.openFavSheet(true);
       },
       onTriple: () => {
         this.handleTriple();
@@ -18931,9 +19181,7 @@ export struct PlayerPage {
         }
         if (this.favSheetOpen || (this.mountedSheetsMask & 16) !== 0) {
           Row().width(0).height(0)
-            .bindSheet($$this.favSheetOpen, this.favPickSheet(), this.cachedSheetOpts('fav', this.favSheetOpen, () => this.modalFitSheetOpts(() => {
-              this.favSheetOpen = false;
-            })))
+            .bindSheet($$this.favSheetOpen, this.favPickSheet(), this.cachedSheetOpts('fav', this.favSheetOpen, () => this.favSheetOpts()))
             .onAppear(() => {
               this.mountedSheetsMask |= 16;
             })
