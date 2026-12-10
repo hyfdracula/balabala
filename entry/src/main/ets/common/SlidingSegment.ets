@@ -21,7 +21,7 @@ interface SegBox {
  */
 @Component
 export struct SlidingSegment {
-  @Prop options: SegmentOption[] = [];
+  @Prop @Watch('onOptionsChange') options: SegmentOption[] = [];
   @Prop @Watch('onSelectedChange') selected: string = '';
   @Prop @Watch('onDragProgressChange') dragProgress: number = -1;
   @Prop disabled: boolean = false;
@@ -46,10 +46,14 @@ export struct SlidingSegment {
   @State private thumbH: number = 0;
   @State private thumbReady: boolean = false;
   @State private pressingId: string = '';
+  @State private viewportW: number = 0;
+  @State private viewportH: number = 0;
+  @State private canScrollLeft: boolean = false;
+  @State private canScrollRight: boolean = false;
 
   private boxes: Map<string, SegBox> = new Map<string, SegBox>();
   private barScroller: Scroller = new Scroller();
-  private viewportW: number = 0;
+  private contentW: number = 0;
 
   private isThumbInstant(): boolean {
     return this.windowRotating || (this.dragProgress >= 0 && !this.scrollable);
@@ -96,6 +100,77 @@ export struct SlidingSegment {
       return;
     }
     this.syncThumb(true);
+  }
+
+  private onOptionsChange(): void {
+    const validIds: Set<string> = new Set<string>();
+    for (let i = 0; i < this.options.length; i++) {
+      validIds.add(this.options[i].id);
+    }
+    const stale: string[] = [];
+    this.boxes.forEach((_v: SegBox, k: string) => {
+      if (!validIds.has(k)) {
+        stale.push(k);
+      }
+    });
+    for (let i = 0; i < stale.length; i++) {
+      this.boxes.delete(stale[i]);
+    }
+    this.syncThumb(false);
+    this.updateScrollEdgeHints();
+  }
+
+  private edgeFadeSolidColor(): string {
+    if (this.floatingGlass) {
+      return this.themeDark ? '#CC1B1F28' : '#E0F5F7FA';
+    }
+    return this.themeDark ? '#E0242A36' : '#E8EEF1F5';
+  }
+
+  private edgeFadeClearColor(): string {
+    if (this.floatingGlass) {
+      return this.themeDark ? '#001B1F28' : '#00F5F7FA';
+    }
+    return this.themeDark ? '#00242A36' : '#00EEF1F5';
+  }
+
+  private updateScrollEdgeHints(): void {
+    if (!this.scrollable || this.viewportW <= 20 || this.contentW <= 0) {
+      if (this.canScrollLeft) {
+        this.canScrollLeft = false;
+      }
+      if (this.canScrollRight) {
+        this.canScrollRight = false;
+      }
+      return;
+    }
+    const innerViewW: number = Math.max(0, this.viewportW - this.trackPad() * 2);
+    const maxScroll: number = this.contentW - innerViewW;
+    if (maxScroll <= 3) {
+      if (this.canScrollLeft) {
+        this.canScrollLeft = false;
+      }
+      if (this.canScrollRight) {
+        this.canScrollRight = false;
+      }
+      return;
+    }
+    let scrollX: number = 0;
+    try {
+      const off = this.barScroller.currentOffset();
+      if (off !== undefined && off !== null && Number.isFinite(off.xOffset)) {
+        scrollX = off.xOffset;
+      }
+    } catch (_e) {
+    }
+    const nextLeft: boolean = scrollX > 3;
+    const nextRight: boolean = (maxScroll - scrollX) > 3;
+    if (this.canScrollLeft !== nextLeft) {
+      this.canScrollLeft = nextLeft;
+    }
+    if (this.canScrollRight !== nextRight) {
+      this.canScrollRight = nextRight;
+    }
   }
 
   private onDragProgressChange(): void {
@@ -329,17 +404,88 @@ export struct SlidingSegment {
       .alignItems(VerticalAlign.Center)
     }
     .width(this.equalWidth && !this.scrollable ? '100%' : undefined)
+    .onAreaChange((_o: Area, n: Area) => {
+      const w: number = Number(n.width);
+      if (Number.isFinite(w) && w > 0 && Math.abs(w - this.contentW) > 0.5) {
+        this.contentW = w;
+        this.updateScrollEdgeHints();
+      }
+    })
   }
 
   build() {
     if (this.scrollable) {
-      Scroll(this.barScroller) {
-        this.segmentContent()
+      Stack({ alignContent: Alignment.Start }) {
+        Stack({ alignContent: Alignment.Start }) {
+          Scroll(this.barScroller) {
+            this.segmentContent()
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .constraintSize({ maxWidth: '100%' })
+          .padding(this.trackPad())
+          .onDidScroll(() => {
+            this.updateScrollEdgeHints();
+          })
+          .onAreaChange((_o: Area, n: Area) => {
+            const w: number = Number(n.width);
+            const h: number = Number(n.height);
+            let changed: boolean = false;
+            if (Number.isFinite(w) && w > 20 && Math.abs(w - this.viewportW) > 0.5) {
+              this.viewportW = w;
+              changed = true;
+            }
+            if (Number.isFinite(h) && h > 10 && Math.abs(h - this.viewportH) > 0.5) {
+              this.viewportH = h;
+              changed = true;
+            }
+            if (changed) {
+              const cur: SegBox | undefined = this.boxes.get(this.selected);
+              if (cur !== undefined) {
+                this.scrollSelectedIntoView(cur, false);
+              }
+              this.updateScrollEdgeHints();
+            }
+          })
+
+          if (this.canScrollLeft && this.viewportW > 28 && this.viewportH > 10) {
+            Row()
+              .width(18)
+              .height(this.viewportH)
+              .position({ x: 0, y: 0 })
+              .linearGradient({
+                direction: GradientDirection.Right,
+                colors: [[this.edgeFadeSolidColor(), 0.0], [this.edgeFadeClearColor(), 1.0]]
+              })
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          if (this.canScrollRight && this.viewportW > 28 && this.viewportH > 10) {
+            Row() {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(10)
+                .fontColor([Tokens.accent])
+                .opacity(0.85)
+            }
+            .width(26)
+            .height(this.viewportH)
+            .padding({ right: 5 })
+            .justifyContent(FlexAlign.End)
+            .alignItems(VerticalAlign.Center)
+            .position({ x: Math.max(0, this.viewportW - 26), y: 0 })
+            .linearGradient({
+              direction: GradientDirection.Right,
+              colors: [[this.edgeFadeClearColor(), 0.0], [this.edgeFadeSolidColor(), 0.65], [this.edgeFadeSolidColor(), 1.0]]
+            })
+            .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .constraintSize({ maxWidth: '100%' })
+        .borderRadius(Tokens.rPill)
+        .clip(true)
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .constraintSize({ maxWidth: '100%' })
-      .padding(this.trackPad())
       .borderRadius(Tokens.rPill)
       .backgroundColor(this.trackBg())
       .backgroundEffect(this.floatingGlass ? Mat.floatingEffect(this.hdsOn, this.inMaterialScope, false, this.themeDark, this.materialQuality) : undefined)
@@ -347,16 +493,6 @@ export struct SlidingSegment {
       .shadow(this.floatingGlass ? Mat.floatingShadow(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : undefined)
       .systemMaterial(this.floatingGlass ? Mat.capsule(this.hdsOn, this.inMaterialScope, this.themeDark, this.materialQuality) : Mat.empty())
       .opacity(this.disabled ? 0.6 : 1)
-      .onAreaChange((_o: Area, n: Area) => {
-        const w: number = Number(n.width);
-        if (Number.isFinite(w) && w > 20) {
-          this.viewportW = w;
-          const cur: SegBox | undefined = this.boxes.get(this.selected);
-          if (cur !== undefined) {
-            this.scrollSelectedIntoView(cur, false);
-          }
-        }
-      })
     } else {
       Stack({ alignContent: Alignment.Start }) {
         this.segmentContent()

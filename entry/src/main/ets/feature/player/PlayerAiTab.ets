@@ -224,6 +224,19 @@ export struct PlayerAiTabView {
                     Haptics.tap();
                     this.onLoadAiSummary();
                   })
+                if (this.aiError !== '') {
+                  Text('前往 AI 总结设置')
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.onOpenAiSettings();
+                    })
+                }
               }
               .width('100%')
               .padding(this.isCompactHeight

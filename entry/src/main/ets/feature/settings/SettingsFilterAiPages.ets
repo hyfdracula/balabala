@@ -1339,6 +1339,7 @@ export struct SettingsAiSummaryPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private showKey: boolean = false;
@@ -1347,11 +1348,57 @@ export struct SettingsAiSummaryPage {
   @State private effortSheetOpen: boolean = false;
   @State private promptDraft: string = '';
 
+  private onSettingsRev(): void {
+    this.cfg = PrefsStore.settings();
+  }
+
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
     this.cfg = PrefsStore.settings();
+  }
+
+  private isAiPanelTabVisible(): boolean {
+    const tabs: string[] = this.cfg.infoPanelTabs;
+    return tabs.length === 0 || tabs.indexOf('ai') >= 0;
+  }
+
+  private ensureAiPanelTabVisible(c: AppSettings): boolean {
+    if (c.infoPanelTabs.length > 0 && c.infoPanelTabs.indexOf('ai') < 0) {
+      c.infoPanelTabs = c.infoPanelTabs.concat(['ai']);
+      return true;
+    }
+    return false;
+  }
+
+  private setAiPanelTabVisible(show: boolean): void {
+    const curTabs: string[] = this.cfg.infoPanelTabs.length > 0
+      ? this.cfg.infoPanelTabs.slice()
+      : ['comments', 'ai'];
+    const idx: number = curTabs.indexOf('ai');
+    if (show) {
+      if (idx >= 0 && this.cfg.infoPanelTabs.length > 0) {
+        return;
+      }
+      if (idx < 0) {
+        curTabs.push('ai');
+      }
+      this.save((c: AppSettings) => { c.infoPanelTabs = curTabs; });
+      Toast.ok('已恢复播放页顶栏「AI 总结」标签');
+    } else {
+      if (idx < 0) {
+        return;
+      }
+      if (curTabs.length <= 1) {
+        Toast.info('至少保留一个信息面板标签页');
+        this.cfg = PrefsStore.settings();
+        return;
+      }
+      curTabs.splice(idx, 1);
+      this.save((c: AppSettings) => { c.infoPanelTabs = curTabs; });
+      Toast.info('已隐藏顶栏标签，仍可在播放页「更多」进入 AI 总结');
+    }
   }
 
   private addPromptPreset(): void {
@@ -1420,11 +1467,19 @@ export struct SettingsAiSummaryPage {
     this.testFeedback = '正在测试接口连通性...';
     const res: AiTestResult = await AiClientApi.testChatConnection(this.cfg.aiBaseUrl, this.cfg.aiModel, this.cfg.aiApiKey);
     this.testing = false;
-    this.testFeedback = res.message;
     if (res.ok) {
+      let restoredTab: boolean = false;
+      if (this.cfg.aiSummaryOn && !this.isAiPanelTabVisible()) {
+        this.save((c: AppSettings) => {
+          restoredTab = this.ensureAiPanelTabVisible(c);
+        });
+      }
+      const msg: string = restoredTab ? (res.message + ' · 已恢复播放页「AI 总结」标签') : res.message;
+      this.testFeedback = msg;
       Haptics.success();
-      Toast.ok(res.message);
+      Toast.ok(msg);
     } else {
+      this.testFeedback = res.message;
       Haptics.warn();
       Toast.err(res.message);
     }
@@ -1449,9 +1504,32 @@ export struct SettingsAiSummaryPage {
             Column() {
               SettingsToggleRow({
                 title: '启用 AI 总结',
-                subtitle: '关闭后视频页 AI 总结入口显示为已关闭，不再读取字幕或调用模型',
+                subtitle: '开启后可在视频页顶栏「AI 总结」或播放页「更多」工具箱查看总结与字幕问答；关闭后不再读取字幕或调用模型',
                 isOn: this.cfg.aiSummaryOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.aiSummaryOn = v; }); }
+                onChanged: (v: boolean) => {
+                  let restoredTab: boolean = false;
+                  this.save((c: AppSettings) => {
+                    c.aiSummaryOn = v;
+                    if (v) {
+                      restoredTab = this.ensureAiPanelTabVisible(c);
+                    }
+                  });
+                  if (v && restoredTab) {
+                    Toast.ok('已启用 AI 总结，并恢复播放页顶栏「AI 总结」标签');
+                  }
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                title: '播放页顶栏显示「AI 总结」标签',
+                subtitle: this.isAiPanelTabVisible()
+                  ? '已在视频信息栏展示「AI 总结」页签；隐藏后仍可在播放器「更多」工具箱一键直达'
+                  : '当前顶栏标签已在播放设置中隐藏，打开即可立即恢复显示（也可在播放器「更多」进入）',
+                isOn: this.isAiPanelTabVisible(),
+                disabled: !this.cfg.aiSummaryOn,
+                onChanged: (v: boolean) => {
+                  this.setAiPanelTabVisible(v);
+                }
               })
               SettingsDivider()
               SettingsToggleRow({

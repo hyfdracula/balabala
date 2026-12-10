@@ -309,6 +309,101 @@ function panelTabLabel(id: string): string {
   return '简介';
 }
 
+const ALL_PANEL_TAB_IDS: string[] = ['comments', 'related', 'ai'];
+const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
+
+function effectiveInfoPanelTabsOf(tabs: string[]): string[] {
+  return tabs.length > 0 ? tabs.slice() : DEFAULT_PANEL_TAB_IDS.slice();
+}
+
+/**
+ * 信息面板标签页单项行（独立 @Component 配合固定 ForEach key=tabId）：
+ * - 避免每次开关或排序销毁重建整组 Toggle；
+ * - Toggle.onChange 严格按 val 幂等变更，杜绝盲反选。
+ */
+@Component
+struct PanelTabOrderRow {
+  @Prop tabId: string = '';
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('syncRowState') settingsRev: number = 0;
+
+  @State private isEnabled: boolean = false;
+  @State private canMoveUp: boolean = false;
+  @State private canMoveDown: boolean = false;
+  @State private isOnlyEnabled: boolean = false;
+
+  onSetEnabled: (tabId: string, enabled: boolean) => void = () => {};
+  onMove: (tabId: string, delta: number) => void = () => {};
+
+  aboutToAppear(): void {
+    this.syncRowState();
+  }
+
+  private syncRowState(): void {
+    const active: string[] = effectiveInfoPanelTabsOf(PrefsStore.settings().infoPanelTabs);
+    const idx: number = active.indexOf(this.tabId);
+    this.isEnabled = idx >= 0;
+    this.canMoveUp = idx > 0;
+    this.canMoveDown = idx >= 0 && idx < active.length - 1;
+    this.isOnlyEnabled = idx >= 0 && active.length <= 1;
+  }
+
+  build() {
+    Row({ space: 10 }) {
+      Text(panelTabLabel(this.tabId))
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.fg)
+        .layoutWeight(1)
+
+      if (this.isEnabled && (this.canMoveUp || this.canMoveDown)) {
+        SymbolGlyph($r('sys.symbol.chevron_up'))
+          .fontSize(16)
+          .fontColor([this.canMoveUp ? Tokens.dim : Tokens.line])
+          .padding(6)
+          .onClick(() => {
+            if (this.canMoveUp) {
+              Haptics.tick();
+              this.onMove(this.tabId, -1);
+            }
+          })
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(16)
+          .fontColor([this.canMoveDown ? Tokens.dim : Tokens.line])
+          .padding(6)
+          .onClick(() => {
+            if (this.canMoveDown) {
+              Haptics.tick();
+              this.onMove(this.tabId, 1);
+            }
+          })
+      }
+
+      Toggle({ type: ToggleType.Switch, isOn: this.isEnabled })
+        .selectedColor(Tokens.accent)
+        .enabled(!this.isOnlyEnabled)
+        .opacity(this.isOnlyEnabled ? 0.55 : 1.0)
+        .onChange((val: boolean) => {
+          if (val === this.isEnabled) {
+            return;
+          }
+          if (!val && this.isOnlyEnabled) {
+            Toast.info('至少保留一个信息面板标签页');
+            this.syncRowState();
+            return;
+          }
+          Haptics.toggle(val);
+          this.onSetEnabled(this.tabId, val);
+        })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+    .borderRadius(Tokens.rMd)
+    .backgroundColor(Tokens.surface2)
+  }
+}
+
 /**
  * 播放设置二级页（完整覆盖播放行为、画面全屏与详情页、窗口与接续、画质、引擎与线路）。
  */
@@ -533,22 +628,45 @@ export struct SettingsPlayerPage {
     this.sheetOpen = true;
   }
 
-  private togglePanelTab(tabId: string): void {
-    this.save((c: AppSettings) => {
-      const next: string[] = c.infoPanelTabs.slice();
-      const idx: number = next.indexOf(tabId);
-      if (idx >= 0) {
-        next.splice(idx, 1);
-      } else {
-        next.push(tabId);
+  private orderedPanelTabIds(): string[] {
+    const active: string[] = effectiveInfoPanelTabsOf(this.cfg.infoPanelTabs);
+    const out: string[] = [];
+    for (let i = 0; i < active.length; i++) {
+      if (ALL_PANEL_TAB_IDS.indexOf(active[i]) >= 0 && out.indexOf(active[i]) < 0) {
+        out.push(active[i]);
       }
-      c.infoPanelTabs = next;
+    }
+    for (let i = 0; i < ALL_PANEL_TAB_IDS.length; i++) {
+      if (out.indexOf(ALL_PANEL_TAB_IDS[i]) < 0) {
+        out.push(ALL_PANEL_TAB_IDS[i]);
+      }
+    }
+    return out;
+  }
+
+  private setPanelTabEnabled(tabId: string, enabled: boolean): void {
+    this.save((c: AppSettings) => {
+      const next: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
+      const idx: number = next.indexOf(tabId);
+      if (enabled) {
+        if (idx < 0) {
+          next.push(tabId);
+        }
+        c.infoPanelTabs = next;
+      } else if (idx >= 0) {
+        if (next.length <= 1) {
+          Toast.info('至少保留一个信息面板标签页');
+          return;
+        }
+        next.splice(idx, 1);
+        c.infoPanelTabs = next;
+      }
     });
   }
 
   private movePanelTab(tabId: string, delta: number): void {
     this.save((c: AppSettings) => {
-      const next: string[] = c.infoPanelTabs.slice();
+      const next: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
       const idx: number = next.indexOf(tabId);
       const target: number = idx + delta;
       if (idx >= 0 && target >= 0 && target < next.length) {
@@ -564,55 +682,41 @@ export struct SettingsPlayerPage {
   playerSheet() {
     if (this.sheetKind === 'panelTabs') {
       Column({ space: 10 }) {
-        Text('信息面板标签页')
-          .fontSize(Tokens.fsSection)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Tokens.fg)
-          .width('100%')
+        Row() {
+          Text('信息面板标签页')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          Text('恢复默认')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.accent)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .onClick(() => {
+              Haptics.tick();
+              this.save((c: AppSettings) => { c.infoPanelTabs = DEFAULT_PANEL_TAB_IDS.slice(); });
+              Toast.ok('已恢复默认标签（评论 + AI 总结）');
+            })
+        }
+        .width('100%')
         Text('「简介」常驻首位；可自定义显示以下标签并调整先后顺序：')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
           .width('100%')
 
-        ForEach(['comments', 'related', 'ai'], (tabId: string) => {
-          Row({ space: 10 }) {
-            Text(panelTabLabel(tabId))
-              .fontSize(Tokens.fsBody)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.fg)
-              .layoutWeight(1)
-
-            if (this.cfg.infoPanelTabs.indexOf(tabId) >= 0) {
-              SymbolGlyph($r('sys.symbol.chevron_up'))
-                .fontSize(16)
-                .fontColor([Tokens.dim])
-                .padding(6)
-                .onClick(() => {
-                  Haptics.tick();
-                  this.movePanelTab(tabId, -1);
-                })
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(16)
-                .fontColor([Tokens.dim])
-                .padding(6)
-                .onClick(() => {
-                  Haptics.tick();
-                  this.movePanelTab(tabId, 1);
-                })
+        ForEach(this.orderedPanelTabIds(), (tabId: string) => {
+          PanelTabOrderRow({
+            tabId: tabId,
+            onSetEnabled: (id: string, enabled: boolean) => {
+              this.setPanelTabEnabled(id, enabled);
+            },
+            onMove: (id: string, delta: number) => {
+              this.movePanelTab(id, delta);
             }
-
-            Toggle({ type: ToggleType.Switch, isOn: this.cfg.infoPanelTabs.indexOf(tabId) >= 0 })
-              .selectedColor(Tokens.accent)
-              .onChange((val: boolean) => {
-                Haptics.toggle(val);
-                this.togglePanelTab(tabId);
-              })
-          }
-          .width('100%')
-          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-          .borderRadius(Tokens.rMd)
-          .backgroundColor(Tokens.surface2)
-        }, (tabId: string) => tabId + '_' + this.cfg.infoPanelTabs.join(','))
+          })
+        }, (tabId: string) => tabId)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
@@ -655,7 +759,16 @@ export struct SettingsPlayerPage {
         options: DEFAULT_TAB_OPTS,
         selectedId: this.cfg.defaultVideoTab,
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.defaultVideoTab = id; });
+          this.save((c: AppSettings) => {
+            c.defaultVideoTab = id;
+            if (id === 'comments' || id === 'related' || id === 'ai') {
+              const tabs: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
+              if (tabs.indexOf(id) < 0) {
+                tabs.push(id);
+                c.infoPanelTabs = tabs;
+              }
+            }
+          });
           this.sheetOpen = false;
         }
       })
@@ -1399,7 +1512,7 @@ export struct SettingsPlayerPage {
                 SettingsLinkRow({
                   title: '信息面板标签页',
                   subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
-                  valueText: '简介 + ' + this.cfg.infoPanelTabs.length,
+                  valueText: '简介 + ' + effectiveInfoPanelTabsOf(this.cfg.infoPanelTabs).length,
                   showArrow: false,
                   onTap: () => { this.openSheet('panelTabs'); }
                 })

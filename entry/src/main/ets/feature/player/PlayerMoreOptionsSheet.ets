@@ -43,6 +43,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop videoMirrored: boolean = false;
   @Prop sponsorTileLabel: string = '标记空降';
   @Prop sponsorTileActive: boolean = false;
+  @Prop aiSummaryActive: boolean = false;
   @Prop dafeiyuTileLabel: string = '大肥鱼';
   @Prop aiCommentFilterMode: string = 'off';
   @Prop autoSystemPipEnabled: boolean = false;
@@ -79,6 +80,7 @@ export struct PlayerMoreOptionsSheetView {
   onOpenLiveAnchorSpace: () => void = () => {};
   onOpenDanmakuList: () => void = () => {};
   onOpenNoteSheet: () => void = () => {};
+  onOpenAiSummary: () => void = () => {};
   onOpenSponsorSubmit: () => void = () => {};
   onToggleDafeiyuToolbox: () => void = () => {};
   onOpenInAppMiniWindow: () => void = () => {};
@@ -317,6 +319,14 @@ export struct PlayerMoreOptionsSheetView {
               active: false,
               onTap: () => {
                 this.onOpenDanmakuList();
+              }
+            })
+            PlayerMoreToolTile({
+              sym: $r('sys.symbol.wand_and_stars'),
+              label: 'AI 总结',
+              active: this.aiSummaryActive,
+              onTap: () => {
+                this.onOpenAiSummary();
               }
             })
             PlayerMoreToolTile({

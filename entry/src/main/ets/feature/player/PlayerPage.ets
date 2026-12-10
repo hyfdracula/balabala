@@ -569,6 +569,8 @@ export struct PlayerPage {
   @State private aiLoading: boolean = false;
   @State private aiLoadingHint: string = '';
   @State private aiError: string = '';
+  private sessionForceShowAiTab: boolean = false;
+  private panelTabSyncTimer: number = -1;
 
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
@@ -1108,6 +1110,174 @@ export struct PlayerPage {
         this.triggerRelatedEnterAnim(60);
       }
       if (this.activeTab === 'ai' && this.aiSummary === null && !this.aiLoading) {
+        void this.loadAiSummary();
+      }
+    }
+  }
+
+  private clearPanelTabSyncTimer(): void {
+    if (this.panelTabSyncTimer >= 0) {
+      clearTimeout(this.panelTabSyncTimer);
+      this.panelTabSyncTimer = -1;
+    }
+  }
+
+  private schedulePanelTabSwiperSync(targetTabId: string, animate: boolean): void {
+    this.clearPanelTabSyncTimer();
+    this.panelTabSyncTimer = setTimeout(() => {
+      this.panelTabSyncTimer = -1;
+      if (this.pageDisposed || this.popCommitted || this.isFullscreen) {
+        return;
+      }
+      if (this.isBottomDualColumnPanel()) {
+        const rightId: string = this.dualRightTab === targetTabId ? targetTabId : this.effectiveDualRightTab();
+        const rIdx: number = this.dualRightTabIndexOf(rightId);
+        this.dualRightSwiperInitIdx = rIdx;
+        if (this.dualRightTabDisplay.length > 1) {
+          try {
+            this.dualRightSwiperCtrl.changeIndex(rIdx, animate);
+          } catch (_e) {
+          }
+        }
+        return;
+      }
+      const tabId: string = this.hasPanelTab(targetTabId) ? targetTabId : this.activeTab;
+      const idx: number = this.panelTabIndexOf(tabId);
+      this.panelSwiperInitIdx = idx;
+      try {
+        this.panelSwiperCtrl.changeIndex(idx, animate);
+      } catch (_e) {
+      }
+    }, 36);
+  }
+
+  private syncPanelTabsFromPrefs(cfg: AppSettings, allowSwiperSync: boolean): void {
+    if (this.param.isLive === true) {
+      return;
+    }
+    const isBangumi: boolean = this.detail !== null ? (this.detail.isBangumi === true) : (this.param.isBangumi === true);
+    const nextTabs: SegmentOption[] = buildPlayerPanelTabs(cfg, isBangumi);
+    const forceComments: boolean = this.pendingCommentJump !== null ||
+      this.param.commentJump !== undefined ||
+      this.param.initialTab === 'comments';
+    if (forceComments) {
+      let hasComments: boolean = false;
+      for (let i = 0; i < nextTabs.length; i++) {
+        if (nextTabs[i].id === 'comments') {
+          hasComments = true;
+          break;
+        }
+      }
+      if (!hasComments) {
+        nextTabs.splice(Math.min(1, nextTabs.length), 0, { id: 'comments', label: '评论' });
+      }
+    }
+    let hasAiInPrefs: boolean = false;
+    for (let i = 0; i < nextTabs.length; i++) {
+      if (nextTabs[i].id === 'ai') {
+        hasAiInPrefs = true;
+        break;
+      }
+    }
+    if (hasAiInPrefs) {
+      this.sessionForceShowAiTab = false;
+    } else if (this.sessionForceShowAiTab) {
+      nextTabs.push({ id: 'ai', label: 'AI 总结' });
+    }
+    let tabsChanged: boolean = nextTabs.length !== this.panelTabs.length;
+    if (!tabsChanged) {
+      for (let i = 0; i < nextTabs.length; i++) {
+        if (nextTabs[i].id !== this.panelTabs[i].id || nextTabs[i].label !== this.panelTabs[i].label) {
+          tabsChanged = true;
+          break;
+        }
+      }
+    }
+    if (tabsChanged) {
+      this.panelTabs = nextTabs;
+      this.syncCommentTabLabel();
+      if (!this.hasPanelTab(this.activeTab)) {
+        this.activeTab = 'intro';
+      }
+      this.panelSwiperInitIdx = this.panelTabIndexOf(this.activeTab);
+      const validRight: string = this.effectiveDualRightTab();
+      if (this.dualRightTab !== validRight) {
+        this.dualRightTab = validRight;
+      }
+      this.dualRightSwiperInitIdx = this.dualRightTabIndexOf(validRight);
+      if (allowSwiperSync) {
+        this.schedulePanelTabSwiperSync(this.isBottomDualColumnPanel() ? validRight : this.activeTab, false);
+      }
+    } else {
+      this.syncCommentTabLabel();
+    }
+    if (allowSwiperSync && cfg.aiSummaryOn && this.currentBvid !== '' && this.aiSummary === null && !this.aiLoading && this.aiError !== '') {
+      const aiActiveNow: boolean = this.isBottomDualColumnPanel()
+        ? this.effectiveDualRightTab() === 'ai'
+        : this.activeTab === 'ai';
+      if (aiActiveNow) {
+        this.aiError = '';
+        void this.loadAiSummary();
+      }
+    }
+  }
+
+  private openAiSummaryFromMoreSheet(): void {
+    if (this.param.isLive === true) {
+      return;
+    }
+    Haptics.tap();
+    this.moreSheetOpen = false;
+    this.aiSubMode = 'summary';
+    let tabAdded: boolean = false;
+    if (!this.hasPanelTab('ai')) {
+      this.sessionForceShowAiTab = true;
+      const nextTabs: SegmentOption[] = this.panelTabs.slice();
+      nextTabs.push({ id: 'ai', label: 'AI 总结' });
+      this.panelTabs = nextTabs;
+      this.syncCommentTabLabel();
+      tabAdded = true;
+    }
+    if (this.aiSummary === null && !this.aiLoading) {
+      this.aiError = '';
+    }
+    if (this.isFullscreen) {
+      if (this.isBottomDualColumnPanel()) {
+        const rIdx: number = this.dualRightTabIndexOf('ai');
+        this.dualRightTab = 'ai';
+        this.activeTab = 'ai';
+        this.dualRightSwiperInitIdx = rIdx;
+        this.panelSwiperInitIdx = this.panelTabIndexOf('ai');
+      } else {
+        this.activeTab = 'ai';
+        this.panelSwiperInitIdx = this.panelTabIndexOf('ai');
+      }
+      this.applyFullscreenState(false, false);
+      if (this.aiSummary === null && !this.aiLoading) {
+        void this.loadAiSummary();
+      }
+      if (tabAdded) {
+        this.schedulePanelTabSwiperSync('ai', false);
+      }
+      return;
+    }
+    if (tabAdded) {
+      if (this.isBottomDualColumnPanel()) {
+        const rIdx: number = this.dualRightTabIndexOf('ai');
+        this.dualRightSwiperInitIdx = rIdx;
+        this.applyDualRightTab('ai', true);
+      } else {
+        const idx: number = this.panelTabIndexOf('ai');
+        this.panelSwiperInitIdx = idx;
+        this.applyActivePanelTab('ai', true);
+      }
+      if (this.aiSummary === null && !this.aiLoading) {
+        void this.loadAiSummary();
+      }
+      this.schedulePanelTabSwiperSync('ai', true);
+    } else {
+      this.selectPanelTab('ai', true);
+      if (this.aiSummary === null && !this.aiLoading) {
         void this.loadAiSummary();
       }
     }
@@ -1833,6 +2003,7 @@ export struct PlayerPage {
       clearTimeout(this.relatedEnterTimer);
       this.relatedEnterTimer = -1;
     }
+    this.clearPanelTabSyncTimer();
     this.clearZoomHudTimer();
     this.clearVrFovHudTimer();
     this.vrCtrl.detach();
@@ -3105,7 +3276,41 @@ export struct PlayerPage {
   }
 
   private showDualRightDanmakuLabel(): boolean {
-    return this.bottomDualRightWidth() >= 380 || this.dualRightTabDisplay.length <= 1;
+    return this.dualRightTabDisplay.length <= 1 ||
+      (this.dualRightTabDisplay.length === 2 && this.bottomDualRightWidth() >= 380) ||
+      this.bottomDualRightWidth() >= 440;
+  }
+
+  private shouldUseCompactDualRightTabs(): boolean {
+    return this.isCompactDualRight() || (this.dualRightTabDisplay.length >= 3 && this.bottomDualRightWidth() < 430);
+  }
+
+  private shouldScrollDualRightTabs(): boolean {
+    return this.isCompactDualRight() || this.dualRightTabDisplay.length >= 2;
+  }
+
+  private singlePanelAvailWidth(): number {
+    const w: number = this.panelWinW > 100 ? this.panelWinW : (this.winWidthVp > 100 ? this.winWidthVp : 390);
+    if (this.isWideSplitLayout()) {
+      return Math.max(220, w - this.splitStageWidth());
+    }
+    return w;
+  }
+
+  private shouldUseCompactPanelTabs(): boolean {
+    const availW: number = this.singlePanelAvailWidth();
+    return this.isCompactSplitPanel() ||
+      (this.panelTabDisplay.length >= 4 && availW < 460) ||
+      (this.panelTabDisplay.length >= 3 && availW < 380);
+  }
+
+  private shouldCollapseSinglePanelDanmakuLabel(): boolean {
+    const availW: number = this.singlePanelAvailWidth();
+    return this.isCompactSplitPanel() || (this.panelTabDisplay.length >= 4 && availW < 460);
+  }
+
+  private shouldScrollSinglePanelTabs(): boolean {
+    return this.isCompactSplitPanel() || this.panelTabDisplay.length >= 3;
   }
 
   private isFabAnchoredLeft(): boolean {
@@ -4449,6 +4654,7 @@ export struct PlayerPage {
     if (cfg.autoRotatePlayer) {
       this.syncAutoFullscreenFromWindow(true);
     }
+    this.syncPanelTabsFromPrefs(cfg, this.pageActive && !this.isFullscreen);
     this.syncDualColumnLayoutState();
   }
 
@@ -8660,6 +8866,7 @@ export struct PlayerPage {
     } else {
       void this.loadVideoSession(entry.bvid, entry.cid, entry.aid, false, false, entry.resumeMs);
     }
+    this.sessionForceShowAiTab = false;
     this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), entry.isBangumi);
     this.selectPanelTab(entry.activeTab, false);
     return true;
@@ -8750,6 +8957,7 @@ export struct PlayerPage {
     this.controlsVisible = true;
     this.scheduleAutoHideControls();
     this.scrollIntroToTop();
+    this.sessionForceShowAiTab = false;
     this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), true);
     this.selectPanelTab('intro', false);
     PlayPreloadCache.warmBangumi(safeSid, safeEp, false);
@@ -8863,6 +9071,7 @@ export struct PlayerPage {
     this.highlightMainRpid = '';
     this.highlightSubRpid = '';
     this.subForceShowRoot = false;
+    this.sessionForceShowAiTab = false;
     HeroTransition.clearPendingPlayerSource();
     this.userOverrodeAspectInVideo = false;
     if (item.width !== undefined && item.width > 0 && item.height !== undefined && item.height > 0) {
@@ -11863,6 +12072,9 @@ export struct PlayerPage {
       videoMirrored: this.videoMirrored,
       sponsorTileLabel: this.sponsorToolTileLabel(),
       sponsorTileActive: this.sponsorDraftStartSec >= 0 || this.sponsorSegments.length > 0,
+      aiSummaryActive: this.isBottomDualColumnPanel()
+        ? this.effectiveDualRightTab() === 'ai'
+        : this.activeTab === 'ai',
       dafeiyuTileLabel: this.dafeiyuToolTileLabel(),
       aiCommentFilterMode: this.aiCommentFilterMode,
       autoSystemPipEnabled: this.autoSystemPipEnabled,
@@ -11934,6 +12146,9 @@ export struct PlayerPage {
         Haptics.tap();
         this.moreSheetOpen = false;
         this.noteSheetOpen = true;
+      },
+      onOpenAiSummary: () => {
+        this.openAiSummaryFromMoreSheet();
       },
       onOpenSponsorSubmit: () => {
         this.moreSheetOpen = false;
@@ -13603,8 +13818,8 @@ export struct PlayerPage {
                   compact: true,
                   floatingGlass: true,
                   inMaterialScope: true,
-                  scrollable: this.isCompactDualRight() || this.dualRightTabDisplay.length >= 3,
-                  sizePreset: this.isCompactDualRight() ? 'compact' : '',
+                  scrollable: this.shouldScrollDualRightTabs(),
+                  sizePreset: this.shouldUseCompactDualRightTabs() ? 'compact' : '',
                   onSelect: (id: string) => {
                     this.selectDualRightTab(id, true);
                   }
@@ -13687,8 +13902,8 @@ export struct PlayerPage {
                 compact: true,
                 floatingGlass: true,
                 inMaterialScope: true,
-                scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
-                sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
+                scrollable: this.shouldScrollSinglePanelTabs(),
+                sizePreset: this.shouldUseCompactPanelTabs() ? 'compact' : '',
                 onSelect: (id: string) => {
                   this.selectPanelTab(id, true);
                 }
@@ -13726,7 +13941,7 @@ export struct PlayerPage {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
                     .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                  if (!this.isCompactSplitPanel()) {
+                  if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
                     Text('发弹幕')
                       .fontSize(Tokens.fsCaption)
                       .fontWeight(FontWeight.Medium)
@@ -13734,11 +13949,11 @@ export struct PlayerPage {
                       .maxLines(1)
                   }
                 }
-                .width(this.isCompactSplitPanel() ? 36 : undefined)
+                .width(this.shouldCollapseSinglePanelDanmakuLabel() ? 36 : undefined)
                 .height(36)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(VerticalAlign.Center)
-                .padding(this.isCompactSplitPanel() ? 0 : { left: 11, right: 11 })
+                .padding(this.shouldCollapseSinglePanelDanmakuLabel() ? 0 : { left: 11, right: 11 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
                 .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
@@ -14448,8 +14663,8 @@ export struct PlayerPage {
             options: this.dualRightTabDisplay,
             selected: this.effectiveDualRightTab(),
             compact: true,
-            scrollable: this.isCompactDualRight() || this.dualRightTabDisplay.length >= 3,
-            sizePreset: this.isCompactDualRight() ? 'compact' : '',
+            scrollable: this.shouldScrollDualRightTabs(),
+            sizePreset: this.shouldUseCompactDualRightTabs() ? 'compact' : '',
             onSelect: (id: string) => {
               this.selectDualRightTab(id, true);
             }
@@ -14539,7 +14754,13 @@ export struct PlayerPage {
 
       Column() {
         if (this.dualRightTabDisplay.length <= 1) {
-          this.playerCommentTabContent(true)
+          if (this.dualRightTabDisplay.length === 1 && this.dualRightTabDisplay[0].id === 'ai') {
+            this.playerAiTabContent()
+          } else if (this.dualRightTabDisplay.length === 1 && this.dualRightTabDisplay[0].id === 'related') {
+            this.playerRelatedTabContent(true)
+          } else {
+            this.playerCommentTabContent(true)
+          }
         } else {
           Swiper(this.dualRightSwiperCtrl) {
             ForEach(this.dualRightTabDisplay, (tab: SegmentOption) => {
@@ -17075,8 +17296,8 @@ export struct PlayerPage {
                         options: this.panelTabDisplay,
                         selected: this.activeTab,
                         compact: true,
-                        scrollable: this.isCompactSplitPanel() || this.panelTabDisplay.length >= 4,
-                        sizePreset: (this.isCompactSplitPanel() || (this.panelWinW < 380 && this.panelTabDisplay.length >= 3)) ? 'compact' : '',
+                        scrollable: this.shouldScrollSinglePanelTabs(),
+                        sizePreset: this.shouldUseCompactPanelTabs() ? 'compact' : '',
                         onSelect: (id: string) => {
                           this.selectPanelTab(id, true);
                         }
@@ -17107,7 +17328,7 @@ export struct PlayerPage {
                           SymbolGlyph($r('sys.symbol.message'))
                             .fontSize(14)
                             .fontColor([Tokens.accent])
-                          if (!this.isCompactSplitPanel()) {
+                          if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
                             Text('发弹幕')
                               .fontSize(Tokens.fsCaption)
                               .fontWeight(FontWeight.Medium)
@@ -17115,11 +17336,11 @@ export struct PlayerPage {
                               .maxLines(1)
                           }
                         }
-                        .width(this.isCompactSplitPanel() ? 28 : undefined)
-                        .height(this.isCompactSplitPanel() ? 28 : undefined)
+                        .width(this.shouldCollapseSinglePanelDanmakuLabel() ? 28 : undefined)
+                        .height(this.shouldCollapseSinglePanelDanmakuLabel() ? 28 : undefined)
                         .justifyContent(FlexAlign.Center)
                         .alignItems(VerticalAlign.Center)
-                        .padding(this.isCompactSplitPanel()
+                        .padding(this.shouldCollapseSinglePanelDanmakuLabel()
                           ? { left: 0, right: 0, top: 0, bottom: 0 }
                           : { left: 10, right: 10, top: 6, bottom: 6 })
                         .borderRadius(Tokens.rPill)
@@ -17409,6 +17630,7 @@ export struct PlayerPage {
       }
       this.syncKeepScreenOnState(true);
       const shownCfg: AppSettings = PrefsStore.settings();
+      this.syncPanelTabsFromPrefs(shownCfg, true);
       this.autoRotateMode = resolveAutoRotateMode(shownCfg);
       this.autoRotateLargeScreenFs = shownCfg.autoRotateLargeScreenFullscreen;
       this.autoRotateReturnComments = shownCfg.autoRotateReturnComments;
