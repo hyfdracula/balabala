@@ -5,7 +5,7 @@ import { Haptics } from '../../common/Haptics';
 import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
-import { Motion } from '../../common/Motion';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -76,6 +76,7 @@ export struct SearchPage {
   @StorageLink('themeBg') themeBg: string = Tokens.bg;
   @StorageLink('searchResultImmersive') searchResultImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
 
@@ -98,6 +99,7 @@ export struct SearchPage {
   @State private loading: boolean = false;
   @State private errorMsg: string = '';
   @State private filterBarOpen: boolean = false;
+  @State private tabPopupOpen: boolean = false;
   @State private includeKw: string = '';
   @State private excludeKw: string = '';
   @State private immersiveHeaderH: number = 0;
@@ -142,6 +144,7 @@ export struct SearchPage {
   private rootBoxW: number = 0;
   private rootBoxH: number = 0;
   private pageNum: number = 1;
+  private filterBarScroller: Scroller = new Scroller();
   private suggestTimer: number = -1;
   private focusTimer: number = -1;
   private focusFallbackTimer: number = -1;
@@ -169,6 +172,7 @@ export struct SearchPage {
 
   aboutToDisappear(): void {
     this.pageDisposed = true;
+    this.tabPopupOpen = false;
     KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
     KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
     this.clearHeroTimers();
@@ -207,6 +211,7 @@ export struct SearchPage {
   }
 
   private handleBackTap(): void {
+    this.tabPopupOpen = false;
     if (this.pendingBackPop) {
       return;
     }
@@ -830,6 +835,7 @@ export struct SearchPage {
     }
     this.query = clean;
     this.suggestions = [];
+    this.tabPopupOpen = false;
     this.searched = true;
     this.loading = true;
     this.errorMsg = '';
@@ -1362,27 +1368,119 @@ export struct SearchPage {
     return this.filterBarOpen || this.includeKw !== '' || this.excludeKw !== '';
   }
 
+  private activeTabLabel(): string {
+    for (let i = 0; i < SEARCH_TABS.length; i++) {
+      if (SEARCH_TABS[i].id === this.activeTab) {
+        return SEARCH_TABS[i].label;
+      }
+    }
+    return '视频';
+  }
+
+  private tabSymbol(id: string): Resource {
+    if (id === 'bangumi') {
+      return $r('sys.symbol.film');
+    }
+    if (id === 'live') {
+      return $r('sys.symbol.TV_tv');
+    }
+    if (id === 'up') {
+      return $r('sys.symbol.person');
+    }
+    return $r('sys.symbol.play_video');
+  }
+
+  private tabCountDesc(id: string): string {
+    if (this.loading && this.videos.length === 0 && this.bangumis.length === 0 && this.lives.length === 0 && this.ups.length === 0) {
+      return '';
+    }
+    if (id === 'bangumi') {
+      return this.bangumis.length > 0 ? ('共 ' + String(this.bangumis.length) + ' 部番剧或影视') : '暂无相关番剧或影视';
+    }
+    if (id === 'live') {
+      return this.lives.length > 0 ? ('共 ' + String(this.lives.length) + ' 个开播直播间') : '暂无开播直播间';
+    }
+    if (id === 'up') {
+      return this.ups.length > 0 ? ('共 ' + String(this.ups.length) + ' 位相关 UP 主') : '暂无相关 UP 主';
+    }
+    return this.videos.length > 0 ? ('已加载 ' + String(this.videos.length) + ' 条视频') : '暂无相关视频';
+  }
+
+  @Builder
+  searchTabPopupBuilder() {
+    Column({ space: 4 }) {
+      ForEach(SEARCH_TABS, (opt: SegmentOption) => {
+        Row({ space: 10 }) {
+          SymbolGlyph(this.tabSymbol(opt.id))
+            .fontSize(16)
+            .fontColor([this.activeTab === opt.id
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : (this.themeDark ? Tokens.dim : Tokens.dim)])
+
+          Column({ space: 2 }) {
+            Text(opt.label)
+              .fontSize(Tokens.fsBody)
+              .fontWeight(this.activeTab === opt.id ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.activeTab === opt.id
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : (this.themeDark ? Tokens.fg : Tokens.fg))
+            if (this.tabCountDesc(opt.id) !== '') {
+              Text(this.tabCountDesc(opt.id))
+                .fontSize(11)
+                .fontColor(this.themeDark ? Tokens.dim2 : Tokens.dim2)
+                .maxLines(1)
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+
+          if (this.activeTab === opt.id) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(15)
+              .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+              .symbolEffect(Motion.bounceEffect(EffectDirection.UP), true)
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(this.activeTab === opt.id ? Tokens.accentSoft : Color.Transparent)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+        .onClick(() => {
+          Haptics.tick();
+          this.activeTab = opt.id;
+          if (opt.id !== 'video') {
+            this.filterBarOpen = false;
+          }
+          this.tabPopupOpen = false;
+        })
+      }, (opt: SegmentOption) => opt.id)
+    }
+    .width(214)
+    .padding(6)
+  }
+
   /**
    * 按当前实际展示行数动态匹配 NavDestination.title 高度：
-   * - 未搜索态仅保留单行高度，避免标题栏容器遮挡下方搜索历史 / 搜索发现点击热区；
-   * - 搜索后按「分类胶囊 / 视频筛选条 / 词过滤展开态」精确扩展，确保所有悬浮液态玻璃胶囊完整落在原生材质与交互热区内。
+   * - 未搜索态与非视频结果态仅保留单行搜索栏（结果分类已收拢至搜索框左侧下拉切换），避免多出一行冗余胶囊；
+   * - 视频结果态按「排序时长筛选条 / 词过滤展开态」精确扩展，确保悬浮液态玻璃胶囊完整落在原生材质与交互热区内。
    */
   private searchTitleH(): number {
     if (!this.searched) {
       return FloatingBarSpec.titleH(this.topInset, false);
     }
     if (this.activeTab === 'video') {
-      return this.topInset + (this.filterBarOpen ? 190 : 146);
+      return this.topInset + (this.filterBarOpen ? 148 : 104);
     }
-    return this.topInset + 104;
+    return FloatingBarSpec.titleH(this.topInset, false);
   }
 
   /** 搜索结果列表顶部起始留白（静止时贴合悬浮液态玻璃栏下方，上滑时无缝穿透全部标签与状态栏） */
   private resultTopPad(): number {
     if (this.activeTab === 'video') {
-      return this.topInset + (this.filterBarOpen ? 188 : 144);
+      return this.topInset + (this.filterBarOpen ? 144 : 100);
     }
-    return this.topInset + 102;
+    return this.topInset + 58;
   }
 
   @Builder
@@ -1409,25 +1507,75 @@ export struct SearchPage {
           }
         })
 
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(16)
-            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+        Row({ space: this.searched ? 6 : 8 }) {
+          if (this.searched) {
+            Row({ space: 3 }) {
+              Text(this.activeTabLabel())
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .maxLines(1)
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(10)
+                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+                .rotate({ angle: this.tabPopupOpen ? 180 : 0 })
+                .animation({ duration: 180, curve: Motion.std })
+            }
+            .height(28)
+            .padding({ left: 2, right: 4 })
+            .borderRadius(Tokens.rPill)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              Haptics.tick();
+              this.blurSearchInput();
+              this.tabPopupOpen = !this.tabPopupOpen;
+            })
+            .bindPopup(
+              this.tabPopupOpen,
+              Mat.popupOpts(
+                this.hdsOn,
+                () => { this.searchTabPopupBuilder(); },
+                Placement.BottomLeft,
+                { x: -10, y: 10 },
+                (visible: boolean) => { this.tabPopupOpen = visible; },
+                18,
+                Motion.popupMenuTransition(this.motionMode, false)
+              )
+            )
+
+            Row()
+              .width(1)
+              .height(14)
+              .backgroundColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .opacity(0.28)
+          } else {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+          }
 
           TextInput({ text: this.query, placeholder: '搜索或粘贴 BV / av / b23.tv / ss 链接...' })
             .id('balabala_search_input')
             .layoutWeight(1)
             .height(38)
+            .padding({ left: 2, right: 2 })
             .fontSize(Tokens.fsBody)
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
             .backgroundColor(Color.Transparent)
             .enterKeyType(EnterKeyType.Search)
             .defaultFocus(this.autoFocusInput)
+            .onEditChange((isEditing: boolean) => {
+              if (isEditing && this.tabPopupOpen) {
+                this.tabPopupOpen = false;
+              }
+            })
             .onChange((v: string) => {
               this.query = v;
               if (v.trim() === '') {
                 this.searched = false;
+                this.tabPopupOpen = false;
                 this.suggestions = [];
               } else if (!this.searched) {
                 this.scheduleSuggest(v);
@@ -1446,6 +1594,7 @@ export struct SearchPage {
                 Haptics.tap();
                 this.query = '';
                 this.searched = false;
+                this.tabPopupOpen = false;
                 this.suggestions = [];
               })
           }
@@ -1473,28 +1622,10 @@ export struct SearchPage {
       .hitTestBehavior(HitTestMode.Transparent)
       .alignItems(VerticalAlign.Center)
 
-      // 搜索后一级结果分类胶囊（视频 / 番剧 / 直播 / UP 主）：对齐首页一级界面完全悬浮通透液态玻璃
-      if (this.searched) {
-        Row() {
-          SlidingSegment({
-            options: SEARCH_TABS,
-            selected: this.activeTab,
-            compact: true,
-            floatingGlass: true,
-            onSelect: (id: string) => {
-              this.activeTab = id;
-            }
-          })
-        }
-        .width('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
-        .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
-      }
-
       // 视频排序 / 时长 / 词过滤悬浮液态玻璃条（对齐首页子分区横向液态玻璃胶囊）
       if (this.searched && this.activeTab === 'video') {
         Row() {
-          Scroll() {
+          Scroll(this.filterBarScroller) {
             Row({ space: 2 }) {
               ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
                 Text(o.label)
@@ -1995,9 +2126,10 @@ export struct SearchPage {
                     }
                   }, (item: VideoCardItem) => item.id)
                 }
+                .padding({ top: this.filterBarOpen ? 44 : 0 })
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
-              .contentStartOffset(this.resultTopPad())
+              .contentStartOffset(this.topInset + 100)
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
@@ -2273,11 +2405,13 @@ export struct SearchPage {
       KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
       KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
       this.pendingBackPop = false;
+      this.tabPopupOpen = false;
       this.clearBackPopTimer();
     })
     .onHidden(() => {
       KeyboardShortcuts.unregisterBackHandler(this.shortcutId);
       KeyboardShortcuts.unregisterSearchFocusHandler(this.shortcutId);
+      this.tabPopupOpen = false;
     })
     .onShown(() => {
       this.pageShown = true;
