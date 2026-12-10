@@ -49,6 +49,13 @@ export struct WhisperChatPage {
     const list: WhisperMessageItem[] = await BiliUserApi.fetchWhisperMessages(this.param.talkerId);
     this.messages = list;
     this.loading = false;
+    if (this.param.talkerId > 0) {
+      void BiliUserApi.ackWhisperSession(
+        this.param.talkerId,
+        this.param.maxSeqno ?? '',
+        this.param.sessionType ?? 1
+      );
+    }
     setTimeout(() => {
       try {
         this.scroller.scrollEdge(Edge.Bottom);

@@ -20,6 +20,7 @@ import { avToBv } from '../../core/net/Md5';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoDetailPreview } from './VideoDetailPreviewHost';
 
 /** 视频信息流卡片负反馈原因 */
 export type VideoNotInterestedReason = 'content' | 'watched' | 'zone' | 'up';
@@ -261,6 +262,7 @@ export struct VideoCoverMoreButton {
   };
   @Prop hideWatchLater: boolean = false;
   @Prop compact: boolean = false;
+  @Prop inlineTone: boolean = false;
   onWatchLater: ((item: VideoCardItem) => void) | null = null;
   onOpenUp: ((item: VideoCardItem) => void) | null = null;
   onBlockUp: ((item: VideoCardItem) => void) | null = null;
@@ -494,12 +496,14 @@ export struct VideoCoverMoreButton {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
         .fontSize(this.compact ? 12 : 14)
-        .fontColor(['#F2FFFFFF'])
+        .fontColor([this.inlineTone ? Tokens.dim2 : '#F2FFFFFF'])
     }
-    .width(this.compact ? 24 : 28)
-    .height(this.compact ? 24 : 28)
-    .borderRadius(this.compact ? 12 : 14)
-    .backgroundColor('#73000000')
+    .width(this.inlineTone ? (this.compact ? 22 : 24) : (this.compact ? 24 : 28))
+    .height(this.inlineTone ? (this.compact ? 20 : 22) : (this.compact ? 24 : 28))
+    .borderRadius(this.inlineTone ? Tokens.rSm : (this.compact ? 12 : 14))
+    .backgroundColor(this.inlineTone ? Color.Transparent : '#73000000')
+    .flexShrink(0)
+    .accessibilityText('更多操作')
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
     .onClick(() => {
       Haptics.tap();
@@ -597,6 +601,7 @@ export struct MorphVideoCard {
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
+  private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   aboutToAppear(): void {
@@ -983,6 +988,84 @@ export struct MorphVideoCard {
     Toast.ok(msg);
   }
 
+  private openDetailPreview(): void {
+    this.lastLongPressAt = Date.now();
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    VideoDetailPreview.open({
+      item: this.item,
+      hideWatchLater: this.hideWatchLater,
+      onPlay: (v: VideoCardItem) => {
+        this.onOpen(v, this.geoKey());
+      },
+      onWatchLater: this.onWatchLater !== null ? (v: VideoCardItem) => {
+        if (this.onWatchLater !== null) {
+          this.onWatchLater(v);
+        }
+      } : undefined,
+      onOpenUp: this.onOpenUp !== null ? (v: VideoCardItem) => {
+        if (this.onOpenUp !== null) {
+          this.onOpenUp(v);
+        }
+      } : undefined,
+      onBlockUp: this.onBlockUp !== null ? (v: VideoCardItem) => {
+        if (this.onBlockUp !== null) {
+          this.onBlockUp(v);
+        }
+      } : undefined,
+      onNotInterested: this.onNotInterested !== null ? (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+        if (this.onNotInterested !== null) {
+          this.onNotInterested(v, reason);
+        }
+      } : undefined
+    });
+  }
+
+  private showListStatsRow(): boolean {
+    return this.layoutMode === 'list' && !this.item.isLive &&
+      (this.item.viewCount > 0 || this.item.danmakuCount > 0);
+  }
+
+  @Builder
+  cardBottomMoreBtn() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+        .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
+        .maxFontScale(1.15)
+        .fontColor([Tokens.dim2])
+    }
+    .width(this.layoutMode === 'grid3' ? 20 : 24)
+    .height(this.layoutMode === 'grid3' ? 20 : 22)
+    .borderRadius(Tokens.rSm)
+    .flexShrink(0)
+    .accessibilityText('更多操作')
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      Haptics.tap();
+      this.dislikeMenuOpen = false;
+      this.menuOpen = true;
+    })
+    .bindPopup(
+      this.menuOpen,
+      Mat.popupOpts(
+        this.hdsOn,
+        () => {
+          this.moreMenuBuilder();
+        },
+        Placement.BottomRight,
+        { x: 0, y: 4 },
+        (visible: boolean) => {
+          this.menuOpen = visible;
+          if (!visible) {
+            this.dislikeMenuOpen = false;
+          }
+        },
+        16,
+        Motion.popupMenuTransition(this.motionMode, true)
+      )
+    )
+  }
+
   @Builder
   moreMenuBuilder() {
     Column({ space: 2 }) {
@@ -1290,44 +1373,6 @@ export struct MorphVideoCard {
             })
             .hitTestBehavior(HitTestMode.None)
           }
-
-          // 统一视频封面右上角三点操作钮（全布局一致：含稍后再看 / 竖屏连刷 / 复制链接 / 屏蔽 UP）
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-              .fontSize(this.layoutMode === 'grid3' ? 11.5 : 13.5)
-              .maxFontScale(1.15)
-              .fontColor(['#F2FFFFFF'])
-          }
-          .width(this.layoutMode === 'grid3' ? 22 : 26)
-          .height(this.layoutMode === 'grid3' ? 22 : 26)
-          .borderRadius(this.layoutMode === 'grid3' ? 11 : 13)
-          .backgroundColor('#73000000')
-          .position({ right: this.layoutMode === 'grid3' ? 4 : 6, top: this.layoutMode === 'grid3' ? 4 : 6 })
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .onClick(() => {
-            Haptics.tap();
-            this.dislikeMenuOpen = false;
-            this.menuOpen = true;
-          })
-          .bindPopup(
-            this.menuOpen,
-            Mat.popupOpts(
-              this.hdsOn,
-              () => {
-                this.moreMenuBuilder();
-              },
-              Placement.BottomRight,
-              { x: 0, y: 4 },
-              (visible: boolean) => {
-                this.menuOpen = visible;
-                if (!visible) {
-                  this.dislikeMenuOpen = false;
-                }
-              },
-              16,
-              Motion.popupMenuTransition(this.motionMode, true)
-            )
-          )
         }
         .id(this.heroCoverId)
         .position({
@@ -1415,12 +1460,16 @@ export struct MorphVideoCard {
                   .fontSize(11)
                   .fontColor(Tokens.dim2)
               }
+
+              if (!this.showListStatsRow()) {
+                this.cardBottomMoreBtn()
+              }
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
-            if (this.layoutMode === 'list' && !this.item.isLive && (this.item.viewCount > 0 || this.item.danmakuCount > 0)) {
-              Row({ space: 8 }) {
+            if (this.showListStatsRow()) {
+              Row({ space: 6 }) {
                 if (this.item.viewCount > 0) {
                   Row({ space: 2.5 }) {
                     SymbolGlyph($r('sys.symbol.play_circle'))
@@ -1460,7 +1509,10 @@ export struct MorphVideoCard {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .textAlign(TextAlign.End)
                     .layoutWeight(1)
+                } else {
+                  Blank()
                 }
+                this.cardBottomMoreBtn()
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
@@ -1474,16 +1526,16 @@ export struct MorphVideoCard {
           x: this.layoutMode === 'list' ? (this.listCoverW() + 20) : 0,
           y: this.layoutMode === 'list' ? 10 : this.currentRect().coverH
         })
-        .width(this.layoutMode === 'list' ? Math.max(100, this.currentRect().w - this.listCoverW() - 30) : this.currentRect().w)
+        .width(this.layoutMode === 'list' ? Math.max(100, this.currentRect().w - this.listCoverW() - 26) : this.currentRect().w)
         .height(this.currentRect().infoH)
         .padding(
           this.layoutMode === 'list'
             ? { left: 0, right: 0, top: 0, bottom: 0 }
             : (this.layoutMode === 'large'
-              ? { left: 12, right: 10, top: 10, bottom: 10 }
+              ? { left: 12, right: 6, top: 10, bottom: 8 }
               : (this.layoutMode === 'grid3'
-                ? { left: 6, right: 6, top: 6, bottom: 6 }
-                : { left: 9, right: 8, top: 8, bottom: 8 }))
+                ? { left: 6, right: 2, top: 6, bottom: 5 }
+                : { left: 9, right: 4, top: 8, bottom: 6 }))
         )
         .alignItems(VerticalAlign.Top)
         .animation(this.morphAnim())
@@ -1535,14 +1587,16 @@ export struct MorphVideoCard {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
-            this.dislikeMenuOpen = false;
-            this.menuOpen = true;
+            this.openDetailPreview();
           })
       )
       .onTouch((ev: TouchEvent) => {
         this.handleCardTouch(ev);
       })
       .onClick(() => {
+        if ((Date.now() - this.lastLongPressAt) < 420) {
+          return;
+        }
         this.touchWarmed = false;
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
@@ -1613,6 +1667,7 @@ export struct VideoCardView {
   private touchDownX: number = 0;
   private touchDownY: number = 0;
   private touchWarmed: boolean = false;
+  private lastLongPressAt: number = 0;
   private readonly heroCoverId: string = HeroTransition.allocId('mvc');
 
   aboutToAppear(): void {
@@ -1868,6 +1923,79 @@ export struct VideoCardView {
     const msg: string = applyVideoNotInterested(this.item, reason);
     Haptics.soft();
     Toast.ok(msg);
+  }
+
+  private openDetailPreview(): void {
+    this.lastLongPressAt = Date.now();
+    this.menuOpen = false;
+    this.dislikeMenuOpen = false;
+    VideoDetailPreview.open({
+      item: this.item,
+      hideWatchLater: this.hideWatchLater,
+      onPlay: (v: VideoCardItem) => {
+        this.onOpen(v, this.geoKey());
+      },
+      onWatchLater: this.onWatchLater !== null ? (v: VideoCardItem) => {
+        if (this.onWatchLater !== null) {
+          this.onWatchLater(v);
+        }
+      } : undefined,
+      onOpenUp: this.onOpenUp !== null ? (v: VideoCardItem) => {
+        if (this.onOpenUp !== null) {
+          this.onOpenUp(v);
+        }
+      } : undefined,
+      onBlockUp: this.onBlockUp !== null ? (v: VideoCardItem) => {
+        if (this.onBlockUp !== null) {
+          this.onBlockUp(v);
+        }
+      } : undefined,
+      onNotInterested: this.onNotInterested !== null ? (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+        if (this.onNotInterested !== null) {
+          this.onNotInterested(v, reason);
+        }
+      } : undefined
+    });
+  }
+
+  @Builder
+  cardBottomMoreBtn(compact: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+        .fontSize(compact ? 11.5 : 13.5)
+        .maxFontScale(1.15)
+        .fontColor([Tokens.dim2])
+    }
+    .width(compact ? 20 : 24)
+    .height(compact ? 20 : 22)
+    .borderRadius(Tokens.rSm)
+    .flexShrink(0)
+    .accessibilityText('更多操作')
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
+    .onClick(() => {
+      Haptics.tap();
+      this.dislikeMenuOpen = false;
+      this.menuOpen = true;
+    })
+    .bindPopup(
+      this.menuOpen,
+      Mat.popupOpts(
+        this.hdsOn,
+        () => {
+          this.moreMenuBuilder();
+        },
+        Placement.BottomRight,
+        { x: 0, y: 4 },
+        (visible: boolean) => {
+          this.menuOpen = visible;
+          if (!visible) {
+            this.dislikeMenuOpen = false;
+          }
+        },
+        16,
+        Motion.popupMenuTransition(this.motionMode, true)
+      )
+    )
   }
 
   @Builder
@@ -2209,43 +2337,6 @@ export struct VideoCardView {
         })
         .hitTestBehavior(HitTestMode.None)
       }
-
-      // 统一视频封面右上角三点操作钮（点击打开稍后再看 / 竖屏连刷 / 复制链接等菜单）
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
-          .fontSize(this.columns >= 3 ? 11.5 : 13.5)
-          .fontColor(['#F2FFFFFF'])
-      }
-      .width(this.columns >= 3 ? 22 : 26)
-      .height(this.columns >= 3 ? 22 : 26)
-      .borderRadius(this.columns >= 3 ? 11 : 13)
-      .backgroundColor('#73000000')
-      .position({ right: this.columns >= 3 ? 4 : 6, top: this.columns >= 3 ? 4 : 6 })
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-      .onClick(() => {
-        Haptics.tap();
-        this.dislikeMenuOpen = false;
-        this.menuOpen = true;
-      })
-      .bindPopup(
-        this.menuOpen,
-        Mat.popupOpts(
-          this.hdsOn,
-          () => {
-            this.moreMenuBuilder();
-          },
-          Placement.BottomRight,
-          { x: 0, y: 4 },
-          (visible: boolean) => {
-            this.menuOpen = visible;
-            if (!visible) {
-              this.dislikeMenuOpen = false;
-            }
-          },
-          16,
-          Motion.popupMenuTransition(this.motionMode, true)
-        )
-      )
     }
     .width('100%')
   }
@@ -2318,6 +2409,8 @@ export struct VideoCardView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
+
+              this.cardBottomMoreBtn(false)
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -2326,7 +2419,7 @@ export struct VideoCardView {
           .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding({ left: 12, right: 10, top: 10, bottom: 12 })
+        .padding({ left: 12, right: 6, top: 10, bottom: 10 })
         .alignItems(VerticalAlign.Top)
       }
       .width('100%')
@@ -2352,14 +2445,16 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
-            this.dislikeMenuOpen = false;
-            this.menuOpen = true;
+            this.openDetailPreview();
           })
       )
       .onTouch((ev: TouchEvent) => {
         this.handleCardTouch(ev);
       })
       .onClick(() => {
+        if ((Date.now() - this.lastLongPressAt) < 420) {
+          return;
+        }
         this.touchWarmed = false;
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
@@ -2449,7 +2544,10 @@ export struct VideoCardView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
+            } else {
+              Blank()
             }
+            this.cardBottomMoreBtn(this.compactList)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -2482,14 +2580,16 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
-            this.dislikeMenuOpen = false;
-            this.menuOpen = true;
+            this.openDetailPreview();
           })
       )
       .onTouch((ev: TouchEvent) => {
         this.handleCardTouch(ev);
       })
       .onClick(() => {
+        if ((Date.now() - this.lastLongPressAt) < 420) {
+          return;
+        }
         this.touchWarmed = false;
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);
@@ -2542,6 +2642,8 @@ export struct VideoCardView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+
+            this.cardBottomMoreBtn(this.columns >= 3)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -2549,9 +2651,9 @@ export struct VideoCardView {
         .width('100%')
         .padding({
           left: this.columns >= 3 ? 6 : 9,
-          right: this.columns >= 3 ? 6 : 8,
+          right: this.columns >= 3 ? 2 : 4,
           top: this.columns >= 3 ? 6 : 8,
-          bottom: this.columns >= 3 ? 7 : 9
+          bottom: this.columns >= 3 ? 6 : 7
         })
         .alignItems(HorizontalAlign.Start)
       }
@@ -2578,14 +2680,16 @@ export struct VideoCardView {
         LongPressGesture({ repeat: false, duration: 420 })
           .onAction(() => {
             Haptics.long();
-            this.dislikeMenuOpen = false;
-            this.menuOpen = true;
+            this.openDetailPreview();
           })
       )
       .onTouch((ev: TouchEvent) => {
         this.handleCardTouch(ev);
       })
       .onClick(() => {
+        if ((Date.now() - this.lastLongPressAt) < 420) {
+          return;
+        }
         this.touchWarmed = false;
         if (!this.item.isLive && this.item.bvid !== '') {
           PlayPreloadCache.warmVideo(this.item.bvid, this.item.cid);

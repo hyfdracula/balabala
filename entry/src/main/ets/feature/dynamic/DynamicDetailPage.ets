@@ -40,6 +40,7 @@ import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicReserveCard } from './DynamicReserveCard';
 
 /**
@@ -116,6 +117,7 @@ export struct DynamicDetailPage {
   private readonly aiSubScopeKey: string = 'dynd_sub_' + String(Date.now());
   private readonly shortcutId: string = KeyboardShortcuts.allocId('dynd');
   private lastCommentLinkTapAt: number = 0;
+  private lastVideoLongPressAt: number = 0;
 
   // 转发动态半模态
   @State private repostSheetOpen: boolean = false;
@@ -1701,10 +1703,6 @@ export struct DynamicDetailPage {
                             ChargeCoverBadge({ compact: false })
                           }
                           Blank()
-                          VideoCoverMoreButton({
-                            item: this.dynVideoCard(),
-                            compact: false
-                          })
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Top)
@@ -1777,11 +1775,21 @@ export struct DynamicDetailPage {
                     }
                     .width('100%')
 
-                    Text(this.dyn.videoTitle)
-                      .fontSize(Tokens.fsBody)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.fg)
-                      .width('100%')
+                    Row({ space: 6 }) {
+                      Text(this.dyn.videoTitle)
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.fg)
+                        .layoutWeight(1)
+
+                      VideoCoverMoreButton({
+                        item: this.dynVideoCard(),
+                        compact: false,
+                        inlineTone: true
+                      })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Bottom)
                   }
                   .width('100%')
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
@@ -1794,7 +1802,29 @@ export struct DynamicDetailPage {
                       }
                     }
                   })
+                  .gesture(
+                    LongPressGesture({ repeat: false, duration: 420 })
+                      .onAction(() => {
+                        if (this.dyn.videoBvid === '') {
+                          return;
+                        }
+                        this.lastVideoLongPressAt = Date.now();
+                        Haptics.tap();
+                        VideoDetailPreview.open({
+                          item: this.dynVideoCard(),
+                          onPlay: () => {
+                            this.openVideo(
+                              this.dyn.videoBvid, this.dyn.videoAid, this.dyn.videoTitle, this.dyn.videoCover,
+                              this.dyn.authorName, this.dyn.authorMid, this.dyn.authorFace
+                            );
+                          }
+                        });
+                      })
+                  )
                   .onClick(() => {
+                    if ((Date.now() - this.lastVideoLongPressAt) < 600) {
+                      return;
+                    }
                     HeroTransition.captureForPlayer(
                       this.getUIContext(),
                       'hl_dynd_v_' + this.dyn.id,

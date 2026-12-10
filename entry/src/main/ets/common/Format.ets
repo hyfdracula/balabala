@@ -3,6 +3,15 @@ import { pasteboard } from '@kit.BasicServicesKit';
 /**
  * 常用格式化与 B 站内容辅助工具（播放量、时长、相对时间、HTTPS 图片修复）。
  */
+export interface CommentTimestampPoint {
+  sec: number;
+  rawText: string;
+  label: string;
+  start: number;
+  end: number;
+  isRangeEnd: boolean;
+}
+
 export class Format {
   static count(n: number): string {
     if (!Number.isFinite(n) || n <= 0) {
@@ -228,18 +237,202 @@ export class Format {
     }
   }
 
+  private static cleanTimestampLabel(raw: string): string {
+    if (raw === '') {
+      return '';
+    }
+    let s: string = raw.replace(/\[[^\[\]\r\n]{1,16}\]/g, ' ');
+    s = s.replace(/^[\s:：\-–—~～·•、,，.。!！?？;；)\]】）]+/, '');
+    s = s.replace(/[\s:：\-–—~～·•、,，.。!！?？;；(\[【（]+$/, '');
+    s = s.replace(/\s+/g, ' ').trim();
+    if (s === '' || s === '到' || s === '至' || s === '和' || s === '与' || s === '空降' || /^\d+$/.test(s)) {
+      return '';
+    }
+    const chars: string[] = Array.from(s);
+    if (chars.length > 10) {
+      return chars.slice(0, 9).join('') + '…';
+    }
+    return s;
+  }
+
+  private static isTimestampBoundaryBefore(text: string, idx: number): boolean {
+    if (idx <= 0) {
+      return true;
+    }
+    const prev: string = text.charAt(idx - 1);
+    return !/[0-9A-Za-z_.:：/]/.test(prev);
+  }
+
+  private static isTimestampBoundaryAfter(text: string, endIdx: number): boolean {
+    if (endIdx >= text.length) {
+      return true;
+    }
+    const next: string = text.charAt(endIdx);
+    if (/[0-9A-Za-z_:：]/.test(next)) {
+      return false;
+    }
+    if (next === '.' && (endIdx + 1) < text.length && /\d/.test(text.charAt(endIdx + 1))) {
+      return false;
+    }
+    return true;
+  }
+
+  private static isInsideUrlRange(start: number, end: number, urlRanges: number[][]): boolean {
+    for (let i = 0; i < urlRanges.length; i++) {
+      if (start < urlRanges[i][1] && end > urlRanges[i][0]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 扫描文本中的全部有效时间点（支持半角 `:` 与全角 `：`、mm:ss 与 hh:mm:ss、时间区间如 `0：00-2：03 概览`）。
+   * 返回按原文顺序排列的全部命中区间，供富文本内联高亮点击与多空降点胶囊栏复用。
+   */
+  static scanTimestamps(text: string, maxDurationSec: number = 0): CommentTimestampPoint[] {
+    if (text === '' || (text.indexOf(':') < 0 && text.indexOf('：') < 0)) {
+      return [];
+    }
+    const urlRanges: number[][] = [];
+    const urlRe: RegExp = /(?:https?:\/\/|bilibili:\/\/)[^\s\u4e00-\u9fff]+/gi;
+    let um: RegExpExecArray | null = urlRe.exec(text);
+    while (um !== null) {
+      urlRanges.push([um.index, um.index + um[0].length]);
+      um = urlRe.exec(text);
+    }
+
+    const rawMatches: CommentTimestampPoint[] = [];
+    const re: RegExp = /(\d{1,3})[:：](\d{2})(?:[:：](\d{2}))?/g;
+    let m: RegExpExecArray | null = re.exec(text);
+    while (m !== null) {
+      const start: number = m.index;
+      const rawText: string = m[0];
+      const end: number = start + rawText.length;
+      if (Format.isTimestampBoundaryBefore(text, start) &&
+        Format.isTimestampBoundaryAfter(text, end) &&
+        !Format.isInsideUrlRange(start, end, urlRanges)) {
+        const hasHours: boolean = m[3] !== undefined && m[3] !== '';
+        let secTotal: number = -1;
+        if (hasHours) {
+          const h: number = Number(m[1]);
+          const min: number = Number(m[2]);
+          const sec: number = Number(m[3]);
+          if (m[1].length <= 2 && Number.isFinite(h) && Number.isFinite(min) && Number.isFinite(sec) &&
+            h >= 0 && h <= 99 && min >= 0 && min < 60 && sec >= 0 && sec < 60) {
+            secTotal = h * 3600 + min * 60 + sec;
+          }
+        } else {
+          const min: number = Number(m[1]);
+          const sec: number = Number(m[2]);
+          if (Number.isFinite(min) && Number.isFinite(sec) &&
+            min >= 0 && min <= 599 && sec >= 0 && sec < 60) {
+            secTotal = min * 60 + sec;
+          }
+        }
+        const upperLimit: number = maxDurationSec > 0 ? (maxDurationSec + 5) : 36000;
+        if (secTotal >= 0 && secTotal <= upperLimit) {
+          rawMatches.push({
+            sec: secTotal,
+            rawText: rawText,
+            label: '',
+            start: start,
+            end: end,
+            isRangeEnd: false
+          });
+        }
+      }
+      m = re.exec(text);
+    }
+
+    if (rawMatches.length === 0) {
+      return rawMatches;
+    }
+
+    // 识别同一行内的「起止时间区间」（如 0：00-2：03 概览），提取对应章节短标签
+    const rangeEndIdxOf: Map<number, number> = new Map<number, number>();
+    for (let i = 0; i < rawMatches.length - 1; i++) {
+      const cur: CommentTimestampPoint = rawMatches[i];
+      const next: CommentTimestampPoint = rawMatches[i + 1];
+      const between: string = text.substring(cur.end, next.start);
+      if (between.indexOf('\n') < 0 && between.indexOf('\r') < 0 &&
+        /^\s*[-–—~～至到]\s*$/.test(between) && next.sec >= cur.sec) {
+        next.isRangeEnd = true;
+        rangeEndIdxOf.set(i, i + 1);
+      }
+    }
+
+    for (let i = 0; i < rawMatches.length; i++) {
+      const cur: CommentTimestampPoint = rawMatches[i];
+      if (cur.isRangeEnd) {
+        continue;
+      }
+      const partnerIdx: number | undefined = rangeEndIdxOf.get(i);
+      const afterFrom: number = partnerIdx !== undefined ? rawMatches[partnerIdx].end : cur.end;
+      const nextMatchIdx: number = partnerIdx !== undefined ? (partnerIdx + 1) : (i + 1);
+      let lineEnd: number = text.indexOf('\n', afterFrom);
+      if (lineEnd < 0) {
+        lineEnd = text.length;
+      }
+      const afterBound: number = nextMatchIdx < rawMatches.length
+        ? Math.min(lineEnd, rawMatches[nextMatchIdx].start)
+        : lineEnd;
+      let label: string = Format.cleanTimestampLabel(text.substring(afterFrom, afterBound));
+
+      // 若时间点后面没有文案，尝试取同一行时间点前面的短标题（如「概览 0:00」）
+      if (label === '') {
+        let lineStart: number = text.lastIndexOf('\n', cur.start - 1);
+        lineStart = lineStart < 0 ? 0 : (lineStart + 1);
+        const prevBound: number = i > 0 ? Math.max(lineStart, rawMatches[i - 1].end) : lineStart;
+        const beforeRaw: string = text.substring(prevBound, cur.start)
+          .replace(/^\s*\d+[.、)\]]\s*/, '');
+        label = Format.cleanTimestampLabel(beforeRaw);
+      }
+      cur.label = label;
+    }
+
+    return rawMatches;
+  }
+
+  /**
+   * 提取评论中全部去重后的空降时间点（最多返回 60 个）。
+   * 对形如 `0：00-2：03 概览\n2：03-3：40 头皮检测` 的区间列表，自动按起点去重并保留对应段落标签。
+   */
+  static extractTimestamps(text: string, maxDurationSec: number = 0, maxCount: number = 60): CommentTimestampPoint[] {
+    const scanned: CommentTimestampPoint[] = Format.scanTimestamps(text, maxDurationSec);
+    if (scanned.length === 0) {
+      return [];
+    }
+    const nonRangeEnds: CommentTimestampPoint[] = [];
+    for (let i = 0; i < scanned.length; i++) {
+      if (!scanned[i].isRangeEnd) {
+        nonRangeEnds.push(scanned[i]);
+      }
+    }
+    const source: CommentTimestampPoint[] = nonRangeEnds.length > 0 ? nonRangeEnds : scanned;
+    const out: CommentTimestampPoint[] = [];
+    const idxBySec: Map<number, number> = new Map<number, number>();
+    for (let i = 0; i < source.length; i++) {
+      const pt: CommentTimestampPoint = source[i];
+      const existingIdx: number | undefined = idxBySec.get(pt.sec);
+      if (existingIdx !== undefined) {
+        if (out[existingIdx].label === '' && pt.label !== '') {
+          out[existingIdx] = pt;
+        }
+        continue;
+      }
+      idxBySec.set(pt.sec, out.length);
+      out.push(pt);
+      if (out.length >= maxCount) {
+        break;
+      }
+    }
+    return out;
+  }
+
   /** 提取评论中首个时间轴（如 03:45 或 1:02:30），无则返回 -1 */
-  static extractTimestampSec(text: string): number {
-    const m = text.match(/(?:(\d{1,2})[:：])?(\d{1,2})[:：](\d{2})/);
-    if (m === null) {
-      return -1;
-    }
-    const h: number = m[1] !== undefined && m[1] !== '' ? Number(m[1]) : 0;
-    const min: number = Number(m[2]);
-    const sec: number = Number(m[3]);
-    if (!Number.isFinite(h) || !Number.isFinite(min) || !Number.isFinite(sec) || sec >= 60) {
-      return -1;
-    }
-    return h * 3600 + min * 60 + sec;
+  static extractTimestampSec(text: string, maxDurationSec: number = 0): number {
+    const pts: CommentTimestampPoint[] = Format.extractTimestamps(text, maxDurationSec, 1);
+    return pts.length > 0 ? pts[0].sec : -1;
   }
 }

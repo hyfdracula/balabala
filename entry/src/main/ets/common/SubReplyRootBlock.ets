@@ -4,7 +4,7 @@ import { AiCommentTagBadge } from './AiContentLabel';
 import { CommentImageStrip } from './CommentPicHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
-import { RichEmoteText } from './RichEmoteText';
+import { CommentTimestampBar, RichEmoteText } from './RichEmoteText';
 import { Toast } from './Toast';
 import { Tokens } from './Tokens';
 import { CommentItem, CommentJumpLink } from './Types';
@@ -43,9 +43,12 @@ export struct SubReplyRootBlock {
   @Prop keyPrefix: string = 'subr_';
   @Prop forceGlass: boolean = false;
   @Prop canDelete: boolean = false;
+  @Prop enableTimestamps: boolean = false;
+  @Prop maxTimestampSec: number = 0;
 
   onOpenUpSpace?: (c: CommentItem) => void;
   onOpenLink?: (link: CommentJumpLink) => void;
+  onJumpTimestamp?: (sec: number, label?: string) => void;
   onDelete?: (c: CommentItem) => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -210,8 +213,28 @@ export struct SubReplyRootBlock {
             lineHeightVal: 20,
             enableLinks: true,
             jumpLinks: this.root.jumpLinks ?? [],
-            onLinkClick: this.onOpenLink
+            enableTimestamps: this.enableTimestamps,
+            maxTimestampSec: this.maxTimestampSec,
+            onLinkClick: this.onOpenLink,
+            onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
+              if (this.onJumpTimestamp !== undefined) {
+                this.onJumpTimestamp(sec, label);
+              }
+            } : undefined
           })
+
+          if (this.enableTimestamps && this.onJumpTimestamp !== undefined && Format.extractTimestampSec(this.root.content, this.maxTimestampSec) >= 0) {
+            CommentTimestampBar({
+              content: this.root.content,
+              maxDurationSec: this.maxTimestampSec,
+              compact: true,
+              onJump: (sec: number, label: string) => {
+                if (this.onJumpTimestamp !== undefined) {
+                  this.onJumpTimestamp(sec, label);
+                }
+              }
+            })
+          }
 
           if (this.root.images !== undefined && this.root.images.length > 0) {
             CommentImageStrip({

@@ -273,7 +273,8 @@ export interface AppSettings {
   wifiAudioQuality: number; // 30280 (最高/192K) | 30232 (132K) | 30216 (64K)
   cellularAudioQuality: number; // 30280 | 30232 | 30216
   liveQuality: number; // 10000 原画 | 400 蓝光 | 250 超清 | 150 高清 | 80 流畅
-  preferVideoCodec: string; // 'avc' | 'hevc' | 'av1'
+  preferVideoCodec: string; // 'auto' | 'avc' | 'hevc' | 'av1'
+  videoCodecAutoMigratedV2: boolean; // 一次性将历史默认 'avc' 迁移至智能 'auto'（4K/HDR 优先 HEVC，1080P 及以下优先 AVC）
   bufferDurationSec: number; // 3 | 5 | 8 | 15
   smartFastStart: boolean; // 低清秒开→无缝自动升清（DASH 多码率自适应起播）
   guest1080p: boolean;
@@ -560,7 +561,8 @@ export function defaultAppSettings(): AppSettings {
     wifiAudioQuality: 30280,
     cellularAudioQuality: 30232,
     liveQuality: 150,
-    preferVideoCodec: 'avc',
+    preferVideoCodec: 'auto',
+    videoCodecAutoMigratedV2: true,
     bufferDurationSec: 5,
     smartFastStart: true,
     guest1080p: true,
@@ -1523,7 +1525,17 @@ export class PrefsStore {
         out.wifiAudioQuality = mergeNum('wifiAudioQuality', def.wifiAudioQuality);
         out.cellularAudioQuality = mergeNum('cellularAudioQuality', def.cellularAudioQuality);
         out.liveQuality = mergeNum('liveQuality', def.liveQuality);
-        out.preferVideoCodec = mergeStr('preferVideoCodec', def.preferVideoCodec);
+        const rawCodec: string = mergeStr('preferVideoCodec', def.preferVideoCodec);
+        out.preferVideoCodec = (rawCodec === 'auto' || rawCodec === 'avc' || rawCodec === 'hevc' || rawCodec === 'av1')
+          ? rawCodec
+          : def.preferVideoCodec;
+        out.videoCodecAutoMigratedV2 = mergeBool('videoCodecAutoMigratedV2', false);
+        if (!out.videoCodecAutoMigratedV2) {
+          if (out.preferVideoCodec === 'avc') {
+            out.preferVideoCodec = 'auto';
+          }
+          out.videoCodecAutoMigratedV2 = true;
+        }
         out.bufferDurationSec = Math.max(2, Math.min(20, Math.floor(mergeNum('bufferDurationSec', def.bufferDurationSec))));
         out.smartFastStart = mergeBool('smartFastStart', def.smartFastStart);
         out.guest1080p = mergeBool('guest1080p', def.guest1080p);

@@ -1,4 +1,5 @@
 import { RichTextSegment, tokenizeRichText } from './CommentLinkHelper';
+import { CommentTimestampPoint, Format } from './Format';
 import { Haptics } from './Haptics';
 import { Tokens } from './Tokens';
 import { CommentJumpLink, EmoteItem, EmotePackage } from './Types';
@@ -20,7 +21,10 @@ export struct RichEmoteText {
   @Prop enableLinks: boolean = false;
   @Prop clickableLinks: boolean = true;
   @Prop jumpLinks: CommentJumpLink[] = [];
+  @Prop enableTimestamps: boolean = false;
+  @Prop maxTimestampSec: number = 0;
   onLinkClick?: (link: CommentJumpLink) => void;
+  onTimestampClick?: (sec: number, label: string) => void;
   @StorageLink('emoteMapRev') emoteMapRev: number = 0;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -34,7 +38,7 @@ export struct RichEmoteText {
     if (_rev < 0) {
       return [];
     }
-    return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks);
+    return tokenizeRichText(this.content, this.jumpLinks, this.enableLinks, this.enableTimestamps, this.maxTimestampSec);
   }
 
   private linkAccentColor(): string {
@@ -102,12 +106,27 @@ export struct RichEmoteText {
             .fontSize(this.fontSizeVal)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.linkAccentColor())
+        } else if (seg.segKind === 'time_text' && this.onTimestampClick !== undefined && seg.timeSec >= 0) {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.linkAccentColor())
+            .onClick(() => {
+              if (this.onTimestampClick !== undefined) {
+                this.onTimestampClick(seg.timeSec, seg.linkTitle);
+              }
+            })
+        } else if (seg.segKind === 'time_text') {
+          Span(seg.text)
+            .fontSize(this.fontSizeVal)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.linkAccentColor())
         } else {
           Span(seg.text)
             .fontSize(this.fontSizeVal)
             .fontColor(this.fontColorVal)
         }
-      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
+      }, (seg: RichTextSegment, idx: number) => idx + '_' + seg.segKind + '_' + seg.linkKind + '_' + seg.timeSec + '_' + seg.text + '_' + seg.url + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
     }
     .lineHeight(this.lineHeightVal)
     .maxLines(this.maxLinesVal > 0 ? this.maxLinesVal : 999)
@@ -204,5 +223,139 @@ export struct EmotePickerBar {
     .padding(10)
     .borderRadius(Tokens.rMd)
     .backgroundColor(Tokens.surface2)
+  }
+}
+
+/**
+ * 评论多空降时间点快捷跳转栏：
+ * - 单时间点展示简洁「空降至 mm:ss」胶囊；
+ * - 多时间点（如 0:00-2:03 概览、2:03-3:40 头皮检测 等章节列表）展示可横滑胶囊列表，支持标签摘要与当前已跳中状态高亮。
+ */
+@Component
+export struct CommentTimestampBar {
+  @Prop content: string = '';
+  @Prop maxDurationSec: number = 0;
+  @Prop compact: boolean = false;
+  @Prop @Watch('onExternalActiveChange') externalActiveSec: number = -1;
+  onJump: (sec: number, label: string) => void = () => {};
+
+  @State private lastJumpedSec: number = -1;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  aboutToAppear(): void {
+    if (this.externalActiveSec >= 0) {
+      this.lastJumpedSec = this.externalActiveSec;
+    }
+  }
+
+  private onExternalActiveChange(): void {
+    this.lastJumpedSec = this.externalActiveSec;
+  }
+
+  private points(): CommentTimestampPoint[] {
+    return Format.extractTimestamps(this.content, this.maxDurationSec);
+  }
+
+  private accentColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accent;
+    }
+    return Tokens.accent;
+  }
+
+  private accentSoftColor(): string {
+    const _d: boolean = this.themeDark;
+    const _a: number = this.accentRev;
+    if (_a < 0 && _d) {
+      return Tokens.accentSoft;
+    }
+    return Tokens.accentSoft;
+  }
+
+  build() {
+    Column() {
+      if (this.points().length === 1) {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.play_circle'))
+            .fontSize(this.compact ? 11 : 12)
+            .fontColor([this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor()])
+          Text('空降至 ' + Format.duration(this.points()[0].sec))
+            .fontSize(this.compact ? 10.5 : 11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.lastJumpedSec === this.points()[0].sec ? Tokens.accentInk : this.accentColor())
+        }
+        .id('comment_ts_single_pill')
+        .padding({ left: 8, right: 9, top: 3.5, bottom: 3.5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.lastJumpedSec === this.points()[0].sec ? this.accentColor() : this.accentSoftColor())
+        .alignItems(VerticalAlign.Center)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          const pt: CommentTimestampPoint = this.points()[0];
+          this.lastJumpedSec = pt.sec;
+          this.onJump(pt.sec, pt.label);
+        })
+      } else if (this.points().length > 1) {
+        Row({ space: 6 }) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.play_circle'))
+              .fontSize(this.compact ? 10.5 : 11.5)
+              .fontColor([this.accentColor()])
+            Text('空降 ' + this.points().length)
+              .fontSize(this.compact ? 10 : 10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.dim)
+              .maxLines(1)
+          }
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.points(), (pt: CommentTimestampPoint, idx: number) => {
+                Row({ space: 3 }) {
+                  Text(Format.duration(pt.sec))
+                    .fontSize(this.compact ? 10.5 : 11)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.lastJumpedSec === pt.sec ? Tokens.accentInk : this.accentColor())
+                    .maxLines(1)
+                  if (pt.label !== '') {
+                    Text(pt.label)
+                      .fontSize(this.compact ? 10 : 10.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.lastJumpedSec === pt.sec ? Tokens.accentInk : Tokens.fg)
+                      .opacity(this.lastJumpedSec === pt.sec ? 0.96 : 0.85)
+                      .maxLines(1)
+                  }
+                }
+                .id('comment_ts_pill_' + idx)
+                .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.lastJumpedSec === pt.sec ? this.accentColor() : this.accentSoftColor())
+                .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.lastJumpedSec = pt.sec;
+                  this.onJump(pt.sec, pt.label);
+                })
+              }, (pt: CommentTimestampPoint, idx: number) => idx + '_' + pt.sec + '_' + pt.label + '_' + (this.lastJumpedSec === pt.sec ? '1' : '0') + '_' + (this.themeDark ? 'd' : 'l') + '_' + this.accentRev)
+            }
+            .alignItems(VerticalAlign.Center)
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .layoutWeight(1)
+        }
+        .id('comment_ts_multi_bar')
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 }

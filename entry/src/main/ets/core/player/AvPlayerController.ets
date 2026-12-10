@@ -4332,14 +4332,51 @@ export class AvPlayerController {
     return bestBelow !== null ? bestBelow : lowestTrack;
   }
 
-  private codecPriorityScore(codecs: string, prefer: string, hdrCandidate: boolean): number {
-    if (this.matchesPreferredCodec(codecs, prefer)) {
-      return 100;
-    }
+  private isUhdTrack(t: VideoStreamTrack): boolean {
+    return t.id >= 120 || t.width >= 2560 || t.height >= 1440;
+  }
+
+  private codecPriorityScore(
+    codecs: string,
+    prefer: string,
+    hdrCandidate: boolean,
+    uhdCandidate: boolean = false
+  ): number {
     const low: string = codecs.toLowerCase().trim();
+    const isAvcLike: boolean = low.startsWith('avc');
     const isHevcLike: boolean = low.startsWith('hev') || low.startsWith('hvc') ||
       low.startsWith('dvh1') || low.startsWith('dvhe');
     const isAv1Like: boolean = low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
+
+    // 智能默认编码策略（对齐官方客户端）：4K/8K/HDR 优先 HEVC（码率减半、硬解缓冲翻倍、消除高码率卡顿），1080P 及以下优先 AVC 极速起播
+    if (prefer === 'auto' || prefer === '') {
+      if (hdrCandidate || uhdCandidate) {
+        if (isHevcLike) {
+          return 100;
+        }
+        if (isAvcLike) {
+          return 75;
+        }
+        if (isAv1Like) {
+          return 55;
+        }
+        return 30;
+      }
+      if (isAvcLike) {
+        return 100;
+      }
+      if (isHevcLike) {
+        return 85;
+      }
+      if (isAv1Like) {
+        return 55;
+      }
+      return 30;
+    }
+
+    if (this.matchesPreferredCodec(codecs, prefer)) {
+      return 100;
+    }
     if (hdrCandidate) {
       // 鸿蒙硬件解码对 10-bit HEVC HDR10/HLG/Vivid 兼容性最高，次选 AV1
       if (isHevcLike) {
@@ -4350,7 +4387,19 @@ export class AvPlayerController {
       }
       return 40;
     }
-    if (low.startsWith('avc')) {
+    if (uhdCandidate) {
+      if (isHevcLike) {
+        return 85;
+      }
+      if (isAvcLike) {
+        return 75;
+      }
+      if (isAv1Like) {
+        return 55;
+      }
+      return 30;
+    }
+    if (isAvcLike) {
       return 80;
     }
     if (isHevcLike) {
@@ -4406,7 +4455,7 @@ export class AvPlayerController {
       if (isHdrTrack(t) || isDolbyVisionTrack(t)) {
         continue;
       }
-      const sc: number = this.codecPriorityScore(t.codecs, preferCodec, false);
+      const sc: number = this.codecPriorityScore(t.codecs, preferCodec, false, this.isUhdTrack(t));
       if (bestSdr === null || t.id > bestSdr.id || (t.id === bestSdr.id && sc > bestSdrScore)) {
         bestSdr = t;
         bestSdrScore = sc;
@@ -4418,7 +4467,7 @@ export class AvPlayerController {
   private pickBestVideoTrack(
     tracks: VideoStreamTrack[],
     targetQn: number,
-    preferCodec: string = 'avc',
+    preferCodec: string = 'auto',
     allowAutoHdr: boolean = false,
     hdrEnabled: boolean = true
   ): VideoStreamTrack {
@@ -4466,7 +4515,7 @@ export class AvPlayerController {
     for (let i = 0; i < pool.length; i++) {
       const t: VideoStreamTrack = pool[i];
       if (t.id === effectiveQn && !(avoidHdr && isHdrTrack(t))) {
-        const sc: number = this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t));
+        const sc: number = this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t), this.isUhdTrack(t));
         if (sc > exactScore) {
           exactScore = sc;
           exactBest = t;
@@ -4487,7 +4536,7 @@ export class AvPlayerController {
       if (avoidHdr && isHdrTrack(t)) {
         continue;
       }
-      const sc: number = this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t));
+      const sc: number = this.codecPriorityScore(t.codecs, preferCodec, isHdrTrack(t), this.isUhdTrack(t));
       if (best === null || t.id > best.id || (t.id === best.id && sc > bestScore)) {
         best = t;
         bestScore = sc;
@@ -4509,8 +4558,8 @@ export class AvPlayerController {
         continue;
       }
       if (t.id < fallback.id || (t.id === fallback.id &&
-        this.codecPriorityScore(t.codecs, preferCodec, tHdr) >
-        this.codecPriorityScore(fallback.codecs, preferCodec, fbHdr))) {
+        this.codecPriorityScore(t.codecs, preferCodec, tHdr, this.isUhdTrack(t)) >
+        this.codecPriorityScore(fallback.codecs, preferCodec, fbHdr, this.isUhdTrack(fallback)))) {
         fallback = t;
       }
     }

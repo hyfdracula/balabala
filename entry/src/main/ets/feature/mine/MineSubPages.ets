@@ -39,6 +39,8 @@ import {
   FavFolderItem,
   FollowGroupItem,
   MessageFeedItem,
+  MessageFeedPageResult,
+  MessageUnreadCounts,
   OfflineCacheFolder,
   OfflineCacheItem,
   OfflineHubRouteParam,
@@ -59,7 +61,8 @@ import {
   LiveRoomBrief,
   LiveRoomsStatusBatchResult,
   RelationActionResult,
-  RelationsPageResult
+  RelationsPageResult,
+  WhisperSessionsResult
 } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
@@ -3244,9 +3247,15 @@ export struct MessagesPage {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
+  @StorageLink('msgUnreadReply') unreadReply: number = 0;
+  @StorageLink('msgUnreadAt') unreadAt: number = 0;
+  @StorageLink('msgUnreadLike') unreadLike: number = 0;
+  @StorageLink('mineUnreadMsg') mineUnreadMsg: number = 0;
 
   @State private tab: string = 'whisper';
   @State private tabDragProgress: number = -1;
+  @State private readFeedRev: number = 0;
   @State private sessions: WhisperSessionItem[] = [];
   @State private replyList: MessageFeedItem[] = [];
   @State private atList: MessageFeedItem[] = [];
@@ -3278,6 +3287,9 @@ export struct MessagesPage {
   private dragGuardTimer: number = -1;
   private lastLoggedIn: boolean = false;
   private suppressClickUntilMs: number = 0;
+  private readFeedItemIds: Set<string> = new Set<string>();
+  private visitedFeedTabs: Set<string> = new Set<string>();
+  private unreadFetchSeq: number = 0;
 
   // 快捷评论楼层查看与回复半模态（供“快捷回复”或无独立正文页的评论通知兜底使用）
   @State private threadSheetOpen: boolean = false;
@@ -3302,7 +3314,140 @@ export struct MessagesPage {
   aboutToAppear(): void {
     this.lastLoggedIn = BiliHttp.hasLoginCookie();
     this.tabSwiperInitIdx = this.tabIndexOf(this.tab);
+    void this.refreshUnreadCounts();
     this.ensureTabLoaded(this.tab);
+  }
+
+  private syncMineUnreadTotal(): void {
+    const total: number = Math.max(0, this.unreadWhisper) +
+      Math.max(0, this.unreadReply) +
+      Math.max(0, this.unreadAt) +
+      Math.max(0, this.unreadLike);
+    this.mineUnreadMsg = total;
+    AppStorage.setOrCreate('mineUnreadMsg', total);
+  }
+
+  private getTabUnread(kind: string): number {
+    if (kind === 'whisper') {
+      return this.unreadWhisper;
+    }
+    if (kind === 'reply') {
+      return this.unreadReply;
+    }
+    if (kind === 'at') {
+      return this.unreadAt;
+    }
+    if (kind === 'like') {
+      return this.unreadLike;
+    }
+    return 0;
+  }
+
+  private setTabUnread(kind: string, val: number): void {
+    const clean: number = Math.max(0, Math.floor(val));
+    if (kind === 'whisper') {
+      this.unreadWhisper = clean;
+      AppStorage.setOrCreate('msgUnreadWhisper', clean);
+    } else if (kind === 'reply') {
+      this.unreadReply = clean;
+      AppStorage.setOrCreate('msgUnreadReply', clean);
+    } else if (kind === 'at') {
+      this.unreadAt = clean;
+      AppStorage.setOrCreate('msgUnreadAt', clean);
+    } else if (kind === 'like') {
+      this.unreadLike = clean;
+      AppStorage.setOrCreate('msgUnreadLike', clean);
+    }
+    this.syncMineUnreadTotal();
+  }
+
+  private syncWhisperUnreadFromSessions(items: WhisperSessionItem[]): void {
+    let sum: number = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].unreadCount > 0) {
+        sum += Math.floor(items[i].unreadCount);
+      }
+    }
+    this.unreadWhisper = sum;
+    AppStorage.setOrCreate('msgUnreadWhisper', sum);
+    if (sum === 0) {
+      BiliUserApi.markMessageUnreadKindCleared('whisper');
+    }
+    this.syncMineUnreadTotal();
+  }
+
+  private clearFeedTabUnread(kind: string): number {
+    if (kind !== 'reply' && kind !== 'at' && kind !== 'like') {
+      return 0;
+    }
+    const prev: number = this.getTabUnread(kind);
+    this.visitedFeedTabs.add(kind);
+    if (prev > 0) {
+      BiliUserApi.markMessageUnreadKindCleared(kind);
+      this.setTabUnread(kind, 0);
+    }
+    return prev;
+  }
+
+  private markFeedItemRead(m: MessageFeedItem): void {
+    if (m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
+      this.readFeedItemIds.add(m.id);
+      this.readFeedRev += 1;
+    }
+  }
+
+  private async refreshUnreadCounts(): Promise<void> {
+    const seq: number = ++this.unreadFetchSeq;
+    if (!BiliHttp.hasLoginCookie()) {
+      this.unreadWhisper = 0;
+      this.unreadReply = 0;
+      this.unreadAt = 0;
+      this.unreadLike = 0;
+      AppStorage.setOrCreate('msgUnreadWhisper', 0);
+      AppStorage.setOrCreate('msgUnreadReply', 0);
+      AppStorage.setOrCreate('msgUnreadAt', 0);
+      AppStorage.setOrCreate('msgUnreadLike', 0);
+      this.syncMineUnreadTotal();
+      return;
+    }
+    const counts: MessageUnreadCounts = await BiliUserApi.fetchMessageUnreadCounts();
+    if (this.pageDisposed || seq !== this.unreadFetchSeq) {
+      return;
+    }
+    if (!this.loadedTabs.has('whisper')) {
+      this.unreadWhisper = counts.whisper;
+      AppStorage.setOrCreate('msgUnreadWhisper', counts.whisper);
+    } else {
+      let sum: number = 0;
+      for (let i = 0; i < this.sessions.length; i++) {
+        if (this.sessions[i].unreadCount > 0) {
+          sum += Math.floor(this.sessions[i].unreadCount);
+        }
+      }
+      this.unreadWhisper = sum;
+      AppStorage.setOrCreate('msgUnreadWhisper', sum);
+    }
+    const nextReply: number = this.visitedFeedTabs.has('reply') ? 0 : counts.reply;
+    const nextAt: number = this.visitedFeedTabs.has('at') ? 0 : counts.at;
+    const nextLike: number = this.visitedFeedTabs.has('like') ? 0 : counts.like;
+    this.unreadReply = nextReply;
+    this.unreadAt = nextAt;
+    this.unreadLike = nextLike;
+    AppStorage.setOrCreate('msgUnreadReply', nextReply);
+    AppStorage.setOrCreate('msgUnreadAt', nextAt);
+    AppStorage.setOrCreate('msgUnreadLike', nextLike);
+    this.syncMineUnreadTotal();
+  }
+
+  private activateTab(kind: string): void {
+    if (kind === 'reply' || kind === 'at' || kind === 'like') {
+      const prevUnread: number = this.clearFeedTabUnread(kind);
+      if (prevUnread > 0) {
+        void this.loadTab(kind, false, false, prevUnread);
+        return;
+      }
+    }
+    this.ensureTabLoaded(kind);
   }
 
   aboutToDisappear(): void {
@@ -3404,7 +3549,7 @@ export struct MessagesPage {
     void this.loadTab(kind, false);
   }
 
-  private async loadTab(kind: string, isPullRefresh: boolean, silent: boolean = false): Promise<void> {
+  private async loadTab(kind: string, isPullRefresh: boolean, silent: boolean = false, expectedUnread: number = 0): Promise<void> {
     const seq: number = (this.loadSeqs.get(kind) ?? 0) + 1;
     this.loadSeqs.set(kind, seq);
     this.loadingTabs.add(kind);
@@ -3433,25 +3578,57 @@ export struct MessagesPage {
 
     try {
       if (kind === 'whisper') {
-        const res: WhisperSessionItem[] = await BiliUserApi.fetchWhisperSessions();
+        const res: WhisperSessionsResult = await BiliUserApi.fetchWhisperSessionsResult();
         if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
           return;
         }
-        this.sessions = res;
+        if (res.ok) {
+          this.sessions = res.items;
+          this.syncWhisperUnreadFromSessions(res.items);
+        }
       } else {
-        const res: MessageFeedItem[] = await BiliUserApi.fetchMessages(kind);
+        const unreadHint: number = expectedUnread > 0 ? expectedUnread : this.getTabUnread(kind);
+        const page: MessageFeedPageResult = await BiliUserApi.fetchMessagesWithMeta(kind);
         if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
           return;
+        }
+        const items: MessageFeedItem[] = page.items;
+        if (unreadHint > 0 && items.length > 0) {
+          let marked: number = 0;
+          if (kind === 'like' && page.latestCount > 0) {
+            const cap: number = Math.min(items.length, page.latestCount);
+            for (let i = 0; i < cap; i++) {
+              items[i].isUnread = true;
+              marked += 1;
+            }
+          } else if (page.lastViewAt > 0) {
+            for (let i = 0; i < items.length; i++) {
+              if (items[i].timeSec > page.lastViewAt) {
+                items[i].isUnread = true;
+                marked += 1;
+              }
+            }
+          }
+          if (marked === 0) {
+            const cap: number = Math.min(items.length, unreadHint);
+            for (let i = 0; i < cap; i++) {
+              items[i].isUnread = true;
+            }
+          }
         }
         if (kind === 'reply') {
-          this.replyList = res;
+          this.replyList = items;
         } else if (kind === 'at') {
-          this.atList = res;
+          this.atList = items;
         } else {
-          this.likeList = res;
+          this.likeList = items;
         }
+        this.clearFeedTabUnread(kind);
       }
       this.loadedTabs.add(kind);
+      if (isPullRefresh) {
+        void this.refreshUnreadCounts();
+      }
     } finally {
       if (!this.pageDisposed && (this.loadSeqs.get(kind) ?? 0) === seq) {
         this.loadingTabs.delete(kind);
@@ -3473,7 +3650,7 @@ export struct MessagesPage {
       }
       this.tab = nextId;
     }
-    this.ensureTabLoaded(nextId);
+    this.activateTab(nextId);
   }
 
   private selectTabProgrammatically(nextId: string): void {
@@ -3482,6 +3659,9 @@ export struct MessagesPage {
     const curIdx: number = this.tabIndexOf(this.tab);
 
     if (this.tab === resolvedId) {
+      if (resolvedId !== 'whisper' && this.getTabUnread(resolvedId) > 0) {
+        this.activateTab(resolvedId);
+      }
       return;
     }
 
@@ -3490,7 +3670,7 @@ export struct MessagesPage {
     this.gestureSwipeActive = false;
     this.tab = resolvedId;
     this.tabSwiperInitIdx = targetIdx;
-    this.ensureTabLoaded(resolvedId);
+    this.activateTab(resolvedId);
 
     this.clearProgrammaticTimer();
     this.programmaticTargetIdx = targetIdx;
@@ -3653,6 +3833,7 @@ export struct MessagesPage {
 
   private async handleMessageClick(m: MessageFeedItem): Promise<void> {
     Haptics.tap();
+    this.markFeedItemRead(m);
     let res: ResolvedMessageTarget = resolveMessageTarget(m);
     if (this.navigateByResolved(m, res)) {
       return;
@@ -4305,7 +4486,13 @@ export struct MessagesPage {
     this.stack.pushPathByName('up_space', up);
   }
 
-  private openWhisperChat(talkerId: number, uname: string, face: string): void {
+  private openWhisperChat(
+    talkerId: number,
+    uname: string,
+    face: string,
+    sessionType: number = 1,
+    maxSeqno: string = ''
+  ): void {
     if (talkerId <= 0) {
       return;
     }
@@ -4313,9 +4500,44 @@ export struct MessagesPage {
     const wp: WhisperChatRouteParam = {
       talkerId: talkerId,
       uname: uname,
-      face: face
+      face: face,
+      sessionType: sessionType,
+      maxSeqno: maxSeqno
     };
     this.stack.pushPathByName('whisper_chat', wp);
+  }
+
+  private openWhisperSession(s: WhisperSessionItem): void {
+    if (s.talkerId <= 0) {
+      return;
+    }
+    const sType: number = s.sessionType ?? 1;
+    if (s.unreadCount > 0) {
+      BiliUserApi.markWhisperTalkerCleared(s.talkerId);
+      const updated: WhisperSessionItem[] = [];
+      for (let i = 0; i < this.sessions.length; i++) {
+        const cur: WhisperSessionItem = this.sessions[i];
+        if (cur.talkerId === s.talkerId && (cur.sessionType ?? 1) === sType) {
+          updated.push({
+            talkerId: cur.talkerId,
+            sessionType: cur.sessionType ?? 1,
+            uname: cur.uname,
+            face: cur.face,
+            lastMsg: cur.lastMsg,
+            lastTimeSec: cur.lastTimeSec,
+            unreadCount: 0,
+            topTs: cur.topTs ?? 0,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        } else {
+          updated.push(cur);
+        }
+      }
+      this.sessions = updated;
+      this.syncWhisperUnreadFromSessions(updated);
+      void BiliUserApi.ackWhisperSession(s.talkerId, s.maxSeqno ?? '', sType);
+    }
+    this.openWhisperChat(s.talkerId, s.uname, s.face, sType, s.maxSeqno ?? '');
   }
 
   private openRelatedVideo(bvid: string, title: string, cover: string): void {
@@ -4426,6 +4648,7 @@ export struct MessagesPage {
         }
       }
       this.sessions = updated;
+      this.syncWhisperUnreadFromSessions(updated);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       Haptics.success();
       Toast.ok('已标记为已读');
@@ -4460,6 +4683,7 @@ export struct MessagesPage {
       this.sessions = this.sessions.filter(
         (it: WhisperSessionItem) => !(it.talkerId === s.talkerId && (it.sessionType ?? 1) === sType)
       );
+      this.syncWhisperUnreadFromSessions(this.sessions);
       AppStorage.setOrCreate('mineAssetsTick', Date.now());
       Haptics.warn();
       Toast.ok('已删除该私信会话');
@@ -4825,7 +5049,8 @@ export struct MessagesPage {
                         .fontColor('#FFFFFF')
                         .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                         .borderRadius(999)
-                        .backgroundColor(Tokens.accent)
+                        .backgroundColor('#EF4444')
+                        .border({ width: 1.5, color: Tokens.surface })
                     }
                   }
 
@@ -4896,7 +5121,7 @@ export struct MessagesPage {
                   if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
                     return;
                   }
-                  this.openWhisperChat(s.talkerId, s.uname, s.face);
+                  this.openWhisperSession(s);
                 })
               }
             }, (s: WhisperSessionItem) => String(s.talkerId) + '_' + String(s.sessionType ?? 1) + '_' + String(s.topTs ?? 0) + '_' + String(s.unreadCount))
@@ -4940,32 +5165,49 @@ export struct MessagesPage {
         ForEach(items, (m: MessageFeedItem) => {
           ListItem() {
             Row({ space: 10 }) {
-              if (m.userAvatar !== '') {
-                Image(m.userAvatar)
+              Stack({ alignContent: Alignment.TopEnd }) {
+                if (m.userAvatar !== '') {
+                  Image(m.userAvatar)
+                    .width(40)
+                    .height(40)
+                    .borderRadius(20)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
+                        return;
+                      }
+                      this.markFeedItemRead(m);
+                      if (m.userMid > 0) {
+                        Haptics.tap();
+                        const up: UpSpaceRouteParam = { mid: m.userMid, name: m.userName, face: m.userAvatar };
+                        this.stack.pushPathByName('up_space', up);
+                      }
+                    })
+                } else {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.person_fill')).fontSize(18).fontColor([Tokens.dim2])
+                  }
                   .width(40)
                   .height(40)
                   .borderRadius(20)
-                  .objectFit(ImageFit.Cover)
                   .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
-                      return;
-                    }
-                    if (m.userMid > 0) {
-                      Haptics.tap();
-                      const up: UpSpaceRouteParam = { mid: m.userMid, name: m.userName, face: m.userAvatar };
-                      this.stack.pushPathByName('up_space', up);
-                    }
-                  })
-              } else {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.person_fill')).fontSize(18).fontColor([Tokens.dim2])
                 }
-                .width(40)
-                .height(40)
-                .borderRadius(20)
-                .backgroundColor(Tokens.surface2)
+
+                if (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
+                  Row()
+                    .id('msg_feed_unread_dot_' + m.id)
+                    .width(9)
+                    .height(9)
+                    .borderRadius(4.5)
+                    .backgroundColor('#EF4444')
+                    .border({ width: 1.5, color: Tokens.surface })
+                    .hitTestBehavior(HitTestMode.None)
+                }
               }
+              .width(40)
+              .height(40)
+              .flexShrink(0)
               Column({ space: 5 }) {
                 Row({ space: 6 }) {
                   Row({ space: 4 }) {
@@ -5050,6 +5292,7 @@ export struct MessagesPage {
                           return;
                         }
                         Haptics.tap();
+                        this.markFeedItemRead(m);
                         const resolved: ResolvedMessageTarget = resolveMessageTarget(m);
                         if (resolved.commentJump !== null) {
                           this.openQuickCommentDrawer(m, resolved.commentJump);
@@ -5120,7 +5363,7 @@ export struct MessagesPage {
               void this.handleMessageClick(m);
             })
           }
-        }, (m: MessageFeedItem) => m.id)
+        }, (m: MessageFeedItem) => m.id + '_' + (m.isUnread === true ? '1' : '0'))
       }
       .lanes(resolveListColumns(this.winWidthVp), 10)
       .width('100%')
@@ -5151,6 +5394,7 @@ export struct MessagesPage {
             selected: this.tab,
             dragProgress: this.tabDragProgress,
             compact: true,
+            badgeCounts: [this.unreadWhisper, this.unreadReply, this.unreadAt, this.unreadLike],
             onSelect: (id: string) => {
               this.selectTabProgrammatically(id);
             }
@@ -5274,9 +5518,15 @@ export struct MessagesPage {
             this.tabDragProgress = clampedProg;
           }
           if (off < -6 && (index + 1) < MSG_TABS.length) {
-            this.ensureTabLoaded(MSG_TABS[index + 1].id);
+            const nextId: string = MSG_TABS[index + 1].id;
+            if (nextId === 'whisper' || this.getTabUnread(nextId) <= 0) {
+              this.ensureTabLoaded(nextId);
+            }
           } else if (off > 6 && (index - 1) >= 0) {
-            this.ensureTabLoaded(MSG_TABS[index - 1].id);
+            const prevId: string = MSG_TABS[index - 1].id;
+            if (prevId === 'whisper' || this.getTabUnread(prevId) <= 0) {
+              this.ensureTabLoaded(prevId);
+            }
           }
         })
         .onAnimationStart((_fromIdx: number, targetIdx: number) => {
@@ -5356,9 +5606,15 @@ export struct MessagesPage {
       if (nowLoggedIn !== this.lastLoggedIn) {
         this.lastLoggedIn = nowLoggedIn;
         this.loadedTabs.clear();
+        this.visitedFeedTabs.clear();
+        this.readFeedItemIds.clear();
+        void this.refreshUnreadCounts();
         void this.loadTab(this.tab, false);
-      } else if (nowLoggedIn && this.tab === 'whisper' && this.loadedTabs.has('whisper')) {
-        void this.loadTab('whisper', false, true);
+      } else if (nowLoggedIn) {
+        if (this.tab === 'whisper' && this.loadedTabs.has('whisper')) {
+          void this.loadTab('whisper', false, true);
+        }
+        void this.refreshUnreadCounts();
       }
     })
     .onBackPressed(() => {

@@ -13,6 +13,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 import { DynamicReserveCard } from './DynamicReserveCard';
 
 export interface DynBucketEntry {
@@ -324,6 +325,7 @@ export struct DynamicFeedCard {
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
 
   private readonly heroPrefix: string = HeroTransition.allocId('dyn');
+  private lastVideoLongPressAt: number = 0;
 
   private curItem(): DynamicFeedItem {
     const _rev: number = this.dynItemRev;
@@ -817,12 +819,6 @@ export struct DynamicFeedCard {
                   ChargeCoverBadge({ compact: true })
                 }
                 Blank()
-                if (this.listMediaKind(item) === 'video') {
-                  VideoCoverMoreButton({
-                    item: this.toVideoCard(item),
-                    compact: true
-                  })
-                }
               }
               .width('100%')
               .hitTestBehavior(HitTestMode.Transparent)
@@ -878,8 +874,27 @@ export struct DynamicFeedCard {
               }
             }
           })
+          .gesture(
+            LongPressGesture({ repeat: false, duration: 420 })
+              .onAction(() => {
+                if (this.listMediaKind(item) !== 'video' || item.videoBvid === '') {
+                  return;
+                }
+                this.lastVideoLongPressAt = Date.now();
+                Haptics.tap();
+                VideoDetailPreview.open({
+                  item: this.toVideoCard(item),
+                  onPlay: () => {
+                    this.onOpenVideo(
+                      item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
+                      item.authorName, item.authorMid, item.authorFace
+                    );
+                  }
+                });
+              })
+          )
           .onClick(() => {
-            if (this.isSwipeClickBlocked()) {
+            if (this.isSwipeClickBlocked() || (Date.now() - this.lastVideoLongPressAt) < 600) {
               return;
             }
             const kind: string = this.listMediaKind(item);
@@ -984,13 +999,28 @@ export struct DynamicFeedCard {
                 .width('100%')
             }
 
-            if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '') {
-              Text(this.listSecondaryLine(item, this.listMediaKind(item)))
-                .fontSize(11.5)
-                .fontColor(Tokens.dim)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
+            if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '' || this.listMediaKind(item) === 'video') {
+              Row({ space: 4 }) {
+                if (this.listSecondaryLine(item, this.listMediaKind(item)) !== '') {
+                  Text(this.listSecondaryLine(item, this.listMediaKind(item)))
+                    .fontSize(11.5)
+                    .fontColor(Tokens.dim)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                } else {
+                  Blank()
+                }
+                if (this.listMediaKind(item) === 'video') {
+                  VideoCoverMoreButton({
+                    item: this.toVideoCard(item),
+                    compact: true,
+                    inlineTone: true
+                  })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
           }
           .layoutWeight(1)
@@ -1218,10 +1248,6 @@ export struct DynamicFeedCard {
                   ChargeCoverBadge({ compact: dense || compact })
                 }
                 Blank()
-                VideoCoverMoreButton({
-                  item: this.toVideoCard(item),
-                  compact: !isLarge
-                })
               }
               .width('100%')
               .alignItems(VerticalAlign.Top)
@@ -1293,14 +1319,24 @@ export struct DynamicFeedCard {
           }
           .width('100%')
 
-          Text(item.videoTitle)
-            .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .lineHeight(dense ? 15.5 : (compact ? 17.5 : 19))
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+          Row({ space: 6 }) {
+            Text(item.videoTitle)
+              .fontSize(dense ? 11.5 : (compact ? 12.5 : (isLarge ? Tokens.fsBody : 13.5)))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+              .lineHeight(dense ? 15.5 : (compact ? 17.5 : 19))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            VideoCoverMoreButton({
+              item: this.toVideoCard(item),
+              compact: !isLarge,
+              inlineTone: true
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
@@ -1313,7 +1349,29 @@ export struct DynamicFeedCard {
             }
           }
         })
+        .gesture(
+          LongPressGesture({ repeat: false, duration: 420 })
+            .onAction(() => {
+              if (item.videoBvid === '') {
+                return;
+              }
+              this.lastVideoLongPressAt = Date.now();
+              Haptics.tap();
+              VideoDetailPreview.open({
+                item: this.toVideoCard(item),
+                onPlay: () => {
+                  this.onOpenVideo(
+                    item.videoBvid, item.videoAid, item.videoTitle, item.videoCover,
+                    item.authorName, item.authorMid, item.authorFace
+                  );
+                }
+              });
+            })
+        )
         .onClick(() => {
+          if ((Date.now() - this.lastVideoLongPressAt) < 600) {
+            return;
+          }
           Haptics.tap();
           HeroTransition.captureForPlayer(
             this.getUIContext(),

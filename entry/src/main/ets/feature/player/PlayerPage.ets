@@ -8974,6 +8974,23 @@ export struct PlayerPage {
     return true;
   }
 
+  private jumpToCommentTimestamp(ts: number, label: string = ''): void {
+    this.lastCommentLinkTapAt = Date.now();
+    if (this.param.isLive === true || !Number.isFinite(ts) || ts < 0) {
+      return;
+    }
+    const safeSec: number = Math.max(0, Math.floor(ts));
+    const maxSec: number = this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0;
+    const clampedSec: number = maxSec > 0 ? Math.min(safeSec, maxSec) : safeSec;
+    Haptics.tick();
+    if (this.videoCollapsed) {
+      this.setVideoCollapsed(false, true);
+    }
+    this.seekAndSync(clampedSec * 1000);
+    const suffix: string = label.trim() !== '' ? (' · ' + label.trim()) : '';
+    Toast.info('已空降至 ' + Format.duration(clampedSec) + suffix);
+  }
+
   private openCommentLink(link: CommentJumpLink, closeSubSheet: boolean = false): void {
     this.lastCommentLinkTapAt = Date.now();
     void BiliLinkNavigator.open({
@@ -11644,6 +11661,8 @@ export struct PlayerPage {
       subDialogLoadingMore: this.subDialogLoadingMore,
       subDialogHasMore: this.subDialogHasMore,
       ownerMid: this.resolveCurrentOwnerMid(),
+      enableTimestamps: this.param.isLive !== true,
+      videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
       scroller: this.subListScroller,
       dialogScroller: this.subDialogScroller,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
@@ -11671,6 +11690,9 @@ export struct PlayerPage {
       },
       onOpenLink: (link: CommentJumpLink) => {
         this.openCommentLink(link, true);
+      },
+      onJumpTimestamp: (ts: number, label?: string) => {
+        this.jumpToCommentTimestamp(ts, label ?? '');
       },
       onToggleExpanded: (key: string) => {
         this.toggleCommentExpanded(key);
@@ -14470,6 +14492,7 @@ export struct PlayerPage {
       aiCommentFilterMode: this.aiCommentFilterMode,
       aiCommentThreshold: this.aiCommentThreshold,
       ownerMid: this.resolveCurrentOwnerMid(),
+      videoDurationSec: this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0,
       scroller: this.commentListScroller,
       isUpCommentFn: (c: CommentItem): boolean => this.isUpComment(c),
       onSelectSort: (mode: number) => {
@@ -14509,13 +14532,8 @@ export struct PlayerPage {
       onToggleCommentExpanded: (rpid: string) => {
         this.toggleCommentExpanded(rpid);
       },
-      onJumpTimestamp: (ts: number) => {
-        Haptics.tick();
-        if (this.videoCollapsed) {
-          this.setVideoCollapsed(false, true);
-        }
-        this.seekAndSync(ts * 1000);
-        Toast.info('已跳转至 ' + Format.duration(ts));
+      onJumpTimestamp: (ts: number, label?: string) => {
+        this.jumpToCommentTimestamp(ts, label ?? '');
       },
       onLikeComment: (c: CommentItem, cIdx: number) => {
         this.toggleMainCommentLike(c, cIdx);

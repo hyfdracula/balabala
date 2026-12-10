@@ -78,6 +78,7 @@ import { ShellPage } from '../feature/shell/ShellPage';
 import { ShellTopBar } from '../feature/shell/ShellTopBar';
 import { AudioMiniBar } from '../feature/listen/AudioMiniBar';
 import { AudioPlayerPage } from '../feature/listen/AudioPlayerPage';
+import { VideoDetailPreview, VideoDetailPreviewModal } from '../feature/home/VideoDetailPreviewHost';
 import { StoryPage } from '../feature/story/StoryPage';
 import { UpSpacePage } from '../feature/up/UpSpacePage';
 
@@ -118,8 +119,11 @@ struct Index {
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
+  @StorageLink('videoPreviewOpenTick') @Watch('onVideoPreviewOpenTick') videoPreviewOpenTick: number = 0;
+  @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
 
   @State private themeMode: string = THEME_AUTO;
+  @State private videoPreviewOpen: boolean = false;
   @State private themeVeilOn: boolean = false;
   @State private themeVeilOpacity: number = 0;
   @State private themeVeilSnap: image.PixelMap | null = null;
@@ -288,9 +292,37 @@ struct Index {
     }
   }
 
+  private onVideoPreviewOpenTick(): void {
+    if (this.videoPreviewOpenTick > 0 && VideoDetailPreview.current() !== null) {
+      this.videoPreviewOpen = true;
+    }
+  }
+
+  private onVideoPreviewCloseTick(): void {
+    if (this.videoPreviewOpen) {
+      this.videoPreviewOpen = false;
+      VideoDetailPreview.clear();
+    }
+  }
+
+  @Builder
+  videoDetailPreviewCover() {
+    VideoDetailPreviewModal({
+      reqSeq: this.videoPreviewOpenTick,
+      onDismiss: () => {
+        this.videoPreviewOpen = false;
+      }
+    })
+  }
+
   onBackPress(): boolean {
     if (this.bigImgOpen || this.bigImg !== '') {
       this.closeBigImg();
+      return true;
+    }
+    if (this.videoPreviewOpen) {
+      this.videoPreviewOpen = false;
+      VideoDetailPreview.clear();
       return true;
     }
     if (this.audioPlayerSheetOpen) {
@@ -2179,6 +2211,24 @@ struct Index {
       .width('100%')
       .height('100%')
       .hitTestBehavior(HitTestMode.None)
+
+      // 独立 0x0 锚点挂载全屏模态视频长按详情大卡片（覆盖底栏/顶栏与任意页面，零列表开销）
+      Row()
+        .width(0)
+        .height(0)
+        .bindContentCover($$this.videoPreviewOpen, this.videoDetailPreviewCover(), {
+          modalTransition: ModalTransition.NONE,
+          backgroundColor: Color.Transparent,
+          onWillDismiss: (action: DismissContentCoverAction) => {
+            this.videoPreviewOpen = false;
+            VideoDetailPreview.clear();
+            action.dismiss();
+          },
+          onDisappear: () => {
+            this.videoPreviewOpen = false;
+            VideoDetailPreview.clear();
+          }
+        })
 
       // 独立 0x0 锚点挂载全屏沉浸式音频播放器（BiliMusic 全功能音乐台）
       Row()

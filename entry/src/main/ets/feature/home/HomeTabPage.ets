@@ -33,6 +33,7 @@ import {
   VideoCoverMoreButton,
   VideoNotInterestedReason
 } from './VideoCardView';
+import { VideoDetailPreview } from './VideoDetailPreviewHost';
 
 const HOME_TABS: SegmentOption[] = [
   { id: 'rcmd', label: '推荐' },
@@ -209,6 +210,7 @@ struct HomeFeedCanvas {
   private lastScrollY: number = 0;
   private topBarTracker: TopBarScrollTracker = new TopBarScrollTracker();
   private lastHeroSwipeAt: number = 0;
+  private lastHeroLongPressAt: number = 0;
   private pendingMorphScrollY: number = -1;
   private pendingMorphShouldScroll: boolean = false;
   private pendingResizeHasAnchor: boolean = false;
@@ -1642,6 +1644,22 @@ struct HomeFeedCanvas {
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
                             .layoutWeight(1)
+                          VideoCoverMoreButton({
+                            item: hero,
+                            compact: true,
+                            onWatchLater: (v: VideoCardItem) => {
+                              this.handleWatchLater(v);
+                            },
+                            onOpenUp: (v: VideoCardItem) => {
+                              this.handleOpenUp(v);
+                            },
+                            onBlockUp: (v: VideoCardItem) => {
+                              this.handleBlockUp(v);
+                            },
+                            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                              this.handleNotInterested(v, reason);
+                            }
+                          })
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
@@ -1657,22 +1675,6 @@ struct HomeFeedCanvas {
                         ChargeCoverBadge({ compact: false })
                           .position({ x: 10, y: 10 })
                       }
-                      VideoCoverMoreButton({
-                        item: hero,
-                        onWatchLater: (v: VideoCardItem) => {
-                          this.handleWatchLater(v);
-                        },
-                        onOpenUp: (v: VideoCardItem) => {
-                          this.handleOpenUp(v);
-                        },
-                        onBlockUp: (v: VideoCardItem) => {
-                          this.handleBlockUp(v);
-                        },
-                        onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                          this.handleNotInterested(v, reason);
-                        }
-                      })
-                        .position({ right: 10, top: 10 })
                     }
                     .width('100%')
                     .height('100%')
@@ -1688,8 +1690,34 @@ struct HomeFeedCanvas {
                         }
                       }
                     })
+                    .gesture(
+                      LongPressGesture({ repeat: false, duration: 420 })
+                        .onAction(() => {
+                          this.lastHeroLongPressAt = Date.now();
+                          Haptics.tap();
+                          const heroBv: string = hero.bvid !== '' ? hero.bvid : (hero.aid > 0 ? avToBv(hero.aid) : '');
+                          VideoDetailPreview.open({
+                            item: hero,
+                            onPlay: (v: VideoCardItem) => {
+                              this.openVideo(v, 'hero_' + heroBv);
+                            },
+                            onWatchLater: (v: VideoCardItem) => {
+                              this.handleWatchLater(v);
+                            },
+                            onOpenUp: (v: VideoCardItem) => {
+                              this.handleOpenUp(v);
+                            },
+                            onBlockUp: (v: VideoCardItem) => {
+                              this.handleBlockUp(v);
+                            },
+                            onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                              this.handleNotInterested(v, reason);
+                            }
+                          });
+                        })
+                    )
                     .onClick(() => {
-                      if ((Date.now() - this.lastHeroSwipeAt) < 380) {
+                      if ((Date.now() - this.lastHeroSwipeAt) < 380 || (Date.now() - this.lastHeroLongPressAt) < 600) {
                         return;
                       }
                       Haptics.tap();

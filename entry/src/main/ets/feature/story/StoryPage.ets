@@ -16,7 +16,7 @@ import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SafeArea } from '../../common/SafeArea';
 import { SmartGrip } from '../../common/SmartGrip';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -566,6 +566,30 @@ export struct StoryPage {
   private activeCtrl(): AvPlayerController | null {
     const slot: StoryPlayerSlot | null = this.activeSlot();
     return slot !== null ? slot.ctrl : null;
+  }
+
+  private storyVideoDurationSec(): number {
+    return this.durationMs > 0 ? Math.floor(this.durationMs / 1000) : 0;
+  }
+
+  private jumpStoryTimestamp(ts: number, label: string = ''): void {
+    this.lastCommentLinkTapAt = Date.now();
+    if (!Number.isFinite(ts) || ts < 0) {
+      return;
+    }
+    const ctrl: AvPlayerController | null = this.activeCtrl();
+    if (ctrl === null) {
+      return;
+    }
+    const safeSec: number = Math.max(0, Math.floor(ts));
+    const maxSec: number = this.storyVideoDurationSec();
+    const clampedSec: number = maxSec > 0 ? Math.min(safeSec, maxSec) : safeSec;
+    const targetMs: number = clampedSec * 1000;
+    Haptics.tick();
+    this.currentMs = targetMs;
+    ctrl.seekTo(targetMs);
+    const suffix: string = label.trim() !== '' ? (' · ' + label.trim()) : '';
+    Toast.info('已空降至 ' + Format.duration(clampedSec) + suffix);
   }
 
   private bumpSlotVisualRev(): void {
@@ -5081,6 +5105,8 @@ export struct StoryPage {
                   keyPrefix: 'ssubr_',
                   forceGlass: this.hdsOn,
                   canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.resolveStoryOwnerMid()),
+                  enableTimestamps: true,
+                  maxTimestampSec: this.storyVideoDurationSec(),
                   onOpenUpSpace: (rc: CommentItem) => {
                     if (rc.mid > 0) {
                       Haptics.tap();
@@ -5099,6 +5125,9 @@ export struct StoryPage {
                         this.commentSheetOpen = false;
                       }
                     });
+                  },
+                  onJumpTimestamp: (ts: number, label?: string) => {
+                    this.jumpStoryTimestamp(ts, label ?? '');
                   },
                   onDelete: (rc: CommentItem) => {
                     this.confirmDeleteStoryMainComment(rc);
@@ -5219,6 +5248,8 @@ export struct StoryPage {
                         ? PrefsStore.settings().commentFoldLines : 0,
                       enableLinks: true,
                       jumpLinks: sc.jumpLinks ?? [],
+                      enableTimestamps: true,
+                      maxTimestampSec: this.storyVideoDurationSec(),
                       onLinkClick: (link: CommentJumpLink) => {
                         this.lastCommentLinkTapAt = Date.now();
                         void BiliLinkNavigator.open({
@@ -5230,6 +5261,9 @@ export struct StoryPage {
                             this.commentSheetOpen = false;
                           }
                         });
+                      },
+                      onTimestampClick: (sec: number, label: string) => {
+                        this.jumpStoryTimestamp(sec, label);
                       }
                     })
 
@@ -5239,6 +5273,17 @@ export struct StoryPage {
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.accent)
                         .onClick(() => { this.toggleCommentExpanded('ssub_' + sc.rpid); })
+                    }
+
+                    if (Format.extractTimestampSec(sc.content, this.storyVideoDurationSec()) >= 0) {
+                      CommentTimestampBar({
+                        content: sc.content,
+                        maxDurationSec: this.storyVideoDurationSec(),
+                        compact: true,
+                        onJump: (sec: number, label: string) => {
+                          this.jumpStoryTimestamp(sec, label);
+                        }
+                      })
                     }
 
                     if (sc.images !== undefined && sc.images.length > 0) {
@@ -5745,6 +5790,8 @@ export struct StoryPage {
                         ? PrefsStore.settings().commentFoldLines : 0,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
+                      enableTimestamps: true,
+                      maxTimestampSec: this.storyVideoDurationSec(),
                       onLinkClick: (link: CommentJumpLink) => {
                         this.lastCommentLinkTapAt = Date.now();
                         void BiliLinkNavigator.open({
@@ -5756,6 +5803,9 @@ export struct StoryPage {
                             this.commentSheetOpen = false;
                           }
                         });
+                      },
+                      onTimestampClick: (sec: number, label: string) => {
+                        this.jumpStoryTimestamp(sec, label);
                       }
                     })
 
@@ -5765,6 +5815,16 @@ export struct StoryPage {
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Tokens.accent)
                         .onClick(() => { this.toggleCommentExpanded('sm_' + c.rpid); })
+                    }
+
+                    if (Format.extractTimestampSec(c.content, this.storyVideoDurationSec()) >= 0) {
+                      CommentTimestampBar({
+                        content: c.content,
+                        maxDurationSec: this.storyVideoDurationSec(),
+                        onJump: (sec: number, label: string) => {
+                          this.jumpStoryTimestamp(sec, label);
+                        }
+                      })
                     }
 
                     if (c.images !== undefined && c.images.length > 0) {

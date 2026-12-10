@@ -5,7 +5,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
-import { RichEmoteText } from '../../common/RichEmoteText';
+import { CommentTimestampBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Tokens } from '../../common/Tokens';
 import { CommentItem, CommentJumpLink } from '../../common/Types';
 import { BiliVideoApi } from '../../core/api/BiliVideoApi';
@@ -206,6 +206,7 @@ export struct PlayerCommentTabView {
   @Prop aiCommentFilterMode: string = 'off';
   @Prop aiCommentThreshold: number = 0;
   @Prop ownerMid: number = 0;
+  @Prop videoDurationSec: number = 0;
 
   scroller: Scroller = new Scroller();
   isUpCommentFn: (c: CommentItem) => boolean = () => false;
@@ -222,7 +223,7 @@ export struct PlayerCommentTabView {
   onOpenUpSpace: (c: CommentItem) => void = () => {};
   onOpenCommentLink: (link: CommentJumpLink) => void = () => {};
   onToggleCommentExpanded: (rpid: string) => void = () => {};
-  onJumpTimestamp: (sec: number) => void = () => {};
+  onJumpTimestamp: (sec: number, label?: string) => void = () => {};
   onLikeComment: (c: CommentItem, cIdx: number) => void = () => {};
   onDislikeComment: (c: CommentItem, cIdx: number) => void = () => {};
   onDeleteComment: (c: CommentItem, cIdx: number) => void = () => {};
@@ -237,6 +238,14 @@ export struct PlayerCommentTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @State private lastJumpedRpid: string = '';
+  @State private lastJumpedSec: number = -1;
+
+  private triggerTimestampJump(rpid: string, sec: number, label: string): void {
+    this.lastJumpedRpid = rpid;
+    this.lastJumpedSec = sec;
+    this.onJumpTimestamp(sec, label);
+  }
 
   private isExpanded(rpid: string): boolean {
     return this.expandedCommentIds.indexOf(rpid) >= 0;
@@ -524,8 +533,15 @@ export struct PlayerCommentTabView {
                         ? PrefsStore.settings().commentFoldLines : 0,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
+                      enableTimestamps: !this.isLive,
+                      maxTimestampSec: this.videoDurationSec,
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenCommentLink(link);
+                      },
+                      onTimestampClick: (sec: number, label: string) => {
+                        if (!this.isLive) {
+                          this.triggerTimestampJump(c.rpid, sec, label);
+                        }
                       }
                     })
 
@@ -540,21 +556,16 @@ export struct PlayerCommentTabView {
                         })
                     }
 
-                    // 评论中带时间轴（如 03:45）快捷空降跳转胶囊
-                    if (Format.extractTimestampSec(c.content) >= 0) {
-                      Text('空降至 ' + Format.duration(Format.extractTimestampSec(c.content)))
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accentSoft)
-                        .onClick(() => {
-                          const ts: number = Format.extractTimestampSec(c.content);
-                          if (ts >= 0) {
-                            this.onJumpTimestamp(ts);
-                          }
-                        })
+                    // 评论内单个/多个时间点快捷空降跳转栏（支持半角/全角冒号与多章节横滑切换）
+                    if (!this.isLive && Format.extractTimestampSec(c.content, this.videoDurationSec) >= 0) {
+                      CommentTimestampBar({
+                        content: c.content,
+                        maxDurationSec: this.videoDurationSec,
+                        externalActiveSec: this.lastJumpedRpid === c.rpid ? this.lastJumpedSec : -1,
+                        onJump: (sec: number, label: string) => {
+                          this.triggerTimestampJump(c.rpid, sec, label);
+                        }
+                      })
                     }
 
                     // 带图评论图片预览（复用全站多图画廊，支持左右滑动切换与一镜到底归位）

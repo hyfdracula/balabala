@@ -538,6 +538,22 @@ export interface MessageFeedItem {
   uri?: string;
   nativeUri?: string;
   likeCounts?: number;
+  isUnread?: boolean;
+}
+
+export interface MessageUnreadCounts {
+  whisper: number;
+  reply: number;
+  at: number;
+  like: number;
+  sysMsg: number;
+  total: number;
+}
+
+export interface MessageFeedPageResult {
+  items: MessageFeedItem[];
+  lastViewAt: number;
+  latestCount: number;
 }
 
 export interface SearchUpItem {
@@ -690,6 +706,8 @@ export interface WhisperChatRouteParam {
   talkerId: number;
   uname: string;
   face: string;
+  sessionType?: number;
+  maxSeqno?: string;
 }
 
 export interface ArticleDetailRouteParam {

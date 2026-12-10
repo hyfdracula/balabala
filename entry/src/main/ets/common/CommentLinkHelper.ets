@@ -1,5 +1,6 @@
 import { BiliEmoteApi, EmoteSegment } from '../core/api/BiliEmoteApi';
 import { ParsedBiliLink, parseBiliLink } from './BiliLinkParser';
+import { CommentTimestampPoint, Format } from './Format';
 import { CommentJumpLink } from './Types';
 
 export interface CommentJumpExtractResult {
@@ -8,13 +9,14 @@ export interface CommentJumpExtractResult {
 }
 
 export interface RichTextSegment {
-  segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text'
+  segKind: string; // 'text' | 'emote' | 'link_icon' | 'link_text' | 'time_text'
   text: string;
   url: string;
   large: boolean;
   linkKind: string;
   linkKey: string;
   linkTitle: string;
+  timeSec: number;
 }
 
 interface RawLinkMatch {
@@ -337,10 +339,92 @@ function resolveLinkMeta(rawMatch: string, localMap: Map<string, CommentJumpLink
   };
 }
 
+function pushPlainOrTimeText(
+  plainText: string,
+  enableTimestamps: boolean,
+  maxDurationSec: number,
+  out: RichTextSegment[]
+): void {
+  if (plainText === '') {
+    return;
+  }
+  if (!enableTimestamps || (plainText.indexOf(':') < 0 && plainText.indexOf('：') < 0)) {
+    out.push({
+      segKind: 'text',
+      text: plainText,
+      url: '',
+      large: false,
+      linkKind: '',
+      linkKey: '',
+      linkTitle: '',
+      timeSec: -1
+    });
+    return;
+  }
+  const pts: CommentTimestampPoint[] = Format.scanTimestamps(plainText, maxDurationSec);
+  if (pts.length === 0) {
+    out.push({
+      segKind: 'text',
+      text: plainText,
+      url: '',
+      large: false,
+      linkKind: '',
+      linkKey: '',
+      linkTitle: '',
+      timeSec: -1
+    });
+    return;
+  }
+  let cursor: number = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const pt: CommentTimestampPoint = pts[i];
+    if (pt.start < cursor) {
+      continue;
+    }
+    if (pt.start > cursor) {
+      out.push({
+        segKind: 'text',
+        text: plainText.substring(cursor, pt.start),
+        url: '',
+        large: false,
+        linkKind: '',
+        linkKey: '',
+        linkTitle: '',
+        timeSec: -1
+      });
+    }
+    out.push({
+      segKind: 'time_text',
+      text: pt.rawText,
+      url: '',
+      large: false,
+      linkKind: 'timestamp',
+      linkKey: pt.rawText,
+      linkTitle: pt.label,
+      timeSec: pt.sec
+    });
+    cursor = pt.end;
+  }
+  if (cursor < plainText.length) {
+    out.push({
+      segKind: 'text',
+      text: plainText.substring(cursor),
+      url: '',
+      large: false,
+      linkKind: '',
+      linkKey: '',
+      linkTitle: '',
+      timeSec: -1
+    });
+  }
+}
+
 function scanPlainTextLinks(
   plainText: string,
   jumpLinks: CommentJumpLink[],
   localMap: Map<string, CommentJumpLink>,
+  enableTimestamps: boolean,
+  maxDurationSec: number,
   out: RichTextSegment[]
 ): void {
   if (plainText === '') {
@@ -411,15 +495,7 @@ function scanPlainTextLinks(
   }
 
   if (matches.length === 0) {
-    out.push({
-      segKind: 'text',
-      text: plainText,
-      url: '',
-      large: false,
-      linkKind: '',
-      linkKey: '',
-      linkTitle: ''
-    });
+    pushPlainOrTimeText(plainText, enableTimestamps, maxDurationSec, out);
     return;
   }
 
@@ -438,15 +514,7 @@ function scanPlainTextLinks(
       continue;
     }
     if (cur.start > cursor) {
-      out.push({
-        segKind: 'text',
-        text: plainText.substring(cursor, cur.start),
-        url: '',
-        large: false,
-        linkKind: '',
-        linkKey: '',
-        linkTitle: ''
-      });
+      pushPlainOrTimeText(plainText.substring(cursor, cur.start), enableTimestamps, maxDurationSec, out);
     }
     const displayTitle: string = cur.link.title !== '' ? cur.link.title : cur.rawText;
     out.push({
@@ -456,7 +524,8 @@ function scanPlainTextLinks(
       large: false,
       linkKind: cur.link.kind,
       linkKey: cur.rawText,
-      linkTitle: displayTitle
+      linkTitle: displayTitle,
+      timeSec: -1
     });
     out.push({
       segKind: 'link_text',
@@ -465,44 +534,44 @@ function scanPlainTextLinks(
       large: false,
       linkKind: cur.link.kind,
       linkKey: cur.rawText,
-      linkTitle: displayTitle
+      linkTitle: displayTitle,
+      timeSec: -1
     });
     cursor = cur.end;
   }
 
   if (cursor < plainText.length) {
-    out.push({
-      segKind: 'text',
-      text: plainText.substring(cursor),
-      url: '',
-      large: false,
-      linkKind: '',
-      linkKey: '',
-      linkTitle: ''
-    });
+    pushPlainOrTimeText(plainText.substring(cursor), enableTimestamps, maxDurationSec, out);
   }
 }
 
-/** 将评论/动态文本拆分为表情、纯文本与可点击站内链接段（每段严格对应单个 ArkUI Text 子节点） */
+/** 将评论/动态文本拆分为表情、纯文本、可点击时间点与可点击站内链接段（每段严格对应单个 ArkUI Text 子节点） */
 export function tokenizeRichText(
   raw: string,
   jumpLinks: CommentJumpLink[],
-  enableLinks: boolean
+  enableLinks: boolean,
+  enableTimestamps: boolean = false,
+  maxDurationSec: number = 0
 ): RichTextSegment[] {
   const emoteSegs: EmoteSegment[] = BiliEmoteApi.tokenize(raw);
   const out: RichTextSegment[] = [];
   if (!enableLinks) {
     for (let i = 0; i < emoteSegs.length; i++) {
       const es: EmoteSegment = emoteSegs[i];
-      out.push({
-        segKind: es.isEmote && es.url !== '' ? 'emote' : 'text',
-        text: es.text,
-        url: es.url,
-        large: es.large,
-        linkKind: '',
-        linkKey: '',
-        linkTitle: ''
-      });
+      if (es.isEmote && es.url !== '') {
+        out.push({
+          segKind: 'emote',
+          text: es.text,
+          url: es.url,
+          large: es.large,
+          linkKind: '',
+          linkKey: '',
+          linkTitle: '',
+          timeSec: -1
+        });
+      } else {
+        pushPlainOrTimeText(es.text, enableTimestamps, maxDurationSec, out);
+      }
     }
     return out;
   }
@@ -518,10 +587,11 @@ export function tokenizeRichText(
         large: es.large,
         linkKind: '',
         linkKey: '',
-        linkTitle: ''
+        linkTitle: '',
+        timeSec: -1
       });
     } else {
-      scanPlainTextLinks(es.text, jumpLinks, localMap, out);
+      scanPlainTextLinks(es.text, jumpLinks, localMap, enableTimestamps, maxDurationSec, out);
     }
   }
   return out;

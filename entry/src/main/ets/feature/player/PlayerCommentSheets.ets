@@ -4,7 +4,7 @@ import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { CommentTimestampBar, EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -175,6 +175,8 @@ export struct PlayerSubReplySheetView {
   @Prop subDialogLoadingMore: boolean = false;
   @Prop subDialogHasMore: boolean = false;
   @Prop ownerMid: number = 0;
+  @Prop enableTimestamps: boolean = false;
+  @Prop videoDurationSec: number = 0;
 
   scroller: Scroller = new Scroller();
   dialogScroller: Scroller = new Scroller();
@@ -186,6 +188,7 @@ export struct PlayerSubReplySheetView {
   onBlockAiUser: (c: CommentItem) => void = () => {};
   onOpenUpSpace: (c: CommentItem) => void = () => {};
   onOpenLink: (link: CommentJumpLink) => void = () => {};
+  onJumpTimestamp?: (sec: number, label?: string) => void;
   onToggleExpanded: (key: string) => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
   onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
@@ -329,12 +332,15 @@ export struct PlayerSubReplySheetView {
                 thumbSize: 72,
                 keyPrefix: 'psubr_',
                 canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.ownerMid),
+                enableTimestamps: this.enableTimestamps,
+                maxTimestampSec: this.videoDurationSec,
                 onOpenUpSpace: (c: CommentItem) => {
                   this.onOpenUpSpace(c);
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.onOpenLink(link);
                 },
+                onJumpTimestamp: this.onJumpTimestamp,
                 onDelete: (c: CommentItem) => {
                   this.onDeleteRoot(c);
                 }
@@ -464,9 +470,16 @@ export struct PlayerSubReplySheetView {
                         ? PrefsStore.settings().commentFoldLines : 0,
                       enableLinks: true,
                       jumpLinks: c.jumpLinks ?? [],
+                      enableTimestamps: this.enableTimestamps,
+                      maxTimestampSec: this.videoDurationSec,
                       onLinkClick: (link: CommentJumpLink) => {
                         this.onOpenLink(link);
-                      }
+                      },
+                      onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
+                        if (this.onJumpTimestamp !== undefined) {
+                          this.onJumpTimestamp(sec, label);
+                        }
+                      } : undefined
                     })
 
                     if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(c.content)) {
@@ -478,6 +491,19 @@ export struct PlayerSubReplySheetView {
                         .onClick(() => {
                           this.onToggleExpanded('sub_' + c.rpid);
                         })
+                    }
+
+                    if (this.enableTimestamps && this.onJumpTimestamp !== undefined && Format.extractTimestampSec(c.content, this.videoDurationSec) >= 0) {
+                      CommentTimestampBar({
+                        content: c.content,
+                        maxDurationSec: this.videoDurationSec,
+                        compact: true,
+                        onJump: (sec: number, label: string) => {
+                          if (this.onJumpTimestamp !== undefined) {
+                            this.onJumpTimestamp(sec, label);
+                          }
+                        }
+                      })
                     }
 
                     if (c.images !== undefined && c.images.length > 0) {
@@ -822,10 +848,30 @@ export struct PlayerSubReplySheetView {
                               ? PrefsStore.settings().commentFoldLines : 0,
                             enableLinks: true,
                             jumpLinks: dc.jumpLinks ?? [],
+                            enableTimestamps: this.enableTimestamps,
+                            maxTimestampSec: this.videoDurationSec,
                             onLinkClick: (link: CommentJumpLink) => {
                               this.onOpenLink(link);
-                            }
+                            },
+                            onTimestampClick: this.onJumpTimestamp !== undefined ? (sec: number, label: string) => {
+                              if (this.onJumpTimestamp !== undefined) {
+                                this.onJumpTimestamp(sec, label);
+                              }
+                            } : undefined
                           })
+
+                          if (this.enableTimestamps && this.onJumpTimestamp !== undefined && Format.extractTimestampSec(dc.content, this.videoDurationSec) >= 0) {
+                            CommentTimestampBar({
+                              content: dc.content,
+                              maxDurationSec: this.videoDurationSec,
+                              compact: true,
+                              onJump: (sec: number, label: string) => {
+                                if (this.onJumpTimestamp !== undefined) {
+                                  this.onJumpTimestamp(sec, label);
+                                }
+                              }
+                            })
+                          }
 
                           if (PrefsStore.settings().commentFoldLines > 0 && isLongCommentText(dc.content)) {
                             Text(this.isExpanded('dlg_' + dc.rpid) ? '收起' : '展开全文')

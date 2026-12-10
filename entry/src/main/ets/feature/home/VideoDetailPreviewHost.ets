@@ -1,0 +1,941 @@
+import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
+import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
+import { Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import {
+  PlayerRouteParam,
+  StoryRouteParam,
+  UpSpaceRouteParam,
+  VideoCardItem,
+  VideoDetailModel
+} from '../../common/Types';
+import { BiliVideoApi } from '../../core/api/BiliVideoApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { applyVideoNotInterested, VideoNotInterestedReason } from './VideoCardView';
+
+export interface VideoPreviewRequest {
+  item: VideoCardItem;
+  hideWatchLater?: boolean;
+  onPlay?: (item: VideoCardItem) => void;
+  onWatchLater?: (item: VideoCardItem) => void;
+  onOpenUp?: (item: VideoCardItem) => void;
+  onBlockUp?: (item: VideoCardItem) => void;
+  onNotInterested?: (item: VideoCardItem, reason: VideoNotInterestedReason) => void;
+}
+
+const EMPTY_PREVIEW_ITEM: VideoCardItem = {
+  id: '',
+  bvid: '',
+  aid: 0,
+  cid: 0,
+  title: '',
+  cover: '',
+  ownerName: '',
+  ownerMid: 0,
+  ownerFace: '',
+  viewCount: 0,
+  danmakuCount: 0,
+  likeCount: 0,
+  duration: 0,
+  pubdate: 0,
+  tname: '',
+  badgeText: '',
+  isLive: false,
+  roomId: 0,
+  progressSec: 0
+};
+
+/**
+ * 全局视频长按详情大卡片控制器：
+ * - 单例宿主挂载于根页面 Index 的 bindContentCover 中，避免列表数百张卡片重复挂载模态层；
+ * - 支持任意页面视频封面/卡片长按一键呼出高清封面、完整标题、UP 信息、简介与快捷操作大卡片。
+ */
+export class VideoDetailPreview {
+  private static activeReq: VideoPreviewRequest | null = null;
+  private static seq: number = 0;
+
+  static open(req: VideoPreviewRequest): void {
+    VideoDetailPreview.activeReq = req;
+    VideoDetailPreview.seq += 1;
+    AppStorage.setOrCreate('videoPreviewOpenTick', VideoDetailPreview.seq);
+  }
+
+  static current(): VideoPreviewRequest | null {
+    return VideoDetailPreview.activeReq;
+  }
+
+  static clear(): void {
+    VideoDetailPreview.activeReq = null;
+  }
+
+  static requestClose(): void {
+    AppStorage.setOrCreate('videoPreviewCloseTick', Date.now());
+  }
+}
+
+@Component
+export struct VideoDetailPreviewModal {
+  @Prop reqSeq: number = 0;
+  onDismiss: () => void = () => {};
+
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+
+  @State private item: VideoCardItem = EMPTY_PREVIEW_ITEM;
+  @State private hideWatchLater: boolean = false;
+  @State private entered: boolean = false;
+  @State private closing: boolean = false;
+  @State private coverFallback: boolean = false;
+  @State private dislikeOpen: boolean = false;
+  @State private descExpanded: boolean = false;
+  @State private detailDesc: string = '';
+  @State private detailLike: number = 0;
+  @State private detailCoin: number = 0;
+  @State private detailFav: number = 0;
+  @State private detailPubdate: number = 0;
+  @State private detailTname: string = '';
+  @State private detailOwnerFace: string = '';
+  @State private detailLoading: boolean = false;
+  @State private whitelisted: boolean = false;
+
+  private activeReq: VideoPreviewRequest | null = null;
+  private enterTimer: number = -1;
+  private closeTimer: number = -1;
+  private fetchSeq: number = 0;
+
+  aboutToAppear(): void {
+    const req: VideoPreviewRequest | null = VideoDetailPreview.current();
+    this.activeReq = req;
+    if (req !== null) {
+      this.item = req.item;
+      this.hideWatchLater = req.hideWatchLater === true;
+      this.detailLike = req.item.likeCount;
+      this.detailPubdate = req.item.pubdate;
+      this.detailTname = req.item.tname;
+      this.detailOwnerFace = req.item.ownerFace;
+      this.whitelisted = req.item.ownerMid > 0 && PrefsStore.isWhitelistedUp(req.item.ownerMid);
+      if (!req.item.isLive && req.item.bvid !== '') {
+        this.loadExtraDetail(req.item.bvid);
+      }
+    }
+    this.entered = false;
+    this.closing = false;
+    this.enterTimer = setTimeout(() => {
+      this.enterTimer = -1;
+      this.entered = true;
+    }, 16);
+  }
+
+  aboutToDisappear(): void {
+    this.fetchSeq += 1;
+    if (this.enterTimer >= 0) {
+      clearTimeout(this.enterTimer);
+      this.enterTimer = -1;
+    }
+    if (this.closeTimer >= 0) {
+      clearTimeout(this.closeTimer);
+      this.closeTimer = -1;
+    }
+  }
+
+  private loadExtraDetail(bvid: string): void {
+    const seq: number = ++this.fetchSeq;
+    this.detailLoading = true;
+    void BiliVideoApi.fetchDetail(bvid).then((d: VideoDetailModel | null) => {
+      if (seq !== this.fetchSeq) {
+        return;
+      }
+      this.detailLoading = false;
+      if (d === null) {
+        return;
+      }
+      const cleanDesc: string = d.desc.trim();
+      if (cleanDesc !== '' && cleanDesc !== '-') {
+        this.detailDesc = cleanDesc;
+      }
+      if (d.likeCount > 0) {
+        this.detailLike = d.likeCount;
+      }
+      if (d.coinCount > 0) {
+        this.detailCoin = d.coinCount;
+      }
+      if (d.favoriteCount > 0) {
+        this.detailFav = d.favoriteCount;
+      }
+      if (d.pubdate > 0) {
+        this.detailPubdate = d.pubdate;
+      }
+      if (d.tname.trim() !== '') {
+        this.detailTname = d.tname.trim();
+      }
+      if (this.detailOwnerFace === '' && d.ownerFace !== '') {
+        this.detailOwnerFace = d.ownerFace;
+      }
+    }).catch(() => {
+      if (seq === this.fetchSeq) {
+        this.detailLoading = false;
+      }
+    });
+  }
+
+  private dismissAnimated(afterClose?: () => void): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    this.entered = false;
+    if (this.closeTimer >= 0) {
+      clearTimeout(this.closeTimer);
+    }
+    this.closeTimer = setTimeout(() => {
+      this.closeTimer = -1;
+      VideoDetailPreview.clear();
+      this.onDismiss();
+      if (afterClose !== undefined) {
+        afterClose();
+      }
+    }, 170);
+  }
+
+  private cardWidthVp(): number {
+    const avail: number = this.winWidthVp > 240 ? (this.winWidthVp - 32) : 320;
+    return Math.min(avail, 420);
+  }
+
+  private cardMaxHeightVp(): number {
+    const safeH: number = this.winHeightVp - this.topInset - this.bottomInset - 40;
+    return Math.max(360, safeH);
+  }
+
+  private resolvedHdCover(): string {
+    if (this.coverFallback || this.item.cover === '') {
+      return this.item.cover;
+    }
+    return Format.bigImgUrl(this.item.cover, 'hd');
+  }
+
+  private ownerDisplayName(): string {
+    const _rev: number = this.upRemarkRev;
+    if (_rev < 0) {
+      return this.item.ownerName;
+    }
+    return PrefsStore.formatUpName(this.item.ownerMid, this.item.ownerName);
+  }
+
+  private hasNotInterestedHandler(): boolean {
+    return this.activeReq !== null && this.activeReq.onNotInterested !== undefined;
+  }
+
+  private handlePlayNow(): void {
+    Haptics.tap();
+    const req: VideoPreviewRequest | null = this.activeReq;
+    const target: VideoCardItem = this.item;
+    if (!target.isLive && target.bvid !== '') {
+      PlayPreloadCache.warmVideo(target.bvid, target.cid);
+    }
+    this.dismissAnimated(() => {
+      if (req !== null && req.onPlay !== undefined) {
+        req.onPlay(target);
+        return;
+      }
+      const p: PlayerRouteParam = {
+        bvid: target.bvid,
+        aid: target.aid,
+        cid: target.cid,
+        title: target.title,
+        cover: target.cover,
+        ownerName: target.ownerName,
+        ownerMid: target.ownerMid,
+        ownerFace: target.ownerFace,
+        viewCount: target.viewCount,
+        duration: target.duration,
+        isLive: target.isLive,
+        roomId: target.roomId,
+        videoWidth: target.width,
+        videoHeight: target.height,
+        argueMsg: target.argueMsg,
+        argueLink: target.argueLink,
+        isChargeOnly: target.isChargeOnly
+      };
+      this.stack.pushPathByName('player', p);
+    });
+  }
+
+  private handleWatchLater(): void {
+    Haptics.tap();
+    const req: VideoPreviewRequest | null = this.activeReq;
+    const target: VideoCardItem = this.item;
+    if (req !== null && req.onWatchLater !== undefined) {
+      this.dismissAnimated(() => {
+        if (req.onWatchLater !== undefined) {
+          req.onWatchLater(target);
+        }
+      });
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再加入稍后再看');
+      return;
+    }
+    this.dismissAnimated(() => {
+      void BiliVideoApi.addWatchLater(target.bvid).then((ok: boolean) => {
+        if (ok) {
+          Haptics.success();
+          Toast.ok('已加入稍后再看');
+          AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        } else {
+          Toast.err('加入稍后再看失败');
+        }
+      });
+    });
+  }
+
+  private handleOpenStory(): void {
+    Haptics.tap();
+    const target: VideoCardItem = this.item;
+    this.dismissAnimated(() => {
+      const sp: StoryRouteParam = { initialItems: [target], startIndex: 0 };
+      this.stack.pushPathByName('story', sp);
+    });
+  }
+
+  private handleOpenUp(): void {
+    if (this.item.ownerMid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const req: VideoPreviewRequest | null = this.activeReq;
+    const target: VideoCardItem = this.item;
+    this.dismissAnimated(() => {
+      if (req !== null && req.onOpenUp !== undefined) {
+        req.onOpenUp(target);
+        return;
+      }
+      const up: UpSpaceRouteParam = {
+        mid: target.ownerMid,
+        name: target.ownerName,
+        face: target.ownerFace
+      };
+      this.stack.pushPathByName('up_space', up);
+    });
+  }
+
+  private handleViewBigCover(): void {
+    if (this.item.cover === '') {
+      return;
+    }
+    Haptics.tap();
+    const coverUrl: string = Format.origImgUrl(this.item.cover);
+    const uiCtx = this.getUIContext();
+    this.dismissAnimated(() => {
+      HeroTransition.openBigImage(uiCtx, coverUrl, '', 12);
+    });
+  }
+
+  private handleCopyLink(): void {
+    const link: string = this.item.isLive && this.item.roomId > 0
+      ? ('https://live.bilibili.com/' + String(this.item.roomId))
+      : ('https://www.bilibili.com/video/' + this.item.bvid);
+    if (Format.copyText(link)) {
+      Haptics.success();
+      Toast.ok(this.item.isLive ? '已复制直播间链接' : '已复制视频链接');
+      this.dismissAnimated();
+    }
+  }
+
+  private handleToggleWhitelist(): void {
+    if (this.item.ownerMid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const added: boolean = PrefsStore.toggleWhitelistUp(this.item.ownerMid, this.item.ownerName);
+    this.whitelisted = added;
+    Toast.ok(added ? '已加入共享白名单（免受屏蔽词过滤）' : '已移出共享白名单');
+  }
+
+  private handleBlockUp(): void {
+    if (this.item.ownerMid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const req: VideoPreviewRequest | null = this.activeReq;
+    const target: VideoCardItem = this.item;
+    this.dismissAnimated(() => {
+      if (req !== null && req.onBlockUp !== undefined) {
+        req.onBlockUp(target);
+        return;
+      }
+      PrefsStore.addLocalBlockedUp(target.ownerMid, target.ownerName);
+      Toast.ok('已加入本地无限黑名单：「' + target.ownerName + '」');
+    });
+  }
+
+  private handleNotInterested(reason: VideoNotInterestedReason): void {
+    Haptics.soft();
+    const req: VideoPreviewRequest | null = this.activeReq;
+    const target: VideoCardItem = this.item;
+    this.dismissAnimated(() => {
+      if (req !== null && req.onNotInterested !== undefined) {
+        req.onNotInterested(target, reason);
+        return;
+      }
+      const msg: string = applyVideoNotInterested(target, reason);
+      Toast.ok(msg);
+    });
+  }
+
+  @Builder
+  actionPill(sym: Resource, label: string, ink: string, bg: string, onTap: () => void) {
+    Row({ space: 5 }) {
+      SymbolGlyph(sym)
+        .fontSize(13.5)
+        .fontColor([ink])
+      Text(label)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ink)
+        .maxLines(1)
+    }
+    .padding({ left: 11, right: 12, top: 8, bottom: 8 })
+    .margin({ right: 7, bottom: 7 })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(bg)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      onTap();
+    })
+  }
+
+  @Builder
+  dislikeRow(sym: Resource, label: string, ink: string, reason: VideoNotInterestedReason) {
+    Row({ space: 8 }) {
+      SymbolGlyph(sym)
+        .fontSize(14.5)
+        .fontColor([ink])
+      Text(label)
+        .fontSize(Tokens.fsFoot)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+    .borderRadius(Tokens.rMd)
+    .backgroundColor(Tokens.surface2)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .onClick(() => {
+      this.handleNotInterested(reason);
+    })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      // 全屏半透明遮罩（点击空白区域收起）
+      Row()
+        .id('video_detail_preview_backdrop')
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.themeDark ? '#B3000000' : '#85000000')
+        .opacity(this.entered ? 1 : 0)
+        .animation({ duration: 170, curve: Curve.EaseOut })
+        .onClick(() => {
+          Haptics.soft();
+          this.dismissAnimated();
+        })
+
+      // 居中详情大卡片
+      Column() {
+        // 1. 顶部高清 16:9 封面区
+        Stack({ alignContent: Alignment.BottomStart }) {
+          Image(this.resolvedHdCover())
+            .width('100%')
+            .aspectRatio(1.77)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .onError(() => {
+              if (!this.coverFallback) {
+                this.coverFallback = true;
+              }
+            })
+
+          // 底部渐变护字层
+          Row()
+            .width('100%')
+            .height(48)
+            .linearGradient({
+              angle: 180,
+              colors: [['#00000000', 0.0], ['#B8000000', 1.0]]
+            })
+            .hitTestBehavior(HitTestMode.None)
+
+          // 封面顶部角标与操作钮（原图 / 关闭）
+          Row({ space: 6 }) {
+            Row({ space: 5 }) {
+              if (ChargeContentLabel.isCardChargeOnly(this.item)) {
+                ChargeCoverBadge({ compact: false })
+              }
+              if (this.detailTname !== '') {
+                Text(this.detailTname)
+                  .fontSize(10.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor('#8C000000')
+                  .maxLines(1)
+              }
+            }
+            .alignItems(VerticalAlign.Center)
+
+            Blank()
+
+            if (this.item.cover !== '') {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.picture_on_square'))
+                  .fontSize(12.5)
+                  .fontColor(['#F2FFFFFF'])
+                Text('原图')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#F2FFFFFF')
+              }
+              .id('video_detail_preview_cover_btn')
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor('#8C000000')
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+              .onClick(() => {
+                this.handleViewBigCover();
+              })
+            }
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(13.5)
+                .fontColor(['#F2FFFFFF'])
+            }
+            .id('video_detail_preview_close')
+            .accessibilityText('关闭视频详情卡片')
+            .width(28)
+            .height(28)
+            .borderRadius(14)
+            .backgroundColor('#8C000000')
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.90 })
+            .onClick(() => {
+              Haptics.soft();
+              this.dismissAnimated();
+            })
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 10 })
+          .position({ x: 0, y: 0 })
+          .alignItems(VerticalAlign.Center)
+
+          // 封面底部数据与时长栏
+          Row({ space: 10 }) {
+            if (this.item.isLive) {
+              Row({ space: 4 }) {
+                Row()
+                  .width(6)
+                  .height(6)
+                  .borderRadius(3)
+                  .backgroundColor('#FFFFFF')
+                Text('直播中')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+              }
+              .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+            } else {
+              if (this.item.viewCount > 0) {
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.play_circle'))
+                    .fontSize(12)
+                    .fontColor(['#F2FFFFFF'])
+                  Text(Format.count(this.item.viewCount))
+                    .fontSize(11.5)
+                    .fontColor('#F2FFFFFF')
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              if (this.item.danmakuCount > 0) {
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.list_bullet_square'))
+                    .fontSize(12)
+                    .fontColor(['#F2FFFFFF'])
+                  Text(Format.count(this.item.danmakuCount))
+                    .fontSize(11.5)
+                    .fontColor('#F2FFFFFF')
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+              if (this.detailLike > 0) {
+                Row({ space: 3 }) {
+                  SymbolGlyph($r('sys.symbol.hand_thumbsup'))
+                    .fontSize(12)
+                    .fontColor(['#F2FFFFFF'])
+                  Text(Format.count(this.detailLike))
+                    .fontSize(11.5)
+                    .fontColor('#F2FFFFFF')
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+            }
+            Blank()
+            if (!this.item.isLive && this.item.duration > 0) {
+              Text(Format.duration(this.item.duration))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .borderRadius(6)
+                .backgroundColor('#8C000000')
+            }
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, bottom: 9 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
+        .onClick(() => {
+          this.handlePlayNow();
+        })
+
+        // 2. 可滚动详情正文与操作区（保障小屏/横屏/长简介零溢出）
+        Scroll() {
+          Column({ space: 10 }) {
+            // 完整标题
+            Text(this.item.title)
+              .fontSize(Tokens.fsSub)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.fg)
+              .lineHeight(22)
+              .maxLines(4)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+
+            // UP 主行（含头像、发布时间与进空间入口）
+            Row({ space: 8 }) {
+              if (this.detailOwnerFace !== '') {
+                Image(this.detailOwnerFace)
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor(Tokens.surface2)
+              } else {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.person_fill'))
+                    .fontSize(14)
+                    .fontColor([Tokens.dim2])
+                }
+                .width(30)
+                .height(30)
+                .borderRadius(15)
+                .backgroundColor(Tokens.surface2)
+              }
+
+              Column({ space: 1 }) {
+                Text(this.ownerDisplayName())
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.fg)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Row({ space: 6 }) {
+                  if (this.detailPubdate > 0) {
+                    Text(Format.pubDateTime(this.detailPubdate))
+                      .fontSize(11)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  if (!this.item.isLive && this.item.bvid !== '') {
+                    Text(this.item.bvid)
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              if (this.item.ownerMid > 0) {
+                Row({ space: 2 }) {
+                  Text('进空间')
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                  SymbolGlyph($r('sys.symbol.chevron_right'))
+                    .fontSize(11)
+                    .fontColor([Tokens.accent])
+                }
+                .padding({ left: 9, right: 7, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  this.handleOpenUp();
+                })
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            // 标签与三连数据补充行
+            if (AiContentLabel.hasCardAiTag(this.item) || this.detailCoin > 0 || this.detailFav > 0 || this.item.badgeText !== '') {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                if (AiContentLabel.hasCardAiTag(this.item)) {
+                  Row() {
+                    AiCardBadge({
+                      label: AiContentLabel.cardAiText(this.item, false),
+                      suspected: AiContentLabel.resolveCardAiKind(this.item) === 'ai_suspected',
+                      compact: false
+                    })
+                  }
+                  .margin({ right: 6, bottom: 6 })
+                }
+                if (this.item.badgeText !== '' && !ChargeContentLabel.isChargeBadgeText(this.item.badgeText)) {
+                  Text(this.item.badgeText)
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .borderRadius(6)
+                    .backgroundColor(Tokens.accentSoft)
+                }
+                if (this.detailCoin > 0) {
+                  Text('投币 ' + Format.count(this.detailCoin))
+                    .fontSize(11)
+                    .fontColor(Tokens.dim)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .borderRadius(6)
+                    .backgroundColor(Tokens.surface2)
+                }
+                if (this.detailFav > 0) {
+                  Text('收藏 ' + Format.count(this.detailFav))
+                    .fontSize(11)
+                    .fontColor(Tokens.dim)
+                    .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .borderRadius(6)
+                    .backgroundColor(Tokens.surface2)
+                }
+              }
+              .width('100%')
+            }
+
+            // 视频简介（异步无感补全）
+            if (this.detailDesc !== '') {
+              Column({ space: 3 }) {
+                Text(this.detailDesc)
+                  .fontSize(12)
+                  .fontColor(Tokens.dim)
+                  .lineHeight(17.5)
+                  .maxLines(this.descExpanded ? 12 : 3)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
+                  Text(this.descExpanded ? '收起简介' : '展开简介')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                }
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rMd)
+              .backgroundColor(Tokens.surface2)
+              .alignItems(HorizontalAlign.Start)
+              .onClick(() => {
+                if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
+                  Haptics.tick();
+                  this.descExpanded = !this.descExpanded;
+                }
+              })
+            } else if (this.detailLoading) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(13).height(13).color(Tokens.dim2)
+                Text('正在加载视频简介...')
+                  .fontSize(11)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+
+            // 主操作区：立即播放 + 稍后再看 / 竖屏连刷
+            Row({ space: 8 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph($r('sys.symbol.play_fill'))
+                  .fontSize(14)
+                  .fontColor([Tokens.accentInk])
+                Text(this.item.isLive ? '进入直播间' : '立即播放')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Tokens.accentInk)
+              }
+              .id('video_detail_preview_play_btn')
+              .layoutWeight(1)
+              .height(38)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .onClick(() => {
+                this.handlePlayNow();
+              })
+
+              if (!this.hideWatchLater && !this.item.isLive && this.item.bvid !== '') {
+                Row({ space: 5 }) {
+                  SymbolGlyph($r('sys.symbol.clock'))
+                    .fontSize(14)
+                    .fontColor([Tokens.fg])
+                  Text('稍后再看')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                }
+                .height(38)
+                .padding({ left: 14, right: 14 })
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.handleWatchLater();
+                })
+              }
+            }
+            .width('100%')
+
+            Divider()
+              .strokeWidth(0.5)
+              .color(Tokens.lineSoft)
+
+            // 次级快捷操作胶囊组
+            Flex({ wrap: FlexWrap.Wrap }) {
+              if (!this.item.isLive && this.item.bvid !== '') {
+                this.actionPill($r('sys.symbol.play_circle_fill'), '竖屏连刷', Tokens.fg, Tokens.surface2, () => {
+                  this.handleOpenStory();
+                })
+                this.actionPill($r('sys.symbol.link'), '复制链接', Tokens.fg, Tokens.surface2, () => {
+                  this.handleCopyLink();
+                })
+              } else if (this.item.isLive && this.item.roomId > 0) {
+                this.actionPill($r('sys.symbol.link'), '复制直播链接', Tokens.fg, Tokens.surface2, () => {
+                  this.handleCopyLink();
+                })
+              }
+              if (this.item.ownerMid > 0) {
+                this.actionPill(
+                  $r('sys.symbol.star_fill'),
+                  this.whitelisted ? '移出白名单' : '加入白名单',
+                  Tokens.accent,
+                  Tokens.accentSoft,
+                  () => {
+                    this.handleToggleWhitelist();
+                  }
+                )
+              }
+              if (this.hasNotInterestedHandler()) {
+                this.actionPill(
+                  $r('sys.symbol.hand_thumbsdown'),
+                  this.dislikeOpen ? '收起反馈' : '不感兴趣',
+                  this.dislikeOpen ? Tokens.accent : Tokens.fg,
+                  this.dislikeOpen ? Tokens.accentSoft : Tokens.surface2,
+                  () => {
+                    Haptics.tap();
+                    this.dislikeOpen = !this.dislikeOpen;
+                  }
+                )
+              }
+              if (this.item.ownerMid > 0) {
+                this.actionPill($r('sys.symbol.eye_slash'), '屏蔽 UP 主', Tokens.err, Tokens.surface2, () => {
+                  this.handleBlockUp();
+                })
+              }
+            }
+            .width('100%')
+
+            // 可展开「不感兴趣」精细反馈区
+            if (this.dislikeOpen && this.hasNotInterestedHandler()) {
+              Column({ space: 6 }) {
+                this.dislikeRow(
+                  $r('sys.symbol.hand_thumbsdown'),
+                  this.item.isLive ? '不感兴趣该直播' : '不感兴趣该内容',
+                  Tokens.fg,
+                  'content'
+                )
+                if (!this.item.isLive) {
+                  this.dislikeRow($r('sys.symbol.checkmark_circle_fill'), '看过了 / 重复推荐', Tokens.fg, 'watched')
+                  if (this.detailTname !== '') {
+                    this.dislikeRow($r('sys.symbol.funnel'), '减少「' + this.detailTname + '」推荐', Tokens.fg, 'zone')
+                  }
+                }
+                if (this.item.ownerMid > 0) {
+                  this.dislikeRow(
+                    $r('sys.symbol.eye_slash'),
+                    this.item.isLive ? '不想看该主播' : '不想看该 UP 主',
+                    Tokens.err,
+                    'up'
+                  )
+                }
+              }
+              .width('100%')
+              .padding({ top: 2 })
+            }
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: Math.max(220, this.cardMaxHeightVp() - Math.round(this.cardWidthVp() / 1.77)) })
+        .scrollBar(BarState.Off)
+      }
+      .id('video_detail_preview_card')
+      .width(this.cardWidthVp())
+      .constraintSize({ maxHeight: this.cardMaxHeightVp() })
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(Tokens.surface)
+      .border(Mat.cardBorder(this.hdsOn))
+      .shadow(Mat.floatShadow(this.hdsOn, this.themeDark))
+      .clip(true)
+      .opacity(this.entered ? 1 : 0)
+      .scale({ x: this.entered ? 1 : 0.90, y: this.entered ? 1 : 0.90 })
+      .translate({ y: this.entered ? 0 : 14 })
+      .animation(Motion.flagshipSnappy())
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

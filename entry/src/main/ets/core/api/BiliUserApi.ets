@@ -13,6 +13,8 @@ import {
   FollowGroupItem,
   LiveDanmakuMsg,
   MessageFeedItem,
+  MessageFeedPageResult,
+  MessageUnreadCounts,
   RelationUserItem,
   UploadedDynPic,
   VideoCardItem,
@@ -52,6 +54,11 @@ function signBiliAppParams(params: Record<string, string>): Record<string, strin
   }
   out['sign'] = md5Hex(parts.join('&') + BILI_APP_SEC);
   return out;
+}
+
+export interface WhisperSessionsResult {
+  ok: boolean;
+  items: WhisperSessionItem[];
 }
 
 export interface DynamicFeedPage {
@@ -2189,22 +2196,118 @@ export class BiliUserApi {
     return out;
   }
 
-  static async fetchMessageUnreadTotal(): Promise<number> {
-    if (!BiliHttp.hasLoginCookie()) {
-      return 0;
+  private static clearedUnreadAtMs: Map<string, number> = new Map<string, number>();
+  private static clearedWhisperTalkerAtMs: Map<number, number> = new Map<number, number>();
+
+  /** 记录某消息分类刚被本地标记已读，短时间内抵消 B 站服务端未读接口缓存回弹 */
+  static markMessageUnreadKindCleared(kind: string): void {
+    if (kind === '') {
+      return;
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(BILI_API_BASE + '/x/msgfeed/unread');
-    if (!res.ok || res.raw === null) {
-      return 0;
-    }
-    const data: Record<string, Object> | null = asObj(res.raw['data']);
-    if (data === null) {
-      return 0;
-    }
-    return asNum(data['reply']) + asNum(data['at']) + asNum(data['like']) + asNum(data['sys_msg']);
+    BiliUserApi.clearedUnreadAtMs.set(kind, Date.now());
   }
 
-  static async fetchMessages(kind: string): Promise<MessageFeedItem[]> {
+  /** 记录某私信会话刚被本地标记已读，短时间内抵消会话列表接口未读缓存回弹 */
+  static markWhisperTalkerCleared(talkerId: number): void {
+    if (talkerId <= 0) {
+      return;
+    }
+    BiliUserApi.clearedWhisperTalkerAtMs.set(talkerId, Date.now());
+  }
+
+  private static isWhisperTalkerRecentlyCleared(talkerId: number): boolean {
+    const ts: number | undefined = BiliUserApi.clearedWhisperTalkerAtMs.get(talkerId);
+    return ts !== undefined && (Date.now() - ts) < 12000;
+  }
+
+  private static isUnreadKindRecentlyCleared(kind: string): boolean {
+    const ts: number | undefined = BiliUserApi.clearedUnreadAtMs.get(kind);
+    return ts !== undefined && (Date.now() - ts) < 15000;
+  }
+
+  /** 分分类拉取消息中心未读数（私信 + 回复 + @我 + 点赞），与消息中心 4 个页签严格一一对应 */
+  static async fetchMessageUnreadCounts(): Promise<MessageUnreadCounts> {
+    const empty: MessageUnreadCounts = {
+      whisper: 0,
+      reply: 0,
+      at: 0,
+      like: 0,
+      sysMsg: 0,
+      total: 0
+    };
+    if (!BiliHttp.hasLoginCookie()) {
+      return empty;
+    }
+    const reqs: HttpJsonResult[] = await Promise.all([
+      BiliHttp.getJson(
+        BILI_API_BASE + '/x/msgfeed/unread',
+        { 'build': '0', 'mobi_app': 'web' },
+        { 'referer': 'https://message.bilibili.com/' }
+      ),
+      BiliHttp.getJson(
+        BILI_VC_BASE + '/session_svr/v1/session_svr/single_unread',
+        {
+          'unread_type': '0',
+          'show_unfollow_list': '1',
+          'build': '0',
+          'mobi_app': 'web'
+        },
+        { 'referer': 'https://message.bilibili.com/' }
+      )
+    ]);
+    let reply: number = 0;
+    let at: number = 0;
+    let like: number = 0;
+    let sysMsg: number = 0;
+    const feedRes: HttpJsonResult = reqs[0];
+    if (feedRes.ok && feedRes.raw !== null) {
+      const data: Record<string, Object> | null = asObj(feedRes.raw['data']);
+      if (data !== null) {
+        reply = Math.max(0, Math.floor(asNum(data['reply'], 0)));
+        at = Math.max(0, Math.floor(asNum(data['at'], 0)));
+        like = Math.max(0, Math.floor(asNum(data['like'], 0)));
+        sysMsg = Math.max(0, Math.floor(asNum(data['sys_msg'], 0)));
+      }
+    }
+    let whisper: number = 0;
+    const dmRes: HttpJsonResult = reqs[1];
+    if (dmRes.ok && dmRes.raw !== null) {
+      const dmData: Record<string, Object> | null = asObj(dmRes.raw['data']);
+      if (dmData !== null) {
+        whisper = Math.max(0, Math.floor(asNum(dmData['follow_unread'], 0))) +
+          Math.max(0, Math.floor(asNum(dmData['unfollow_unread'], 0))) +
+          Math.max(0, Math.floor(asNum(dmData['biz_msg_follow_unread'], 0))) +
+          Math.max(0, Math.floor(asNum(dmData['biz_msg_unfollow_unread'], 0)));
+      }
+    }
+    if (BiliUserApi.isUnreadKindRecentlyCleared('reply')) {
+      reply = 0;
+    }
+    if (BiliUserApi.isUnreadKindRecentlyCleared('at')) {
+      at = 0;
+    }
+    if (BiliUserApi.isUnreadKindRecentlyCleared('like')) {
+      like = 0;
+    }
+    if (BiliUserApi.isUnreadKindRecentlyCleared('whisper')) {
+      whisper = 0;
+    }
+    return {
+      whisper: whisper,
+      reply: reply,
+      at: at,
+      like: like,
+      sysMsg: sysMsg,
+      total: whisper + reply + at + like
+    };
+  }
+
+  static async fetchMessageUnreadTotal(): Promise<number> {
+    const counts: MessageUnreadCounts = await BiliUserApi.fetchMessageUnreadCounts();
+    return counts.total;
+  }
+
+  static async fetchMessagesWithMeta(kind: string): Promise<MessageFeedPageResult> {
     const path: string = kind === 'at'
       ? '/x/msgfeed/at'
       : (kind === 'like' ? '/x/msgfeed/like' : '/x/msgfeed/reply');
@@ -2215,19 +2318,22 @@ export class BiliUserApi {
       true
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      return { items: [], lastViewAt: 0, latestCount: 0 };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     if (data === null) {
-      return [];
+      return { items: [], lastViewAt: 0, latestCount: 0 };
     }
+    let lastViewAt: number = Math.max(0, Math.floor(asNum(data['last_view_at'], 0)));
+    let latestCount: number = 0;
     const rawItems: Object[] = [];
     if (kind === 'like') {
       const seenLikeIds: Set<string> = new Set<string>();
-      const appendLikeArr = (arr: Object | undefined): void => {
+      const appendLikeArr = (arr: Object | undefined): number => {
         if (!Array.isArray(arr)) {
-          return;
+          return 0;
         }
+        let added: number = 0;
         for (let k = 0; k < arr.length; k++) {
           const o: Record<string, Object> | null = asObj(arr[k] as Object);
           if (o === null) {
@@ -2241,14 +2347,22 @@ export class BiliUserApi {
             seenLikeIds.add(oidStr);
           }
           rawItems.push(arr[k] as Object);
+          added += 1;
         }
+        return added;
       };
       const latest: Record<string, Object> | null = asObj(data['latest']);
       if (latest !== null) {
-        appendLikeArr(latest['items']);
+        if (lastViewAt <= 0) {
+          lastViewAt = Math.max(0, Math.floor(asNum(latest['last_view_at'], 0)));
+        }
+        latestCount = appendLikeArr(latest['items']);
       }
       const total: Record<string, Object> | null = asObj(data['total']);
       if (total !== null) {
+        if (lastViewAt <= 0) {
+          lastViewAt = Math.max(0, Math.floor(asNum(total['last_view_at'], 0)));
+        }
         appendLikeArr(total['items']);
       }
     } else if (Array.isArray(data['items'])) {
@@ -2258,7 +2372,7 @@ export class BiliUserApi {
       }
     }
     if (rawItems.length === 0) {
-      return [];
+      return { items: [], lastViewAt: lastViewAt, latestCount: latestCount };
     }
     const normId = (v: Object | undefined | null): string => {
       const s: string = asStr(v).trim();
@@ -2327,10 +2441,16 @@ export class BiliUserApi {
         quotedContent: quotedText,
         uri: uriStr,
         nativeUri: nativeUriStr,
-        likeCounts: Math.max(0, Math.floor(asNum(obj['counts'], 0)))
+        likeCounts: Math.max(0, Math.floor(asNum(obj['counts'], 0))),
+        isUnread: false
       });
     }
-    return out;
+    return { items: out, lastViewAt: lastViewAt, latestCount: latestCount };
+  }
+
+  static async fetchMessages(kind: string): Promise<MessageFeedItem[]> {
+    const page: MessageFeedPageResult = await BiliUserApi.fetchMessagesWithMeta(kind);
+    return page.items;
   }
 
   /** 删除消息中心单条通知（tp: 0=点赞, 1=回复, 2=@我） */
@@ -3234,10 +3354,10 @@ export class BiliUserApi {
 
   // ===================== Milestone 3: 完整 B 站私信 IM =====================
 
-  /** 拉取私信会话列表 */
-  static async fetchWhisperSessions(): Promise<WhisperSessionItem[]> {
+  /** 拉取私信会话列表（带成功态，供消息中心精准同步私信未读红点） */
+  static async fetchWhisperSessionsResult(): Promise<WhisperSessionsResult> {
     if (!BiliHttp.hasLoginCookie()) {
-      return [];
+      return { ok: true, items: [] };
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_VC_BASE + '/session_svr/v1/session_svr/get_sessions',
@@ -3253,12 +3373,12 @@ export class BiliUserApi {
       { 'referer': 'https://message.bilibili.com/' }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      return { ok: false, items: [] };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
     const list = data !== null ? data['session_list'] : undefined;
     if (!Array.isArray(list)) {
-      return [];
+      return { ok: true, items: [] };
     }
     const out: WhisperSessionItem[] = [];
     const needInfoMids: number[] = [];
@@ -3295,6 +3415,7 @@ export class BiliUserApi {
       if (tsSec > 1000000000000) {
         tsSec = Math.floor(tsSec / 1000000);
       }
+      const rawUnread: number = asNum(o['unread_count']);
       out.push({
         talkerId: talkerId,
         sessionType: sessionType > 0 ? sessionType : 1,
@@ -3302,7 +3423,7 @@ export class BiliUserApi {
         face: face,
         lastMsg: lastText !== '' ? lastText : '[消息]',
         lastTimeSec: tsSec,
-        unreadCount: asNum(o['unread_count']),
+        unreadCount: BiliUserApi.isWhisperTalkerRecentlyCleared(talkerId) ? 0 : rawUnread,
         topTs: topTs,
         maxSeqno: maxSeqno
       });
@@ -3332,7 +3453,13 @@ export class BiliUserApi {
         }
       }
     }
-    return out;
+    return { ok: true, items: out };
+  }
+
+  /** 拉取私信会话列表 */
+  static async fetchWhisperSessions(): Promise<WhisperSessionItem[]> {
+    const res: WhisperSessionsResult = await BiliUserApi.fetchWhisperSessionsResult();
+    return res.items;
   }
 
   /** 拉取与指定用户的私信聊天记录 */
@@ -3550,6 +3677,9 @@ export class BiliUserApi {
       undefined,
       { 'referer': 'https://message.bilibili.com/' }
     );
+    if (res.ok) {
+      BiliUserApi.markWhisperTalkerCleared(talkerId);
+    }
     return res.ok;
   }
 

@@ -224,8 +224,9 @@ const LIVE_QN_OPTS: PickOption[] = [
 ];
 
 const CODEC_OPTS: PickOption[] = [
-  { id: 'avc', label: 'H.264 / AVC（推荐）', desc: '鸿蒙硬解兼容性与功耗最佳' },
-  { id: 'hevc', label: 'H.265 / HEVC', desc: '同等画质更省带宽与流量' },
+  { id: 'auto', label: '自动（推荐）', desc: '4K / HDR 自动优先 H.265 降码率防卡顿，1080P 及以下优先 H.264 极速硬解' },
+  { id: 'avc', label: 'H.264 / AVC', desc: '兼容度最高（4K 码率约为 HEVC 的 2~3 倍，更吃带宽）' },
+  { id: 'hevc', label: 'H.265 / HEVC', desc: '全清晰度优先高压缩硬解，同等画质更省带宽与流量' },
   { id: 'av1', label: 'AV1', desc: '新一代高压缩编码（需设备硬解支持）' }
 ];
 
@@ -1679,7 +1680,7 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '首选视频编码格式',
-                  subtitle: 'DASH 播放优先挑选的编码轨（H.264 / HEVC / AV1）',
+                  subtitle: '默认自动（4K / HDR 优先 HEVC 防卡顿，常规清晰度优先 AVC），也可手动指定',
                   valueText: optLabel(CODEC_OPTS, this.cfg.preferVideoCodec),
                   showArrow: false,
                   onTap: () => { this.openSheet('codec'); }
@@ -1743,7 +1744,7 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsToggleRow({
                   title: 'BTR 视频加载加速（多线程分片）',
-                  subtitle: '参考 BTR 原理，多连接并行分段预取并按序回传视频流，有效突破单节点限速、提升高画质与拖进度加载速度',
+                  subtitle: '开启后全清晰度启用多节点并发预取；Wi-Fi 下 4K / 高码率及倍速播放默认已自动开启轻量多节点加速',
                   isOn: this.cfg.btrEnabled,
                   onChanged: (v: boolean) => {
                     this.save((c: AppSettings) => { c.btrEnabled = v; });

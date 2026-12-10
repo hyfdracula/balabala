@@ -14,6 +14,7 @@ import {
   AiSummaryItem,
   FavDetailRouteParam,
   FavFolderItem,
+  MessageUnreadCounts,
   OfflineCacheItem,
   PlayerRouteParam,
   RelationsRouteParam,
@@ -29,6 +30,7 @@ import { BiliHttp } from '../../core/net/BiliHttp';
 import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCoverMoreButton } from '../home/VideoCardView';
+import { VideoDetailPreview } from '../home/VideoDetailPreviewHost';
 
 /**
  * 旗舰重构「我的」页（完全落地一屏高频直达设计）：
@@ -62,6 +64,7 @@ export struct MineTabPage {
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
   @StorageLink('mineProfileTapTick') @Watch('onMineProfileTap') mineProfileTapTick: number = 0;
+  @StorageLink('mineUnreadMsg') unreadMsgCount: number = 0;
 
   @State private profile: AccountProfile = emptyAccountProfile();
   @State private historyItems: VideoCardItem[] = [];
@@ -69,7 +72,6 @@ export struct MineTabPage {
   @State private watchLaterCount: number = 0;
   @State private favFolders: FavFolderItem[] = [];
   @State private bangumiItems: VideoCardItem[] = [];
-  @State private unreadMsgCount: number = 0;
   @State private todayCoinExp: number = 0;
   @State private showWatchLaterPreview: boolean = true;
   @State private cardOrder: string[] = ['bento', 'history', 'watch_later', 'favorites'];
@@ -96,6 +98,7 @@ export struct MineTabPage {
   private reloadSeq: number = 0;
   private pendingAssetsReload: boolean = false;
   private pendingWinWidthSync: boolean = false;
+  private lastWlLongPressAt: number = 0;
 
   private isMineForegroundVisible(): boolean {
     return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 2;
@@ -350,6 +353,29 @@ export struct MineTabPage {
     }
   }
 
+  private applyMessageUnreadCounts(counts: MessageUnreadCounts): void {
+    const w: number = Math.max(0, Math.floor(counts.whisper));
+    const r: number = Math.max(0, Math.floor(counts.reply));
+    const a: number = Math.max(0, Math.floor(counts.at));
+    const l: number = Math.max(0, Math.floor(counts.like));
+    const total: number = w + r + a + l;
+    AppStorage.setOrCreate('msgUnreadWhisper', w);
+    AppStorage.setOrCreate('msgUnreadReply', r);
+    AppStorage.setOrCreate('msgUnreadAt', a);
+    AppStorage.setOrCreate('msgUnreadLike', l);
+    AppStorage.setOrCreate('mineUnreadMsg', total);
+    this.unreadMsgCount = total;
+  }
+
+  private clearMessageUnreadCounts(): void {
+    AppStorage.setOrCreate('msgUnreadWhisper', 0);
+    AppStorage.setOrCreate('msgUnreadReply', 0);
+    AppStorage.setOrCreate('msgUnreadAt', 0);
+    AppStorage.setOrCreate('msgUnreadLike', 0);
+    AppStorage.setOrCreate('mineUnreadMsg', 0);
+    this.unreadMsgCount = 0;
+  }
+
   private syncTopBarState(): void {
     AppStorage.setOrCreate('mineLoggedIn', this.profile.isLogin);
     AppStorage.setOrCreate('mineStatusSub',
@@ -369,7 +395,7 @@ export struct MineTabPage {
       this.watchLaterCount = 0;
       this.favFolders = [];
       this.bangumiItems = [];
-      this.unreadMsgCount = 0;
+      this.clearMessageUnreadCounts();
       this.todayCoinExp = 0;
       this.syncTopBarState();
       this.refreshing = false;
@@ -396,7 +422,7 @@ export struct MineTabPage {
         BiliUserApi.fetchHistory(0, 0, 12),
         BiliUserApi.fetchWatchLater(1, 50),
         BiliUserApi.fetchFavFoldersWithFirstCovers(res.profile.mid),
-        BiliUserApi.fetchMessageUnreadTotal(),
+        BiliUserApi.fetchMessageUnreadCounts(),
         BiliUserApi.fetchTodayCoinExp()
       ]);
       if (seq !== this.reloadSeq) {
@@ -406,7 +432,7 @@ export struct MineTabPage {
       this.watchLaterItems = results[1];
       this.watchLaterCount = results[1].length;
       this.favFolders = results[2];
-      this.unreadMsgCount = results[3];
+      this.applyMessageUnreadCounts(results[3]);
       this.todayCoinExp = results[4];
       if (this.mineModules.indexOf('bangumi') >= 0) {
         void this.loadBangumiPreview(res.profile.mid);
@@ -428,7 +454,7 @@ export struct MineTabPage {
       this.watchLaterCount = 0;
       this.favFolders = [];
       this.bangumiItems = [];
-      this.unreadMsgCount = 0;
+      this.clearMessageUnreadCounts();
       this.todayCoinExp = 0;
     }
     this.syncTopBarState();
@@ -631,15 +657,6 @@ export struct MineTabPage {
                       .position({ x: 5, y: 5 })
                   }
 
-                  Row() {
-                    VideoCoverMoreButton({
-                      item: item,
-                      hideWatchLater: true,
-                      compact: true
-                    })
-                  }
-                  .position({ right: 5, top: 5 })
-
                   if (item.duration > 0) {
                     Text(Format.duration(item.duration))
                       .fontSize(10)
@@ -678,16 +695,61 @@ export struct MineTabPage {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width(156)
 
-                Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(156)
+                Row({ space: 4 }) {
+                  Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+
+                  VideoCoverMoreButton({
+                    item: item,
+                    hideWatchLater: true,
+                    compact: true,
+                    inlineTone: true
+                  })
+                }
+                .width(156)
+                .alignItems(VerticalAlign.Center)
               }
               .alignItems(HorizontalAlign.Start)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 420 })
+                  .onAction(() => {
+                    this.lastWlLongPressAt = Date.now();
+                    Haptics.tap();
+                    VideoDetailPreview.open({
+                      item: item,
+                      hideWatchLater: true,
+                      onPlay: (v: VideoCardItem) => {
+                        if (!v.isLive && v.bvid !== '') {
+                          PlayPreloadCache.warmVideo(v.bvid, v.cid);
+                        }
+                        let wlStartMs: number | undefined = undefined;
+                        if (!v.isLive && v.badgeText !== '已看完' && v.progressSec > 0) {
+                          const nearEnd: boolean = v.duration > 0 && v.progressSec >= (v.duration - 5);
+                          if (!nearEnd) {
+                            wlStartMs = Math.round(v.progressSec * 1000);
+                          }
+                        }
+                        const p: PlayerRouteParam = {
+                          bvid: v.bvid, aid: v.aid, cid: v.cid, title: v.title, cover: v.cover,
+                          ownerName: v.ownerName, ownerMid: v.ownerMid, ownerFace: v.ownerFace,
+                          duration: v.duration, startMs: wlStartMs,
+                          playlist: this.watchLaterItems, playlistIndex: idx,
+                          videoWidth: v.width, videoHeight: v.height
+                        };
+                        this.stack.pushPathByName('player', p);
+                      }
+                    });
+                  })
+              )
               .onClick(() => {
+                if ((Date.now() - this.lastWlLongPressAt) < 600) {
+                  return;
+                }
                 Haptics.tap();
                 HeroTransition.captureForPlayer(
                   this.getUIContext(),
@@ -979,16 +1041,44 @@ export struct MineTabPage {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width(156)
 
-                Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
-                  .fontSize(11)
-                  .fontColor(Tokens.dim2)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .width(156)
+                Row({ space: 4 }) {
+                  Text(this.upRemarkRev >= 0 ? PrefsStore.formatUpName(item.ownerMid, item.ownerName) : item.ownerName)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+
+                  VideoCoverMoreButton({
+                    item: item,
+                    hideWatchLater: false,
+                    compact: true,
+                    inlineTone: true
+                  })
+                }
+                .width(156)
+                .alignItems(VerticalAlign.Center)
               }
               .alignItems(HorizontalAlign.Start)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+              .gesture(
+                LongPressGesture({ repeat: false, duration: 420 })
+                  .onAction(() => {
+                    this.lastWlLongPressAt = Date.now();
+                    Haptics.tap();
+                    VideoDetailPreview.open({
+                      item: item,
+                      hideWatchLater: false,
+                      onPlay: (v: VideoCardItem) => {
+                        this.openVideo(v);
+                      }
+                    });
+                  })
+              )
               .onClick(() => {
+                if ((Date.now() - this.lastWlLongPressAt) < 600) {
+                  return;
+                }
                 Haptics.tap();
                 HeroTransition.captureForPlayer(
                   this.getUIContext(),

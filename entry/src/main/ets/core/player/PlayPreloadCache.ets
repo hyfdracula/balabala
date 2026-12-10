@@ -56,14 +56,48 @@ function matchesCodecPref(codecs: string, prefer: string): boolean {
   return low.startsWith('avc');
 }
 
-function codecScoreForWarm(codecs: string, prefer: string, hdrCandidate: boolean): number {
-  if (matchesCodecPref(codecs, prefer)) {
-    return 100;
-  }
+function isUhdTrackForWarm(t: VideoStreamTrack): boolean {
+  return t.id >= 120 || t.width >= 2560 || t.height >= 1440;
+}
+
+function codecScoreForWarm(
+  codecs: string,
+  prefer: string,
+  hdrCandidate: boolean,
+  uhdCandidate: boolean = false
+): number {
   const low: string = codecs.toLowerCase().trim();
+  const isAvcLike: boolean = low.startsWith('avc');
   const isHevcLike: boolean = low.startsWith('hev') || low.startsWith('hvc') ||
     low.startsWith('dvh1') || low.startsWith('dvhe');
   const isAv1Like: boolean = low.startsWith('av01') || low.startsWith('av1') || low.startsWith('dav1');
+  if (prefer === 'auto' || prefer === '') {
+    if (hdrCandidate || uhdCandidate) {
+      if (isHevcLike) {
+        return 100;
+      }
+      if (isAvcLike) {
+        return 75;
+      }
+      if (isAv1Like) {
+        return 55;
+      }
+      return 30;
+    }
+    if (isAvcLike) {
+      return 100;
+    }
+    if (isHevcLike) {
+      return 85;
+    }
+    if (isAv1Like) {
+      return 55;
+    }
+    return 30;
+  }
+  if (matchesCodecPref(codecs, prefer)) {
+    return 100;
+  }
   if (hdrCandidate) {
     if (isHevcLike) {
       return 85;
@@ -73,7 +107,19 @@ function codecScoreForWarm(codecs: string, prefer: string, hdrCandidate: boolean
     }
     return 40;
   }
-  if (low.startsWith('avc')) {
+  if (uhdCandidate) {
+    if (isHevcLike) {
+      return 85;
+    }
+    if (isAvcLike) {
+      return 75;
+    }
+    if (isAv1Like) {
+      return 55;
+    }
+    return 30;
+  }
+  if (isAvcLike) {
     return 80;
   }
   if (isHevcLike) {
@@ -135,7 +181,7 @@ function pickInitialAndTargetTracksForWarm(
   for (let i = 0; i < pool.length; i++) {
     const t: VideoStreamTrack = pool[i];
     if (t.id === effectiveQn && !(avoidHdr && isHdrTrack(t))) {
-      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t));
+      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t), isUhdTrackForWarm(t));
       if (sc > exactScore) {
         exactScore = sc;
         target = t;
@@ -149,7 +195,7 @@ function pickInitialAndTargetTracksForWarm(
       if (t.id > effectiveQn || (avoidHdr && isHdrTrack(t))) {
         continue;
       }
-      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t));
+      const sc: number = codecScoreForWarm(t.codecs, cfg.preferVideoCodec, isHdrTrack(t), isUhdTrackForWarm(t));
       if (target === null || t.id > target.id || (t.id === target.id && sc > bestScore)) {
         target = t;
         bestScore = sc;
@@ -169,8 +215,8 @@ function pickInitialAndTargetTracksForWarm(
         continue;
       }
       if (t.id < target.id || (t.id === target.id &&
-        codecScoreForWarm(t.codecs, cfg.preferVideoCodec, tHdr) >
-        codecScoreForWarm(target.codecs, cfg.preferVideoCodec, fbHdr))) {
+        codecScoreForWarm(t.codecs, cfg.preferVideoCodec, tHdr, isUhdTrackForWarm(t)) >
+        codecScoreForWarm(target.codecs, cfg.preferVideoCodec, fbHdr, isUhdTrackForWarm(target)))) {
         target = t;
       }
     }
