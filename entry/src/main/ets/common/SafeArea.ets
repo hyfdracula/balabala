@@ -66,6 +66,8 @@ export class SafeArea {
   private static pendingPersistBot: number = -1;
   private static settledInsetsTimer1: number = -1;
   private static settledInsetsTimer2: number = -1;
+  private static bottomLeftCornerVp: number = 0;
+  private static bottomRightCornerVp: number = 0;
 
   private static clearPersistInsetsTimer(): void {
     if (SafeArea.persistInsetsTimer >= 0) {
@@ -615,6 +617,7 @@ export class SafeArea {
       SafeArea.refreshInsets(win, true);
     } else if (wasRotating && SafeArea.shouldHideSystemBars()) {
       SafeArea.syncWindowBackground('#000000', false);
+      SafeArea.refreshScreenCorners(win);
       void SafeArea.setFullscreenSystemBars(win, true, false);
     }
     if (SafeArea.pendingPostRotateOrient !== null) {
@@ -790,9 +793,109 @@ export class SafeArea {
     if (prevBot !== botVp) {
       AppStorage.setOrCreate('bottomInset', botVp);
     }
+    SafeArea.refreshScreenCorners(win, botVp);
     if ((rawTop > 0 || rawBot > 0) && !SafeArea.shouldHideSystemBars() && !SafeArea.rotationInProgress) {
       SafeArea.persistInsets(topVp, botVp);
     }
+  }
+
+  private static computeBottomCorners(win: window.Window, botVp: number): number[] {
+    if (SafeArea.isMultiWindowMode(win)) {
+      return [0, 0];
+    }
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        const disp: display.Display = display.getDefaultDisplaySync();
+        const corners: Array<display.RoundedCorner> = disp.getRoundedCorner();
+        if (corners !== undefined && corners !== null && corners.length > 0) {
+          let bl: number = 0;
+          let br: number = 0;
+          let maxAny: number = 0;
+          for (let i = 0; i < corners.length; i++) {
+            const c: display.RoundedCorner = corners[i];
+            const rVp: number = c !== undefined && c !== null && Number.isFinite(c.radius) && c.radius > 0
+              ? SafeArea.toVp(win, c.radius)
+              : 0;
+            if (rVp > maxAny) {
+              maxAny = rVp;
+            }
+            if (c.type === display.CornerType.BOTTOM_LEFT) {
+              bl = rVp;
+            } else if (c.type === display.CornerType.BOTTOM_RIGHT) {
+              br = rVp;
+            }
+          }
+          if (bl > 0 || br > 0 || maxAny > 0) {
+            return [
+              Math.min(64, Math.max(0, bl > 0 ? bl : maxAny)),
+              Math.min(64, Math.max(0, br > 0 ? br : maxAny))
+            ];
+          }
+        }
+      }
+    } catch (_e) {
+    }
+    if (SafeArea.isLargeScreenFormFactor()) {
+      return [18, 18];
+    }
+    const safeBot: number = Number.isFinite(botVp) && botVp > 0 ? botVp : 20;
+    const est: number = Math.min(44, Math.max(32, Math.round(safeBot * 1.35)));
+    return [est, est];
+  }
+
+  static refreshScreenCorners(win?: window.Window, botVpHint?: number): void {
+    const targetWin: window.Window | null = win !== undefined ? win : SafeArea.mainWin;
+    if (targetWin === null) {
+      return;
+    }
+    const botVp: number = botVpHint !== undefined && Number.isFinite(botVpHint) && botVpHint > 0
+      ? botVpHint
+      : (AppStorage.get<number>('bottomInset') ?? 20);
+    const pair: number[] = SafeArea.computeBottomCorners(targetWin, botVp);
+    const bl: number = pair[0];
+    const br: number = pair[1];
+    SafeArea.bottomLeftCornerVp = bl;
+    SafeArea.bottomRightCornerVp = br;
+    if (AppStorage.get<number>('screenCornerBL') !== bl) {
+      AppStorage.setOrCreate('screenCornerBL', bl);
+    }
+    if (AppStorage.get<number>('screenCornerBR') !== br) {
+      AppStorage.setOrCreate('screenCornerBR', br);
+    }
+  }
+
+  static getBottomCornerRadiusVp(isLeft: boolean): number {
+    const cached: number = isLeft ? SafeArea.bottomLeftCornerVp : SafeArea.bottomRightCornerVp;
+    if (cached > 0) {
+      return cached;
+    }
+    const key: string = isLeft ? 'screenCornerBL' : 'screenCornerBR';
+    const stored: number | undefined = AppStorage.get<number>(key);
+    if (stored !== undefined && Number.isFinite(stored) && stored >= 0) {
+      return stored;
+    }
+    if (SafeArea.mainWin !== null) {
+      SafeArea.refreshScreenCorners(SafeArea.mainWin);
+      return isLeft ? SafeArea.bottomLeftCornerVp : SafeArea.bottomRightCornerVp;
+    }
+    return SafeArea.isLargeScreenFormFactor() ? 18 : 34;
+  }
+
+  /** 根据底部圆角半径与距底边高度计算防裁切水平内缩距离（兼容连续曲率超椭圆圆角） */
+  static cornerHorizontalInsetVp(cornerRadiusVp: number, distanceFromBottomVp: number): number {
+    if (!Number.isFinite(cornerRadiusVp) || cornerRadiusVp <= 0) {
+      return 0;
+    }
+    const h: number = Math.max(0, Number.isFinite(distanceFromBottomVp) ? distanceFromBottomVp : 0);
+    if (h >= cornerRadiusVp) {
+      return 0;
+    }
+    if (h <= 0.5) {
+      return Math.ceil(cornerRadiusVp) + 2;
+    }
+    const dy: number = cornerRadiusVp - h;
+    const circleInset: number = cornerRadiusVp - Math.sqrt(Math.max(0, cornerRadiusVp * cornerRadiusVp - dy * dy));
+    return Math.min(Math.ceil(cornerRadiusVp) + 2, Math.ceil(circleInset * 1.15) + 2);
   }
 
   static refreshCurrentInsets(): void {

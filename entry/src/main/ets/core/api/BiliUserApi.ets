@@ -2259,6 +2259,8 @@ export class BiliUserApi {
 
   private static clearedUnreadAtMs: Map<string, number> = new Map<string, number>();
   private static clearedWhisperTalkerAtMs: Map<number, number> = new Map<number, number>();
+  private static deletedFeedItemAtMs: Map<string, number> = new Map<string, number>();
+  private static deletedWhisperSessionAtMs: Map<string, number> = new Map<string, number>();
 
   /** 记录某消息分类刚被本地标记已读，短时间内抵消 B 站服务端未读接口缓存回弹 */
   static markMessageUnreadKindCleared(kind: string): void {
@@ -2274,6 +2276,58 @@ export class BiliUserApi {
       return;
     }
     BiliUserApi.clearedWhisperTalkerAtMs.set(talkerId, Date.now());
+  }
+
+  /** 记录刚经服务端确认删除的消息通知，短时间内抵消 B 站主从同步延迟导致的列表回弹 */
+  static markFeedItemDeleted(kind: string, rawId: string): void {
+    const cleanId: string = rawId.trim();
+    if (kind === '' || cleanId === '') {
+      return;
+    }
+    BiliUserApi.deletedFeedItemAtMs.set(kind + ':' + cleanId, Date.now());
+  }
+
+  /** 记录刚经服务端确认删除的私信会话，短时间内抵消 B 站会话列表缓存回弹 */
+  static markWhisperSessionDeleted(talkerId: number, sessionType: number = 1): void {
+    if (talkerId <= 0) {
+      return;
+    }
+    const normType: number = sessionType > 0 ? Math.floor(sessionType) : 1;
+    BiliUserApi.deletedWhisperSessionAtMs.set(String(talkerId) + ':' + String(normType), Date.now());
+  }
+
+  private static isFeedItemRecentlyDeleted(kind: string, rawId: string): boolean {
+    const cleanId: string = rawId.trim();
+    if (kind === '' || cleanId === '') {
+      return false;
+    }
+    const key: string = kind + ':' + cleanId;
+    const ts: number | undefined = BiliUserApi.deletedFeedItemAtMs.get(key);
+    if (ts === undefined) {
+      return false;
+    }
+    if ((Date.now() - ts) < 20000) {
+      return true;
+    }
+    BiliUserApi.deletedFeedItemAtMs.delete(key);
+    return false;
+  }
+
+  private static isWhisperSessionRecentlyDeleted(talkerId: number, sessionType: number): boolean {
+    if (talkerId <= 0) {
+      return false;
+    }
+    const normType: number = sessionType > 0 ? Math.floor(sessionType) : 1;
+    const key: string = String(talkerId) + ':' + String(normType);
+    const ts: number | undefined = BiliUserApi.deletedWhisperSessionAtMs.get(key);
+    if (ts === undefined) {
+      return false;
+    }
+    if ((Date.now() - ts) < 20000) {
+      return true;
+    }
+    BiliUserApi.deletedWhisperSessionAtMs.delete(key);
+    return false;
   }
 
   private static isWhisperTalkerRecentlyCleared(talkerId: number): boolean {
@@ -2473,6 +2527,9 @@ export class BiliUserApi {
         continue;
       }
       const rawIdStr: string = asStr(obj['id']).trim();
+      if (rawIdStr !== '' && BiliUserApi.isFeedItemRecentlyDeleted(kind, rawIdStr)) {
+        continue;
+      }
       const itemKey: string = kind + '_' + (rawIdStr !== '' ? rawIdStr : String(i));
       if (seenIds.has(itemKey)) {
         continue;
@@ -2640,9 +2697,21 @@ export class BiliUserApi {
         'csrf': csrf
       },
       undefined,
-      { 'referer': 'https://message.bilibili.com/' }
+      {
+        'referer': 'https://message.bilibili.com/',
+        'origin': 'https://message.bilibili.com'
+      }
     );
-    return res.ok;
+    const confirmed: boolean = res.ok &&
+      res.raw !== null &&
+      typeof res.raw['code'] === 'number' &&
+      (res.raw['code'] as number) === 0;
+    if (confirmed) {
+      BiliUserApi.markFeedItemDeleted(kind, cleanId);
+    } else {
+      DiagLog.record('MSG', 'del_feed fail kind=' + kind + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
+    }
+    return confirmed;
   }
 
   /** 轻量拉取 UP 主粉丝数、发布视频数与关注态（主走 /x/web-interface/card，异常时回退 relation/stat + space/navnum） */
@@ -3618,6 +3687,10 @@ export class BiliUserApi {
         continue;
       }
       const sessionType: number = asNum(o['session_type'], 1);
+      const normSessionType: number = sessionType > 0 ? Math.floor(sessionType) : 1;
+      if (BiliUserApi.isWhisperSessionRecentlyDeleted(talkerId, normSessionType)) {
+        continue;
+      }
       const topTs: number = asNum(o['top_ts'], 0);
       const maxSeqno: string = asStr(o['max_seqno']).trim();
       const acc: Record<string, Object> | null = asObj(o['account_info']);
@@ -3889,9 +3962,14 @@ export class BiliUserApi {
     if (csrf === '' || talkerId <= 0) {
       return false;
     }
+    const normType: number = sessionType > 0 ? Math.floor(sessionType) : 1;
+    const msgHeaders: Record<string, string> = {
+      'referer': 'https://message.bilibili.com/',
+      'origin': 'https://message.bilibili.com'
+    };
     const rawParams: Record<string, string> = {
       'talker_id': String(talkerId),
-      'session_type': String(sessionType > 0 ? sessionType : 1),
+      'session_type': String(normType),
       'build': '0',
       'mobi_app': 'web',
       'csrf_token': csrf,
@@ -3902,7 +3980,7 @@ export class BiliUserApi {
       BILI_VC_BASE + '/session_svr/v1/session_svr/remove_session',
       signed,
       undefined,
-      { 'referer': 'https://message.bilibili.com/' }
+      msgHeaders
     );
     if (!res.ok && (res.code === -352 || res.code === -403)) {
       await BiliHttp.getWbiMixinKey(true);
@@ -3911,10 +3989,28 @@ export class BiliUserApi {
         BILI_VC_BASE + '/session_svr/v1/session_svr/remove_session',
         signed,
         undefined,
-        { 'referer': 'https://message.bilibili.com/' }
+        msgHeaders
       );
     }
-    return res.ok;
+    if (!res.ok && res.code !== -101) {
+      res = await BiliHttp.postFormJson(
+        BILI_VC_BASE + '/session_svr/v1/session_svr/remove_session',
+        rawParams,
+        undefined,
+        msgHeaders
+      );
+    }
+    const confirmed: boolean = res.ok &&
+      res.raw !== null &&
+      typeof res.raw['code'] === 'number' &&
+      (res.raw['code'] as number) === 0;
+    if (confirmed) {
+      BiliUserApi.markWhisperSessionDeleted(talkerId, normType);
+      BiliUserApi.markWhisperTalkerCleared(talkerId);
+    } else {
+      DiagLog.record('MSG', 'del_session fail stype=' + String(normType) + ' http=' + String(res.statusCode) + ' code=' + String(res.code));
+    }
+    return confirmed;
   }
 
   /** 设置或取消私信会话置顶（op_type: 0=置顶, 1=取消置顶） */

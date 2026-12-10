@@ -101,6 +101,10 @@ export class HeroTransition {
 
   /** 卡片展开至播放页的舒展弹簧（快启稳落，临界阻尼在 ~420ms 内彻底收敛，避免超长尾帧阻塞连续开关） */
   static readonly openSpring: ICurve = curves.interpolatingSpring(0, 1, 460, 43);
+  /** 播放页一镜到底确定性收敛曲线（300ms 准时完成，避免弹簧长尾帧拖延 Surface 挂载与详情提交） */
+  static readonly playerOpenCurve: ICurve = curves.cubicBezierCurve(0.20, 0.90, 0.28, 1.0);
+  /** 播放页内切换推荐视频与返回上一视频的轻盈流畅曲线 */
+  static readonly switchCurve: ICurve = curves.cubicBezierCurve(0.22, 0.90, 0.30, 1.0);
   /** 搜索/Story 圆钮弹出并平滑扩充至全屏的轻快弹簧（临界阻尼，无明显过冲） */
   static readonly searchOpenSpring: ICurve = curves.interpolatingSpring(0, 1, 440, 42);
   /** 播放页 / 搜索页 / Story / 大图归位至源元素的柔和沉稳曲线（退场更从容、落位自然） */

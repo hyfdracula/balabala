@@ -2286,7 +2286,7 @@ export class AvPlayerController {
    * - 不等待任何异步 IPC / 退场动画，彻底消除退出视频后的 1 秒声音残留与双音轨叠加；
    * - keepVideoFrame=true 时用 pause() 代替 stop()，在 0ms 静音停播的同时保留硬件 Surface 末帧，避免退场转场闪黑。
    */
-  silenceAndPauseNow(stopping: boolean = false, keepVideoFrame: boolean = false): void {
+  silenceAndPauseNow(stopping: boolean = false, keepVideoFrame: boolean = false, deferBgRelease: boolean = false): void {
     this.clearUpgradeTimer();
     this.clearStartupWatchdog();
     this.resetBufferingTracking();
@@ -2339,7 +2339,7 @@ export class AvPlayerController {
     if (wasOwner && AvPlayerController.sharedSession !== null && this.avSessionEnabled && !stopping) {
       void this.syncAvSessionState(false, this.getBestResumePosMs());
     }
-    if (wasOwner || AvPlayerController.activeOwner === null) {
+    if (!deferBgRelease && (wasOwner || AvPlayerController.activeOwner === null)) {
       if (stopping) {
         AvPlayerController.releaseBackgroundTask(true);
       } else if (!this.remoteCastActive) {

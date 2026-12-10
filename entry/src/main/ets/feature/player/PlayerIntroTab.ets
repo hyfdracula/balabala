@@ -16,6 +16,67 @@ import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView, VideoNotInterestedReason } from '../home/VideoCardView';
 
+interface RelatedRowEntry {
+  key: string;
+  rowIndex: number;
+  cols: number;
+  items: VideoCardItem[];
+}
+
+/** 相关推荐虚拟化数据源：配合 List + LazyForEach 仅按需构建可见与邻近卡片，消除 24~48 张卡片同步建树/销毁阻塞 */
+class RelatedRowDataSource implements IDataSource {
+  private listeners: DataChangeListener[] = [];
+  private rows: RelatedRowEntry[] = [];
+  private readonly keyPrefix: string;
+
+  constructor(keyPrefix: string) {
+    this.keyPrefix = keyPrefix;
+  }
+
+  totalCount(): number {
+    return this.rows.length;
+  }
+
+  getData(index: number): RelatedRowEntry {
+    return this.rows[index];
+  }
+
+  replace(items: VideoCardItem[], rawCols: number): void {
+    const cols: number = Math.max(1, rawCols);
+    const next: RelatedRowEntry[] = [];
+    for (let i = 0; i < items.length; i += cols) {
+      const slice: VideoCardItem[] = items.slice(i, i + cols);
+      const rowIndex: number = next.length;
+      const idPart: string = slice.length === 1
+        ? slice[0].id
+        : slice.map((v: VideoCardItem) => v.id).join('|');
+      next.push({
+        key: this.keyPrefix + cols + '_' + rowIndex + '_' + idPart,
+        rowIndex: rowIndex,
+        cols: cols,
+        items: slice
+      });
+    }
+    this.rows = next;
+    for (let i = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const pos: number = this.listeners.indexOf(listener);
+    if (pos >= 0) {
+      this.listeners.splice(pos, 1);
+    }
+  }
+}
+
 /** 播放页简介 Tab（UP 主/番剧头栏、标题简介、一键互动条、分 P、分段章节、合集/番剧选集、标签与相关推荐） */
 @Component
 export struct PlayerIntroTabView {
@@ -63,8 +124,8 @@ export struct PlayerIntroTabView {
   @Prop seasonHasCover: boolean = false;
   @Prop videoTags: string[] = [];
 
-  @Prop related: VideoCardItem[] = [];
-  @Prop relatedCols: number = 1;
+  @Prop @Watch('syncRelatedSource') related: VideoCardItem[] = [];
+  @Prop @Watch('syncRelatedSource') relatedCols: number = 1;
   @Prop relatedEntered: boolean = false;
   @Prop panelWinW: number = 390;
   @Prop isCompactSplit: boolean = false;
@@ -103,6 +164,16 @@ export struct PlayerIntroTabView {
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
 
+  private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
+
+  aboutToAppear(): void {
+    this.syncRelatedSource();
+  }
+
+  private syncRelatedSource(): void {
+    this.relatedSource.replace(this.related, this.relatedCols);
+  }
+
   private shouldShowNoticeBanner(): boolean {
     const k: ContentNoticeKind = AiContentLabel.classify(this.argueMsg, this.isAigc);
     if (k === 'none') {
@@ -121,18 +192,14 @@ export struct PlayerIntroTabView {
     return ep.bvid !== '' && ep.bvid === this.currentBvid;
   }
 
-  private buildRelatedRows(): VideoCardItem[][] {
-    const cols: number = Math.max(1, this.relatedCols);
-    const rows: VideoCardItem[][] = [];
-    for (let i = 0; i < this.related.length; i += cols) {
-      rows.push(this.related.slice(i, i + cols));
-    }
-    return rows;
+  private horizontalPad(): number {
+    return this.isCompactSplit ? 10 : (this.isWideSplit ? Tokens.pagePad : resolvePagePad(this.panelWinW));
   }
 
   build() {
-    Scroll(this.scroller) {
-      Column({ space: 12 }) {
+    List({ scroller: this.scroller, space: 10 }) {
+      ListItem() {
+        Column({ space: 12 }) {
         // UP 主 / 番剧信息条（UP 主名字下方展示粉丝数与发布视频数 + 一键关注/追番）
         Row({ space: 10 }) {
           Image(this.ownerFace)
@@ -892,91 +959,96 @@ export struct PlayerIntroTabView {
           .width('100%')
         }
 
-        // 相关推荐
+        // 相关推荐标题（随简介头部一起滚动，下方卡片由 List + LazyForEach 按需虚拟化渲染）
         if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
           Text('相关推荐')
             .fontSize(Tokens.fsSub)
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.fg)
             .width('100%')
-            .padding({ top: 4 })
-
-          if (this.relatedCols <= 1) {
-            Column({ space: 10 }) {
-              ForEach(this.related, (item: VideoCardItem, rIdx: number) => {
-                VideoCardView({
-                  item: item,
-                  columns: 1,
-                  compactList: this.isCompactSplit,
-                  enableBloom: rIdx < 10,
-                  entered: this.relatedEntered,
-                  distanceVp: rIdx * 76,
-                  onOpen: (v: VideoCardItem) => {
-                    this.onOpenRelatedVideo(v);
-                  },
-                  onBlockUp: (v: VideoCardItem) => {
-                    this.onBlockRelatedUp(v);
-                  },
-                  onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                    this.onNotInterestedRelated(v, reason);
-                  }
-                })
-              }, (item: VideoCardItem) => item.id)
-            }
-            .width('100%')
-          } else {
-            Column({ space: 10 }) {
-              ForEach(this.buildRelatedRows(), (rowItems: VideoCardItem[], rIdx: number) => {
-                Row({ space: 10 }) {
-                  ForEach(rowItems, (item: VideoCardItem, cIdx: number) => {
-                    Column() {
-                      VideoCardView({
-                        item: item,
-                        columns: 1,
-                        compactList: this.panelWinW < 740,
-                        enableBloom: (rIdx * this.relatedCols + cIdx) < 12,
-                        entered: this.relatedEntered,
-                        distanceVp: (rIdx * this.relatedCols + cIdx) * 68,
-                        onOpen: (v: VideoCardItem) => {
-                          this.onOpenRelatedVideo(v);
-                        },
-                        onBlockUp: (v: VideoCardItem) => {
-                          this.onBlockRelatedUp(v);
-                        },
-                        onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
-                          this.onNotInterestedRelated(v, reason);
-                        }
-                      })
-                    }
-                    .layoutWeight(1)
-                  }, (item: VideoCardItem) => 'rel_' + item.id)
-                  if (rowItems.length < this.relatedCols) {
-                    Blank().layoutWeight(this.relatedCols - rowItems.length)
-                  }
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Top)
-              }, (rowItems: VideoCardItem[], rIdx: number) => 'rel_r_' + rIdx + '_' + rowItems.map((v: VideoCardItem) => v.id).join('|') + '_' + this.relatedCols)
-            }
-            .width('100%')
-          }
+            .padding({ top: 4, bottom: 2 })
         }
-
-        Blank().height(this.bottomInset + 24)
       }
       .width('100%')
-      .padding({
-        left: this.isCompactSplit ? 10 : (this.isWideSplit ? Tokens.pagePad : resolvePagePad(this.panelWinW)),
-        right: this.isCompactSplit ? 10 : (this.isWideSplit ? Tokens.pagePad : resolvePagePad(this.panelWinW)),
-        top: this.contentTopPad
-      })
+      .padding({ top: this.contentTopPad })
+      }
+
+      if (PrefsStore.settings().showRelatedVideos && this.related.length > 0) {
+        LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
+          ListItem() {
+            if (row.cols <= 1) {
+              VideoCardView({
+                item: row.items[0],
+                columns: 1,
+                compactList: this.isCompactSplit,
+                enableBloom: row.rowIndex < 6,
+                entered: this.relatedEntered,
+                distanceVp: row.rowIndex * 76,
+                onOpen: (v: VideoCardItem) => {
+                  this.onOpenRelatedVideo(v);
+                },
+                onBlockUp: (v: VideoCardItem) => {
+                  this.onBlockRelatedUp(v);
+                },
+                onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                  this.onNotInterestedRelated(v, reason);
+                }
+              })
+            } else {
+              Row({ space: 10 }) {
+                ForEach(row.items, (item: VideoCardItem, cIdx: number) => {
+                  Column() {
+                    VideoCardView({
+                      item: item,
+                      columns: 1,
+                      compactList: this.panelWinW < 740,
+                      enableBloom: (row.rowIndex * row.cols + cIdx) < 8,
+                      entered: this.relatedEntered,
+                      distanceVp: (row.rowIndex * row.cols + cIdx) * 68,
+                      onOpen: (v: VideoCardItem) => {
+                        this.onOpenRelatedVideo(v);
+                      },
+                      onBlockUp: (v: VideoCardItem) => {
+                        this.onBlockRelatedUp(v);
+                      },
+                      onNotInterested: (v: VideoCardItem, reason: VideoNotInterestedReason) => {
+                        this.onNotInterestedRelated(v, reason);
+                      }
+                    })
+                  }
+                  .layoutWeight(1)
+                }, (item: VideoCardItem) => 'rel_' + item.id)
+                if (row.items.length < row.cols) {
+                  Blank().layoutWeight(row.cols - row.items.length)
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+            }
+          }
+        }, (row: RelatedRowEntry) => row.key)
+      }
+
+      ListItem() {
+        Row()
+          .width('100%')
+          .height(this.bottomInset + 14)
+      }
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .padding({
+      left: this.horizontalPad(),
+      right: this.horizontalPad()
+    })
+    .cachedCount(3)
     .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
     .onDidScroll(() => {
-      this.onIntroScroll(this.scroller.currentOffset().yOffset);
+      try {
+        this.onIntroScroll(this.scroller.currentOffset().yOffset);
+      } catch (_e) {
+      }
     })
   }
 }
@@ -984,7 +1056,7 @@ export struct PlayerIntroTabView {
 /** 播放页独立相关推荐 Tab */
 @Component
 export struct PlayerRelatedTabView {
-  @Prop related: VideoCardItem[] = [];
+  @Prop @Watch('syncRelatedSource') related: VideoCardItem[] = [];
   @Prop isCompactSplit: boolean = false;
   @Prop relatedEntered: boolean = false;
   @Prop contentTopPad: number = 0;
@@ -997,17 +1069,27 @@ export struct PlayerRelatedTabView {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
 
+  private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('rtab_rel_');
+
+  aboutToAppear(): void {
+    this.syncRelatedSource();
+  }
+
+  private syncRelatedSource(): void {
+    this.relatedSource.replace(this.related, 1);
+  }
+
   build() {
-    Scroll() {
-      Column({ space: 10 }) {
-        ForEach(this.related, (item: VideoCardItem, rIdx: number) => {
+    List({ space: 10 }) {
+      LazyForEach(this.relatedSource, (row: RelatedRowEntry) => {
+        ListItem() {
           VideoCardView({
-            item: item,
+            item: row.items[0],
             columns: 1,
             compactList: this.isCompactSplit,
-            enableBloom: rIdx < 10,
+            enableBloom: row.rowIndex < 6,
             entered: this.relatedEntered,
-            distanceVp: rIdx * 76,
+            distanceVp: row.rowIndex * 76,
             onOpen: (v: VideoCardItem) => {
               this.onOpenVideo(v);
             },
@@ -1018,15 +1100,20 @@ export struct PlayerRelatedTabView {
               this.onNotInterested(v, reason);
             }
           })
-        }, (item: VideoCardItem) => 'rtab_' + item.id)
-        Blank().height(this.bottomInset + 24)
+        }
+      }, (row: RelatedRowEntry) => row.key)
+      ListItem() {
+        Row()
+          .width('100%')
+          .height(this.bottomInset + 14)
       }
-      .width('100%')
-      .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: this.contentTopPad })
     }
     .width('100%')
     .height('100%')
-    .align(Alignment.Top)
+    .contentStartOffset(this.contentTopPad)
+    .padding({ left: Tokens.pagePad, right: Tokens.pagePad })
+    .cachedCount(3)
     .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
   }
 }

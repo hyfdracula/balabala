@@ -5059,35 +5059,50 @@ export struct MessagesPage {
   private confirmDeleteSession(s: WhisperSessionItem): void {
     this.actionSheetOpen = false;
     const displayName: string = PrefsStore.formatUpName(s.talkerId, s.uname);
-    AppCtx.confirm(
-      '删除私信会话',
-      '确定从私信列表中移除与「' + displayName + '」的会话吗？（云端历史聊天记录不会被清空）',
-      '删除',
-      () => {
-        void this.performDeleteSession(s);
-      },
-      true
-    );
+    setTimeout(() => {
+      if (this.pageDisposed) {
+        return;
+      }
+      AppCtx.confirm(
+        '删除私信会话',
+        '确定从私信列表中移除与「' + displayName + '」的会话吗？（云端历史聊天记录不会被清空）',
+        '删除',
+        () => {
+          void this.performDeleteSession(s);
+        },
+        true
+      );
+    }, 60);
   }
 
   private async performDeleteSession(s: WhisperSessionItem): Promise<void> {
     if (this.actionBusy) {
       return;
     }
-    const sType: number = s.sessionType ?? 1;
+    const rawType: number = s.sessionType ?? 1;
+    const sType: number = rawType > 0 ? Math.floor(rawType) : 1;
     this.actionBusy = true;
-    const ok: boolean = await BiliUserApi.removeWhisperSession(s.talkerId, sType);
-    this.actionBusy = false;
-    if (ok) {
-      this.sessions = this.sessions.filter(
-        (it: WhisperSessionItem) => !(it.talkerId === s.talkerId && (it.sessionType ?? 1) === sType)
-      );
-      this.syncWhisperUnreadFromSessions(this.sessions);
-      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      Haptics.warn();
-      Toast.ok('已删除该私信会话');
-    } else {
-      Toast.err('删除会话失败，请稍后重试');
+    try {
+      const ok: boolean = await BiliUserApi.removeWhisperSession(s.talkerId, sType);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        const nextSessions: WhisperSessionItem[] = this.sessions.filter((it: WhisperSessionItem) => {
+          const itRawType: number = it.sessionType ?? 1;
+          const itType: number = itRawType > 0 ? Math.floor(itRawType) : 1;
+          return !(it.talkerId === s.talkerId && itType === sType);
+        });
+        this.sessions = nextSessions;
+        this.syncWhisperUnreadFromSessions(nextSessions);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.warn();
+        Toast.ok('已删除该私信会话');
+      } else {
+        Toast.err('删除会话失败，请稍后重试');
+      }
+    } finally {
+      this.actionBusy = false;
     }
   }
 
@@ -5098,15 +5113,20 @@ export struct MessagesPage {
       Toast.err('该消息缺少记录标识，暂不支持删除');
       return;
     }
-    AppCtx.confirm(
-      '删除该条消息',
-      '确定从消息中心删除这条「' + this.feedKindLabel(m.kind) + '」记录吗？删除后无法恢复。',
-      '删除',
-      () => {
-        void this.performDeleteFeed(m);
-      },
-      true
-    );
+    setTimeout(() => {
+      if (this.pageDisposed) {
+        return;
+      }
+      AppCtx.confirm(
+        '删除该条消息',
+        '确定从消息中心删除这条「' + this.feedKindLabel(m.kind) + '」记录吗？删除后无法恢复。',
+        '删除',
+        () => {
+          void this.performDeleteFeed(m);
+        },
+        true
+      );
+    }, 60);
   }
 
   private async performDeleteFeed(m: MessageFeedItem): Promise<void> {
@@ -5118,21 +5138,35 @@ export struct MessagesPage {
       return;
     }
     this.actionBusy = true;
-    const ok: boolean = await BiliUserApi.deleteMessageFeed(m.kind, rawId);
-    this.actionBusy = false;
-    if (ok) {
-      if (m.kind === 'reply') {
-        this.replyList = this.replyList.filter((it: MessageFeedItem) => it.id !== m.id);
-      } else if (m.kind === 'at') {
-        this.atList = this.atList.filter((it: MessageFeedItem) => it.id !== m.id);
-      } else {
-        this.likeList = this.likeList.filter((it: MessageFeedItem) => it.id !== m.id);
+    try {
+      const ok: boolean = await BiliUserApi.deleteMessageFeed(m.kind, rawId);
+      if (this.pageDisposed) {
+        return;
       }
-      AppStorage.setOrCreate('mineAssetsTick', Date.now());
-      Haptics.warn();
-      Toast.ok('已删除该条消息');
-    } else {
-      Toast.err('删除失败，请稍后重试');
+      if (ok) {
+        const keepItem = (it: MessageFeedItem): boolean => {
+          if (it.id === m.id) {
+            return false;
+          }
+          const itRaw: string = (it.rawId ?? '').trim();
+          return itRaw === '' || itRaw !== rawId;
+        };
+        if (m.kind === 'reply') {
+          this.replyList = this.replyList.filter(keepItem);
+        } else if (m.kind === 'at') {
+          this.atList = this.atList.filter(keepItem);
+        } else {
+          this.likeList = this.likeList.filter(keepItem);
+        }
+        this.readFeedItemIds.delete(m.id);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.warn();
+        Toast.ok('已删除该条消息');
+      } else {
+        Toast.err('删除失败，请稍后重试');
+      }
+    } finally {
+      this.actionBusy = false;
     }
   }
 
@@ -5549,8 +5583,9 @@ export struct MessagesPage {
   }
 
   @Builder
-  feedListView(items: MessageFeedItem[], emptyTitle: string, emptySymbol: Resource) {
-    if (items.length === 0) {
+  feedListView(kind: string, emptyTitle: string, emptySymbol: Resource) {
+    // 直接在组件 @Builder 内读取 @State 列表，规避 ArkUI 多参按值传递导致删除/刷新后 UI 不更新的缺陷
+    if ((kind === 'reply' ? this.replyList : (kind === 'at' ? this.atList : this.likeList)).length === 0) {
       Column() {
         EmptyStateView({
           symbol: emptySymbol,
@@ -5567,7 +5602,9 @@ export struct MessagesPage {
       .justifyContent(FlexAlign.Center)
     } else {
       List({ space: 10 }) {
-        ForEach(items, (m: MessageFeedItem) => {
+        ForEach(
+          kind === 'reply' ? this.replyList : (kind === 'at' ? this.atList : this.likeList),
+          (m: MessageFeedItem) => {
           ListItem() {
             Row({ space: 10 }) {
               Stack({ alignContent: Alignment.TopEnd }) {
@@ -5905,83 +5942,79 @@ export struct MessagesPage {
     NavDestination() {
       Column() {
         Swiper(this.tabSwiperCtrl) {
-          ForEach(MSG_TABS, (t: SegmentOption) => {
-            if (t.id === 'whisper') {
-              this.whisperPane()
-            } else if (t.id === 'reply') {
+          this.whisperPane()
+
+          Column() {
+            if (this.loadingReply && this.replyList.length === 0) {
               Column() {
-                if (this.loadingReply && this.replyList.length === 0) {
-                  Column() {
-                    LoadingProgress().width(30).height(30).color(Tokens.accent)
-                  }
-                  .width('100%')
-                  .layoutWeight(1)
-                  .padding({ top: this.msgContentTopPad() })
-                  .justifyContent(FlexAlign.Center)
-                } else {
-                  Refresh({ refreshing: $$this.refreshingReply }) {
-                    this.feedListView(this.replyList, '暂时没有回复消息', $r('sys.symbol.message'))
-                  }
-                  .onRefreshing(() => {
-                    Haptics.soft();
-                    void this.loadTab('reply', true);
-                  })
-                  .width('100%')
-                  .layoutWeight(1)
-                }
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
               }
               .width('100%')
-              .height('100%')
-            } else if (t.id === 'at') {
-              Column() {
-                if (this.loadingAt && this.atList.length === 0) {
-                  Column() {
-                    LoadingProgress().width(30).height(30).color(Tokens.accent)
-                  }
-                  .width('100%')
-                  .layoutWeight(1)
-                  .padding({ top: this.msgContentTopPad() })
-                  .justifyContent(FlexAlign.Center)
-                } else {
-                  Refresh({ refreshing: $$this.refreshingAt }) {
-                    this.feedListView(this.atList, '暂时没有 @我的消息', $r('sys.symbol.bell'))
-                  }
-                  .onRefreshing(() => {
-                    Haptics.soft();
-                    void this.loadTab('at', true);
-                  })
-                  .width('100%')
-                  .layoutWeight(1)
-                }
-              }
-              .width('100%')
-              .height('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
             } else {
+              Refresh({ refreshing: $$this.refreshingReply }) {
+                this.feedListView('reply', '暂时没有回复消息', $r('sys.symbol.message'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('reply', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .height('100%')
+
+          Column() {
+            if (this.loadingAt && this.atList.length === 0) {
               Column() {
-                if (this.loadingLike && this.likeList.length === 0) {
-                  Column() {
-                    LoadingProgress().width(30).height(30).color(Tokens.accent)
-                  }
-                  .width('100%')
-                  .layoutWeight(1)
-                  .padding({ top: this.msgContentTopPad() })
-                  .justifyContent(FlexAlign.Center)
-                } else {
-                  Refresh({ refreshing: $$this.refreshingLike }) {
-                    this.feedListView(this.likeList, '暂时没有收到的赞', $r('sys.symbol.hand_thumbsup'))
-                  }
-                  .onRefreshing(() => {
-                    Haptics.soft();
-                    void this.loadTab('like', true);
-                  })
-                  .width('100%')
-                  .layoutWeight(1)
-                }
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
               }
               .width('100%')
-              .height('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Refresh({ refreshing: $$this.refreshingAt }) {
+                this.feedListView('at', '暂时没有 @我的消息', $r('sys.symbol.bell'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('at', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
             }
-          }, (t: SegmentOption) => 'msg_pane_' + t.id)
+          }
+          .width('100%')
+          .height('100%')
+
+          Column() {
+            if (this.loadingLike && this.likeList.length === 0) {
+              Column() {
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Refresh({ refreshing: $$this.refreshingLike }) {
+                this.feedListView('like', '暂时没有收到的赞', $r('sys.symbol.hand_thumbsup'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('like', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .height('100%')
         }
         .index(this.tabSwiperInitIdx)
         .loop(false)

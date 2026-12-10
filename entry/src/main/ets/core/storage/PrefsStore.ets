@@ -1201,6 +1201,10 @@ export class PrefsStore {
   private static cachedDislikedSet: Set<string> | null = null;
   private static cachedHomeSnap: VideoCardItem[] | null = null;
   private static cachedHomeSnapCtx: string = '';
+  private static cachedProgressMap: Record<string, number> | null = null;
+  private static progressFlushTimer: number = -1;
+  private static cachedLocalHistory: VideoCardItem[] | null = null;
+  private static localHistoryFlushTimer: number = -1;
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -1225,6 +1229,8 @@ export class PrefsStore {
     } catch (_e) {
       PrefsStore.pref = null;
     }
+    PrefsStore.cachedProgressMap = null;
+    PrefsStore.cachedLocalHistory = null;
     PrefsStore.ready = PrefsStore.authPref !== null || PrefsStore.pref !== null || PrefsStore.authBackupPath !== '';
   }
 
@@ -2717,44 +2723,112 @@ export class PrefsStore {
 
   // ===================== 本地断点续播 =====================
 
-  static loadProgressSec(bvid: string, cid: number = 0): number {
-    const raw: string = PrefsStore.getStr('watch_progress', '');
-    if (raw === '' || bvid === '') {
-      return 0;
+  private static getProgressMapCache(): Record<string, number> {
+    if (PrefsStore.cachedProgressMap !== null) {
+      return PrefsStore.cachedProgressMap;
     }
-    try {
-      const map = JSON.parse(raw) as Record<string, number>;
-      if (cid > 0) {
-        const partVal: number | undefined = map[bvid + ':' + String(cid)];
-        if (partVal !== undefined && Number.isFinite(partVal)) {
-          return partVal;
+    const raw: string = PrefsStore.getStr('watch_progress', '');
+    if (raw !== '') {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, number>;
+        if (parsed !== null && typeof parsed === 'object') {
+          PrefsStore.cachedProgressMap = parsed;
+          return parsed;
         }
-        // 多分 P 视频：若上次记录的是其他分 P，严禁将其进度串用到当前分 P
-        const lastCidVal: number | undefined = map['__cid_' + bvid];
-        if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== cid) {
-          return 0;
+      } catch (_e) {
+      }
+    }
+    PrefsStore.cachedProgressMap = {};
+    return PrefsStore.cachedProgressMap;
+  }
+
+  private static scheduleFlushProgressMap(): void {
+    if (PrefsStore.progressFlushTimer >= 0) {
+      clearTimeout(PrefsStore.progressFlushTimer);
+    }
+    PrefsStore.progressFlushTimer = setTimeout(() => {
+      PrefsStore.progressFlushTimer = -1;
+      if (PrefsStore.cachedProgressMap !== null) {
+        try {
+          PrefsStore.putStr('watch_progress', JSON.stringify(PrefsStore.cachedProgressMap));
+        } catch (_e) {
         }
       }
-      const v: number | undefined = map[bvid];
-      return v !== undefined && Number.isFinite(v) ? v : 0;
-    } catch (_e) {
+    }, 180);
+  }
+
+  private static getLocalHistoryCache(): VideoCardItem[] {
+    if (PrefsStore.cachedLocalHistory !== null) {
+      return PrefsStore.cachedLocalHistory;
+    }
+    const raw: string = PrefsStore.getStr('local_history', '');
+    if (raw !== '') {
+      try {
+        const arr = JSON.parse(raw) as VideoCardItem[];
+        if (Array.isArray(arr)) {
+          PrefsStore.cachedLocalHistory = arr;
+          return arr;
+        }
+      } catch (_e) {
+      }
+    }
+    PrefsStore.cachedLocalHistory = [];
+    return PrefsStore.cachedLocalHistory;
+  }
+
+  private static flushLocalHistoryImmediate(): void {
+    if (PrefsStore.localHistoryFlushTimer >= 0) {
+      clearTimeout(PrefsStore.localHistoryFlushTimer);
+      PrefsStore.localHistoryFlushTimer = -1;
+    }
+    if (PrefsStore.cachedLocalHistory !== null) {
+      try {
+        PrefsStore.putStr('local_history', JSON.stringify(PrefsStore.cachedLocalHistory));
+      } catch (_e) {
+      }
+    }
+  }
+
+  private static scheduleFlushLocalHistory(): void {
+    if (PrefsStore.localHistoryFlushTimer >= 0) {
+      clearTimeout(PrefsStore.localHistoryFlushTimer);
+    }
+    PrefsStore.localHistoryFlushTimer = setTimeout(() => {
+      PrefsStore.localHistoryFlushTimer = -1;
+      if (PrefsStore.cachedLocalHistory !== null) {
+        try {
+          PrefsStore.putStr('local_history', JSON.stringify(PrefsStore.cachedLocalHistory));
+        } catch (_e) {
+        }
+      }
+    }, 180);
+  }
+
+  static loadProgressSec(bvid: string, cid: number = 0): number {
+    if (bvid === '') {
       return 0;
     }
+    const map: Record<string, number> = PrefsStore.getProgressMapCache();
+    if (cid > 0) {
+      const partVal: number | undefined = map[bvid + ':' + String(cid)];
+      if (partVal !== undefined && Number.isFinite(partVal)) {
+        return partVal;
+      }
+      // 多分 P 视频：若上次记录的是其他分 P，严禁将其进度串用到当前分 P
+      const lastCidVal: number | undefined = map['__cid_' + bvid];
+      if (lastCidVal !== undefined && Number.isFinite(lastCidVal) && lastCidVal > 0 && lastCidVal !== cid) {
+        return 0;
+      }
+    }
+    const v: number | undefined = map[bvid];
+    return v !== undefined && Number.isFinite(v) ? v : 0;
   }
 
   static saveProgressSec(bvid: string, sec: number, cid: number = 0): void {
     if (bvid === '' || !Number.isFinite(sec)) {
       return;
     }
-    const raw: string = PrefsStore.getStr('watch_progress', '');
-    let map: Record<string, number> = {};
-    if (raw !== '') {
-      try {
-        map = JSON.parse(raw) as Record<string, number>;
-      } catch (_e) {
-        map = {};
-      }
-    }
+    let map: Record<string, number> = PrefsStore.getProgressMapCache();
     const cleanSec: number = Math.max(0, Math.floor(sec));
     map[bvid] = cleanSec;
     if (cid > 0) {
@@ -2768,11 +2842,13 @@ export class PrefsStore {
         trimmed[keys[i]] = map[keys[i]];
       }
       map = trimmed;
+      PrefsStore.cachedProgressMap = trimmed;
     }
-    PrefsStore.putStr('watch_progress', JSON.stringify(map));
+    // 内存态立即生效，磁盘序列化错峰落盘，避免退场/切视频首帧主线程同步 JSON 序列化掉帧
+    PrefsStore.scheduleFlushProgressMap();
 
     // 同步更新本地「继续观看」列表中对应视频的进度条
-    const hist: VideoCardItem[] = PrefsStore.loadLocalHistory();
+    const hist: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
     let histChanged: boolean = false;
     for (let i = 0; i < hist.length; i++) {
       if (hist[i].bvid === bvid) {
@@ -2785,23 +2861,14 @@ export class PrefsStore {
       }
     }
     if (histChanged) {
-      PrefsStore.putStr('local_history', JSON.stringify(hist));
+      PrefsStore.scheduleFlushLocalHistory();
     }
   }
 
   // ===================== 本地观看历史兜底（游客模式也有继续观看） =====================
 
   static loadLocalHistory(): VideoCardItem[] {
-    const raw: string = PrefsStore.getStr('local_history', '');
-    if (raw === '') {
-      return [];
-    }
-    try {
-      const arr = JSON.parse(raw) as VideoCardItem[];
-      return Array.isArray(arr) ? arr : [];
-    } catch (_e) {
-      return [];
-    }
+    return PrefsStore.getLocalHistoryCache().slice();
   }
 
   private static sameHistoryIdentity(a: VideoCardItem, b: VideoCardItem): boolean {
@@ -2821,33 +2888,37 @@ export class PrefsStore {
     if (!item.isLive && item.bvid === '') {
       return;
     }
-    const list: VideoCardItem[] = PrefsStore.loadLocalHistory();
+    const list: VideoCardItem[] = PrefsStore.getLocalHistoryCache();
     const next: VideoCardItem[] = [item];
     for (let i = 0; i < list.length && next.length < 60; i++) {
       if (!PrefsStore.sameHistoryIdentity(list[i], item)) {
         next.push(list[i]);
       }
     }
-    PrefsStore.putStr('local_history', JSON.stringify(next));
+    PrefsStore.cachedLocalHistory = next;
+    PrefsStore.scheduleFlushLocalHistory();
   }
 
   static deleteLocalHistoryEntry(item: VideoCardItem): void {
-    const next: VideoCardItem[] = PrefsStore.loadLocalHistory()
+    const next: VideoCardItem[] = PrefsStore.getLocalHistoryCache()
       .filter((v: VideoCardItem) => !PrefsStore.sameHistoryIdentity(v, item));
-    PrefsStore.putStr('local_history', JSON.stringify(next));
+    PrefsStore.cachedLocalHistory = next;
+    PrefsStore.flushLocalHistoryImmediate();
   }
 
   static deleteLocalHistoryItem(bvid: string): void {
     if (bvid === '') {
       return;
     }
-    const next: VideoCardItem[] = PrefsStore.loadLocalHistory()
+    const next: VideoCardItem[] = PrefsStore.getLocalHistoryCache()
       .filter((v: VideoCardItem) => v.isLive || v.bvid !== bvid);
-    PrefsStore.putStr('local_history', JSON.stringify(next));
+    PrefsStore.cachedLocalHistory = next;
+    PrefsStore.flushLocalHistoryImmediate();
   }
 
   static clearLocalHistory(): void {
-    PrefsStore.putStr('local_history', '[]');
+    PrefsStore.cachedLocalHistory = [];
+    PrefsStore.flushLocalHistoryImmediate();
   }
 
   // ===================== AI 总结 / 视频笔记 / 离线缓存索引 =====================
