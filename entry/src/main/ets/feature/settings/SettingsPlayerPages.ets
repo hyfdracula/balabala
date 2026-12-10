@@ -1,26 +1,17 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
-import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
-import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { SponsorServerStatus } from '../../common/Types';
-import {
-  DEFAULT_SPONSOR_SERVER,
-  SECONDARY_SPONSOR_SERVER,
-  SPONSOR_CATEGORIES,
-  SponsorBlockApi,
-  SponsorCategoryMeta,
-  generateSponsorUserId,
-  isValidSponsorUserId,
-  normalizeSponsorServer,
-  sponsorActionLabel
-} from '../../core/api/SponsorBlockApi';
 import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil, OperatorWallInfo } from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
-import { AppSettings, PrefsStore, applyGesturePresetTo, gesturePresetDisplayName } from '../../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { SettingsGesturePage } from './SettingsGesturePage';
+import { makeSettingsAnchorParam } from './SettingsRegistry';
+import { SettingsSponsorPage } from './SettingsSponsorPage';
 import {
   OptionSheetContent,
   PickOption,
@@ -29,9 +20,17 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
+  SettingsReorderToggleRow,
   SettingsSplitToggleRow,
-  SettingsToggleRow
+  SettingsSwitch,
+  SettingsToggleRow,
+  settingsCardBorder
 } from './SettingsWidgets';
+
+export { SettingsGesturePage, SettingsSponsorPage };
+
+const ALL_PANEL_TAB_IDS: string[] = ['comments', 'related', 'ai'];
+const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
 
 const WIFI_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解）' },
@@ -142,51 +141,6 @@ const DIRECT_TRAFFIC_PROBE_NODES: DirectTrafficProbeNode[] = [
   { id: 'proxy_tf', label: '官方免流代理域', host: 'proxy-tf-all-ws.bilivideo.com' }
 ];
 
-const GESTURE_PRESET_OPTS: PickOption[] = [
-  { id: 'bili', label: 'Bilibili 经典', desc: '双击播放/暂停，左亮右音，中区上滑全屏，长按 2x，整段横滑' },
-  { id: 'piliplus', label: 'PiliPlus 全能', desc: '三区双击 ±10s 累加，中区下滑进全屏，长按上滑锁速+左右调速，PiliPlus 缩放' },
-  { id: 'pilinara', label: 'PiliNara 防误触精修', desc: '三区双击累加，中区上滑全屏松手触发防误触，横滑上滑取消，长按锁速/调速' },
-  { id: 'bilipai', label: 'BiliPai 现代跟手', desc: '双击暂停，中区上滑即刻全屏，0.35s 极速长按 2x + 左右调速，90s 精准横滑' },
-  { id: 'biliyou', label: 'BiliYou 精准长视频', desc: '三区双击 ±10s，固定 60s 精细横滑 + 上滑取消，关闭中区全屏杜绝误触' },
-  { id: 'youtube', label: 'YouTube 风格', desc: '三区双击累加 ±10s，中区上滑全屏，0.3s 极速长按 2x，90s 横滑' },
-  { id: 'onehand', label: '单手智感握持（BalaBala 专属）', desc: '联动鸿蒙智感握姿，大拇指侧竖滑直接调音量、对侧调亮度，单手全操控' },
-  { id: 'speed3x', label: '极速刷片 3x', desc: '三区双击 ±15s 累加，0.3s 极速长按直冲 3.0x + 上滑锁速 + 左右调速' },
-  { id: 'minimal', label: '极简防误触', desc: '仅保留单击控条与双击播放/暂停，关闭所有滑动、长按与双指缩放' }
-];
-
-const CENTER_SWIPE_FS_OPTS: PickOption[] = [
-  { id: 'up_enter', label: '上滑进入全屏 / 下滑退出全屏', desc: '主流直觉风格（PiliNara / BiliPai / YouTube）' },
-  { id: 'down_enter_up_exit', label: '下滑进入全屏 / 上滑退出全屏', desc: '反向单手顺手风格（下滑展开全屏，上滑收回退出）' },
-  { id: 'down_enter', label: '下滑进入全屏 / 下滑退出全屏', desc: 'PiliPlus 经典单向顺手风格' },
-  { id: 'off', label: '关闭中区竖滑全屏', desc: '整屏保持左/右二分，避免误触全屏（BiliYou 风格）' }
-];
-
-const DBL_TAP_OPTS: PickOption[] = [
-  { id: 'play_pause', label: '播放 / 暂停', desc: '双击画面任意处切换播放与暂停' },
-  { id: 'seek_10', label: '左快退 10s / 中暂停 / 右快进 10s', desc: '分三区双击，快速跳过片段' },
-  { id: 'none', label: '关闭', desc: '禁用双击画面手势' }
-];
-
-const SEEK_RANGE_OPTS: PickOption[] = [
-  { id: 'full', label: '自适应阻尼（默认）', desc: '按视频时长平滑阻尼自适应，小幅微调细腻、长视频不易过冲' },
-  { id: '30', label: '30 秒', desc: '超精细微调，横滑一屏 ±30 秒' },
-  { id: '60', label: '60 秒', desc: '精细微调，横滑一屏 ±60 秒' },
-  { id: '90', label: '90 秒', desc: '横滑一屏 ±90 秒' },
-  { id: '180', label: '180 秒', desc: '长视频适用，横滑一屏 ±3 分钟' }
-];
-
-const VERT_GESTURE_OPTS: PickOption[] = [
-  { id: 'left_bright_right_vol', label: '左半屏亮度 / 右半屏音量' },
-  { id: 'left_vol_right_bright', label: '左半屏音量 / 右半屏亮度' },
-  { id: 'off', label: '关闭竖向滑动手势' }
-];
-
-const LONG_SPEED_OPTS: PickOption[] = [
-  { id: '1.5', label: '1.5x' },
-  { id: '2', label: '2x' },
-  { id: '3', label: '3x' }
-];
-
 const DEFAULT_SPEED_OPTS: PickOption[] = [
   { id: '0.5', label: '0.5x' },
   { id: '0.75', label: '0.75x' },
@@ -194,13 +148,6 @@ const DEFAULT_SPEED_OPTS: PickOption[] = [
   { id: '1.25', label: '1.25x' },
   { id: '1.5', label: '1.5x' },
   { id: '2', label: '2.0x' }
-];
-
-const DBL_SEEK_SEC_OPTS: PickOption[] = [
-  { id: '5', label: '5 秒' },
-  { id: '10', label: '10 秒（默认）' },
-  { id: '15', label: '15 秒' },
-  { id: '30', label: '30 秒' }
 ];
 
 const FS_ORIENT_OPTS: PickOption[] = [
@@ -251,20 +198,6 @@ const BTR_CHUNK_OPTS: PickOption[] = [
   { id: '2048', label: '2 MB（高带宽吞吐）', desc: '减少请求频次，适合高带宽 Wi-Fi 播放 4K / 8K 长视频' }
 ];
 
-const LONG_DELAY_OPTS: PickOption[] = [
-  { id: '300', label: '0.3 秒（极速）' },
-  { id: '350', label: '0.35 秒（跟手）' },
-  { id: '400', label: '0.4 秒（PiliPlus）' },
-  { id: '450', label: '0.45 秒（均衡）' },
-  { id: '500', label: '0.5 秒（经典）' },
-  { id: '800', label: '0.8 秒（防误触）' }
-];
-
-const PINCH_MODE_OPTS: PickOption[] = [
-  { id: 'free', label: '自由缩放（0.25x~4x · 可平移）', desc: '支持缩小至 0.25x 与放大至 4x，缩放后均可单指拖动平移，退出全屏自动复位' },
-  { id: 'piliplus', label: 'PiliPlus（还原按钮）', desc: '缩小或放大画面后支持单指平移，并在屏幕常驻显示一键「还原」胶囊按钮' }
-];
-
 const PORTRAIT_FS_PROGRESS_POS_OPTS: PickOption[] = [
   { id: 'bottom', label: '贴紧屏幕最底边（默认）', desc: '竖屏全屏隐藏控件时，细进度线贴紧屏幕最底沿（与横屏全屏一致）' },
   { id: 'safe', label: '避让底部安全区（原样式）', desc: '竖屏全屏隐藏控件时，细进度线上移避开底部手势区与屏幕圆角' }
@@ -279,13 +212,6 @@ const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
   { id: 'always', label: '常显底部细条（默认）', desc: '隐藏播放控件时底边保留极细进度线，唤出控制栏时显示完整进度条' },
   { id: 'controls_only', label: '仅唤出控条显示', desc: '观看画面隐藏控件时不显示底部进度线，轻点唤出控制栏后可查看与拖动进度条' },
   { id: 'hidden', label: '完全隐藏播放进度条', desc: '观看与唤出控制栏时均隐藏播放进度条与进度时间（全屏画面更纯净，仍支持横滑调进度）' }
-];
-
-const SPONSOR_ACTION_OPTS: PickOption[] = [
-  { id: 'auto', label: '自动跳过', desc: '播放进入片段时自动跳至结束点并提示' },
-  { id: 'manual', label: '手动跳过', desc: '播放进入片段时弹出悬浮「跳过」胶囊' },
-  { id: 'bar', label: '进度条展示', desc: '仅在进度条上以彩色区段标注，不打断播放' },
-  { id: 'off', label: '不启用', desc: '忽略此类别空降片段' }
 ];
 
 function optLabel(opts: PickOption[], id: string): string {
@@ -310,109 +236,16 @@ function panelTabLabel(id: string): string {
   return '简介';
 }
 
-const ALL_PANEL_TAB_IDS: string[] = ['comments', 'related', 'ai'];
-const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
-
-function effectiveInfoPanelTabsOf(tabs: string[]): string[] {
-  return tabs.length > 0 ? tabs.slice() : DEFAULT_PANEL_TAB_IDS.slice();
-}
-
-/**
- * 信息面板标签页单项行（独立 @Component 配合固定 ForEach key=tabId）：
- * - 避免每次开关或排序销毁重建整组 Toggle；
- * - Toggle.onChange 严格按 val 幂等变更，杜绝盲反选。
- */
-@Component
-struct PanelTabOrderRow {
-  @Prop tabId: string = '';
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('settingsRev') @Watch('syncRowState') settingsRev: number = 0;
-
-  @State private isEnabled: boolean = false;
-  @State private canMoveUp: boolean = false;
-  @State private canMoveDown: boolean = false;
-  @State private isOnlyEnabled: boolean = false;
-
-  onSetEnabled: (tabId: string, enabled: boolean) => void = () => {};
-  onMove: (tabId: string, delta: number) => void = () => {};
-
-  aboutToAppear(): void {
-    this.syncRowState();
-  }
-
-  private syncRowState(): void {
-    const active: string[] = effectiveInfoPanelTabsOf(PrefsStore.settings().infoPanelTabs);
-    const idx: number = active.indexOf(this.tabId);
-    this.isEnabled = idx >= 0;
-    this.canMoveUp = idx > 0;
-    this.canMoveDown = idx >= 0 && idx < active.length - 1;
-    this.isOnlyEnabled = idx >= 0 && active.length <= 1;
-  }
-
-  build() {
-    Row({ space: 10 }) {
-      Text(panelTabLabel(this.tabId))
-        .fontSize(Tokens.fsBody)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Tokens.fg)
-        .layoutWeight(1)
-
-      if (this.isEnabled && (this.canMoveUp || this.canMoveDown)) {
-        SymbolGlyph($r('sys.symbol.chevron_up'))
-          .fontSize(16)
-          .fontColor([this.canMoveUp ? Tokens.dim : Tokens.line])
-          .padding(6)
-          .onClick(() => {
-            if (this.canMoveUp) {
-              Haptics.tick();
-              this.onMove(this.tabId, -1);
-            }
-          })
-        SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(16)
-          .fontColor([this.canMoveDown ? Tokens.dim : Tokens.line])
-          .padding(6)
-          .onClick(() => {
-            if (this.canMoveDown) {
-              Haptics.tick();
-              this.onMove(this.tabId, 1);
-            }
-          })
-      }
-
-      Toggle({ type: ToggleType.Switch, isOn: this.isEnabled })
-        .selectedColor(Tokens.accent)
-        .enabled(!this.isOnlyEnabled)
-        .opacity(this.isOnlyEnabled ? 0.55 : 1.0)
-        .onChange((val: boolean) => {
-          if (val === this.isEnabled) {
-            return;
-          }
-          if (!val && this.isOnlyEnabled) {
-            Toast.info('至少保留一个信息面板标签页');
-            this.syncRowState();
-            return;
-          }
-          Haptics.toggle(val);
-          this.onSetEnabled(this.tabId, val);
-        })
-    }
-    .width('100%')
-    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-    .borderRadius(Tokens.rMd)
-    .backgroundColor(Tokens.surface2)
-  }
-}
-
 /**
  * 播放设置二级页（完整覆盖播放行为、画面全屏与详情页、窗口与接续、画质、引擎与线路）。
  */
 @Component
 export struct SettingsPlayerPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -433,15 +266,61 @@ export struct SettingsPlayerPage {
   @State private dtResults: Record<string, CdnSpeedResult> = {};
   @State private opWallInfo: OperatorWallInfo | null = null;
   @State private opWallLoading: boolean = false;
+  @State private highlightAnchor: string = '';
+
+  private scroller: Scroller = new Scroller();
   private opWallSeq: number = 0;
+  private anchorScrolled: boolean = false;
+  private highlightTimer: number = -1;
+  private lastRev: number = -1;
 
   aboutToAppear(): void {
-    this.cfg = PrefsStore.settings();
+    this.syncFromStore();
     this.refreshNetworkStatus();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private syncFromStore(): void {
+    const next: AppSettings = PrefsStore.settings();
+    this.cfg = next;
+    this.lastRev = this.settingsRev;
+    this.customCdnDraft = next.customCdnHost;
   }
 
   private onSettingsRev(): void {
-    this.cfg = PrefsStore.settings();
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
   }
 
   private progressBarModeId(): string {
@@ -621,6 +500,7 @@ export struct SettingsPlayerPage {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
   }
 
@@ -630,44 +510,79 @@ export struct SettingsPlayerPage {
   }
 
   private orderedPanelTabIds(): string[] {
-    const active: string[] = effectiveInfoPanelTabsOf(this.cfg.infoPanelTabs);
     const out: string[] = [];
-    for (let i = 0; i < active.length; i++) {
-      if (ALL_PANEL_TAB_IDS.indexOf(active[i]) >= 0 && out.indexOf(active[i]) < 0) {
-        out.push(active[i]);
+    for (let i = 0; i < this.cfg.infoPanelTabs.length; i++) {
+      const id: string = this.cfg.infoPanelTabs[i];
+      if (ALL_PANEL_TAB_IDS.indexOf(id) >= 0 && out.indexOf(id) < 0) {
+        out.push(id);
       }
     }
     for (let i = 0; i < ALL_PANEL_TAB_IDS.length; i++) {
-      if (out.indexOf(ALL_PANEL_TAB_IDS[i]) < 0) {
-        out.push(ALL_PANEL_TAB_IDS[i]);
+      const id: string = ALL_PANEL_TAB_IDS[i];
+      if (out.indexOf(id) < 0) {
+        out.push(id);
       }
     }
     return out;
   }
 
-  private setPanelTabEnabled(tabId: string, enabled: boolean): void {
-    this.save((c: AppSettings) => {
-      const next: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
-      const idx: number = next.indexOf(tabId);
-      if (enabled) {
-        if (idx < 0) {
-          next.push(tabId);
-        }
-        c.infoPanelTabs = next;
-      } else if (idx >= 0) {
-        if (next.length <= 1) {
-          Toast.info('至少保留一个信息面板标签页');
-          return;
-        }
-        next.splice(idx, 1);
-        c.infoPanelTabs = next;
+  private isPanelTabEffectivelyOn(tabId: string): boolean {
+    if (this.cfg.infoPanelTabs.indexOf(tabId) < 0) {
+      return false;
+    }
+    if (tabId === 'ai' && !this.cfg.aiSummaryOn) {
+      return false;
+    }
+    return true;
+  }
+
+  private panelTabSubtitle(tabId: string): string {
+    if (tabId === 'ai' && !this.cfg.aiSummaryOn) {
+      return 'AI 总结总开关已关闭 · 开启此项将同步启用 AI 总结';
+    }
+    if (tabId === 'comments' && (this.cfg.hideVideoComments || this.cfg.hideBangumiComments)) {
+      return '当前已在「动态与评论」开启隐藏评论区，对应类型视频将不显示评论标签';
+    }
+    return '';
+  }
+
+  private panelTabsSummaryText(): string {
+    const labels: string[] = ['简介'];
+    for (let i = 0; i < this.cfg.infoPanelTabs.length; i++) {
+      const id: string = this.cfg.infoPanelTabs[i];
+      if (id === 'ai' && !this.cfg.aiSummaryOn) {
+        continue;
       }
+      if (id === 'comments' || id === 'related' || id === 'ai') {
+        labels.push(panelTabLabel(id));
+      }
+    }
+    return labels.join(' / ');
+  }
+
+  private setPanelTabEnabled(tabId: string, enable: boolean): void {
+    let syncedAiOn: boolean = false;
+    this.save((c: AppSettings) => {
+      const next: string[] = c.infoPanelTabs.filter((x: string) => x !== tabId);
+      if (enable) {
+        next.push(tabId);
+        if (tabId === 'ai' && !c.aiSummaryOn) {
+          c.aiSummaryOn = true;
+          syncedAiOn = true;
+        }
+      } else if (c.defaultVideoTab === tabId) {
+        c.defaultVideoTab = 'intro';
+      }
+      c.infoPanelTabs = next;
     });
+    if (syncedAiOn) {
+      Toast.ok('已开启「AI 总结」标签并同步启用 AI 总结功能');
+    }
   }
 
   private movePanelTab(tabId: string, delta: number): void {
     this.save((c: AppSettings) => {
-      const next: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
+      const next: string[] = c.infoPanelTabs.slice();
       const idx: number = next.indexOf(tabId);
       const target: number = idx + delta;
       if (idx >= 0 && target >= 0 && target < next.length) {
@@ -697,30 +612,73 @@ export struct SettingsPlayerPage {
             .backgroundColor(Tokens.accentSoft)
             .onClick(() => {
               Haptics.tick();
-              this.save((c: AppSettings) => { c.infoPanelTabs = DEFAULT_PANEL_TAB_IDS.slice(); });
-              Toast.ok('已恢复默认标签（评论 + AI 总结）');
+              this.save((c: AppSettings) => {
+                c.infoPanelTabs = DEFAULT_PANEL_TAB_IDS.slice();
+                c.aiSummaryOn = true;
+              });
+              Toast.ok('已恢复默认标签顺序（简介 / 评论 / AI 总结）');
             })
         }
         .width('100%')
-        Text('「简介」常驻首位；可自定义显示以下标签并调整先后顺序：')
+
+        Text('「简介」常驻首位；可自定义显示以下标签并点击上下箭头调整先后顺序：')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.dim2)
           .width('100%')
 
         ForEach(this.orderedPanelTabIds(), (tabId: string) => {
-          PanelTabOrderRow({
-            tabId: tabId,
-            onSetEnabled: (id: string, enabled: boolean) => {
-              this.setPanelTabEnabled(id, enabled);
-            },
-            onMove: (id: string, delta: number) => {
-              this.movePanelTab(id, delta);
-            }
+          SettingsReorderToggleRow({
+            title: panelTabLabel(tabId),
+            subtitle: this.panelTabSubtitle(tabId),
+            isOn: this.isPanelTabEffectivelyOn(tabId),
+            showMoveArrows: this.cfg.infoPanelTabs.indexOf(tabId) >= 0 && this.cfg.infoPanelTabs.length > 1,
+            canMoveUp: this.cfg.infoPanelTabs.indexOf(tabId) > 0,
+            canMoveDown: this.cfg.infoPanelTabs.indexOf(tabId) >= 0 &&
+              this.cfg.infoPanelTabs.indexOf(tabId) < this.cfg.infoPanelTabs.length - 1,
+            pillSurface: true,
+            onMoveUp: () => { this.movePanelTab(tabId, -1); },
+            onMoveDown: () => { this.movePanelTab(tabId, 1); },
+            onChanged: (val: boolean) => { this.setPanelTabEnabled(tabId, val); }
           })
-        }, (tabId: string) => tabId)
+        }, (tabId: string) => 'ptab_stable_' + tabId)
+
+        if (!this.cfg.aiSummaryOn) {
+          Row({ space: 8 }) {
+            Text('AI 总结总开关当前已关闭，前往 AI 总结页可配置接口与模型。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .layoutWeight(1)
+            Text('去配置')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                this.sheetOpen = false;
+                this.stack.pushPathByName('settings_ai', null);
+              })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+        }
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    } else if (this.sheetKind === 'portraitFsProgressPos') {
+      OptionSheetContent({
+        title: '竖屏全屏进度条位置',
+        options: PORTRAIT_FS_PROGRESS_POS_OPTS,
+        selectedId: this.cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom',
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.portraitFsProgressPos = id === 'safe' ? 'safe' : 'bottom'; });
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.sheetKind === 'aspectLandscape') {
       OptionSheetContent({
         title: '横屏视频默认画面比例',
@@ -763,10 +721,13 @@ export struct SettingsPlayerPage {
           this.save((c: AppSettings) => {
             c.defaultVideoTab = id;
             if (id === 'comments' || id === 'related' || id === 'ai') {
-              const tabs: string[] = effectiveInfoPanelTabsOf(c.infoPanelTabs);
+              const tabs: string[] = c.infoPanelTabs.slice();
               if (tabs.indexOf(id) < 0) {
                 tabs.push(id);
                 c.infoPanelTabs = tabs;
+              }
+              if (id === 'ai' && !c.aiSummaryOn) {
+                c.aiSummaryOn = true;
               }
             }
           });
@@ -977,15 +938,12 @@ export struct SettingsPlayerPage {
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
-            Toggle({ type: ToggleType.Switch, isOn: this.cfg.biliDirectTraffic })
-              .selectedColor(Tokens.accent)
-              .onChange((val: boolean) => {
-                if (val === this.cfg.biliDirectTraffic) {
-                  return;
-                }
-                Haptics.toggle(val);
+            SettingsSwitch({
+              isOn: this.cfg.biliDirectTraffic,
+              onChanged: (val: boolean) => {
                 this.toggleDirectTraffic(val);
-              })
+              }
+            })
           }
           .width('100%')
 
@@ -1257,7 +1215,8 @@ export struct SettingsPlayerPage {
 
   build() {
     NavDestination() {
-      Scroll() {
+      Scroll(this.scroller) {
+        Column() {
         Column({ space: 10 }) {
           Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -1384,12 +1343,13 @@ export struct SettingsPlayerPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'behavior'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('behavior', n); })
 
             if (!this.simpleSettingsMode) {
               // 2. 画面、全屏与详情页
-              SettingsGroupTitle({ label: '画面、全屏与详情页' })
+              SettingsGroupTitle({ label: '画面与全屏' })
               Column() {
                 SettingsToggleRow({
                   title: '进入视频页自动全屏',
@@ -1472,6 +1432,30 @@ export struct SettingsPlayerPage {
                   onTap: () => { this.openSheet('progressBarMode'); }
                 })
                 SettingsDivider()
+                SettingsLinkRow({
+                  title: '竖屏全屏进度条位置',
+                  subtitle: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress
+                    ? '仅在「常显底部细条」模式下生效'
+                    : '隐藏控件时，选择贴紧屏幕最底边或避让底部安全区',
+                  valueText: this.cfg.portraitFsProgressPos === 'safe' ? '避让安全区' : '贴紧最底边',
+                  showArrow: false,
+                  disabled: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress,
+                  onTap: () => { this.openSheet('portraitFsProgressPos'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '高能进度条曲线',
+                  subtitle: this.cfg.hidePlayerProgressBar
+                    ? '当前已完全隐藏播放进度条，恢复进度条后高能曲线生效'
+                    : '前往「弹幕与字幕」调整官方看点曲线或本地高斯密度曲线',
+                  valueText: this.cfg.hidePlayerProgressBar
+                    ? '已随进度条隐藏'
+                    : (this.cfg.danmakuHighEnergyMode === 'off' ? '已关闭' : '已开启'),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('dm_display'));
+                  }
+                })
+                SettingsDivider()
                 SettingsToggleRow({
                   title: '延长播放控件显示时间',
                   subtitle: '控制条自动隐藏时间由 3.6 秒延长至 12 秒，从容点按',
@@ -1501,7 +1485,16 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.lockAspectRatio,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.lockAspectRatio = v; }); }
                 })
-                SettingsDivider()
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'screen_panel'))
+              .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('screen_panel', n); })
+
+              SettingsGroupTitle({ label: '详情页与信息面板' })
+              Column() {
                 SettingsLinkRow({
                   title: '进入视频页默认页面',
                   subtitle: '打开视频详情页时停留的标签页（简介 / 评论 / 推荐 / AI总结）',
@@ -1512,8 +1505,8 @@ export struct SettingsPlayerPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '信息面板标签页',
-                  subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位）',
-                  valueText: '简介 + ' + effectiveInfoPanelTabsOf(this.cfg.infoPanelTabs).length,
+                  subtitle: '评论 / 推荐 / AI总结 的显示与顺序（简介常驻首位，与 AI 总结总开关双向联动）',
+                  valueText: this.panelTabsSummaryText(),
                   showArrow: false,
                   onTap: () => { this.openSheet('panelTabs'); }
                 })
@@ -1563,8 +1556,9 @@ export struct SettingsPlayerPage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'panel_tabs'))
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('panel_tabs', n); })
             }
 
             // 3. 窗口与接续（简洁模式下保留「返回自动小窗」）
@@ -1575,15 +1569,32 @@ export struct SettingsPlayerPage {
                   title: '启用应用内悬浮小窗',
                   subtitle: '在播放页与直播间提供可拖曳缩放的应用内小窗入口',
                   isOn: this.cfg.inAppPipEnabled,
-                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.inAppPipEnabled = v; }); }
+                  onChanged: (v: boolean) => {
+                    this.save((c: AppSettings) => {
+                      c.inAppPipEnabled = v;
+                      if (!v) {
+                        c.autoPip = false;
+                      }
+                    });
+                  }
                 })
                 SettingsDivider()
               }
               SettingsToggleRow({
                 title: '返回自动小窗',
-                subtitle: '播放中返回时自动切入应用内悬浮小窗',
-                isOn: this.cfg.autoPip,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.autoPip = v; }); }
+                subtitle: (!this.simpleSettingsMode && !this.cfg.inAppPipEnabled)
+                  ? '需先开启上方「启用应用内悬浮小窗」'
+                  : '播放中返回时自动切入应用内悬浮小窗',
+                isOn: this.cfg.inAppPipEnabled && this.cfg.autoPip,
+                disabled: !this.simpleSettingsMode && !this.cfg.inAppPipEnabled,
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => {
+                    c.autoPip = v;
+                    if (v) {
+                      c.inAppPipEnabled = true;
+                    }
+                  });
+                }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
@@ -1598,8 +1609,9 @@ export struct SettingsPlayerPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'window_pip'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('window_pip', n); })
 
             // 4. 画质
             SettingsGroupTitle({ label: '画质' })
@@ -1720,8 +1732,9 @@ export struct SettingsPlayerPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'quality'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('quality', n); })
 
             if (!this.simpleSettingsMode) {
               // 4. 引擎与线路
@@ -1802,8 +1815,9 @@ export struct SettingsPlayerPage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'engine_cdn'))
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('engine_cdn', n); })
             }
 
             if (this.simpleSettingsMode) {
@@ -1818,7 +1832,11 @@ export struct SettingsPlayerPage {
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
         }
       .width('100%')
       .height('100%')
@@ -1836,898 +1854,9 @@ export struct SettingsPlayerPage {
     )
     .hideBackButton(true)
     .onShown(() => {
+      this.syncFromStore();
       this.refreshNetworkStatus();
     })
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
-  }
-}
-
-/**
- * 手势操控二级页（交互方案、双击、滑动进度/亮度/音量、长按倍速/延迟、双指缩放、智能握感、实时手势说明）。
- */
-@Component
-export struct SettingsGesturePage {
-  @Consume('stack') stack: NavPathStack;
-  @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('hdsOn') hdsOn: boolean = true;
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('smartGripStatus') smartGripStatus: string = '';
-  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
-
-  @State private cfg: AppSettings = PrefsStore.settings();
-  @State private sheetKind: string = '';
-  @State private sheetOpen: boolean = false;
-
-  private onSettingsRev(): void {
-    this.cfg = PrefsStore.settings();
-  }
-
-  private save(mutator: (c: AppSettings) => void, markCustom: boolean = true): void {
-    const s: AppSettings = PrefsStore.settings();
-    mutator(s);
-    if (markCustom) {
-      s.gesturePreset = 'custom';
-    }
-    PrefsStore.saveSettings(s);
-    this.cfg = PrefsStore.settings();
-  }
-
-  private openSheet(k: string): void {
-    this.sheetKind = k;
-    this.sheetOpen = true;
-  }
-
-  private presetName(): string {
-    return gesturePresetDisplayName(this.cfg.gesturePreset);
-  }
-
-  @Builder
-  gestureSheet() {
-    if (this.sheetKind === 'preset') {
-      OptionSheetContent({
-        title: '手势方案（集各家之长）',
-        options: GESTURE_PRESET_OPTS,
-        selectedId: this.cfg.gesturePreset,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { applyGesturePresetTo(c, id); }, false);
-          if (id === 'onehand') {
-            SmartGrip.setEnabled(true);
-          }
-          this.sheetOpen = false;
-          Toast.ok('已应用「' + optLabel(GESTURE_PRESET_OPTS, id) + '」方案');
-        }
-      })
-    } else if (this.sheetKind === 'centerFs') {
-      OptionSheetContent({
-        title: '中区竖滑进退全屏',
-        options: CENTER_SWIPE_FS_OPTS,
-        selectedId: this.cfg.centerSwipeFullscreen,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.centerSwipeFullscreen = id; });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'dblTap') {
-      OptionSheetContent({
-        title: '双击屏幕',
-        options: DBL_TAP_OPTS,
-        selectedId: this.cfg.doubleTapAction,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.doubleTapAction = id; });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'dblSeekSec') {
-      OptionSheetContent({
-        title: '双击快进/快退时长',
-        options: DBL_SEEK_SEC_OPTS,
-        selectedId: String(this.cfg.doubleTapSeekSec),
-        onPick: (id: string) => {
-          const sec: number = Number(id);
-          this.save((c: AppSettings) => { c.doubleTapSeekSec = Number.isFinite(sec) ? sec : 10; });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'seekRange') {
-      OptionSheetContent({
-        title: '滑动快进/快退时长',
-        options: SEEK_RANGE_OPTS,
-        selectedId: this.cfg.slideSeekRange,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.slideSeekRange = id; });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'vert') {
-      OptionSheetContent({
-        title: '竖向滑动手势',
-        options: VERT_GESTURE_OPTS,
-        selectedId: this.cfg.verticalGestureMode,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.verticalGestureMode = id; }, false);
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'longSpeed') {
-      OptionSheetContent({
-        title: '长按倍速',
-        options: LONG_SPEED_OPTS,
-        selectedId: String(this.cfg.longPressSpeed),
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.longPressSpeed = Number(id); });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'longDelay') {
-      OptionSheetContent({
-        title: '长按触发延迟',
-        options: LONG_DELAY_OPTS,
-        selectedId: String(this.cfg.longPressDelayMs),
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.longPressDelayMs = Number(id); });
-          this.sheetOpen = false;
-        }
-      })
-    } else if (this.sheetKind === 'portraitFsProgressPos') {
-      OptionSheetContent({
-        title: '竖屏全屏进度条位置',
-        options: PORTRAIT_FS_PROGRESS_POS_OPTS,
-        selectedId: this.cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom',
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.portraitFsProgressPos = id === 'safe' ? 'safe' : 'bottom'; }, false);
-          this.sheetOpen = false;
-        }
-      })
-    } else {
-      OptionSheetContent({
-        title: '双指缩放模式',
-        options: PINCH_MODE_OPTS,
-        selectedId: this.cfg.pinchZoomMode,
-        onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.pinchZoomMode = id; });
-          this.sheetOpen = false;
-        }
-      })
-    }
-  }
-
-  @Builder
-  pageTopBar() {
-    SettingsHeader({
-      title: '手势操控',
-      topInset: this.topInset,
-      onBack: () => { this.stack.pop(); }
-    })
-  }
-
-  build() {
-    NavDestination() {
-      Scroll() {
-        Column({ space: 10 }) {
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-
-          SettingsGroupTitle({ label: '交互方案' })
-            Column() {
-              SettingsLinkRow({
-                title: '手势方案',
-                subtitle: '预设一键切换；改动任一分项后会变成「自定义」',
-                valueText: this.presetName(),
-                showArrow: false,
-                onTap: () => { this.openSheet('preset'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '双击屏幕',
-                valueText: optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction),
-                showArrow: false,
-                onTap: () => { this.openSheet('dblTap'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '双击暂停不呼出控制栏',
-                subtitle: '双击暂停或续播时不呼出控制栏、侧边按钮与中央暂停键（单击仍可唤出）',
-                isOn: this.cfg.doubleTapSilentPause,
-                disabled: this.cfg.doubleTapAction === 'none',
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapSilentPause = v; }, false); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '双击快进/快退时长',
-                subtitle: '三区双击时左右两侧快退/快进的秒数',
-                valueText: this.cfg.doubleTapSeekSec + ' 秒',
-                showArrow: false,
-                disabled: this.cfg.doubleTapAction !== 'seek_10',
-                onTap: () => { this.openSheet('dblSeekSec'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '双击连续累加跳转',
-                subtitle: '0.85 秒内连续双击自动累加（-10s → -20s → -30s）并显示侧边角标',
-                isOn: this.cfg.doubleTapStackSeek,
-                disabled: this.cfg.doubleTapAction !== 'seek_10',
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapStackSeek = v; }); }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: '滑动与点击' })
-            Column() {
-              SettingsToggleRow({
-                title: '滑动调节播放进度',
-                subtitle: '画面横向滑动调节播放进度',
-                isOn: this.cfg.slideSeekOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekOn = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '滑动快进/快退时长',
-                subtitle: '横向滑满一屏对应的快进/快退量（角落起手不触发）',
-                valueText: optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange),
-                showArrow: false,
-                disabled: !this.cfg.slideSeekOn,
-                onTap: () => { this.openSheet('seekRange'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '横滑进度上滑取消跳转',
-                subtitle: '横滑拖进度时手指向上滑出即可安全取消，松手回到原进度',
-                isOn: this.cfg.slideSeekCancelUp,
-                disabled: !this.cfg.slideSeekOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.slideSeekCancelUp = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '中区竖滑进退全屏',
-                subtitle: '画面中间 1/3 区域上下滑动快速进入/退出全屏',
-                valueText: optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen),
-                showArrow: false,
-                onTap: () => { this.openSheet('centerFs'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '松手触发全屏切换',
-                subtitle: '滑到阈值松手生效，拉回取消',
-                isOn: this.cfg.swipeFullscreenOnRelease,
-                disabled: this.cfg.centerSwipeFullscreen === 'off',
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swipeFullscreenOnRelease = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '竖向滑动手势',
-                subtitle: '上下滑动的动作分配（改它不影响手势方案）',
-                valueText: optLabel(VERT_GESTURE_OPTS, this.cfg.verticalGestureMode),
-                showArrow: false,
-                onTap: () => { this.openSheet('vert'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '左侧滑动调节亮度',
-                subtitle: '画面左侧区域上下滑动调节亮度',
-                isOn: this.cfg.leftSlideBrightness,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.leftSlideBrightness = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '右侧滑动调节音量',
-                subtitle: '画面右侧区域上下滑动无极调节媒体音量（0%~100% 连续跟手）',
-                isOn: this.cfg.rightSlideVolume,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.rightSlideVolume = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '中央播放按钮',
-                subtitle: '暂停时在画面中央显示大播放按钮，关闭后中央保持干净',
-                isOn: this.cfg.centerPlayBtn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '隐藏时底部进度条',
-                subtitle: this.cfg.hidePlayerProgressBar
-                  ? '当前已开启「完全隐藏播放进度条」，开启此项将恢复显示底部细进度线'
-                  : '隐藏播放控件时，屏幕底部保留一条细进度线',
-                isOn: !this.cfg.hidePlayerProgressBar && this.cfg.hiddenBottomProgress,
-                onChanged: (v: boolean) => {
-                  this.save((c: AppSettings) => {
-                    c.hiddenBottomProgress = v;
-                    if (v) {
-                      c.hidePlayerProgressBar = false;
-                    }
-                  });
-                }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '竖屏全屏进度条位置',
-                subtitle: '隐藏控件时，选择贴紧屏幕最底边或避让底部安全区',
-                valueText: this.cfg.portraitFsProgressPos === 'safe' ? '避让安全区' : '贴紧最底边',
-                showArrow: false,
-                disabled: this.cfg.hidePlayerProgressBar || !this.cfg.hiddenBottomProgress,
-                onTap: () => { this.openSheet('portraitFsProgressPos'); }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: '长按与缩放' })
-            Column() {
-              SettingsToggleRow({
-                title: '长按加速播放',
-                subtitle: '按住画面时临时加速播放，松手恢复原倍速',
-                isOn: this.cfg.longPressBoostOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressBoostOn = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '长按倍速',
-                valueText: this.cfg.longPressSpeed + 'x',
-                showArrow: false,
-                disabled: !this.cfg.longPressBoostOn,
-                onTap: () => { this.openSheet('longSpeed'); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '长按触发延迟',
-                valueText: (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒',
-                showArrow: false,
-                disabled: !this.cfg.longPressBoostOn,
-                onTap: () => { this.openSheet('longDelay'); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '长按上滑锁定倍速',
-                subtitle: '长按加速时手指向上滑动并松手即可保持当前倍速',
-                isOn: this.cfg.longPressSlideUpLock,
-                disabled: !this.cfg.longPressBoostOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideUpLock = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '长按左右滑动实时调速',
-                subtitle: '长按加速不松手左右滑动，在 0.5x ~ 3.0x 间丝滑切换并带触感刻度',
-                isOn: this.cfg.longPressSlideSpeed,
-                disabled: !this.cfg.longPressBoostOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.longPressSlideSpeed = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '双指缩放',
-                subtitle: '播放时双指捏合或工具箱缩放画面（0.25x~4x），缩放后均可单指拖动平移',
-                isOn: this.cfg.pinchZoomOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.pinchZoomOn = v; }); }
-              })
-              SettingsDivider()
-              SettingsLinkRow({
-                title: '双指缩放模式',
-                subtitle: '自由缩放（可平移 / 退全屏复位）或 PiliPlus（还原按钮）',
-                valueText: optLabel(PINCH_MODE_OPTS, this.cfg.pinchZoomMode),
-                showArrow: false,
-                disabled: !this.cfg.pinchZoomOn,
-                onTap: () => { this.openSheet('pinchMode'); }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: '智感握姿' })
-            Column() {
-              SettingsToggleRow({
-                title: '智感握姿',
-                subtitle: this.cfg.smartGripOn && this.smartGripStatus !== ''
-                  ? (this.smartGripStatus + ' · 首页搜索键、评论悬浮键与竖屏互动栏自动跟随握持手左右切换')
-                  : '接入鸿蒙智感握姿传感器，实时感知左右手握持姿态，自动将悬浮搜索键、评论按钮与竖屏互动栏切换至大拇指侧',
-                isOn: this.cfg.smartGripOn,
-                onChanged: (v: boolean) => {
-                  this.save((c: AppSettings) => { c.smartGripOn = v; }, false);
-                  SmartGrip.setEnabled(v);
-                }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '单手智感自适应亮/音侧',
-                subtitle: '大拇指握持侧上下滑直接调节音量，对侧调节亮度，无需跨屏够边',
-                isOn: this.cfg.smartGripInvertVert,
-                disabled: !this.cfg.smartGripOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.smartGripInvertVert = v; }); }
-              })
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: '手势说明' })
-            Column({ space: 5 }) {
-              Text('当前方案：' + this.presetName()).fontSize(12).fontWeight(FontWeight.Medium).fontColor(Tokens.accent)
-              Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
-              Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
-                + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
-                + (this.cfg.doubleTapAction !== 'none' && this.cfg.doubleTapSilentPause ? ' · 静默暂停' : '')
-                + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
-              Text('横向滑动：' + (this.cfg.slideSeekOn
-                ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '') + '）')
-                : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('竖向滑动：左亮度（' + (this.cfg.leftSlideBrightness ? '开' : '关') + '）/ 右音量（' + (this.cfg.rightSlideVolume ? '开' : '关') + '）'
-                + (this.cfg.smartGripOn && this.cfg.smartGripInvertVert ? ' · 智感随拇指切换' : '')).fontSize(12).fontColor(Tokens.dim)
-              Text('中区竖滑：' + optLabel(CENTER_SWIPE_FS_OPTS, this.cfg.centerSwipeFullscreen)
-                + (this.cfg.centerSwipeFullscreen !== 'off' && this.cfg.swipeFullscreenOnRelease ? '（松手触发）' : '')).fontSize(12).fontColor(Tokens.dim)
-              Text('长按画面：' + (this.cfg.longPressBoostOn
-                ? (this.cfg.longPressSpeed + 'x · ' + (this.cfg.longPressDelayMs / 1000).toFixed(2).replace(/0$/, '') + ' 秒'
-                  + (this.cfg.longPressSlideUpLock ? ' · 上滑锁定' : '')
-                  + (this.cfg.longPressSlideSpeed ? ' · 左右调速' : ''))
-                : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-              Text('双指捏合：' + (this.cfg.pinchZoomOn ? '0.25x~4x 缩放画面（缩小/放大各 4 倍，缩放后单指拖动平移，退出全屏自动复位）' : '已关闭')).fontSize(12).fontColor(Tokens.dim)
-            }
-            .width('100%')
-            .padding(14)
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .alignItems(HorizontalAlign.Start)
-
-            Text('双击与滑动在直播中受限：直播仅保留单击显隐控制栏，双击与横滑不响应。')
-              .fontSize(11.5)
-              .fontColor(Tokens.dim2)
-              .padding({ left: 6, right: 6 })
-              .width('100%')
-
-            Blank().height(this.bottomInset + 24)
-          }
-          .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
-        }
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .backgroundColor(Tokens.bg)
-      .bindSheet($$this.sheetOpen, this.gestureSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.sheetOpen = false;
-      }))
-    }
-    .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
-      FloatingBarSpec.titleOpts()
-    )
-    .hideBackButton(true)
-    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .backgroundColor(Tokens.bg)
-  }
-}
-
-/**
- * 空降助手二级页：9 大分项独立四态配置 + bsbsb.top 实时健康与延迟探测。
- */
-@Component
-export struct SettingsSponsorPage {
-  @Consume('stack') stack: NavPathStack;
-  @StorageLink('topInset') topInset: number = 40;
-  @StorageLink('bottomInset') bottomInset: number = 20;
-  @StorageLink('hdsOn') hdsOn: boolean = true;
-  @StorageLink('themeDark') themeDark: boolean = false;
-  @StorageLink('accentRev') accentRev: number = 0;
-  @StorageLink('smartGripStatus') smartGripStatus: string = '';
-
-  @State private cfg: AppSettings = PrefsStore.settings();
-  @State private serverDraft: string = PrefsStore.settings().sponsorBlockServer;
-  @State private userIdDraft: string = '';
-  @State private userIdVisible: boolean = false;
-  @State private editingCatId: string = '';
-  @State private editingCatTitle: string = '';
-  @State private sheetOpen: boolean = false;
-  @State private probing: boolean = false;
-  @State private serverStatus: SponsorServerStatus | null = null;
-  private probeSeq: number = 0;
-
-  aboutToAppear(): void {
-    this.serverDraft = this.cfg.sponsorBlockServer !== '' ? this.cfg.sponsorBlockServer : DEFAULT_SPONSOR_SERVER;
-    const ensuredUid: string = PrefsStore.ensureSponsorUserId();
-    this.cfg = PrefsStore.settings();
-    this.userIdDraft = ensuredUid;
-    void this.probeServer();
-  }
-
-  private maskedSponsorUserId(): string {
-    const uid: string = this.cfg.sponsorUserId.trim();
-    if (uid === '') {
-      return '未生成';
-    }
-    if (this.userIdVisible || uid.length <= 12) {
-      return uid;
-    }
-    return uid.slice(0, 6) + '••••••••••••' + uid.slice(uid.length - 6);
-  }
-
-  private applySponsorUserId(raw: string): void {
-    const clean: string = raw.trim();
-    if (!isValidSponsorUserId(clean)) {
-      Toast.err('私人用户 ID 需为至少 30 位无空格字符');
-      return;
-    }
-    this.userIdDraft = clean;
-    this.save((c: AppSettings) => { c.sponsorUserId = clean; });
-    Haptics.success();
-    Toast.ok('已更新空降助手私人用户 ID');
-  }
-
-  private async probeServer(): Promise<void> {
-    const seq: number = ++this.probeSeq;
-    this.probing = true;
-    const status: SponsorServerStatus = await SponsorBlockApi.fetchServerStatus(this.cfg.sponsorBlockServer);
-    if (seq !== this.probeSeq) {
-      return;
-    }
-    this.serverStatus = status;
-    this.probing = false;
-  }
-
-  private applyServerUrl(raw: string): void {
-    const normalized: string = normalizeSponsorServer(raw);
-    this.serverDraft = normalized;
-    this.save((c: AppSettings) => { c.sponsorBlockServer = normalized; });
-    Haptics.success();
-    Toast.ok('已更新服务器：' + normalized);
-    void this.probeServer();
-  }
-
-  private save(mutator: (c: AppSettings) => void): void {
-    const s: AppSettings = PrefsStore.settings();
-    mutator(s);
-    PrefsStore.saveSettings(s);
-    this.cfg = PrefsStore.settings();
-  }
-
-  private currentAction(catId: string, fallback: string): string {
-    const v: string | undefined = this.cfg.sponsorActions[catId];
-    return v !== undefined ? v : fallback;
-  }
-
-  @Builder
-  actionSheet() {
-    OptionSheetContent({
-      title: this.editingCatTitle,
-      options: SPONSOR_ACTION_OPTS,
-      selectedId: this.currentAction(this.editingCatId, 'manual'),
-      onPick: (id: string) => {
-        const cat: string = this.editingCatId;
-        this.save((c: AppSettings) => {
-          const nextMap: Record<string, string> = {};
-          const keys: string[] = Object.keys(c.sponsorActions);
-          for (let i = 0; i < keys.length; i++) {
-            nextMap[keys[i]] = c.sponsorActions[keys[i]];
-          }
-          nextMap[cat] = id;
-          c.sponsorActions = nextMap;
-        });
-        this.sheetOpen = false;
-      }
-    })
-  }
-
-  @Builder
-  pageTopBar() {
-    SettingsHeader({
-      title: '空降助手',
-      topInset: this.topInset,
-      onBack: () => { this.stack.pop(); }
-    })
-  }
-
-  build() {
-    NavDestination() {
-      Scroll() {
-        Column({ space: 10 }) {
-          Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-
-          SettingsGroupTitle({ label: '空降助手' })
-            Column() {
-              SettingsToggleRow({
-                title: '启用空降助手',
-                isOn: this.cfg.sponsorBlockOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorBlockOn = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '手动拖入空降片段时自动跳过',
-                subtitle: '进度条拖动落点命中自动跳过区间时直接跳过至片段结尾',
-                isOn: this.cfg.sponsorSeekAutoSkip,
-                disabled: !this.cfg.sponsorBlockOn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.sponsorSeekAutoSkip = v; }); }
-              })
-
-              ForEach(SPONSOR_CATEGORIES, (cat: SponsorCategoryMeta) => {
-                SettingsDivider()
-                SettingsLinkRow({
-                  title: cat.label,
-                  valueText: sponsorActionLabel(this.currentAction(cat.id, cat.defaultAction)),
-                  showArrow: false,
-                  disabled: !this.cfg.sponsorBlockOn,
-                  onTap: () => {
-                    this.editingCatId = cat.id;
-                    this.editingCatTitle = cat.label;
-                    this.sheetOpen = true;
-                  }
-                })
-              }, (cat: SponsorCategoryMeta) => cat.id + '_' + this.currentAction(cat.id, cat.defaultAction))
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            SettingsGroupTitle({ label: '自主提交与贡献者身份' })
-            Column({ space: 10 }) {
-              Text('在视频播放页右上角「播放工具箱 → 空降提交」即可随时标记起止时间并向社区提交空降片段；下方私人用户 ID 用于提交与投票鉴权（≥30 位字符，不关联 B 站账号）。')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .lineHeight(17)
-                .width('100%')
-
-              Row({ space: 8 }) {
-                Text(this.maskedSponsorUserId())
-                  .fontSize(12)
-                  .fontColor(Tokens.fg)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                Text(this.userIdVisible ? '隐藏' : '明文')
-                  .fontSize(11.5)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    Haptics.tick();
-                    this.userIdVisible = !this.userIdVisible;
-                  })
-                Text('复制')
-                  .fontSize(11.5)
-                  .fontColor(Tokens.dim)
-                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    const uid: string = PrefsStore.ensureSponsorUserId();
-                    if (Format.copyText(uid)) {
-                      Haptics.success();
-                      Toast.ok('已复制私人用户 ID');
-                    }
-                  })
-              }
-              .width('100%')
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .borderRadius(Tokens.rMd)
-              .backgroundColor(Tokens.surface2)
-              .alignItems(VerticalAlign.Center)
-
-              Row({ space: 8 }) {
-                TextInput({ text: this.userIdDraft, placeholder: '可导入已有 BSB 私人用户 ID（≥30 位字符）' })
-                  .layoutWeight(1)
-                  .height(38)
-                  .fontSize(12.5)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rMd)
-                  .padding({ left: 12, right: 12 })
-                  .onChange((v: string) => { this.userIdDraft = v; })
-                  .onSubmit(() => { this.applySponsorUserId(this.userIdDraft); })
-
-                Text('保存')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 13, right: 13, top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.accent)
-                  .flexShrink(0)
-                  .onClick(() => { this.applySponsorUserId(this.userIdDraft); })
-              }
-              .width('100%')
-
-              Row({ space: 8 }) {
-                Text('随机生成新 ID')
-                  .fontSize(11.5)
-                  .fontColor(Tokens.dim)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => {
-                    const nextId: string = generateSponsorUserId();
-                    this.applySponsorUserId(nextId);
-                  })
-              }
-              .width('100%')
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 14 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .alignItems(HorizontalAlign.Start)
-
-            SettingsGroupTitle({ label: '服务器地址' })
-            Column({ space: 10 }) {
-              Text('原官服 bsbsb.top 已停服，默认已切换至社区节点并支持自动容灾；也可填写自建镜像地址（自动拼接 /api/skipSegments）')
-                .fontSize(11.5)
-                .fontColor(Tokens.dim2)
-                .width('100%')
-
-              Row({ space: 8 }) {
-                TextInput({ text: this.serverDraft, placeholder: DEFAULT_SPONSOR_SERVER })
-                  .layoutWeight(1)
-                  .height(40)
-                  .fontSize(13)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(Tokens.rMd)
-                  .padding({ left: 12, right: 12 })
-                  .onChange((v: string) => { this.serverDraft = v; })
-                  .onSubmit(() => { this.applyServerUrl(this.serverDraft); })
-
-                Text('保存')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => { this.applyServerUrl(this.serverDraft); })
-              }
-              .width('100%')
-
-              Flex({ wrap: FlexWrap.Wrap }) {
-                Text('社区节点 bsb.prts.cc')
-                  .fontSize(11.5)
-                  .fontColor(this.cfg.sponsorBlockServer === DEFAULT_SPONSOR_SERVER ? Tokens.accent : Tokens.dim)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .margin({ right: 8, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.cfg.sponsorBlockServer === DEFAULT_SPONSOR_SERVER ? Tokens.accentSoft : Tokens.surface2)
-                  .onClick(() => { this.applyServerUrl(DEFAULT_SPONSOR_SERVER); })
-
-                Text('备用节点 mugendaimewtype')
-                  .fontSize(11.5)
-                  .fontColor(this.cfg.sponsorBlockServer === SECONDARY_SPONSOR_SERVER ? Tokens.accent : Tokens.dim)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .margin({ right: 8, bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.cfg.sponsorBlockServer === SECONDARY_SPONSOR_SERVER ? Tokens.accentSoft : Tokens.surface2)
-                  .onClick(() => { this.applyServerUrl(SECONDARY_SPONSOR_SERVER); })
-
-                Text('恢复默认')
-                  .fontSize(11.5)
-                  .fontColor(Tokens.dim)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .margin({ bottom: 6 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
-                  .onClick(() => { this.applyServerUrl(DEFAULT_SPONSOR_SERVER); })
-              }
-              .width('100%')
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 14 })
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .alignItems(HorizontalAlign.Start)
-
-            SettingsGroupTitle({ label: '服务器状态' })
-            Column() {
-              Row() {
-                Text('检测数据服务器')
-                  .fontSize(Tokens.fsBody)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
-                Blank()
-                Text(this.probing ? '检测中...' : '重新检测')
-                  .fontSize(Tokens.fsFoot)
-                  .fontColor(this.probing ? Tokens.dim2 : Tokens.accent)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-              .onClick(() => {
-                Haptics.tap();
-                void this.probeServer();
-              })
-
-              SettingsDivider()
-
-              Column({ space: 5 }) {
-                Row() {
-                  Text(this.serverStatus !== null ? this.serverStatus.hostname : this.cfg.sponsorBlockServer)
-                    .fontSize(Tokens.fsBody)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                  Blank()
-                  Text(this.probing
-                    ? '测速中...'
-                    : (this.serverStatus !== null && this.serverStatus.ok ? '运行正常' : '连接异常'))
-                    .fontSize(Tokens.fsFoot)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.probing
-                      ? Tokens.dim2
-                      : (this.serverStatus !== null && this.serverStatus.ok ? Tokens.ok : Tokens.err))
-                }
-                .width('100%')
-
-                if (this.serverStatus !== null && this.serverStatus.ok) {
-                  if (this.serverStatus.role === 'custom') {
-                    Text('自定义服务器 · 延迟 ' + this.serverStatus.rttMs + ' ms · 接口连通正常')
-                      .fontSize(12)
-                      .fontColor(Tokens.dim)
-                  } else {
-                    Text((this.serverStatus.role === 'primary' ? '社区节点' : '自定义节点') +
-                      ' · 延迟 ' + this.serverStatus.rttMs + ' ms · 活跃连接 ' + this.serverStatus.connections)
-                      .fontSize(12)
-                      .fontColor(Tokens.dim)
-                    Text('API 正常 (' + this.serverStatus.processTimeMs + 'ms) · 数据库 正常 (' + this.serverStatus.dbAvgReadMs + 'ms) · Redis 正常 (' + this.serverStatus.redisTimeMs + 'ms)')
-                      .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
-                    Text('负载 ' + this.serverStatus.loadAvg + ' · 连续在线 ' + this.serverStatus.uptimeHours + ' 小时')
-                      .fontSize(11.5)
-                      .fontColor(Tokens.dim2)
-                  }
-                } else if (this.serverStatus !== null && !this.serverStatus.ok) {
-                  Text(this.serverStatus.errorMsg)
-                    .fontSize(12)
-                    .fontColor(Tokens.err)
-                } else {
-                  Text('正在探测 ' + this.cfg.sponsorBlockServer + ' 实时健康状态...')
-                    .fontSize(12)
-                    .fontColor(Tokens.dim2)
-                }
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 12, bottom: 14 })
-              .alignItems(HorizontalAlign.Start)
-            }
-            .width('100%')
-            .borderRadius(Tokens.rLg)
-            .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
-            .clip(true)
-
-            Blank().height(this.bottomInset + 24)
-          }
-          .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
-        }
-      .width('100%')
-      .height('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
-      .backgroundColor(Tokens.bg)
-      .bindSheet($$this.sheetOpen, this.actionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
-        this.sheetOpen = false;
-      }))
-    }
-    .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
-      FloatingBarSpec.titleOpts()
-    )
-    .hideBackButton(true)
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

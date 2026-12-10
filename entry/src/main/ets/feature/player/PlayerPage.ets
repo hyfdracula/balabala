@@ -1191,7 +1191,8 @@ export struct PlayerPage {
     if (this.param.isLive === true) {
       return;
     }
-    const isBangumi: boolean = this.detail !== null ? (this.detail.isBangumi === true) : (this.param.isBangumi === true);
+    const isBangumi: boolean = (this.detail !== null && this.detail.isBangumi === true) ||
+      (this.detail === null && !this.switchedInPlace && this.param.isBangumi === true);
     const nextTabs: SegmentOption[] = buildPlayerPanelTabs(cfg, isBangumi);
     const forceComments: boolean = this.pendingCommentJump !== null ||
       this.param.commentJump !== undefined ||
@@ -4707,6 +4708,12 @@ export struct PlayerPage {
       this.loadSponsorSegments(this.currentBvid, this.currentCid, this.videoSessionSeq, false);
     }
     const cfg: AppSettings = PrefsStore.settings();
+    if (this.playLoopMode !== cfg.playLoopMode) {
+      this.playLoopMode = cfg.playLoopMode;
+      if (this.avCtrl !== null) {
+        this.avCtrl.setLooping(this.playLoopMode === 'single');
+      }
+    }
     if (cfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
       this.aiError = '';
     }
@@ -7693,7 +7700,8 @@ export struct PlayerPage {
   }
 
   private shouldAutoOpenInAppMiniWindow(): boolean {
-    if (!PrefsStore.settings().autoPip) {
+    const pipCfg: AppSettings = PrefsStore.settings();
+    if (!pipCfg.inAppPipEnabled || !pipCfg.autoPip) {
       return false;
     }
     if (!this.canOpenInAppMiniWindow()) {
@@ -18587,11 +18595,21 @@ export struct PlayerPage {
         this.syncHighEnergyForCurrentMode();
       }
       this.syncDanmakuStateFromPrefs();
+      this.syncAiCommentGuardFromPrefs();
       if (this.param.isLive !== true && this.currentBvid !== '') {
         this.loadSponsorSegments(this.currentBvid, this.currentCid, this.videoSessionSeq, false);
       }
       this.syncKeepScreenOnState(true);
       const shownCfg: AppSettings = PrefsStore.settings();
+      if (this.playLoopMode !== shownCfg.playLoopMode) {
+        this.playLoopMode = shownCfg.playLoopMode;
+        if (this.avCtrl !== null) {
+          this.avCtrl.setLooping(this.playLoopMode === 'single');
+        }
+      }
+      if (shownCfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
+        this.aiError = '';
+      }
       this.syncPanelTabsFromPrefs(shownCfg, true);
       this.autoRotateMode = resolveAutoRotateMode(shownCfg);
       this.autoRotateLargeScreenFs = shownCfg.autoRotateLargeScreenFullscreen;

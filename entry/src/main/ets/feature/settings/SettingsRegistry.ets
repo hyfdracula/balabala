@@ -1,0 +1,696 @@
+/**
+ * 设置体系单一元信息注册表（Single Source of Truth）：
+ * - 统一维护一级设置分组与简洁模式清单（SIMPLE_SETTINGS_GROUPS / SIMPLE_MINE_GROUPS），杜绝与搜索索引脱节；
+ * - 统一维护细粒度搜索索引（SETTINGS_SEARCH_INDEX），支持路由 + 锚点 ID 直达滚动与高亮；
+ * - 提供统一的搜索归一化与打分匹配算法、跨页路由参数提取工具。
+ */
+
+export interface SettingsRouteParam {
+  anchorId?: string;
+  initialTab?: string;
+}
+
+export interface SimpleItemSpec {
+  id: string;
+  title: string;
+  subtitle?: string;
+}
+
+export interface SimpleGroupSpec {
+  title: string;
+  items: SimpleItemSpec[];
+}
+
+export interface SearchableSettingItem {
+  id: string;
+  title: string;
+  simpleTitle?: string;
+  subtitle?: string;
+  keywords: string;
+  group: string;
+  route: string;
+  anchorId?: string;
+  basic: boolean;
+  simpleId?: string;
+}
+
+export function makeSettingsAnchorParam(anchorId?: string, initialTab?: string): SettingsRouteParam | null {
+  const cleanAnchor: string = anchorId !== undefined ? anchorId.trim() : '';
+  const cleanTab: string = initialTab !== undefined ? initialTab.trim() : '';
+  if (cleanAnchor === '' && cleanTab === '') {
+    return null;
+  }
+  const param: SettingsRouteParam = {};
+  if (cleanAnchor !== '') {
+    param.anchorId = cleanAnchor;
+  }
+  if (cleanTab !== '') {
+    param.initialTab = cleanTab;
+  }
+  return param;
+}
+
+export function extractSettingsAnchor(param: Object | null | undefined): string {
+  if (param === null || param === undefined || typeof param !== 'object') {
+    return '';
+  }
+  const p = param as SettingsRouteParam;
+  return typeof p.anchorId === 'string' ? p.anchorId.trim() : '';
+}
+
+export function extractSettingsInitialTab(param: Object | null | undefined): string {
+  if (param === null || param === undefined || typeof param !== 'object') {
+    return '';
+  }
+  const p = param as SettingsRouteParam;
+  return typeof p.initialTab === 'string' ? p.initialTab.trim() : '';
+}
+
+/**
+ * 一级设置页「简洁模式」显示项清单（与 SettingsPage 7 大分组一一对应，单一真相源）。
+ */
+export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
+  {
+    title: '外观与显示',
+    items: [
+      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体与界面缩放、条目展示、顶栏底栏与触感' },
+      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部羽化模糊、搜索与播放页光感、动效（功耗相关）' },
+      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与 50 款样式配色自由定制' }
+    ]
+  },
+  {
+    title: '播放与手势',
+    items: [
+      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、进度条、Story 连刷、小窗、画质与线路' },
+      { id: 'danmaku', title: '弹幕与字幕', subtitle: '弹幕外观、高能进度条、Pakku、屏蔽词与双语字幕' },
+      { id: 'gesture', title: '手势操控', subtitle: '9 套预设、双击/滑动/长按倍速、双指缩放与智感握姿' },
+      { id: 'sponsor', title: '空降助手', subtitle: '9 大类别跳过策略、自主提交与服务器状态' }
+    ]
+  },
+  {
+    title: '首页与动态',
+    items: [
+      { id: 'home_feed', title: '首页与推荐', subtitle: '推荐源、刷新策略、沉浸封面、Story 入口与底部独立「听」' },
+      { id: 'dyn_comment', title: '动态与评论', subtitle: '动态过滤、评论排序折叠、回车发送、评论过滤与通用豁免' },
+      { id: 'search_prefs', title: '搜索与发现', subtitle: '搜索发现/热搜开关、搜索直达、历史记录与联想建议' }
+    ]
+  },
+  {
+    title: 'AI 与效率',
+    items: [
+      { id: 'ai_summary', title: 'AI 总结与语音转写', subtitle: 'AI 总结总开关、播放页标签联动、模型接口与无字幕语音转写' },
+      { id: 'ai_content_label', title: '显示 AI 内容辨识标签', subtitle: '在播放页、竖屏连刷、动态与卡片展示官方 AI 生成标识' }
+    ]
+  },
+  {
+    title: '过滤与屏蔽',
+    items: [
+      { id: 'home_filter', title: '全站屏蔽与首页筛选', subtitle: '质量档位、播放量/赞率阈值、充电专属屏蔽与方案管理' },
+      { id: 'dafeiyu', title: '打击大肥鱼 Pro', subtitle: '智能评分 / 大肥鱼四档规则 / 双引擎评论净化' },
+      { id: 'blacklist', title: '黑白名单与 UP 备注', subtitle: '本地无限拉黑、共享白名单、UP 本地备注与标题屏蔽词' }
+    ]
+  },
+  {
+    title: '同步与通用',
+    items: [
+      { id: 'webdav', title: 'WebDAV 云同步与配置备份', subtitle: '坚果云 / Alist 云端同步与 JSON 规则导入导出' },
+      { id: 'mine_modules', title: '我的页显示设置', subtitle: '底部模块与排序、稍后再看预览、消息中心入口与大会员徽标' },
+      { id: 'incognito', title: '无痕观看模式', subtitle: '不记录本机历史，不上报云端播放进度' },
+      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接' },
+      { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
+      { id: 'cache_quality', title: '默认缓存清晰度' },
+      { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
+      { id: 'clear_cache', title: '清除缓存' }
+    ]
+  },
+  {
+    title: '关于',
+    items: [
+      { id: 'about', title: '关于项目' },
+      { id: 'feedback', title: '问题反馈与建议' },
+      { id: 'qq_group', title: 'QQ 交流群' }
+    ]
+  }
+];
+
+/**
+ * 「我的」页简洁模式显示项清单（与 MineTabPage / ShellTopBar 联动说明统一来源）。
+ */
+export const SIMPLE_MINE_GROUPS: SimpleGroupSpec[] = [
+  {
+    title: '顶栏与账号区',
+    items: [
+      { id: 'mine_profile', title: '个人资料卡片', subtitle: '头像、等级、年度大会员徽标、关注/动态/粉丝数据与空间入口' },
+      { id: 'mine_message', title: '消息中心入口', subtitle: '「我的」页右上角消息铃铛（与「我的页显示设置 → 隐藏消息中心入口」双向联动）' }
+    ]
+  },
+  {
+    title: '快捷入口（顶部卡片）',
+    items: [
+      { id: 'mine_history', title: '历史记录', subtitle: '顶部快捷入口：观看视频与直播历史' },
+      { id: 'mine_offline', title: '离线缓存', subtitle: '顶部快捷入口：本机已缓存视频管理' },
+      { id: 'mine_ai', title: 'AI 总结', subtitle: '顶部快捷入口：已保存的视频 AI 总结库' },
+      { id: 'mine_notes', title: '视频笔记', subtitle: '顶部快捷入口：本地视频时间戳笔记库' }
+    ]
+  },
+  {
+    title: '底部内容模块区（与「我的页显示设置」联动）',
+    items: [
+      { id: 'mine_watch_later', title: '稍后再看', subtitle: '底部稍后再看预览轨道与全部入口（开启时若总模块关闭将自动同步开启）' },
+      { id: 'mine_favorites', title: '我的收藏', subtitle: '底部收藏夹与追番 · 影视入口（开启时若总模块关闭将自动同步开启）' }
+    ]
+  }
+];
+
+/**
+ * 全设置细粒度搜索索引（支持直达目标页并自动滚动高亮对应分区卡片）：
+ * 每次新增或调整设置项，均在此处同步维护。
+ */
+export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
+  // ===== 1. 外观与显示 =====
+  {
+    id: 'sr_appearance',
+    title: '外观设置（主题 / 主题色 / AMOLED 纯黑 / 封面压暗）',
+    simpleTitle: '外观设置（主题 / 主题色 / 字体与界面缩放 / 震动）',
+    subtitle: '外观与显示 → 外观设置',
+    keywords: '外观 主题 深色 浅色 跟随系统 主题色 配色 纯黑 AMOLED 护眼 压暗 封面压暗',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'theme',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_font_ui_scale',
+    title: '字体大小与界面缩放',
+    subtitle: '外观与显示 → 外观设置 → 显示与缩放',
+    keywords: '字体 字体大小 字号 大字 小字 放大 缩小 界面缩放 缩放 显示大小 显示比例 密度 DPI 适老',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'scale',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_layout_cards',
+    title: '首页与动态条目展示（双列 / 三列 / 长条 / 大封面）',
+    subtitle: '外观与显示 → 外观设置 → 首页与卡片',
+    keywords: '条目展示 卡片 布局 双列 三列 长条 大封面 动态条目 列数 网格',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'layout',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_topbar_dock',
+    title: '顶栏与底栏（宽度 / 滚动隐藏 / 启动页 / 首页频道 / 横滑 / 返回退出）',
+    subtitle: '外观与显示 → 外观设置 → 顶栏与底栏',
+    keywords: '顶栏 顶部导航栏 顶部导航栏宽度 顶栏滚动隐藏 顶栏自动隐藏 上滑隐藏 自动隐藏 导航栏 铺满 底栏 底栏滚动隐藏 默认启动 启动页 首页子页 默认频道 UP空间 返回退出 横滑 防误触 页签 迷你栏',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'dock',
+    basic: false,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_haptics',
+    title: '触感反馈（震动反馈 / 点赞震动 / 三连长按震动）',
+    subtitle: '外观与显示 → 外观设置 → 触感反馈',
+    keywords: '震动 触感 反馈 线性马达 点赞震动 三连 长按震动 马达',
+    group: '外观与显示',
+    route: 'settings_appearance',
+    anchorId: 'haptics',
+    basic: true,
+    simpleId: 'appearance'
+  },
+  {
+    id: 'sr_advanced_visual',
+    title: '高级视觉与光感（视觉皮肤 / 材质档位 / 底部光感强度 / 一键省电）',
+    simpleTitle: '高级视觉与光感（功耗相关视觉选项）',
+    subtitle: '外观与显示 → 高级视觉与光感',
+    keywords: '高级视觉 视觉 功耗 省电 一键省电 光感 沉浸光感 液态玻璃 经典实色 皮肤 材质 精美 轻柔 流畅 底部 底部光感 强度',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'skin',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_topbar_blur',
+    title: '顶部栏羽化模糊遮罩与搜索结果页沉浸效果',
+    subtitle: '外观与显示 → 高级视觉与光感 → 顶栏与二级界面羽化模糊',
+    keywords: '顶部栏 顶栏 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 遮罩 搜索结果页 沉浸效果 搜索 二级界面 功耗',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'blur',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_player_glass',
+    title: '播放画面控制按钮样式与播放页信息区光感',
+    subtitle: '外观与显示 → 高级视觉与光感 → 播放界面光感',
+    keywords: '播放 播放页 播放界面 播放画面 按钮 控制按钮 黑色模糊 原始黑色模糊 光感 光感按钮 沉浸光感 竖屏 Story 信息区 实时反射 发布按钮 功耗',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'player_glass',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_motion_anim',
+    title: '交互动效、条目入场动效与一镜到底转场',
+    subtitle: '外观与显示 → 高级视觉与光感 → 动效与转场',
+    keywords: '交互动效 动效 减弱动态效果 灵动 经典 条目入场动效 入场动效 缩放展开 微亮落位 上浮 首页动效 一镜到底 转场 共享元素',
+    group: '外观与显示',
+    route: 'settings_advanced_visual',
+    anchorId: 'motion',
+    basic: false,
+    simpleId: 'advanced_visual'
+  },
+  {
+    id: 'sr_app_icon',
+    title: '应用图标（精选预设 / 50 款样式配色自由定制）',
+    subtitle: '外观与显示 → 应用图标',
+    keywords: '应用图标 桌面图标 自定义图标 换标 样式 配色 小电视 暗黑 极简 图标',
+    group: '外观与显示',
+    route: 'settings_icon',
+    basic: true,
+    simpleId: 'app_icon'
+  },
+
+  // ===== 2. 播放与手势 =====
+  {
+    id: 'sr_player_behavior',
+    title: '播放行为（后台播放 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 省流）',
+    simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 倍速）',
+    subtitle: '播放与手势 → 播放设置 → 播放行为',
+    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 沉浸刷 连刷 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 重置倍速 跳过片头 番剧',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'behavior',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_progress',
+    title: '播放进度条显示与竖屏全屏进度条位置',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '进度条 播放进度条 隐藏进度条 隐藏播放进度条 关闭进度条 底部进度条 常驻进度条 细进度条 底部细进度条 纯净全屏 竖屏全屏 贴底 避让 安全区 播放条',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_screen_panel',
+    title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '自动全屏 全屏方向 旋转 自动全屏 重力感应 锁屏 锁屏按钮 控制栏 顶栏 简洁 经典 控件时长 画面比例 默认画面比例 横屏画面比例 竖屏画面比例 锁定画面比例 适应 填充 拉伸 16:9 4:3 1:1',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_panel_tabs',
+    title: '信息面板标签页、默认页面与下方双栏布局',
+    subtitle: '播放与手势 → 播放设置 → 详情页与信息面板',
+    keywords: '默认页面 标签页 信息面板 信息面板标签页 顶栏标签 面板标签 AI总结 AI 总结 AI总结标签 评论标签 推荐标签 排序 双栏 下方双栏 折叠屏 左简介右评论 展开简介 相关推荐 在看人数',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'panel_tabs',
+    basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_pip',
+    title: '悬浮小窗、返回自动小窗与应用接续',
+    subtitle: '播放与手势 → 播放设置 → 窗口与接续',
+    keywords: '小窗 悬浮小窗 应用内小窗 返回自动小窗 自动小窗 接续 应用接续 流转 跨设备',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'window_pip',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_quality',
+    title: '画质、音质、HDR Vivid、编码格式与预缓冲',
+    subtitle: '播放与手势 → 播放设置 → 画质',
+    keywords: '画质 分辨率 清晰度 8K 4K 1080P 720P HDR hdr HDR Vivid vivid 菁彩 菁彩影像 HDR10 HLG 真彩 杜比视界 广色域 首帧预热 极速首帧 音质 192K 直播画质 编码 解码 自动编码 H.265 H.264 4K卡顿 HEVC AV1 AVC H264 缓冲 预缓冲 免登录1080P 卡顿 降清晰度 流畅优先',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'quality',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_engine_cdn',
+    title: '播放引擎、CDN 线路、BTR 多线程加速与定向流量免流',
+    subtitle: '播放与手势 → 播放设置 → 引擎与线路',
+    keywords: '引擎 内核 播放内核 AVPlayer avplayer DASH 直链 CDN 线路 节点 测速 BTR btr 多线程 并发 分片 加速 预取 线程撕裂者 音频不跟随CDN 定向流量 定向 免流 流量卡 哔哩哔哩卡 22卡 33卡 PCDN',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'engine_cdn',
+    basic: false,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_danmaku_display',
+    title: '弹幕显示、字号不透明度、区域与高能进度条',
+    simpleTitle: '弹幕与字幕（默认开关 / 区域 / 字号 / 不透明度）',
+    subtitle: '播放与手势 → 弹幕与字幕',
+    keywords: '弹幕 弹幕点赞 点赞 弹幕列表 字号 透明度 不透明度 行高 速度 区域 描边 阴影 密度 纯白 避让 点击弹幕 高能 高能进度条 高斯 曲线 小窗弹幕',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'dm_display',
+    basic: true,
+    simpleId: 'danmaku'
+  },
+  {
+    id: 'sr_danmaku_live_pakku',
+    title: '直播弹幕、Pakku 重复合并与弹幕屏蔽词/正则',
+    subtitle: '播放与手势 → 弹幕与字幕 → 直播与 Pakku',
+    keywords: '直播弹幕 飘屏 SC 醒目留言 粉丝牌 聊天流 Pakku 合并 重复弹幕 权重 彩色 滚动 顶部 底部 弹幕屏蔽词 正则',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'dm_pakku',
+    basic: false,
+    simpleId: 'danmaku'
+  },
+  {
+    id: 'sr_subtitle',
+    title: 'CC / AI 字幕与双语字幕样式',
+    subtitle: '播放与手势 → 弹幕与字幕 → 字幕与双语样式',
+    keywords: '字幕 CC AI字幕 双语字幕 副字幕 行距 字幕字号 自动字幕',
+    group: '播放与手势',
+    route: 'settings_danmaku',
+    anchorId: 'subtitle',
+    basic: true,
+    simpleId: 'danmaku'
+  },
+  {
+    id: 'sr_gesture',
+    title: '手势操控（9 套预设 / 双击静默暂停 / 三区双击 / 滑动亮度音量 / 长按调速 / 双指缩放 / 智感握姿）',
+    subtitle: '播放与手势 → 手势操控',
+    keywords: '手势 预设 PiliPlus PiliNara BiliPai BiliYou YouTube 单手 3x 双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 控制栏 锁屏钮 不出播放条 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 累加 快进 快退 秒数 亮度 音量 中区 全屏 上滑取消 长按 倍速 锁定 调速 双指 缩放 智感握姿 握感',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'preset',
+    basic: false,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_double_tap_silent_pause',
+    title: '双击暂停不呼出控制栏（静默暂停 / 不弹出边栏与中央暂停按钮）',
+    subtitle: '播放与手势 → 手势操控 → 交互方案',
+    keywords: '双击 双击暂停 静默暂停 双击静默暂停 直接暂停 纯净暂停 双击暂停不呼出控制栏 不呼出 不呼出控制栏 不呼出边栏 不呼出侧边栏 边栏 侧边栏 播放条 不出播放条 控制栏 锁屏钮 中央暂停 中央暂停键 中央暂停按钮 中央播放按钮 暂停键 暂停按钮 手势 播放页',
+    group: '播放与手势',
+    route: 'settings_gesture',
+    anchorId: 'preset',
+    basic: false,
+    simpleId: 'gesture'
+  },
+  {
+    id: 'sr_sponsor',
+    title: '空降助手（9 大类别策略 / 拖动自动跳过 / 自主提交 / 服务器状态）',
+    subtitle: '播放与手势 → 空降助手',
+    keywords: '空降助手 恰饭 赞助 跳过 手动 拖动 自动跳过 片头 片尾 bsbsb 服务器 私人用户ID',
+    group: '播放与手势',
+    route: 'settings_sponsor',
+    anchorId: 'sponsor_main',
+    basic: false,
+    simpleId: 'sponsor'
+  },
+
+  // ===== 3. 首页与动态 =====
+  {
+    id: 'sr_home_feed',
+    title: '首页与推荐（推荐源 / 推荐理由 / 游客推荐 / 刷新策略 / 沉浸封面）',
+    subtitle: '首页与动态 → 首页与推荐',
+    keywords: '首页 推荐 推荐源 Web App 混合推荐 推荐理由 角标 游客推荐 搜索历史 自动刷新 进入刷新 保留上次推荐 重复点击 回顶 沉浸封面 自动轮播',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'rcmd',
+    basic: false,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_story_listen',
+    title: '底部独立「听」音频入口与 Story 快捷圆钮',
+    subtitle: '首页与动态 → 首页与推荐 → 首页交互与底部入口',
+    keywords: '听 听视频 听歌 音频 纯音频 音频入口 听视频入口 独立听 听页签 底部 底栏 导航栏 BiliMusic bilimusic 歌单 音乐 连播 锁屏切歌 后台听 Story 快捷入口 互换 按钮互换',
+    group: '首页与动态',
+    route: 'settings_home_feed',
+    anchorId: 'entries',
+    basic: true,
+    simpleId: 'home_feed'
+  },
+  {
+    id: 'sr_dyn_comment',
+    title: '动态与评论（UP 列表 / 带货充电过滤 / 排序折叠 / 回车发送 / 通用豁免）',
+    subtitle: '首页与动态 → 动态与评论',
+    keywords: '动态 评论 UP列表 带货 充电 动态视频 排序 楼中楼 折叠 行数 楼主 点赞点踩互换 回车 回车键 回车换行 回车发送 评论换行 隐藏评论 番剧评论 纯@ 等级 LV 正则 评论屏蔽词 豁免 置顶',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'dyn_filter',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_comment_exempt',
+    title: '评论区通用豁免（置顶评论 / UP 主本人 · 点赞 · 回复）',
+    subtitle: '首页与动态 → 动态与评论 → 评论区通用豁免',
+    keywords: '豁免 置顶评论 UP主本人 UP主点赞 UP主回复 评论豁免 误伤 白名单',
+    group: '首页与动态',
+    route: 'settings_dyn_comment',
+    anchorId: 'comment_exempt',
+    basic: false,
+    simpleId: 'dyn_comment'
+  },
+  {
+    id: 'sr_search_prefs',
+    title: '搜索与发现（关闭搜索发现 / 关闭热搜 / 直达搜索 / 历史与联想建议）',
+    subtitle: '首页与动态 → 搜索与发现',
+    keywords: '搜索 搜索发现 发现 B站热搜 热搜 榜单 关闭 隐藏 搜索历史 历史 建议 联想 直达 搜索按钮',
+    group: '首页与动态',
+    route: 'settings_search',
+    anchorId: 'search_display',
+    basic: true,
+    simpleId: 'search_prefs'
+  },
+
+  // ===== 4. AI 与效率 =====
+  {
+    id: 'sr_ai_summary',
+    title: 'AI 总结（总开关 / 手动生成 / 播放页顶栏标签联动 / 官方优先 / DeepSeek · 百炼 · 硅基 · 智谱 / Prompt 预设）',
+    subtitle: 'AI 与效率 → AI 总结与语音转写',
+    keywords: 'AI ai 总结 AI总结 手动 自动生成 生成 token 入口 看不到 顶栏 顶栏标签 标签 标签页 信息面板 信息面板标签页 显示 隐藏 恢复 播放页 官方 优先 免费 模型 DeepSeek 百炼 硅基流动 智谱 GLM API Key 连通 字幕 思考深度 reasoning Prompt 预设 追问',
+    group: 'AI 与效率',
+    route: 'settings_ai',
+    anchorId: 'ai_master',
+    basic: false,
+    simpleId: 'ai_summary'
+  },
+  {
+    id: 'sr_asr_model',
+    title: '语音转写模型（无官方字幕视频语音转文字兜底）',
+    subtitle: 'AI 与效率 → AI 总结与语音转写 → 语音转写兜底',
+    keywords: '转写 转写模型 语音 语音转文字 ASR Whisper SenseVoice 字幕 兜底',
+    group: 'AI 与效率',
+    route: 'settings_ai',
+    anchorId: 'asr_section',
+    basic: false,
+    simpleId: 'ai_summary'
+  },
+  {
+    id: 'sr_ai_content_label',
+    title: '显示 AI 内容辨识标签（播放页 / 竖屏连刷 / 动态与卡片官方标识）',
+    subtitle: 'AI 与效率 → 显示 AI 内容辨识标签',
+    keywords: 'AI ai 辨识 标签 标识 AI生成 含AI生成内容 AIGC 合成 内容提示 虚构演绎 疑似AI',
+    group: 'AI 与效率',
+    route: '__ai_content_label__',
+    basic: true,
+    simpleId: 'ai_content_label'
+  },
+
+  // ===== 5. 过滤与屏蔽 =====
+  {
+    id: 'sr_home_filter',
+    title: '全站屏蔽与首页筛选（质量档位 / 播放量赞率 / 充电专属 / 分区与方案）',
+    subtitle: '过滤与屏蔽 → 全站屏蔽与首页筛选',
+    keywords: '首页 筛选 过滤 全局 屏蔽 淘沙 严选 质量档位 播放数 赞率 时长 严格模式 正则 充电专属 分区 关键词 白名单 方案 不感兴趣 热门 排行榜 相关推荐',
+    group: '过滤与屏蔽',
+    route: 'settings_home_filter',
+    anchorId: 'filter_master',
+    basic: false,
+    simpleId: 'home_filter'
+  },
+  {
+    id: 'sr_dafeiyu',
+    title: '打击大肥鱼 Pro（智能评分 / 四档规则小杯·标准·杀戮 / 仅标 AI / 完全隐藏 / 浮窗）',
+    subtitle: '过滤与屏蔽 → 打击大肥鱼 Pro',
+    keywords: '大肥鱼 pro 杀戮 小杯 标准 只屏蔽@ 规则 筛选系统 鲸鱼 AI 辨识 标签 仅标标签 评论 净化 浮窗 悬浮 悬浮条 关闭浮窗 挡视野 统计条 楼中楼 屏蔽词 用户名 简繁 折叠 隐藏 完全隐藏 不显示 头像 灵敏度',
+    group: '过滤与屏蔽',
+    route: 'settings_dafeiyu',
+    anchorId: 'dfy_mode',
+    basic: false,
+    simpleId: 'dafeiyu'
+  },
+  {
+    id: 'sr_blacklist',
+    title: '黑白名单与 UP 备注（本地无限黑名单 / 共享白名单 / UP 备注 / 标题屏蔽词）',
+    subtitle: '过滤与屏蔽 → 黑白名单与 UP 备注',
+    keywords: '黑名单 白名单 备注 UP 屏蔽 管理 关键词 正则 昵称 替换昵称 拉黑',
+    group: '过滤与屏蔽',
+    route: 'settings_blacklist',
+    anchorId: 'bl_ups',
+    basic: false,
+    simpleId: 'blacklist'
+  },
+
+  // ===== 6. 同步与通用 =====
+  {
+    id: 'sr_webdav',
+    title: 'WebDAV 云同步与配置备份（坚果云 / Alist / JSON 规则导入导出）',
+    subtitle: '同步与通用 → WebDAV 云同步与配置备份',
+    keywords: 'WebDAV 云同步 坚果云 Alist OpenList InfiniCloud Nextcloud 备份 恢复 规则 导入 导出 JSON 剪贴板',
+    group: '同步与通用',
+    route: 'settings_webdav',
+    anchorId: 'webdav_server',
+    basic: false,
+    simpleId: 'webdav'
+  },
+  {
+    id: 'sr_mine_display',
+    title: '我的页显示设置（底部模块排序 / 稍后再看预览 / 隐藏消息中心 / 大会员徽标）',
+    subtitle: '同步与通用 → 我的页显示设置',
+    keywords: '我的 界面 模块 自定义 稍后再看 稍后再看预览 我的收藏 历史记录 追番 影视 离线缓存 AI总结 笔记 排序 显示 消息 消息中心 铃铛 隐藏消息 社交干扰 大会员 徽标 VIP',
+    group: '同步与通用',
+    route: 'settings_mine_display',
+    anchorId: 'mine_modules',
+    basic: true,
+    simpleId: 'mine_modules'
+  },
+  {
+    id: 'sr_incognito',
+    title: '无痕观看模式（不记录历史、不上报播放进度）',
+    subtitle: '同步与通用 → 无痕观看模式',
+    keywords: '无痕 隐私 历史记录 观看历史 播放进度 不记录 不上报',
+    group: '同步与通用',
+    route: '__incognito__',
+    basic: true,
+    simpleId: 'incognito'
+  },
+  {
+    id: 'sr_download_cache',
+    title: '下载与缓存（仅 Wi-Fi 下载 / 默认缓存清晰度 / 清除缓存）',
+    subtitle: '同步与通用 → 下载与缓存',
+    keywords: '下载 WiFi 仅WiFi 缓存 缓存清晰度 离线 清除缓存 清理空间',
+    group: '同步与通用',
+    route: '__general_group__',
+    basic: true,
+    simpleId: 'wifi_download'
+  },
+  {
+    id: 'sr_links_fav',
+    title: '打开哔哩哔哩链接与点按快速收藏',
+    subtitle: '同步与通用',
+    keywords: '链接 打开链接 哔哩哔哩 唤起 快速收藏 默认收藏夹 收藏',
+    group: '同步与通用',
+    route: '__general_group__',
+    basic: true,
+    simpleId: 'open_bili_links'
+  },
+
+  // ===== 7. 关于与显示模式 =====
+  {
+    id: 'sr_feedback',
+    title: '问题反馈与建议（应用内提交工单 / 截图录屏 / 运行日志）',
+    simpleTitle: '问题反馈与建议（提交问题或功能建议）',
+    subtitle: '关于 → 问题反馈与建议',
+    keywords: '反馈 建议 bug 报错 闪退 崩溃 工单 日志 截图 录屏 客服 联系',
+    group: '关于',
+    route: 'settings_feedback',
+    basic: true,
+    simpleId: 'feedback'
+  },
+  {
+    id: 'sr_about',
+    title: '关于项目与 QQ 交流群',
+    subtitle: '关于',
+    keywords: '关于 版本 开源 GPL 协议 QQ 交流群 群号 致谢',
+    group: '关于',
+    route: '__about__',
+    basic: true,
+    simpleId: 'about'
+  },
+  {
+    id: 'sr_simple_mode',
+    title: '简洁模式（一级菜单开关，隐藏未勾选界面项且不影响已配置参数）',
+    simpleTitle: '简洁模式（一级菜单开关，隐藏未勾选界面项）',
+    subtitle: '显示模式 → 简洁模式',
+    keywords: '简洁 纯净 极简 精简 简单 基础 模式 开关 隐藏 进阶 折腾 设置',
+    group: '显示模式',
+    route: '__simple_mode__',
+    basic: true
+  },
+  {
+    id: 'sr_simple_mode_items',
+    title: '简洁模式显示项（自定义设置页与「我的」页展示项目）',
+    simpleTitle: '简洁模式显示项（自定义设置页与「我的」页展示项目）',
+    subtitle: '显示模式 → 简洁模式显示项',
+    keywords: '简洁 自定义 显示项 菜单 我的 设置 勾选 隐藏 纯净',
+    group: '显示模式',
+    route: 'settings_simple_mode',
+    basic: true
+  }
+];
+
+export function normalizeSettingsSearchText(raw: string): string {
+  return raw.toLowerCase().replace(/[「」『』""''【】（）()\[\]\/·•→]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function displaySearchItemTitle(it: SearchableSettingItem, simpleMode: boolean): string {
+  if (simpleMode && it.simpleTitle !== undefined) {
+    return it.simpleTitle;
+  }
+  return it.title;
+}
+
+export function matchSettingsSearchRank(
+  it: SearchableSettingItem,
+  rawQuery: string,
+  simpleMode: boolean,
+  respectSimpleTitle: boolean
+): number {
+  const normQ: string = normalizeSettingsSearchText(rawQuery);
+  if (normQ === '') {
+    return 1;
+  }
+  const tokens: string[] = normQ.split(' ').filter((tok: string) => tok !== '');
+  if (tokens.length === 0) {
+    return 1;
+  }
+  const displayTitle: string = respectSimpleTitle ? displaySearchItemTitle(it, simpleMode) : it.title;
+  const titleNorm: string = normalizeSettingsSearchText(displayTitle);
+  const fullTitleNorm: string = normalizeSettingsSearchText(it.title);
+  const subNorm: string = it.subtitle !== undefined ? normalizeSettingsSearchText(it.subtitle) : '';
+  const haystack: string = titleNorm + ' ' + fullTitleNorm + ' ' + subNorm + ' ' +
+    normalizeSettingsSearchText(it.keywords) + ' ' + normalizeSettingsSearchText(it.group);
+  let allInTitle: boolean = true;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok: string = tokens[i];
+    if (haystack.indexOf(tok) < 0) {
+      return 0;
+    }
+    if (titleNorm.indexOf(tok) < 0 && fullTitleNorm.indexOf(tok) < 0) {
+      allInTitle = false;
+    }
+  }
+  return allInTitle ? 2 : 1;
+}

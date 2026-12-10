@@ -84,7 +84,7 @@ export interface PlayerHistoryEntry {
 export function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = false): SegmentOption[] {
   const out: SegmentOption[] = [{ id: 'intro', label: '简介' }];
   const hideComments: boolean = isBangumi ? cfg.hideBangumiComments : cfg.hideVideoComments;
-  const order: string[] = cfg.infoPanelTabs.length > 0 ? cfg.infoPanelTabs : ['comments', 'ai'];
+  const order: string[] = cfg.infoPanelTabs;
   for (let i = 0; i < order.length; i++) {
     const id: string = order[i];
     if (id === 'comments') {
@@ -94,7 +94,9 @@ export function buildPlayerPanelTabs(cfg: AppSettings, isBangumi: boolean = fals
     } else if (id === 'related') {
       out.push({ id: 'related', label: '推荐' });
     } else if (id === 'ai') {
-      out.push({ id: 'ai', label: 'AI 总结' });
+      if (cfg.aiSummaryOn) {
+        out.push({ id: 'ai', label: 'AI 总结' });
+      }
     }
   }
   return out;

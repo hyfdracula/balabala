@@ -1,0 +1,542 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
+import { FloatingBarSpec } from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
+import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
+import { Tokens } from '../../common/Tokens';
+import { DafeiyuRuleEngine } from '../../core/filter/DafeiyuRuleEngine';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  OptionSheetContent,
+  PickOption,
+  SettingsDivider,
+  SettingsGroupTitle,
+  SettingsHeader,
+  SettingsLinkRow,
+  SettingsToggleRow,
+  settingsCardBorder
+} from './SettingsWidgets';
+
+const REPLY_LEVEL_OPTS: PickOption[] = [
+  { id: '0', label: '不限（LV0+）', desc: '不过滤低等级评论账号' },
+  { id: '1', label: 'LV1 及以上', desc: '过滤 LV0 未激活账号评论' },
+  { id: '2', label: 'LV2 及以上', desc: '过滤 LV0-LV1 小号评论' },
+  { id: '3', label: 'LV3 及以上', desc: '过滤 LV0-LV2 低等级评论' },
+  { id: '4', label: 'LV4 及以上', desc: '仅展示 LV4+ 活跃用户评论' },
+  { id: '5', label: 'LV5 及以上', desc: '仅展示 LV5-LV6 资深用户评论' },
+  { id: '6', label: '仅 LV6 硬核', desc: '仅展示 LV6 用户评论' }
+];
+
+const SUB_REPLY_SORT_OPTS: PickOption[] = [
+  { id: '0', label: '跟随默认', desc: '使用 B 站默认楼中楼排序' },
+  { id: '3', label: '按热度优先', desc: '优先展示高赞回复' },
+  { id: '2', label: '按时间最新', desc: '按发布时间倒序排列' }
+];
+
+const COMMENT_SORT_OPTS: PickOption[] = [
+  { id: '3', label: '按热度排序', desc: '默认优先展示高赞与热门讨论（推荐）' },
+  { id: '2', label: '按时间排序', desc: '默认按最新发布时间倒序查看评论' }
+];
+
+const COMMENT_FOLD_OPTS: PickOption[] = [
+  { id: '0', label: '不折叠', desc: '长评论始终完整展开显示' },
+  { id: '4', label: '4 行折叠', desc: '超过 4 行显示「展开全文」' },
+  { id: '6', label: '6 行折叠（默认）', desc: '超过 6 行显示「展开全文」，防超长评论卡屏' },
+  { id: '8', label: '8 行折叠', desc: '超过 8 行显示「展开全文」' },
+  { id: '10', label: '10 行折叠', desc: '超过 10 行显示「展开全文」' }
+];
+
+function findOpt(opts: PickOption[], id: string): string {
+  for (let i = 0; i < opts.length; i++) {
+    if (opts[i].id === id) {
+      return opts[i].label;
+    }
+  }
+  return opts.length > 0 ? opts[0].label : '不限';
+}
+
+/**
+ * 动态与评论二级页：
+ * - 动态流过滤 / 评论区显示与交互 / 常规评论过滤（单一入口跳转「打击大肥鱼 Pro」，彻底移除重叠项）/ 评论区通用豁免；
+ * - 评论区 4 项通用豁免作为单一真相源，对关键词/等级过滤与打击大肥鱼 Pro 联合生效。
+ */
+@Component
+export struct SettingsDynCommentPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
+
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
+
+  @State private cfg: AppSettings = PrefsStore.settings();
+  @State private sheetOpen: boolean = false;
+  @State private sheetKind: string = ''; // 'dynKws' | 'replyKws' | 'minLevel' | 'subSort' | 'cmtSort' | 'foldLines'
+  @State private kwDraft: string = '';
+  @State private highlightAnchor: string = '';
+
+  private scroller: Scroller = new Scroller();
+  private anchorScrolled: boolean = false;
+  private highlightTimer: number = -1;
+  private lastRev: number = -1;
+
+  aboutToAppear(): void {
+    this.syncFromStore();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private syncFromStore(): void {
+    this.cfg = PrefsStore.settings();
+    this.lastRev = this.settingsRev;
+  }
+
+  private onSettingsRev(): void {
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
+  }
+
+  private save(mutator: (c: AppSettings) => void): void {
+    const s: AppSettings = PrefsStore.settings();
+    mutator(s);
+    PrefsStore.saveSettings(s);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
+    this.cfg = PrefsStore.settings();
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
+  }
+
+  private openSheet(kind: string): void {
+    this.sheetKind = kind;
+    this.kwDraft = '';
+    this.sheetOpen = true;
+  }
+
+  private activeKwList(): string[] {
+    return this.sheetKind === 'dynKws' ? this.cfg.dynBlockedKeywords : this.cfg.replyBlockedKeywords;
+  }
+
+  private addKw(): void {
+    const val: string = this.kwDraft.trim();
+    if (val === '') {
+      return;
+    }
+    this.save((c: AppSettings) => {
+      if (this.sheetKind === 'dynKws') {
+        if (c.dynBlockedKeywords.indexOf(val) < 0) {
+          c.dynBlockedKeywords = c.dynBlockedKeywords.concat([val]);
+        }
+      } else {
+        if (c.replyBlockedKeywords.indexOf(val) < 0) {
+          c.replyBlockedKeywords = c.replyBlockedKeywords.concat([val]);
+        }
+      }
+    });
+    this.kwDraft = '';
+    Haptics.tick();
+  }
+
+  private removeKwAt(idx: number): void {
+    this.save((c: AppSettings) => {
+      if (this.sheetKind === 'dynKws') {
+        const next: string[] = c.dynBlockedKeywords.slice();
+        next.splice(idx, 1);
+        c.dynBlockedKeywords = next;
+      } else {
+        const next: string[] = c.replyBlockedKeywords.slice();
+        next.splice(idx, 1);
+        c.replyBlockedKeywords = next;
+      }
+    });
+    Haptics.soft();
+  }
+
+  @Builder
+  dynCommentSheet() {
+    if (this.sheetKind === 'minLevel') {
+      OptionSheetContent({
+        title: '评论用户最低等级',
+        options: REPLY_LEVEL_OPTS,
+        selectedId: String(this.cfg.replyMinLevel),
+        onPick: (id: string) => {
+          const lv: number = Number(id);
+          this.save((c: AppSettings) => { c.replyMinLevel = Number.isFinite(lv) ? lv : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'cmtSort') {
+      OptionSheetContent({
+        title: '评论区默认排序',
+        options: COMMENT_SORT_OPTS,
+        selectedId: String(this.cfg.defaultCommentSort),
+        onPick: (id: string) => {
+          const m: number = Number(id);
+          this.save((c: AppSettings) => { c.defaultCommentSort = m === 2 ? 2 : 3; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'foldLines') {
+      OptionSheetContent({
+        title: '评论默认折叠行数',
+        options: COMMENT_FOLD_OPTS,
+        selectedId: String(this.cfg.commentFoldLines),
+        onPick: (id: string) => {
+          const n: number = Number(id);
+          this.save((c: AppSettings) => { c.commentFoldLines = Number.isFinite(n) && n >= 0 ? n : 6; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subSort') {
+      OptionSheetContent({
+        title: '楼中楼默认排序',
+        options: SUB_REPLY_SORT_OPTS,
+        selectedId: String(this.cfg.subReplySortMode),
+        onPick: (id: string) => {
+          const m: number = Number(id);
+          this.save((c: AppSettings) => { c.subReplySortMode = Number.isFinite(m) ? m : 0; });
+          this.sheetOpen = false;
+        }
+      })
+    } else {
+      Column({ space: 12 }) {
+        Text(this.sheetKind === 'dynKws' ? '动态屏蔽词（支持 /正则/）' : '评论屏蔽词（支持 /正则/）')
+          .fontSize(Tokens.fsSection)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.fg)
+          .width('100%')
+
+        Row({ space: 8 }) {
+          TextInput({ text: this.kwDraft, placeholder: '输入关键词或 /正则表达式/...' })
+            .layoutWeight(1)
+            .height(40)
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .fontColor(Tokens.fg)
+            .placeholderColor(Tokens.dim2)
+            .padding({ left: 14, right: 14 })
+            .onChange((v: string) => { this.kwDraft = v; })
+            .onSubmit(() => { this.addKw(); })
+
+          Text('添加')
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.accentInk)
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+            .onClick(() => { this.addKw(); })
+        }
+        .width('100%')
+
+        if (this.activeKwList().length === 0) {
+          Text('暂无屏蔽规则，可输入普通关键词或 /广告|推广/i 格式的正则表达式')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+            .padding({ top: 10, bottom: 10 })
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.activeKwList(), (t: string, idx: number) => {
+              Row({ space: 6 }) {
+                Text(t).fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize(11).fontColor([Tokens.dim2])
+              }
+              .padding({ left: 11, right: 9, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.surface2)
+              .margin({ right: 8, bottom: 8 })
+              .onClick(() => { this.removeKwAt(idx); })
+            }, (t: string, idx: number) => this.sheetKind + '_' + t + '_' + idx)
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    }
+  }
+
+  @Builder
+  pageTopBar() {
+    SettingsHeader({
+      title: '动态与评论',
+      topInset: this.topInset,
+      onBack: () => { this.stack.pop(); }
+    })
+  }
+
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.Top }) {
+        Scroll(this.scroller) {
+          Column() {
+            Column({ space: 10 }) {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              // 1. 动态流过滤
+              SettingsGroupTitle({ label: '动态流过滤' })
+              Column() {
+                SettingsToggleRow({
+                  title: '显示 UP 列表',
+                  subtitle: '在动态页顶部显示直播、全部动态与关注的 UP 列表',
+                  isOn: this.cfg.dynShowUpBar,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.dynShowUpBar = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽带货动态',
+                  subtitle: '隐藏附带商品卡片的动态（含转发的原动态）',
+                  isOn: this.cfg.blockGoodsDyn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsDyn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽充电专属动态',
+                  subtitle: '隐藏仅充电/包月专属可见的动态与视频动态',
+                  isOn: this.cfg.blockChargeDyn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockChargeDyn = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏动态中的视频投稿',
+                  subtitle: '在「全部」动态流中仅看图文/转发/专栏，屏蔽视频投稿动态',
+                  isOn: this.cfg.blockDynVideo,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockDynVideo = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '动态屏蔽关键词 / 正则',
+                  valueText: this.cfg.dynBlockedKeywords.length > 0 ? (this.cfg.dynBlockedKeywords.length + ' 条') : '',
+                  onTap: () => { this.openSheet('dynKws'); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dyn_filter'))
+              .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dyn_filter', n); })
+
+              // 2. 评论区显示与交互
+              SettingsGroupTitle({ label: '评论区显示与交互' })
+              Column() {
+                SettingsLinkRow({
+                  title: '评论区默认排序',
+                  valueText: findOpt(COMMENT_SORT_OPTS, String(this.cfg.defaultCommentSort)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('cmtSort'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '楼中楼默认排序',
+                  valueText: findOpt(SUB_REPLY_SORT_OPTS, String(this.cfg.subReplySortMode)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('subSort'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论默认折叠行数',
+                  subtitle: '长评论超过指定行数自动折叠，可点击展开全文',
+                  valueText: findOpt(COMMENT_FOLD_OPTS, String(this.cfg.commentFoldLines)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('foldLines'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '楼中楼显示楼主原消息',
+                  subtitle: '关闭后点开回复列表不再重复展示顶部楼主原评论（推荐）',
+                  isOn: this.cfg.subReplyShowRoot,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subReplyShowRoot = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '点赞与点踩按钮互换位置',
+                  subtitle: '将点踩按钮放在点赞左侧，适配不同单手习惯',
+                  isOn: this.cfg.swapCommentLikeDislike,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.swapCommentLikeDislike = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '评论回车键直接发送',
+                  subtitle: '关闭时软键盘回车键插入换行（推荐）；开启后按回车键直接发送评论与回复',
+                  isOn: this.cfg.commentEnterToSend,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.commentEnterToSend = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏视频评论区',
+                  subtitle: '开启后播放页自动隐藏评论入口，专注看视频',
+                  isOn: this.cfg.hideVideoComments,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideVideoComments = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '隐藏番剧评论区',
+                  subtitle: '开启后番剧/影视播放页不展示评论区',
+                  isOn: this.cfg.hideBangumiComments,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.hideBangumiComments = v; }); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_ui'))
+              .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_ui', n); })
+
+              // 3. 评论区过滤（大肥鱼 / AI 评论净化统一归口至「打击大肥鱼 Pro」，避免双处重复维护）
+              SettingsGroupTitle({ label: '评论区过滤' })
+              Column() {
+                SettingsLinkRow({
+                  title: '打击大肥鱼 Pro（AI 与规则评论净化）',
+                  subtitle: '大肥鱼四档规则、智能评分灵敏度、头像采样、完全隐藏与浮窗均在此统一配置',
+                  valueText: DafeiyuRuleEngine.shortStatusLabel(this.cfg),
+                  onTap: () => { this.stack.pushPathByName('settings_dafeiyu', null); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽带货评论',
+                  subtitle: '隐藏评论区商品推广评论（含楼中楼）',
+                  isOn: this.cfg.blockGoodsComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockGoodsComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '屏蔽纯 @ 人的水评',
+                  subtitle: '隐藏只包含 @好友 而无实质内容的评论',
+                  isOn: this.cfg.blockAtOnlyComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.blockAtOnlyComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论用户最低等级',
+                  subtitle: '过滤低等级小号与水军评论（含楼中楼）',
+                  valueText: findOpt(REPLY_LEVEL_OPTS, String(this.cfg.replyMinLevel)),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('minLevel'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '评论屏蔽关键词 / 正则',
+                  valueText: this.cfg.replyBlockedKeywords.length > 0 ? (this.cfg.replyBlockedKeywords.length + ' 条') : '',
+                  onTap: () => { this.openSheet('replyKws'); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_filter'))
+              .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_filter', n); })
+
+              // 4. 评论区通用豁免（单一真相源，同时对常规评论过滤与打击大肥鱼 Pro 生效）
+              SettingsGroupTitle({ label: '评论区通用豁免（同时作用于大肥鱼与关键词过滤）' })
+              Column() {
+                SettingsToggleRow({
+                  title: '保留 UP 主置顶评论',
+                  subtitle: '置顶评论免受关键词、低等级与大肥鱼过滤',
+                  isOn: this.cfg.exemptTopComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptTopComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主本人评论',
+                  isOn: this.cfg.exemptUpOwnerComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpOwnerComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主点赞的评论',
+                  isOn: this.cfg.exemptUpLikedComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpLikedComment = v; }); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '豁免 UP 主回复的评论',
+                  isOn: this.cfg.exemptUpRepliedComment,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
+                })
+              }
+              .width('100%')
+              .borderRadius(Tokens.rLg)
+              .backgroundColor(Mat.cardBg(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'comment_exempt'))
+              .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('comment_exempt', n); })
+
+              Text('所有过滤规则均支持普通子串与 /正则表达式/i 匹配，在下次加载或下拉刷新时生效，共享 UP 白名单自动豁免。')
+                .fontSize(12)
+                .fontColor(Tokens.dim2)
+                .lineHeight(18)
+                .width('100%')
+                .padding({ left: 6, right: 6, top: 2 })
+
+              Blank().height(this.bottomInset + 24)
+            }
+            .width('100%')
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+
+        Row()
+          .width(0)
+          .height(0)
+          .bindSheet($$this.sheetOpen, this.dynCommentSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.sheetOpen = false;
+          }))
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .onShown(() => {
+      this.syncFromStore();
+    })
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+  }
+}

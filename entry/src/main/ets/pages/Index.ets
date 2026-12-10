@@ -69,6 +69,15 @@ import { SettingsFeedbackPage } from '../feature/settings/SettingsFeedbackPage';
 import { SettingsSimpleModePage } from '../feature/settings/SettingsSimpleModePage';
 import { SettingsPage } from '../feature/settings/SettingsPage';
 import {
+  SettingsHomeFeedPage,
+  SettingsMineDisplayPage,
+  SettingsSearchPage
+} from '../feature/settings/SettingsHomeSearchPages';
+import {
+  extractSettingsAnchor,
+  extractSettingsInitialTab
+} from '../feature/settings/SettingsRegistry';
+import {
   SettingsGesturePage,
   SettingsPlayerPage,
   SettingsSponsorPage
@@ -1919,37 +1928,43 @@ struct Index {
     } else if (name === 'settings') {
       SettingsPage()
     } else if (name === 'settings_appearance') {
-      SettingsAppearancePage()
+      SettingsAppearancePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_advanced_visual') {
-      SettingsAdvancedVisualPage()
+      SettingsAdvancedVisualPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_icon') {
       SettingsAppIconPage()
     } else if (name === 'settings_player') {
-      SettingsPlayerPage()
+      SettingsPlayerPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_danmaku') {
-      SettingsDanmakuPage()
+      SettingsDanmakuPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_gesture') {
-      SettingsGesturePage()
+      SettingsGesturePage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_sponsor') {
-      SettingsSponsorPage()
+      SettingsSponsorPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_home_feed') {
+      SettingsHomeFeedPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_search') {
+      SettingsSearchPage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_mine_display') {
+      SettingsMineDisplayPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_home_filter') {
-      SettingsHomeFilterPage()
+      SettingsHomeFilterPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_dyn_comment') {
-      SettingsDynCommentPage()
+      SettingsDynCommentPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_dafeiyu') {
-      SettingsDafeiyuPage()
+      SettingsDafeiyuPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_ai') {
-      SettingsAiSummaryPage()
+      SettingsAiSummaryPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_asr') {
       SettingsAsrPage()
     } else if (name === 'settings_blacklist') {
-      SettingsBlacklistPage()
+      SettingsBlacklistPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_webdav') {
-      SettingsWebDavPage()
+      SettingsWebDavPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_feedback') {
       SettingsFeedbackPage()
     } else if (name === 'settings_simple_mode') {
-      SettingsSimpleModePage()
+      SettingsSimpleModePage({ initialTab: extractSettingsInitialTab(param) })
     } else if (name === 'story') {
       StoryPage({ param: param !== null && param !== undefined ? (param as StoryRouteParam) : {} })
     } else if (name === 'watch_later') {

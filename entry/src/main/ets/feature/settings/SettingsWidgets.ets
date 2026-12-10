@@ -321,6 +321,33 @@ export struct SettingsLinkRow {
   }
 }
 
+/**
+ * 统一幂等防抖开关组件（全设置模块唯一允许直接实例化 Toggle 的出口）：
+ * 严格拦截禁用态与与当前绑定态一致的冗余 onChange 回调，杜绝 ForEach 重建或状态同步时的盲反选。
+ */
+@Component
+export struct SettingsSwitch {
+  @Prop isOn: boolean = false;
+  @Prop disabled: boolean = false;
+  onChanged: (on: boolean) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Toggle({ type: ToggleType.Switch, isOn: this.isOn })
+      .selectedColor(Tokens.accent)
+      .enabled(!this.disabled)
+      .onChange((val: boolean) => {
+        if (this.disabled || val === this.isOn) {
+          return;
+        }
+        Haptics.toggle(val);
+        this.onChanged(val);
+      })
+  }
+}
+
 /** 带纯品牌色无底块 22vp 图标（二段式 180° 旋正）的开关行 */
 @Component
 export struct SettingsToggleRow {
@@ -347,6 +374,7 @@ export struct SettingsToggleRow {
           slotSize: 24,
           danger: false
         })
+          .opacity(this.disabled ? 0.45 : 1.0)
       }
 
       Column({ space: 3 }) {
@@ -363,21 +391,18 @@ export struct SettingsToggleRow {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
+      .opacity(this.disabled ? 0.45 : 1.0)
 
-      Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-        .selectedColor(Tokens.accent)
-        .enabled(!this.disabled)
-        .onChange((val: boolean) => {
-          if (this.disabled || val === this.isOn) {
-            return;
-          }
-          Haptics.toggle(val);
+      SettingsSwitch({
+        isOn: this.isOn,
+        disabled: this.disabled,
+        onChanged: (val: boolean) => {
           this.onChanged(val);
-        })
+        }
+      })
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-    .opacity(this.disabled ? 0.42 : 1.0)
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -434,6 +459,7 @@ export struct SettingsSplitToggleRow {
       .layoutWeight(1)
       .padding({ left: 14, right: 10, top: 13, bottom: 13 })
       .alignItems(VerticalAlign.Center)
+      .opacity(this.disabled ? 0.45 : 1.0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
       .onClick(() => {
         if (this.disabled) {
@@ -447,24 +473,167 @@ export struct SettingsSplitToggleRow {
         .width(0.8)
         .height(26)
         .backgroundColor(Tokens.line)
+        .opacity(this.disabled ? 0.45 : 1.0)
 
       Row() {
-        Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-          .selectedColor(Tokens.accent)
-          .enabled(!this.disabled)
-          .onChange((val: boolean) => {
-            if (this.disabled || val === this.isOn) {
-              return;
-            }
-            Haptics.toggle(val);
+        SettingsSwitch({
+          isOn: this.isOn,
+          disabled: this.disabled,
+          onChanged: (val: boolean) => {
             this.onChanged(val);
-          })
+          }
+        })
       }
       .padding({ left: 12, right: 14, top: 11, bottom: 11 })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .opacity(this.disabled ? 0.42 : 1.0)
+    .alignItems(VerticalAlign.Center)
+  }
+}
+
+/**
+ * 可排序 + 幂等开关行（用于信息面板标签页、我的页显示模块等排序列表）：
+ * 配合稳定 ForEach key 使用，仅通过 @Prop 更新开关与上下移动态，绝不销毁重建内部 Toggle。
+ */
+@Component
+export struct SettingsReorderToggleRow {
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop isOn: boolean = false;
+  @Prop disabled: boolean = false;
+  @Prop showMoveArrows: boolean = false;
+  @Prop canMoveUp: boolean = false;
+  @Prop canMoveDown: boolean = false;
+  @Prop pillSurface: boolean = false;
+  onMoveUp: () => void = () => {};
+  onMoveDown: () => void = () => {};
+  onChanged: (on: boolean) => void = () => {};
+
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(Tokens.fsBody)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+        if (this.subtitle !== '') {
+          Text(this.subtitle)
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .lineHeight(16)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .opacity(this.disabled ? 0.45 : 1.0)
+
+      if (this.showMoveArrows) {
+        SymbolGlyph($r('sys.symbol.chevron_up'))
+          .fontSize(16)
+          .fontColor([this.canMoveUp ? Tokens.dim : Tokens.line])
+          .padding(6)
+          .opacity(this.disabled ? 0.45 : 1.0)
+          .onClick(() => {
+            if (!this.disabled && this.canMoveUp) {
+              Haptics.tick();
+              this.onMoveUp();
+            }
+          })
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(16)
+          .fontColor([this.canMoveDown ? Tokens.dim : Tokens.line])
+          .padding(6)
+          .opacity(this.disabled ? 0.45 : 1.0)
+          .onClick(() => {
+            if (!this.disabled && this.canMoveDown) {
+              Haptics.tick();
+              this.onMoveDown();
+            }
+          })
+      }
+
+      SettingsSwitch({
+        isOn: this.isOn,
+        disabled: this.disabled,
+        onChanged: (val: boolean) => {
+          this.onChanged(val);
+        }
+      })
+    }
+    .width('100%')
+    .padding(this.pillSurface
+      ? { left: 14, right: 12, top: 9, bottom: 9 }
+      : { left: 14, right: 14, top: 11, bottom: 11 })
+    .borderRadius(this.pillSurface ? Tokens.rMd : 0)
+    .backgroundColor(this.pillSurface ? Tokens.surface2 : Color.Transparent)
+    .alignItems(VerticalAlign.Center)
+  }
+}
+
+/** 跨页联动提示/状态横幅卡片（可选右侧快捷操作胶囊） */
+@Component
+export struct SettingsBannerCard {
+  @Prop icon: Resource = $r('sys.symbol.info_circle');
+  @Prop title: string = '';
+  @Prop subtitle: string = '';
+  @Prop actionLabel: string = '';
+  @Prop warn: boolean = false;
+  onAction: () => void = () => {};
+
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+
+  build() {
+    Row({ space: 10 }) {
+      SymbolGlyph(this.icon)
+        .fontSize(18)
+        .fontColor([this.warn ? Tokens.warn : Tokens.accent])
+        .flexShrink(0)
+
+      Column({ space: 3 }) {
+        if (this.title !== '') {
+          Text(this.title)
+            .fontSize(Tokens.fsFoot)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+        }
+        if (this.subtitle !== '') {
+          Text(this.subtitle)
+            .fontSize(11.5)
+            .fontColor(Tokens.dim2)
+            .lineHeight(16.5)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (this.actionLabel !== '') {
+        Text(this.actionLabel)
+          .fontSize(11.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.accentInk)
+          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.warn ? Tokens.warn : Tokens.accent)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.onAction();
+          })
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+    .borderRadius(Tokens.rLg)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border(this.warn ? { width: 1, color: Tokens.warn } : Mat.cardBorder(this.hdsOn))
+    .shadow(Mat.cardShadow(this.hdsOn))
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -628,4 +797,12 @@ export function qualityShortName(qn: number): string {
 
 export function cardContainerBg(hdsOn: boolean): string {
   return Mat.cardBg(hdsOn);
+}
+
+/** 搜索定位高亮卡片边框（命中锚点时突出品牌色轮廓，未命中时回落标准卡片描边） */
+export function settingsCardBorder(hdsOn: boolean, highlighted: boolean): BorderOptions {
+  if (highlighted) {
+    return { width: 1.5, color: Tokens.accent };
+  }
+  return Mat.cardBorder(hdsOn);
 }

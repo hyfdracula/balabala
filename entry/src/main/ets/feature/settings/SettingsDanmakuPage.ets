@@ -1,7 +1,9 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { DanmakuPreviewCard, danmakuAreaShortLabel } from '../../core/danmaku/DanmakuSettingsPanel';
@@ -19,7 +21,8 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
-  SettingsToggleRow
+  SettingsToggleRow,
+  settingsCardBorder
 } from './SettingsWidgets';
 
 const DM_AREA_OPTS: PickOption[] = [
@@ -116,8 +119,10 @@ function areaIdOf(ratio: number, allowFollow: boolean): string {
 @Component
 export struct SettingsDanmakuPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -129,16 +134,65 @@ export struct SettingsDanmakuPage {
   @State private sheetOpen: boolean = false;
   @State private wordDraft: string = '';
   @State private jsonDraft: string = '';
+  @State private highlightAnchor: string = '';
+
+  private scroller: Scroller = new Scroller();
+  private anchorScrolled: boolean = false;
+  private highlightTimer: number = -1;
+  private lastRev: number = -1;
+
+  aboutToAppear(): void {
+    this.syncFromStore();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private syncFromStore(): void {
+    this.cfg = PrefsStore.settings();
+    this.lastRev = this.settingsRev;
+  }
 
   private onExternalRev(): void {
-    this.cfg = PrefsStore.settings();
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
   }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
   }
 
   private openSheet(kind: string): void {
@@ -405,7 +459,8 @@ export struct SettingsDanmakuPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll() {
+        Scroll(this.scroller) {
+          Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -566,9 +621,14 @@ export struct SettingsDanmakuPage {
                 SettingsDivider()
                 SettingsLinkRow({
                   title: '高能进度条',
-                  subtitle: '选择官方高能曲线或本地高斯弹幕密度曲线',
-                  valueText: optLabelOf(HIGH_ENERGY_OPTS, this.cfg.danmakuHighEnergyMode),
+                  subtitle: this.cfg.hidePlayerProgressBar
+                    ? '当前已在「播放设置」完全隐藏播放进度条，恢复进度条后高能曲线生效'
+                    : '选择官方高能曲线或本地高斯弹幕密度曲线',
+                  valueText: this.cfg.hidePlayerProgressBar
+                    ? '进度条已隐藏'
+                    : optLabelOf(HIGH_ENERGY_OPTS, this.cfg.danmakuHighEnergyMode),
                   showArrow: false,
+                  disabled: this.cfg.hidePlayerProgressBar,
                   onTap: () => { this.openSheet('highEnergy'); }
                 })
                 SettingsDivider()
@@ -661,8 +721,9 @@ export struct SettingsDanmakuPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dm_display'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dm_display', n); })
 
             if (!this.simpleSettingsMode) {
               SettingsGroupTitle({ label: '直播弹幕专属设置' })
@@ -826,8 +887,9 @@ export struct SettingsDanmakuPage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dm_pakku'))
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dm_pakku', n); })
             }
 
             SettingsGroupTitle({ label: this.simpleSettingsMode ? '字幕' : '字幕与双语样式' })
@@ -902,8 +964,9 @@ export struct SettingsDanmakuPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'subtitle'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('subtitle', n); })
 
             if (this.simpleSettingsMode) {
               Text('当前处于简洁模式，已隐藏直播弹幕、Pakku 与双语字幕进阶项；可在设置底部关闭「简洁模式」查看全部。')
@@ -917,7 +980,11 @@ export struct SettingsDanmakuPage {
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
         .height('100%')
@@ -941,6 +1008,9 @@ export struct SettingsDanmakuPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .onShown(() => {
+      this.syncFromStore();
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

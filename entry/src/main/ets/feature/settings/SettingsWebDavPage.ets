@@ -1,7 +1,9 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import { WebDavClient, WebDavResult } from '../../core/net/WebDavClient';
@@ -10,7 +12,8 @@ import {
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
-  SettingsLinkRow
+  SettingsLinkRow,
+  settingsCardBorder
 } from './SettingsWidgets';
 
 /**
@@ -22,11 +25,15 @@ import {
 @Component
 export struct SettingsWebDavPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
+
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private cfg: AppSettings = PrefsStore.settings();
   @State private showPass: boolean = false;
@@ -35,12 +42,65 @@ export struct SettingsWebDavPage {
   @State private jsonSheetOpen: boolean = false;
   @State private jsonSheetMode: string = 'full'; // 'full' | 'rules'
   @State private jsonDraft: string = '';
+  @State private highlightAnchor: string = '';
+
+  private scroller: Scroller = new Scroller();
+  private anchorScrolled: boolean = false;
+  private highlightTimer: number = -1;
+  private lastRev: number = -1;
+
+  aboutToAppear(): void {
+    this.syncFromStore();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private syncFromStore(): void {
+    this.cfg = PrefsStore.settings();
+    this.lastRev = this.settingsRev;
+  }
+
+  private onSettingsRev(): void {
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
+  }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
   }
 
   private lastSyncLabel(): string {
@@ -219,7 +279,8 @@ export struct SettingsWebDavPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll() {
+        Scroll(this.scroller) {
+          Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -338,8 +399,9 @@ export struct SettingsWebDavPage {
               .width('100%')
               .borderRadius(Tokens.rLg)
               .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
+              .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'webdav_server'))
               .clip(true)
+              .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('webdav_server', n); })
 
               SettingsGroupTitle({ label: '云端同步操作' })
               Column() {
@@ -404,7 +466,11 @@ export struct SettingsWebDavPage {
               Blank().height(this.bottomInset + 24)
             }
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+            .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
           }
         .width('100%')
         .height('100%')
@@ -428,6 +494,9 @@ export struct SettingsWebDavPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .onShown(() => {
+      this.syncFromStore();
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

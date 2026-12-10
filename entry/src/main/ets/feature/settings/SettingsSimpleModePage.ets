@@ -14,157 +14,86 @@ import {
   PrefsStore
 } from '../../core/storage/PrefsStore';
 import {
+  SIMPLE_MINE_GROUPS,
+  SIMPLE_SETTINGS_GROUPS,
+  SimpleGroupSpec,
+  SimpleItemSpec
+} from './SettingsRegistry';
+import {
+  SettingsBannerCard,
   SettingsDivider,
   SettingsGroupTitle,
   SettingsHeader,
   SettingsToggleRow
 } from './SettingsWidgets';
 
-interface SimpleItemSpec {
-  id: string;
-  title: string;
-  subtitle?: string;
-}
-
-interface SimpleGroupSpec {
-  title: string;
-  items: SimpleItemSpec[];
-}
-
 const SIMPLE_CONFIG_TABS: SegmentOption[] = [
   { id: 'settings', label: '设置页项目' },
   { id: 'mine', label: '我的页项目' }
 ];
 
-const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
-  {
-    title: '外观',
-    items: [
-      { id: 'appearance', title: '外观设置', subtitle: '主题、主题色、字体缩放、条目展示与布局' },
-      { id: 'advanced_visual', title: '高级视觉与光感', subtitle: '光感皮肤、顶部羽化模糊、搜索与播放页光感（功耗相关）' },
-      { id: 'app_icon', title: '应用图标', subtitle: '精选预设与桌面图标样式配色自由定制' }
-    ]
-  },
-  {
-    title: '播放与手势',
-    items: [
-      { id: 'play_settings', title: '播放设置', subtitle: '后台播放、自动播放、Story 连刷、小窗、画质与线路' },
-      { id: 'danmaku', title: '弹幕与字幕' },
-      { id: 'gesture', title: '手势操控' },
-      { id: 'sponsor', title: '空降助手' }
-    ]
-  },
-  {
-    title: '首页',
-    items: [
-      { id: 'home_filter', title: '全站屏蔽与首页筛选' },
-      { id: 'rcmd_source', title: '首页推荐源' },
-      { id: 'rcmd_reason', title: '显示视频推荐理由标签' },
-      { id: 'ai_content_label', title: '显示 AI 内容辨识标签' },
-      { id: 'guest_rcmd', title: '游客推荐模式' },
-      { id: 'rcmd_search_hist', title: '推荐参考搜索历史' },
-      { id: 'enter_auto_refresh', title: '进入App自动刷新推荐' },
-      { id: 'keep_old_rcmd', title: '下拉刷新保留上次推荐' },
-      { id: 'tap_tab_refresh', title: '重复点击底栏回顶并刷新' },
-      { id: 'immersive_cover', title: '首页沉浸封面推荐' },
-      { id: 'immersive_autoplay', title: '沉浸封面自动轮播' },
-      { id: 'story_entry', title: '首页 Story 快捷入口' },
-      { id: 'swap_search_story', title: '搜索与 Story 按钮互换' },
-      { id: 'listen_entry', title: '底部独立「听」音频入口', subtitle: '底栏独立「听」页签、BiliMusic 歌单与纯音频连播' }
-    ]
-  },
-  {
-    title: '搜索与过滤',
-    items: [
-      { id: 'dafeiyu', title: '打击大肥鱼 Pro' },
-      { id: 'dyn_comment', title: '动态评论' },
-      { id: 'ai_summary', title: 'AI 总结' },
-      { id: 'asr_model', title: '转写模型' },
-      { id: 'hide_search_discover', title: '隐藏搜索「发现」' },
-      { id: 'hide_search_hot', title: '隐藏搜索「热搜」' },
-      { id: 'search_direct', title: '搜索按钮直达搜索页' },
-      { id: 'record_search_hist', title: '记录搜索历史' },
-      { id: 'show_search_suggest', title: '显示搜索建议' }
-    ]
-  },
-  {
-    title: '通用',
-    items: [
-      { id: 'incognito', title: '无痕观看模式' },
-      { id: 'webdav', title: 'WebDAV 云同步与配置备份' },
-      { id: 'mine_modules', title: '我的页显示模块' },
-      { id: 'mine_wl_preview', title: '我的页显示稍后再看预览' },
-      { id: 'open_bili_links', title: '用 BalaBala 打开哔哩哔哩链接' },
-      { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
-      { id: 'cache_quality', title: '默认缓存清晰度' },
-      { id: 'blacklist', title: '黑白名单与 UP 备注' },
-      { id: 'clear_cache', title: '清除缓存' },
-      { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
-      { id: 'hide_message_entry', title: '隐藏消息中心入口' },
-      { id: 'show_vip_badge', title: '显示年度大会员徽标' }
-    ]
-  },
-  {
-    title: '关于',
-    items: [
-      { id: 'about', title: '关于项目' },
-      { id: 'feedback', title: '问题反馈与建议' },
-      { id: 'qq_group', title: 'QQ 交流群' }
-    ]
-  }
-];
-
-const SIMPLE_MINE_GROUPS: SimpleGroupSpec[] = [
-  {
-    title: '顶栏与账号区',
-    items: [
-      { id: 'mine_profile', title: '个人资料卡片', subtitle: '头像、等级、关注/动态/粉丝数据与空间入口' },
-      { id: 'mine_message', title: '消息中心入口', subtitle: '「我的」页右上角消息铃铛图标（设置入口始终保留）' }
-    ]
-  },
-  {
-    title: '快捷入口',
-    items: [
-      { id: 'mine_history', title: '历史记录', subtitle: '观看视频与直播历史入口' },
-      { id: 'mine_offline', title: '离线缓存', subtitle: '本机已缓存视频管理入口' },
-      { id: 'mine_ai', title: 'AI 总结', subtitle: '已保存的视频 AI 总结库' },
-      { id: 'mine_notes', title: '视频笔记', subtitle: '本地视频时间戳笔记库' }
-    ]
-  },
-  {
-    title: '内容列表区',
-    items: [
-      { id: 'mine_watch_later', title: '稍后再看', subtitle: '稍后再看横向预览轨道与全部入口' },
-      { id: 'mine_favorites', title: '我的收藏', subtitle: '收藏夹与追番 · 影视入口' }
-    ]
-  }
-];
-
+/**
+ * 简洁模式显示项自定义页：
+ * - 统一复用 SettingsRegistry.ets 中的 SIMPLE_SETTINGS_GROUPS / SIMPLE_MINE_GROUPS，与一级设置与搜索索引单一真相源；
+ * - 补齐 settingsRev 与 onShown 双向热同步；
+ * - 在「我的页项目」页签中透明展示与「我的页显示设置」的联动关系，勾选「稍后再看 / 我的收藏 / 消息中心」时自动放行底层总开关，彻底消除“开了却不显示”。
+ */
 @Component
 export struct SettingsSimpleModePage {
   @Consume('stack') stack: NavPathStack;
+  @Prop initialTab: string = '';
+
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('simpleSettingsMode') simpleSettingsMode: boolean = false;
+  @StorageLink('settingsRev') @Watch('onSettingsRev') settingsRev: number = 0;
 
   @State private activeTab: string = 'settings';
   @State private settingsIds: string[] = PrefsStore.settings().simpleSettingsVisibleIds.slice();
   @State private mineIds: string[] = PrefsStore.settings().simpleMineVisibleIds.slice();
+  @State private mineModules: string[] = PrefsStore.settings().mineModules.slice();
+  @State private hideMessageEntry: boolean = PrefsStore.settings().hideMessageEntry;
+
+  private lastRev: number = -1;
 
   aboutToAppear(): void {
+    if (this.initialTab === 'mine' || this.initialTab === 'settings') {
+      this.activeTab = this.initialTab;
+    }
+    this.syncFromStore();
+  }
+
+  private syncFromStore(): void {
     const cfg: AppSettings = PrefsStore.settings();
     this.settingsIds = cfg.simpleSettingsVisibleIds.slice();
     this.mineIds = cfg.simpleMineVisibleIds.slice();
+    this.mineModules = cfg.mineModules.slice();
+    this.hideMessageEntry = cfg.hideMessageEntry;
+    this.lastRev = this.settingsRev;
   }
 
-  private persist(): void {
+  private onSettingsRev(): void {
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
+  }
+
+  private persist(extraMutator?: (c: AppSettings) => void): void {
     const cfg: AppSettings = PrefsStore.settings();
     cfg.simpleSettingsVisibleIds = this.settingsIds.slice();
     cfg.simpleMineVisibleIds = this.mineIds.slice();
+    if (extraMutator !== undefined) {
+      extraMutator(cfg);
+    }
     PrefsStore.saveSettings(cfg);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
+    const saved: AppSettings = PrefsStore.settings();
+    this.mineModules = saved.mineModules.slice();
+    this.hideMessageEntry = saved.hideMessageEntry;
   }
 
   private isSettingsChecked(id: string): boolean {
@@ -190,7 +119,38 @@ export struct SettingsSimpleModePage {
       next.push(id);
     }
     this.mineIds = next;
-    this.persist();
+    let syncNotice: string = '';
+    this.persist((c: AppSettings) => {
+      if (!checked) {
+        return;
+      }
+      if (id === 'mine_watch_later' && c.mineModules.indexOf('watch_later') < 0) {
+        c.mineModules = c.mineModules.concat(['watch_later']);
+        syncNotice = '已同步在「我的页显示设置」开启稍后再看模块';
+      } else if (id === 'mine_favorites' && c.mineModules.indexOf('favorites') < 0) {
+        c.mineModules = c.mineModules.concat(['favorites']);
+        syncNotice = '已同步在「我的页显示设置」开启我的收藏模块';
+      } else if (id === 'mine_message' && c.hideMessageEntry) {
+        c.hideMessageEntry = false;
+        syncNotice = '已同步关闭「隐藏消息中心入口」，消息按钮将恢复显示';
+      }
+    });
+    if (syncNotice !== '') {
+      Toast.ok(syncNotice);
+    }
+  }
+
+  private mineItemDynamicSubtitle(item: SimpleItemSpec): string {
+    if (item.id === 'mine_message' && this.hideMessageEntry) {
+      return '当前已在「我的页显示设置」隐藏消息中心入口；重新开启此处将同步恢复显示';
+    }
+    if (item.id === 'mine_watch_later' && this.mineModules.indexOf('watch_later') < 0) {
+      return '当前「稍后再看」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
+    }
+    if (item.id === 'mine_favorites' && this.mineModules.indexOf('favorites') < 0) {
+      return '当前「我的收藏」在「我的页显示设置」处于关闭状态；重新开启此处将同步启用';
+    }
+    return item.subtitle ?? '';
   }
 
   private selectAllCurrent(): void {
@@ -270,15 +230,27 @@ export struct SettingsSimpleModePage {
             Text(this.simpleSettingsMode
               ? (this.activeTab === 'settings'
                 ? ('已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项 · 取消勾选仅隐藏设置入口，原有参数继续生效；「显示模式」始终保留。')
-                : ('已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项 · 取消勾选仅在简洁模式下隐藏「我的」页对应模块，不影响已开启的参数与数据。'))
+                : ('已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项 · 仅在简洁模式下按勾选精简「我的」页元素，不影响已有数据。'))
               : (this.activeTab === 'settings'
-                ? ('简洁模式未开启（返回设置页开启后生效）· 已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项，取消勾选仅隐藏入口不影响参数。')
-                : ('简洁模式未开启（返回设置页开启后生效）· 已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项，取消勾选仅隐藏对应模块。')))
+                ? ('简洁模式未开启（返回设置页底部开启后生效）· 已选 ' + this.settingsIds.length + ' / ' + ALL_SIMPLE_SETTINGS_ITEMS.length + ' 项。')
+                : ('简洁模式未开启（返回设置页底部开启后生效）· 已选 ' + this.mineIds.length + ' / ' + ALL_SIMPLE_MINE_ITEMS.length + ' 项。')))
               .fontSize(11.5)
               .fontColor(Tokens.dim2)
               .lineHeight(17)
               .width('100%')
               .padding({ left: 4, right: 4 })
+
+            if (this.activeTab === 'mine') {
+              SettingsBannerCard({
+                icon: $r('sys.symbol.info_circle'),
+                title: '与「我的页显示设置」的联动规则',
+                subtitle: '底部模块排序与其它扩展模块（历史/追番/离线/AI/笔记）在「我的页显示设置」管理；此处重新勾选消息中心、稍后再看或我的收藏时，将自动同步放行对应总开关。',
+                actionLabel: '模块排序',
+                onAction: () => {
+                  this.stack.pushPathByName('settings_mine_display', null);
+                }
+              })
+            }
 
             if (this.activeTab === 'settings') {
               ForEach(SIMPLE_SETTINGS_GROUPS, (grp: SimpleGroupSpec) => {
@@ -318,7 +290,7 @@ export struct SettingsSimpleModePage {
                       }
                       SettingsToggleRow({
                         title: item.title,
-                        subtitle: item.subtitle ?? '',
+                        subtitle: this.mineItemDynamicSubtitle(item),
                         isOn: this.isMineChecked(item.id),
                         onChanged: (v: boolean) => {
                           this.setMineChecked(item.id, v);
@@ -355,6 +327,9 @@ export struct SettingsSimpleModePage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .onShown(() => {
+      this.syncFromStore();
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

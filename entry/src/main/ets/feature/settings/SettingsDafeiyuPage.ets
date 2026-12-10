@@ -1,6 +1,8 @@
+import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
+import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -11,6 +13,7 @@ import {
   DafeiyuValidateResult
 } from '../../core/filter/DafeiyuRuleEngine';
 import { AppSettings, PrefsStore, defaultAppSettings } from '../../core/storage/PrefsStore';
+import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   OptionSheetContent,
   PickOption,
@@ -18,7 +21,8 @@ import {
   SettingsGroupTitle,
   SettingsHeader,
   SettingsLinkRow,
-  SettingsToggleRow
+  SettingsToggleRow,
+  settingsCardBorder
 } from './SettingsWidgets';
 
 const DFY_MODE_OPTS: PickOption[] = [
@@ -111,6 +115,8 @@ function findPickLabel(opts: PickOption[], id: string, fallback: string): string
 @Component
 export struct SettingsDafeiyuPage {
   @Consume('stack') stack: NavPathStack;
+  @Prop anchorId: string = '';
+
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
@@ -123,16 +129,74 @@ export struct SettingsDafeiyuPage {
   @State private sheetOpen: boolean = false;
   @State private sheetKind: string = ''; // 'mode' | 'tier' | 'sub' | 'th' | 'words' | 'names'
   @State private draftText: string = '';
+  @State private highlightAnchor: string = '';
+
+  private scroller: Scroller = new Scroller();
+  private anchorScrolled: boolean = false;
+  private highlightTimer: number = -1;
+  private lastRev: number = -1;
+
+  aboutToAppear(): void {
+    this.syncFromStore();
+    if (this.anchorId !== '') {
+      this.highlightAnchor = this.anchorId;
+      this.scheduleHighlightClear();
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = -1;
+    }
+  }
+
+  private syncFromStore(): void {
+    this.cfg = PrefsStore.settings();
+    this.lastRev = this.settingsRev;
+  }
 
   private onSettingsRev(): void {
-    this.cfg = PrefsStore.settings();
+    if (this.settingsRev === this.lastRev) {
+      return;
+    }
+    this.syncFromStore();
   }
 
   private save(mutator: (c: AppSettings) => void): void {
     const s: AppSettings = PrefsStore.settings();
     mutator(s);
     PrefsStore.saveSettings(s);
+    this.lastRev = AppStorage.get<number>('settingsRev') ?? this.settingsRev;
     this.cfg = PrefsStore.settings();
+  }
+
+  private scheduleHighlightClear(): void {
+    if (this.highlightTimer >= 0) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = -1;
+      this.highlightAnchor = '';
+    }, 2400);
+  }
+
+  private recordAnchor(id: string, area: Area): void {
+    const y: number = Number(area.position.y);
+    if (Number.isFinite(y) && y >= 0 && !this.anchorScrolled && this.anchorId === id) {
+      this.anchorScrolled = true;
+      const targetY: number = Math.max(0, y - FloatingBarSpec.contentTopPad(this.topInset, false) - 12);
+      this.scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { curve: Motion.unifiedElasticScroll } });
+    }
+  }
+
+  private enabledExemptCount(): number {
+    let n: number = 0;
+    if (this.cfg.exemptTopComment) { n += 1; }
+    if (this.cfg.exemptUpOwnerComment) { n += 1; }
+    if (this.cfg.exemptUpLikedComment) { n += 1; }
+    if (this.cfg.exemptUpRepliedComment) { n += 1; }
+    return n;
   }
 
   private openSheet(kind: string): void {
@@ -366,7 +430,8 @@ export struct SettingsDafeiyuPage {
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
-        Scroll() {
+        Scroll(this.scroller) {
+          Column() {
           Column({ space: 10 }) {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
 
@@ -413,8 +478,9 @@ export struct SettingsDafeiyuPage {
             .width('100%')
             .borderRadius(Tokens.rLg)
             .backgroundColor(Mat.cardBg(this.hdsOn))
-            .border(Mat.cardBorder(this.hdsOn))
+            .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'dfy_mode'))
             .clip(true)
+            .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dfy_mode', n); })
 
             // 2. 筛选系统选择（直选三选一）
             SettingsGroupTitle({ label: '筛选系统选择（可自由切换）' })
@@ -533,32 +599,16 @@ export struct SettingsDafeiyuPage {
             .border(Mat.cardBorder(this.hdsOn))
             .clip(true)
 
-            // 5. 评论区豁免与重置
+            // 5. 评论区豁免与重置（4 项通用豁免已统一收归「动态与评论」，单一真相源无重叠）
             SettingsGroupTitle({ label: '评论区豁免与重置' })
             Column() {
-              SettingsToggleRow({
-                title: '保留 UP 主置顶评论',
-                subtitle: '置顶评论免受规则与评分拦截',
-                isOn: this.cfg.exemptTopComment,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptTopComment = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '豁免 UP 主本人评论',
-                isOn: this.cfg.exemptUpOwnerComment,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpOwnerComment = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '豁免 UP 主点赞的评论',
-                isOn: this.cfg.exemptUpLikedComment,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpLikedComment = v; }); }
-              })
-              SettingsDivider()
-              SettingsToggleRow({
-                title: '豁免 UP 主回复的评论',
-                isOn: this.cfg.exemptUpRepliedComment,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.exemptUpRepliedComment = v; }); }
+              SettingsLinkRow({
+                title: '评论区通用豁免',
+                subtitle: '置顶评论与 UP 主本人 / 点赞 / 回复豁免与关键词、等级过滤共用，统一在「动态与评论」管理',
+                valueText: '已启用 ' + this.enabledExemptCount() + ' / 4 项',
+                onTap: () => {
+                  this.stack.pushPathByName('settings_dyn_comment', makeSettingsAnchorParam('comment_exempt'));
+                }
               })
               SettingsDivider()
               SettingsLinkRow({
@@ -596,7 +646,11 @@ export struct SettingsDafeiyuPage {
             Blank().height(this.bottomInset + 24)
           }
           .width('100%')
-          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 2 })
+          .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
         .height('100%')
@@ -618,6 +672,9 @@ export struct SettingsDafeiyuPage {
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)
+    .onShown(() => {
+      this.syncFromStore();
+    })
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .backgroundColor(Tokens.bg)
   }

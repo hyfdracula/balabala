@@ -57,15 +57,46 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
 export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'appearance', 'advanced_visual', 'app_icon',
   'play_settings', 'danmaku', 'gesture', 'sponsor',
-  'home_filter', 'rcmd_source', 'rcmd_reason', 'ai_content_label', 'guest_rcmd', 'rcmd_search_hist',
-  'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh', 'immersive_cover', 'immersive_autoplay',
-  'story_entry', 'swap_search_story', 'listen_entry',
-  'dafeiyu', 'dyn_comment', 'ai_summary', 'asr_model',
-  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest',
-  'incognito', 'webdav', 'mine_modules', 'mine_wl_preview', 'open_bili_links', 'wifi_download',
-  'cache_quality', 'blacklist', 'clear_cache', 'quick_fav', 'hide_message_entry', 'show_vip_badge',
+  'home_feed', 'dyn_comment', 'search_prefs',
+  'ai_summary', 'ai_content_label',
+  'home_filter', 'dafeiyu', 'blacklist',
+  'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download',
+  'cache_quality', 'quick_fav', 'clear_cache',
   'about', 'feedback', 'qq_group'
 ];
+
+const LEGACY_SIMPLE_HOME_IDS: string[] = [
+  'rcmd_source', 'rcmd_reason', 'guest_rcmd', 'rcmd_search_hist',
+  'enter_auto_refresh', 'keep_old_rcmd', 'tap_tab_refresh',
+  'immersive_cover', 'immersive_autoplay', 'story_entry', 'swap_search_story', 'listen_entry'
+];
+
+const LEGACY_SIMPLE_SEARCH_IDS: string[] = [
+  'hide_search_discover', 'hide_search_hot', 'search_direct', 'record_search_hist', 'show_search_suggest'
+];
+
+const LEGACY_SIMPLE_MINE_PREF_IDS: string[] = [
+  'mine_wl_preview', 'hide_message_entry', 'show_vip_badge'
+];
+
+function normalizeSimpleSettingId(rawId: string): string {
+  if (rawId === 'search_result_immersive') {
+    return 'advanced_visual';
+  }
+  if (rawId === 'asr_model') {
+    return 'ai_summary';
+  }
+  if (LEGACY_SIMPLE_HOME_IDS.indexOf(rawId) >= 0) {
+    return 'home_feed';
+  }
+  if (LEGACY_SIMPLE_SEARCH_IDS.indexOf(rawId) >= 0) {
+    return 'search_prefs';
+  }
+  if (LEGACY_SIMPLE_MINE_PREF_IDS.indexOf(rawId) >= 0) {
+    return 'mine_modules';
+  }
+  return rawId;
+}
 
 export const DEFAULT_SIMPLE_MINE_ITEMS: string[] = [
   'mine_profile',
@@ -1851,7 +1882,7 @@ export class PrefsStore {
           const cleanIds: string[] = [];
           for (let i = 0; i < rawSimpleSettings.length; i++) {
             const rawIdStr: string = String(rawSimpleSettings[i] ?? '').trim();
-            const idStr: string = rawIdStr === 'search_result_immersive' ? 'advanced_visual' : rawIdStr;
+            const idStr: string = normalizeSimpleSettingId(rawIdStr);
             if (idStr !== '' && ALL_SIMPLE_SETTINGS_ITEMS.indexOf(idStr) >= 0 && cleanIds.indexOf(idStr) < 0) {
               cleanIds.push(idStr);
             }
@@ -3062,7 +3093,7 @@ export class PrefsStore {
       }
       if (typeof obj['aiCommentFilterMode'] === 'string') {
         const aiMode: string = obj['aiCommentFilterMode'] as string;
-        if (aiMode === 'off' || aiMode === 'fold' || aiMode === 'hide') {
+        if (aiMode === 'off' || aiMode === 'fold' || aiMode === 'hide' || aiMode === 'tag') {
           cfg.aiCommentFilterMode = aiMode;
         }
       }
