@@ -264,6 +264,22 @@ export struct PlayerCommentTabView {
     return this.scrollableSortBar;
   }
 
+  private hasUpReplied(c: CommentItem): boolean {
+    if (c.upReplied === true) {
+      return true;
+    }
+    for (let i = 0; i < c.subReplies.length; i++) {
+      if (this.isUpCommentFn(c.subReplies[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private upRepliedEntryLabel(count: number): string {
+    return count > 1 ? ('UP主等人共 ' + count + ' 条回复') : 'UP主共 1 条回复';
+  }
+
   build() {
     Column() {
       // 常规屏与折叠屏展开态双栏右栏固定排序栏；极矮屏/单栏短外屏有评论时纳入列表首项随正文滚动；开启沉浸光感时移至悬浮顶栏（大肥鱼净化已收纳至播放工具箱）
@@ -577,14 +593,22 @@ export struct PlayerCommentTabView {
                       })
                     }
 
-                    Row({ space: 12 }) {
+                    Row({ space: 4 }) {
                       if (PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(15)
+                            .fontSize(15.5)
                             .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .padding({ left: 2, right: 6, top: 5, bottom: 5 })
+                        .id('comment_dislike_btn_' + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .constraintSize({ minWidth: 40, minHeight: 36 })
+                        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+                        .margin({ left: -8 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.onDislikeComment(c, cIdx);
                         })
@@ -592,14 +616,22 @@ export struct PlayerCommentTabView {
 
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(15)
+                          .fontSize(15.5)
                           .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                          .fontSize(11.5)
+                          .fontSize(12)
+                          .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                           .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                           .contentTransition(Motion.numTransitionIfPos(c.likeCount))
                       }
-                      .padding({ left: 2, right: 8, top: 5, bottom: 5 })
+                      .id('comment_like_btn_' + c.rpid)
+                      .accessibilityText(c.isLiked ? '取消点赞' : '点赞评论')
+                      .constraintSize({ minWidth: 50, minHeight: 36 })
+                      .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                      .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         this.onLikeComment(c, cIdx);
                       })
@@ -607,28 +639,53 @@ export struct PlayerCommentTabView {
                       if (!PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(15)
+                            .fontSize(15.5)
                             .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .padding({ left: 2, right: 6, top: 5, bottom: 5 })
+                        .id('comment_dislike_btn_' + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩评论')
+                        .constraintSize({ minWidth: 40, minHeight: 36 })
+                        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.onDislikeComment(c, cIdx);
                         })
                       }
 
-                      Text('回复')
-                        .fontSize(11.5)
-                        .fontColor(Tokens.dim2)
-                        .padding({ left: 4, right: 6, top: 5, bottom: 5 })
-                        .onClick(() => {
-                          this.onOpenSubReplies(c);
-                        })
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(14)
+                          .fontColor([Tokens.dim2])
+                        Text('回复')
+                          .fontSize(12)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .id('comment_reply_btn_' + c.rpid)
+                      .accessibilityText('回复该评论')
+                      .constraintSize({ minWidth: 58, minHeight: 36 })
+                      .padding({ left: 8, right: 10, top: 7, bottom: 7 })
+                      .borderRadius(Tokens.rSm)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        this.onOpenSubReplies(c);
+                      })
 
-                      if (c.replyCount > 0) {
+                      if (c.replyCount > 0 && !this.hasUpReplied(c)) {
                         Text('共 ' + c.replyCount + ' 条回复 >')
                           .fontSize(11.5)
                           .fontColor(Tokens.accent)
-                          .padding({ left: 4, right: 4, top: 5, bottom: 5 })
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .flexShrink(1)
+                          .constraintSize({ minHeight: 36 })
+                          .padding({ left: 6, right: 8, top: 8, bottom: 8 })
+                          .borderRadius(Tokens.rSm)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                           .onClick(() => {
                             this.onOpenSubReplies(c);
                           })
@@ -638,15 +695,19 @@ export struct PlayerCommentTabView {
                         Blank()
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
-                            .fontSize(12.5)
+                            .fontSize(13)
                             .fontColor([Tokens.dim2])
                           Text('删除')
                             .fontSize(11.5)
                             .fontColor(Tokens.dim2)
                         }
                         .id('comment_delete_btn_' + c.rpid)
-                        .padding({ left: 6, right: 4, top: 5, bottom: 5 })
+                        .constraintSize({ minHeight: 36 })
+                        .padding({ left: 8, right: 6, top: 7, bottom: 7 })
+                        .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.onDeleteComment(c, cIdx);
                         })
@@ -654,6 +715,31 @@ export struct PlayerCommentTabView {
                     }
                     .width('100%')
                     .alignItems(VerticalAlign.Center)
+
+                    if (c.replyCount > 0 && this.hasUpReplied(c)) {
+                      Row({ space: 4 }) {
+                        Text(this.upRepliedEntryLabel(c.replyCount))
+                          .fontSize(11.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .flexShrink(1)
+                        SymbolGlyph($r('sys.symbol.chevron_right'))
+                          .fontSize(11)
+                          .fontColor([Tokens.accent])
+                          .flexShrink(0)
+                      }
+                      .id('comment_up_replied_entry_' + c.rpid)
+                      .padding({ left: 9, right: 8, top: 5, bottom: 5 })
+                      .borderRadius(Tokens.rSm)
+                      .backgroundColor(Tokens.accentSoft)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                      .onClick(() => {
+                        this.onOpenSubReplies(c);
+                      })
+                    }
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
@@ -680,7 +766,7 @@ export struct PlayerCommentTabView {
                 )
               }
             }
-          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + this.ownerMid + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
+          }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + (c.isDisliked === true ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isUpCommentFn(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')) + '_' + this.ownerMid + '_' + (BiliVideoApi.canDeleteComment(c, this.ownerMid) ? 'del' : ''))
           ListItem() {
             Column({ space: 6 }) {
               if (this.commentLoadingMore) {

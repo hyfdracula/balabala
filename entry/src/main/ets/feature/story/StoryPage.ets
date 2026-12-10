@@ -3884,6 +3884,18 @@ export struct StoryPage {
     });
   }
 
+  private hasStoryUpReplied(c: CommentItem): boolean {
+    if (c.upReplied === true) {
+      return true;
+    }
+    for (let i = 0; i < c.subReplies.length; i++) {
+      if (this.isStoryUpComment(c.subReplies[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private clearCommentScrollRestoreTimer(): void {
     if (this.commentScrollRestoreTimer >= 0) {
       clearTimeout(this.commentScrollRestoreTimer);
@@ -5224,7 +5236,7 @@ export struct StoryPage {
           if (!PrefsStore.settings().subReplyShowRoot) {
             Row({ space: 4 }) {
               SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                .fontSize(13.5)
+                .fontSize(14)
                 .fontColor([this.subRoot.isLiked ? Tokens.accent : this.storyCommentDimColor()])
               Text(this.subRoot.likeCount > 0 ? Format.count(this.subRoot.likeCount) : '赞楼主')
                 .fontSize(11.5)
@@ -5235,8 +5247,8 @@ export struct StoryPage {
             .id('story_sub_header_root_like_btn')
             .accessibilityText(this.subRoot.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
             .height(32)
-            .padding({ left: 9, right: 10 })
-            .borderRadius(16)
+            .padding({ left: 10, right: 11 })
+            .borderRadius(Tokens.rPill)
             .backgroundColor(this.subRoot.isLiked ? Tokens.accentSoft : this.storyCommentCtrlBg())
             .border(this.subRoot.isLiked ? { width: 0, color: Color.Transparent } : this.storyCommentGlassBorder())
             .alignItems(VerticalAlign.Center)
@@ -5349,6 +5361,9 @@ export struct StoryPage {
                   },
                   onToggleLike: (_rc: CommentItem) => {
                     this.toggleStorySubRootLike();
+                  },
+                  onReplyRoot: (_rc: CommentItem) => {
+                    this.subReplyTarget = null;
                   }
                 })
               }
@@ -5512,45 +5527,69 @@ export struct StoryPage {
                       })
                     }
 
-                    Row({ space: 14 }) {
+                    Row({ space: 4 }) {
                       Row({ space: 4 }) {
                         SymbolGlyph(sc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(13)
+                          .fontSize(15)
                           .fontColor([sc.isLiked ? Tokens.accent : this.storyCommentDim2Color()])
                         Text(sc.likeCount > 0 ? Format.count(sc.likeCount) : '赞')
-                          .fontSize(11)
+                          .fontSize(12)
+                          .fontWeight(sc.isLiked ? FontWeight.Medium : FontWeight.Normal)
                           .fontColor(sc.isLiked ? Tokens.accent : this.storyCommentDim2Color())
                       }
-                      .padding({ top: 3, bottom: 3, right: 6 })
+                      .constraintSize({ minWidth: 50, minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 8, right: 12 })
+                      .margin({ left: -8 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => { this.toggleStorySubReplyLike(sc, sIdx); })
 
-                      Text('回复')
-                        .fontSize(11)
-                        .fontColor(this.storyCommentDim2Color())
-                        .padding({ top: 3, bottom: 3, left: 2, right: 6 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          this.subReplyTarget = sc;
-                        })
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(13.5)
+                          .fontColor([this.storyCommentDim2Color()])
+                        Text('回复')
+                          .fontSize(12)
+                          .fontColor(this.storyCommentDim2Color())
+                      }
+                      .constraintSize({ minWidth: 60, minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 10, right: 12 })
+                      .borderRadius(Tokens.rSm)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.subReplyTarget = sc;
+                      })
 
                       if (sc.location !== '') {
                         Text(sc.location.replace('IP属地：', ''))
                           .fontSize(10.5)
                           .fontColor(this.storyCommentDim2Color())
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                      } else if (BiliVideoApi.canDeleteComment(sc, this.resolveStoryOwnerMid())) {
+                        Blank()
                       }
 
                       if (BiliVideoApi.canDeleteComment(sc, this.resolveStoryOwnerMid())) {
-                        Blank()
                         Row({ space: 2 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
-                            .fontSize(12)
+                            .fontSize(12.5)
                             .fontColor([this.storyCommentDim2Color()])
                           Text('删除')
-                            .fontSize(11)
+                            .fontSize(11.5)
                             .fontColor(this.storyCommentDim2Color())
                         }
-                        .padding({ top: 3, bottom: 3, left: 6, right: 2 })
+                        .constraintSize({ minHeight: 36 })
+                        .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                        .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
+                        .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.confirmDeleteStorySubReply(sc);
                         })
@@ -6142,7 +6181,11 @@ export struct StoryPage {
                         }, (sr: CommentItem) => 'sprv_' + sr.rpid + '_' + (this.isStoryUpComment(sr) ? 'u' : '') + '_' + (this.isAiFolded(sr, 'sprv_' + sr.rpid) ? ('af' + (sr.aiBotRuleHit === true ? 'r' : '') + (sr.aiBotScore ?? 0) + (sr.aiBotReason ?? '')) : 'an'))
 
                         Row({ space: 2 }) {
-                          Text('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
+                          Text(this.hasStoryUpReplied(c)
+                            ? (Math.max(c.replyCount, c.subReplies.length) > 1
+                              ? ('UP主等人共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复')
+                              : 'UP主共 1 条回复')
+                            : ('共 ' + Math.max(c.replyCount, c.subReplies.length) + ' 条回复'))
                             .fontSize(11.5)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(Tokens.accent)
@@ -6177,7 +6220,7 @@ export struct StoryPage {
                 })
                 }
               }
-            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+            }, (c: CommentItem) => c.oid + '_' + c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.isCommentExpanded('sm_' + c.rpid) ? 'e' : 'c') + '_' + (this.isStoryUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasStoryUpReplied(c) ? 'r' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, 'sm_' + c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
 
             ListItem() {
               Row() {

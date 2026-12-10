@@ -190,6 +190,7 @@ export struct PlayerSubReplySheetView {
   onToggleExpanded: (key: string) => void = () => {};
   onToggleRootLike: () => void = () => {};
   onToggleRootDislike: () => void = () => {};
+  onReplyRoot: () => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
   onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
   onDeleteRoot: (c: CommentItem) => void = () => {};
@@ -225,6 +226,13 @@ export struct PlayerSubReplySheetView {
 
   private isExpanded(key: string): boolean {
     return this.expandedCommentIds.indexOf(key) >= 0;
+  }
+
+  private focusReplyInput(): void {
+    try {
+      focusControl.requestFocus('player_sub_reply_input');
+    } catch (_e) {
+    }
   }
 
   build() {
@@ -285,19 +293,19 @@ export struct PlayerSubReplySheetView {
         if (!this.subDialogOpen && this.hasSubRoot && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
           Row({ space: 4 }) {
             SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-              .fontSize(14)
+              .fontSize(14.5)
               .fontColor([this.subRoot.isLiked ? Tokens.accent : Tokens.dim])
             Text(this.subRoot.likeCount > 0 ? Format.count(this.subRoot.likeCount) : '赞楼主')
-              .fontSize(11.5)
+              .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.subRoot.isLiked ? Tokens.accent : Tokens.dim)
               .maxLines(1)
           }
           .id('sub_header_root_like_btn')
           .accessibilityText(this.subRoot.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
-          .height(32)
-          .padding({ left: 10, right: 11 })
-          .borderRadius(16)
+          .height(34)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(Tokens.rPill)
           .backgroundColor(this.subRoot.isLiked ? Tokens.accentSoft : Tokens.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
@@ -345,7 +353,7 @@ export struct PlayerSubReplySheetView {
         .width('100%')
         .justifyContent(FlexAlign.Center)
       } else {
-        List({ space: 12, scroller: this.scroller }) {
+        List({ space: 8, scroller: this.scroller }) {
           if ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) {
             ListItem() {
               SubReplyRootBlock({
@@ -375,6 +383,10 @@ export struct PlayerSubReplySheetView {
                 },
                 onToggleDislike: (_c: CommentItem) => {
                   this.onToggleRootDislike();
+                },
+                onReplyRoot: (_c: CommentItem) => {
+                  this.onReplyRoot();
+                  this.focusReplyInput();
                 }
               })
             }
@@ -484,7 +496,7 @@ export struct PlayerSubReplySheetView {
                         }
                       }
                       .layoutWeight(1)
-                      Text(Format.relativeTime(c.ctime))
+                      Text(Format.relativeTime(c.ctime) + (c.location !== '' ? (' · ' + c.location.replace('IP属地：', '')) : ''))
                         .fontSize(10.5)
                         .fontColor(Tokens.dim2)
                         .maxLines(1)
@@ -546,14 +558,22 @@ export struct PlayerSubReplySheetView {
                       })
                     }
 
-                    Row({ space: 14 }) {
+                    Row({ space: 4 }) {
                       if (PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(13.5)
+                            .fontSize(15.5)
                             .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                        .id('sub_dislike_btn_' + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩回复')
+                        .constraintSize({ minWidth: 42, minHeight: 38 })
+                        .padding({ top: 8, bottom: 8, left: 10, right: 10 })
+                        .margin({ left: -8 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.onToggleDislike(c, sIdx);
                         })
@@ -561,13 +581,21 @@ export struct PlayerSubReplySheetView {
 
                       Row({ space: 4 }) {
                         SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                          .fontSize(13.5)
+                          .fontSize(15.5)
                           .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
                         Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                          .fontSize(11)
+                          .fontSize(12)
+                          .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                           .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                       }
-                      .padding({ top: 4, bottom: 4, right: 6 })
+                      .id('sub_like_btn_' + c.rpid)
+                      .accessibilityText(c.isLiked ? '取消点赞' : '点赞回复')
+                      .constraintSize({ minWidth: 50, minHeight: 38 })
+                      .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                      .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         this.onToggleLike(c, sIdx);
                       })
@@ -575,36 +603,57 @@ export struct PlayerSubReplySheetView {
                       if (!PrefsStore.settings().swapCommentLikeDislike) {
                         Row() {
                           SymbolGlyph(c.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                            .fontSize(13.5)
+                            .fontSize(15.5)
                             .fontColor([c.isDisliked === true ? Tokens.accent : Tokens.dim2])
                         }
-                        .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                        .id('sub_dislike_btn_' + c.rpid)
+                        .accessibilityText(c.isDisliked === true ? '取消点踩' : '点踩回复')
+                        .constraintSize({ minWidth: 42, minHeight: 38 })
+                        .padding({ top: 8, bottom: 8, left: 10, right: 10 })
+                        .borderRadius(Tokens.rSm)
+                        .justifyContent(FlexAlign.Center)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           this.onToggleDislike(c, sIdx);
                         })
                       }
 
-                      Text('回复')
-                        .fontSize(11)
-                        .fontColor(Tokens.dim2)
-                        .padding({ top: 4, bottom: 4, left: 2, right: 6 })
-                        .onClick(() => {
-                          Haptics.tap();
-                          this.onSelectReplyTarget(c);
-                        })
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.message'))
+                          .fontSize(14)
+                          .fontColor([Tokens.dim2])
+                        Text('回复')
+                          .fontSize(12)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .id('sub_reply_btn_' + c.rpid)
+                      .accessibilityText('回复该评论')
+                      .constraintSize({ minWidth: 62, minHeight: 38 })
+                      .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                      .borderRadius(Tokens.rSm)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        this.onSelectReplyTarget(c);
+                        this.focusReplyInput();
+                      })
 
                       if (this.hasSubRoot && canViewSubDialog(c, this.subRoot.rpid, this.subReplies)) {
                         Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.message'))
-                            .fontSize(11.5)
+                            .fontSize(12)
                             .fontColor([Tokens.accent])
                           Text('查看对话')
-                            .fontSize(11)
+                            .fontSize(11.5)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(Tokens.accent)
                         }
                         .id('sub_view_dialog_btn_' + c.rpid)
-                        .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                        .constraintSize({ minHeight: 32 })
+                        .padding({ left: 9, right: 9, top: 5, bottom: 5 })
                         .borderRadius(Tokens.rPill)
                         .backgroundColor(Tokens.accentSoft)
                         .alignItems(VerticalAlign.Center)
@@ -615,30 +664,23 @@ export struct PlayerSubReplySheetView {
                         })
                       }
 
-                      if (c.location !== '') {
-                        Text(c.location.replace('IP属地：', ''))
-                          .fontSize(10.5)
-                          .fontColor(Tokens.dim2)
-                          .maxLines(1)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                          .layoutWeight(1)
-                      } else if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
-                        Blank()
-                      }
-
                       if (BiliVideoApi.canDeleteComment(c, this.ownerMid)) {
-                        Row({ space: 2 }) {
+                        Blank()
+                        Row({ space: 3 }) {
                           SymbolGlyph($r('sys.symbol.trash'))
-                            .fontSize(12)
+                            .fontSize(13)
                             .fontColor([Tokens.dim2])
                           Text('删除')
-                            .fontSize(11)
+                            .fontSize(11.5)
                             .fontColor(Tokens.dim2)
                         }
                         .id('sub_comment_delete_btn_' + c.rpid)
-                        .padding({ top: 4, bottom: 4, left: 4, right: 2 })
+                        .constraintSize({ minHeight: 36 })
+                        .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                        .borderRadius(Tokens.rSm)
                         .alignItems(VerticalAlign.Center)
                         .flexShrink(0)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                         .onClick(() => {
                           Haptics.tap();
                           this.onDeleteSubReply(c, sIdx);
@@ -652,7 +694,7 @@ export struct PlayerSubReplySheetView {
                   .alignItems(HorizontalAlign.Start)
                 }
                 .width('100%')
-                .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+                .padding({ left: 18, right: 18, top: 6, bottom: 4 })
                 .backgroundColor(this.highlightSubRpid !== '' && c.rpid === this.highlightSubRpid ? Tokens.accentSoft : Color.Transparent)
                 .alignItems(VerticalAlign.Top)
                 .parallelGesture(
@@ -862,7 +904,7 @@ export struct PlayerSubReplySheetView {
                               }
                             }
                             .layoutWeight(1)
-                            Text(Format.relativeTime(dc.ctime))
+                            Text(Format.relativeTime(dc.ctime) + (dc.location !== '' ? (' · ' + dc.location.replace('IP属地：', '')) : ''))
                               .fontSize(10.5)
                               .fontColor(Tokens.dim2)
                               .maxLines(1)
@@ -924,14 +966,22 @@ export struct PlayerSubReplySheetView {
                             })
                           }
 
-                          Row({ space: 14 }) {
+                          Row({ space: 4 }) {
                             if (PrefsStore.settings().swapCommentLikeDislike) {
                               Row() {
                                 SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                                  .fontSize(13.5)
+                                  .fontSize(15.5)
                                   .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
                               }
-                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                              .id('dlg_dislike_btn_' + dc.rpid)
+                              .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
+                              .constraintSize({ minWidth: 42, minHeight: 38 })
+                              .padding({ top: 8, bottom: 8, left: 10, right: 10 })
+                              .margin({ left: -8 })
+                              .borderRadius(Tokens.rSm)
+                              .justifyContent(FlexAlign.Center)
+                              .alignItems(VerticalAlign.Center)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                               .onClick(() => {
                                 this.onToggleDialogDislike(dc, dIdx);
                               })
@@ -939,13 +989,21 @@ export struct PlayerSubReplySheetView {
 
                             Row({ space: 4 }) {
                               SymbolGlyph(dc.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                                .fontSize(13.5)
+                                .fontSize(15.5)
                                 .fontColor([dc.isLiked ? Tokens.accent : Tokens.dim2])
                               Text(dc.likeCount > 0 ? Format.count(dc.likeCount) : '赞')
-                                .fontSize(11)
+                                .fontSize(12)
+                                .fontWeight(dc.isLiked ? FontWeight.Medium : FontWeight.Normal)
                                 .fontColor(dc.isLiked ? Tokens.accent : Tokens.dim2)
                             }
-                            .padding({ top: 4, bottom: 4, right: 6 })
+                            .id('dlg_like_btn_' + dc.rpid)
+                            .accessibilityText(dc.isLiked ? '取消点赞' : '点赞对话')
+                            .constraintSize({ minWidth: 50, minHeight: 38 })
+                            .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                            .margin({ left: PrefsStore.settings().swapCommentLikeDislike ? 0 : -8 })
+                            .borderRadius(Tokens.rSm)
+                            .alignItems(VerticalAlign.Center)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                             .onClick(() => {
                               this.onToggleDialogLike(dc, dIdx);
                             })
@@ -953,48 +1011,61 @@ export struct PlayerSubReplySheetView {
                             if (!PrefsStore.settings().swapCommentLikeDislike) {
                               Row() {
                                 SymbolGlyph(dc.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
-                                  .fontSize(13.5)
+                                  .fontSize(15.5)
                                   .fontColor([dc.isDisliked === true ? Tokens.accent : Tokens.dim2])
                               }
-                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
+                              .id('dlg_dislike_btn_' + dc.rpid)
+                              .accessibilityText(dc.isDisliked === true ? '取消点踩' : '点踩对话')
+                              .constraintSize({ minWidth: 42, minHeight: 38 })
+                              .padding({ top: 8, bottom: 8, left: 10, right: 10 })
+                              .borderRadius(Tokens.rSm)
+                              .justifyContent(FlexAlign.Center)
+                              .alignItems(VerticalAlign.Center)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                               .onClick(() => {
                                 this.onToggleDialogDislike(dc, dIdx);
                               })
                             }
 
-                            Text('回复')
-                              .fontSize(11)
-                              .fontColor(Tokens.dim2)
-                              .padding({ top: 4, bottom: 4, left: 2, right: 6 })
-                              .onClick(() => {
-                                Haptics.tap();
-                                this.onSelectReplyTarget(dc);
-                              })
-
-                            if (dc.location !== '') {
-                              Text(dc.location.replace('IP属地：', ''))
-                                .fontSize(10.5)
+                            Row({ space: 4 }) {
+                              SymbolGlyph($r('sys.symbol.message'))
+                                .fontSize(14)
+                                .fontColor([Tokens.dim2])
+                              Text('回复')
+                                .fontSize(12)
                                 .fontColor(Tokens.dim2)
-                                .maxLines(1)
-                                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                                .layoutWeight(1)
-                            } else if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
-                              Blank()
                             }
+                            .id('dlg_reply_btn_' + dc.rpid)
+                            .accessibilityText('回复该对话')
+                            .constraintSize({ minWidth: 62, minHeight: 38 })
+                            .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                            .borderRadius(Tokens.rSm)
+                            .justifyContent(FlexAlign.Center)
+                            .alignItems(VerticalAlign.Center)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                            .onClick(() => {
+                              Haptics.tap();
+                              this.onSelectReplyTarget(dc);
+                              this.focusReplyInput();
+                            })
 
                             if (BiliVideoApi.canDeleteComment(dc, this.ownerMid)) {
-                              Row({ space: 2 }) {
+                              Blank()
+                              Row({ space: 3 }) {
                                 SymbolGlyph($r('sys.symbol.trash'))
-                                  .fontSize(12)
+                                  .fontSize(13)
                                   .fontColor([Tokens.dim2])
                                 Text('删除')
-                                  .fontSize(11)
+                                  .fontSize(11.5)
                                   .fontColor(Tokens.dim2)
                               }
                               .id('dlg_comment_delete_btn_' + dc.rpid)
-                              .padding({ top: 4, bottom: 4, left: 4, right: 2 })
+                              .constraintSize({ minHeight: 36 })
+                              .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                              .borderRadius(Tokens.rSm)
                               .alignItems(VerticalAlign.Center)
                               .flexShrink(0)
+                              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                               .onClick(() => {
                                 Haptics.tap();
                                 this.onDeleteDialogReply(dc, dIdx);
@@ -1008,7 +1079,7 @@ export struct PlayerSubReplySheetView {
                         .alignItems(HorizontalAlign.Start)
                       }
                       .width('100%')
-                      .padding({ left: 18, right: 18, top: 7, bottom: 7 })
+                      .padding({ left: 18, right: 18, top: 6, bottom: 4 })
                       .backgroundColor(this.subDialogAnchorRpid !== '' && dc.rpid === this.subDialogAnchorRpid ? Tokens.accentSoft : Color.Transparent)
                       .alignItems(VerticalAlign.Top)
                       .parallelGesture(

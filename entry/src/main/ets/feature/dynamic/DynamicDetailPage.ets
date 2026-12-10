@@ -803,6 +803,18 @@ export struct DynamicDetailPage {
     });
   }
 
+  private hasDynUpReplied(c: CommentItem): boolean {
+    if (c.upReplied === true) {
+      return true;
+    }
+    for (let i = 0; i < c.subReplies.length; i++) {
+      if (this.isDynUpComment(c.subReplies[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private isLongCommentText(text: string): boolean {
     if (text.length > 160) {
       return true;
@@ -1080,19 +1092,19 @@ export struct DynamicDetailPage {
         if (this.subTarget !== null && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
           Row({ space: 4 }) {
             SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-              .fontSize(14)
+              .fontSize(14.5)
               .fontColor([this.subTarget.isLiked ? Tokens.accent : Tokens.dim])
             Text(this.subTarget.likeCount > 0 ? Format.count(this.subTarget.likeCount) : '赞楼主')
-              .fontSize(11.5)
+              .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.subTarget.isLiked ? Tokens.accent : Tokens.dim)
               .maxLines(1)
           }
           .id('dyn_sub_header_root_like_btn')
           .accessibilityText(this.subTarget.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
-          .height(32)
-          .padding({ left: 10, right: 11 })
-          .borderRadius(16)
+          .height(34)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(Tokens.rPill)
           .backgroundColor(this.subTarget.isLiked ? Tokens.accentSoft : Tokens.surface2)
           .alignItems(VerticalAlign.Center)
           .flexShrink(0)
@@ -1161,6 +1173,9 @@ export struct DynamicDetailPage {
                 },
                 onToggleLike: (_rc: CommentItem) => {
                   this.toggleSubRootLike();
+                },
+                onReplyRoot: (_rc: CommentItem) => {
+                  this.subReplyTarget = null;
                 }
               })
             }
@@ -1300,41 +1315,60 @@ export struct DynamicDetailPage {
                       keyPrefix: 'dsub_' + c.rpid
                     })
                   }
-                  Row({ space: 16 }) {
+                  Row({ space: 4 }) {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                        .fontSize(13.5)
+                        .fontSize(15.5)
                         .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                        .fontSize(11)
+                        .fontSize(12)
+                        .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                     }
-                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .constraintSize({ minWidth: 50, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .margin({ left: -8 })
+                    .borderRadius(Tokens.rSm)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                     .onClick(() => {
                       this.toggleSubReplyLike(c, sIdx);
                     })
 
-                    Text('回复')
-                      .fontSize(11)
-                      .fontColor(Tokens.dim2)
-                      .padding({ top: 4, bottom: 4, left: 4, right: 6 })
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.subReplyTarget = c;
-                      })
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(14)
+                        .fontColor([Tokens.dim2])
+                      Text('回复')
+                        .fontSize(12)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .constraintSize({ minWidth: 62, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .borderRadius(Tokens.rSm)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.subReplyTarget = c;
+                    })
 
                     if (BiliVideoApi.canDeleteComment(c, this.dyn.authorMid)) {
                       Blank()
-                      Row({ space: 2 }) {
+                      Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(12)
+                          .fontSize(13)
                           .fontColor([Tokens.dim2])
                         Text('删除')
-                          .fontSize(11)
+                          .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                       }
-                      .padding({ top: 4, bottom: 4, left: 6, right: 2 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         this.confirmDeleteSubReply(c);
                       })
@@ -2515,7 +2549,7 @@ export struct DynamicDetailPage {
                                 this.commentComposeOpen = true;
                               })
 
-                            if (c.replyCount > 0) {
+                            if (c.replyCount > 0 && !this.hasDynUpReplied(c)) {
                               Row({ space: 2 }) {
                                 Text('共 ' + c.replyCount + ' 条回复')
                                   .fontSize(11.5)
@@ -2549,6 +2583,31 @@ export struct DynamicDetailPage {
                           .width('100%')
                           .alignItems(VerticalAlign.Center)
                           .padding({ top: 4 })
+
+                          if (c.replyCount > 0 && this.hasDynUpReplied(c)) {
+                            Row({ space: 4 }) {
+                              Text(c.replyCount > 1 ? ('UP主等人共 ' + c.replyCount + ' 条回复') : 'UP主共 1 条回复')
+                                .fontSize(11.5)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Tokens.accent)
+                                .maxLines(1)
+                                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                                .flexShrink(1)
+                              SymbolGlyph($r('sys.symbol.chevron_right'))
+                                .fontSize(11)
+                                .fontColor([Tokens.accent])
+                                .flexShrink(0)
+                            }
+                            .padding({ left: 9, right: 8, top: 5, bottom: 5 })
+                            .margin({ top: 2 })
+                            .borderRadius(Tokens.rSm)
+                            .backgroundColor(Tokens.accentSoft)
+                            .alignItems(VerticalAlign.Center)
+                            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                            .onClick(() => {
+                              this.openSubReplies(c);
+                            })
+                          }
                         }
                         .layoutWeight(1)
                         .alignItems(HorizontalAlign.Start)
@@ -2571,7 +2630,7 @@ export struct DynamicDetailPage {
                       this.openSubReplies(c);
                     })
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + (this.isCommentExpanded(c.rpid) ? 'e' : 'c') + '_' + (this.isDynUpComment(c) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasDynUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c, c.rpid) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
                 }
                 .width('100%')
               }

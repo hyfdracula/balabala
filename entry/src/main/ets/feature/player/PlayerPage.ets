@@ -368,6 +368,7 @@ export struct PlayerPage {
   @State private dataSaverHold: boolean = false;
   @State private cellularConfirmHold: boolean = false;
   @State private videoCollapsed: boolean = false;
+  @State private commentPanelHeaderHidden: boolean = false;
   private videoCollapsedKeepWhilePlaying: boolean = false;
   @State @Watch('syncCommentTabLabel') private panelTabs: SegmentOption[] = [
     { id: 'intro', label: '简介' },
@@ -667,6 +668,8 @@ export struct PlayerPage {
   private videoCollapseChangedAt: number = 0;
   private commentCollapseDragAccum: number = 0;
   private commentExpandPullAccum: number = 0;
+  private commentHeaderScrollDownAccum: number = 0;
+  private commentHeaderScrollUpAccum: number = 0;
   private commentScrolledDownAfterCollapse: boolean = false;
   private commentTouchStartX: number = 0;
   private commentTouchStartY: number = 0;
@@ -1069,11 +1072,20 @@ export struct PlayerPage {
     this.syncDualColumnLayoutState();
   }
 
+  private resetCommentPanelHeaderState(): void {
+    this.commentHeaderScrollDownAccum = 0;
+    this.commentHeaderScrollUpAccum = 0;
+    if (this.commentPanelHeaderHidden) {
+      this.commentPanelHeaderHidden = false;
+    }
+  }
+
   private applyActivePanelTab(nextId: string, animateStage: boolean = true): void {
     const prevTab: string = this.activeTab;
     if (prevTab === nextId) {
       return;
     }
+    this.resetCommentPanelHeaderState();
     const willExpandCollapsed: boolean = nextId !== 'comments' && this.videoCollapsed;
     const applyTab = (): void => {
       this.activeTab = nextId;
@@ -1112,8 +1124,16 @@ export struct PlayerPage {
     }
     const idx: number = this.panelTabIndexOf(id);
     if (idx >= 0 && idx < this.panelTabs.length) {
+      const sameCommentsTab: boolean = this.activeTab === 'comments' && this.panelTabs[idx].id === 'comments';
       this.panelSwiperInitIdx = idx;
       this.applyActivePanelTab(this.panelTabs[idx].id, animate);
+      if (sameCommentsTab) {
+        this.resetCommentPanelHeaderState();
+        try {
+          this.commentListScroller.scrollEdge(Edge.Top);
+        } catch (_e) {
+        }
+      }
       try {
         this.panelSwiperCtrl.changeIndex(idx, animate);
       } catch (_e) {
@@ -3392,10 +3412,8 @@ export struct PlayerPage {
 
   /**
    * 评论区排序与快捷操作栏（按热度/按时间、收起视频、记笔记）是否并入评论列表首项随正文滚动：
-   * - 极矮视口（如小折叠 1:1 外屏 / 半高分屏，panelH < 240vp）固定双行顶栏会过度挤压可视区，保留随列表滚动；
-   * - 折叠屏/大屏展开态视频下方双栏（右栏独立评论区）只要非极矮视口，始终吸顶固定在右栏头部，
-   *   避免浏览评论时想切排序、收起/展开视频或记笔记必须先滑回顶部；
-   * - 其余单栏短屏（如 Pura X / Pura X Max 外屏）延续原随列表滚动策略。
+   * - 折叠屏/大屏展开态视频下方双栏（右栏独立评论区）只要非极矮视口，吸顶固定在右栏头部（#221）；
+   * - 单栏竖屏直板机、短外屏与左右分栏均纳入评论列表首项随正文自然滚出，避免下滑浏览评论时顶部功能按钮常驻遮挡视野（#237）。
    */
   private shouldUseScrollableCommentSortBar(): boolean {
     if (this.isCompactPanelHeight()) {
@@ -3404,7 +3422,7 @@ export struct PlayerPage {
     if (this.isBottomDualColumnPanel()) {
       return false;
     }
-    return this.isShortCommentViewport();
+    return true;
   }
 
   private relatedGridCols(): number {
@@ -3599,6 +3617,24 @@ export struct PlayerPage {
     }
     this.ensureAutoHideArmedIfNeeded();
     const fromTop: number = this.commentListScrolledFromTop();
+    // 信息区沉浸光感单栏评论模式：下滑浏览评论时自动收起顶部悬浮胶囊行避免遮挡视野，上滑或回顶立即恢复（双栏保持固定）
+    if (this.isPlayerPanelImmersiveActive() && !this.isBottomDualColumnPanel() && this.activeTab === 'comments') {
+      if (fromTop <= 16) {
+        this.resetCommentPanelHeaderState();
+      } else if (scrollOffset > 0.5) {
+        this.commentHeaderScrollUpAccum = 0;
+        this.commentHeaderScrollDownAccum += scrollOffset;
+        if (!this.commentPanelHeaderHidden && fromTop > 40 && this.commentHeaderScrollDownAccum >= 24) {
+          this.commentPanelHeaderHidden = true;
+        }
+      } else if (scrollOffset < -0.5) {
+        this.commentHeaderScrollDownAccum = 0;
+        this.commentHeaderScrollUpAccum += -scrollOffset;
+        if (this.commentPanelHeaderHidden && this.commentHeaderScrollUpAccum >= 16) {
+          this.commentPanelHeaderHidden = false;
+        }
+      }
+    }
     if (this.videoCollapsed && scrollSource === ScrollSource.DRAG && fromTop > 80) {
       this.commentScrolledDownAfterCollapse = true;
     }
@@ -3624,6 +3660,7 @@ export struct PlayerPage {
   }
 
   private handleCommentReachStart(): void {
+    this.resetCommentPanelHeaderState();
     if (!this.videoCollapsed || !this.commentScrolledDownAfterCollapse) {
       return;
     }
@@ -5854,7 +5891,15 @@ export struct PlayerPage {
         nextSubs = mapped;
       }
     }
-    if (nextIsUp === c.isUpOwner && !subsChanged) {
+    let subHasUp: boolean = false;
+    for (let i = 0; i < nextSubs.length; i++) {
+      if (nextSubs[i].isUpOwner) {
+        subHasUp = true;
+        break;
+      }
+    }
+    const nextUpReplied: boolean = c.upReplied === true || subHasUp;
+    if (nextIsUp === c.isUpOwner && !subsChanged && nextUpReplied === (c.upReplied === true)) {
       return c;
     }
     return {
@@ -5864,7 +5909,7 @@ export struct PlayerPage {
       isLiked: c.isLiked, isDisliked: c.isDisliked, ctime: c.ctime,
       location: c.location, isTop: c.isTop, isUpOwner: nextIsUp,
       subReplies: nextSubs, isGoods: c.isGoods, images: c.images, jumpLinks: c.jumpLinks,
-      upLiked: c.upLiked, upReplied: c.upReplied,
+      upLiked: c.upLiked, upReplied: nextUpReplied,
       sign: c.sign, vipStatus: c.vipStatus, officialVerify: c.officialVerify,
       aiBotScore: nextIsUp ? undefined : c.aiBotScore,
       aiBotReason: nextIsUp ? undefined : c.aiBotReason,
@@ -5917,6 +5962,7 @@ export struct PlayerPage {
   private async loadVideoComments(cmtOid: string, mode: number, sessionSeq: number): Promise<void> {
     const cleanOid: string = cmtOid.trim();
     const reqSeq: number = ++this.commentReqSeq;
+    this.resetCommentPanelHeaderState();
     this.lastCommentLoadMoreErrAt = 0;
     this.commentPage = 1;
     this.commentHasMore = true;
@@ -6048,6 +6094,7 @@ export struct PlayerPage {
 
   private async reloadComments(mode: number): Promise<void> {
     this.commentSortMode = mode;
+    this.resetCommentPanelHeaderState();
     const cmtOid: string = this.resolveCommentOid(this.currentBvid);
     await this.loadVideoComments(cmtOid, mode, this.videoSessionSeq);
   }
@@ -11258,7 +11305,7 @@ export struct PlayerPage {
     };
   }
 
-  private cloneCommentWithReplyDelta(cur: CommentItem, delta: number, removeSubRpid: string = ''): CommentItem {
+  private cloneCommentWithReplyDelta(cur: CommentItem, delta: number, removeSubRpid: string = '', markUpReplied: boolean = false): CommentItem {
     const nextSubs: CommentItem[] = removeSubRpid !== ''
       ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
       : cur.subReplies;
@@ -11269,22 +11316,22 @@ export struct PlayerPage {
       replyCount: Math.max(0, cur.replyCount + delta), isLiked: cur.isLiked, isDisliked: cur.isDisliked, ctime: cur.ctime,
       location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
       subReplies: nextSubs, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-      upLiked: cur.upLiked, upReplied: cur.upReplied,
+      upLiked: cur.upLiked, upReplied: markUpReplied ? true : cur.upReplied,
       sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
       aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
       rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
     };
   }
 
-  private adjustMainCommentReplyCount(rootRpid: string, delta: number, removeSubRpid: string = ''): void {
+  private adjustMainCommentReplyCount(rootRpid: string, delta: number, removeSubRpid: string = '', markUpReplied: boolean = false): void {
     if (this.subRoot !== null && this.subRoot.rpid === rootRpid) {
-      this.subRoot = this.cloneCommentWithReplyDelta(this.subRoot, delta, removeSubRpid);
+      this.subRoot = this.cloneCommentWithReplyDelta(this.subRoot, delta, removeSubRpid, markUpReplied);
     }
     let changed: boolean = false;
     const nextMain: CommentItem[] = this.comments.slice();
     for (let i = 0; i < nextMain.length; i++) {
       if (nextMain[i].rpid === rootRpid) {
-        nextMain[i] = this.cloneCommentWithReplyDelta(nextMain[i], delta, removeSubRpid);
+        nextMain[i] = this.cloneCommentWithReplyDelta(nextMain[i], delta, removeSubRpid, markUpReplied);
         changed = true;
         break;
       }
@@ -11630,17 +11677,18 @@ export struct PlayerPage {
       return;
     }
     const nextDis: boolean = c.isDisliked !== true;
+    const likeDelta: number = (nextDis && c.isLiked) ? -1 : 0;
     Haptics.tick();
     void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
       if (ok) {
-        this.syncVoteToSubAndDialog(c.rpid, nextDis ? false : c.isLiked, nextDis, 0);
+        this.syncVoteToSubAndDialog(c.rpid, nextDis ? false : c.isLiked, nextDis, likeDelta);
       } else {
         Toast.err('操作失败，请稍后重试');
       }
     });
   }
 
-  private toggleSubReplyLike(c: CommentItem, sIdx: number): void {
+  private toggleSubReplyLike(c: CommentItem, _sIdx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可点赞评论');
       return;
@@ -11649,33 +11697,24 @@ export struct PlayerPage {
     Haptics.tap();
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
       if (ok) {
-        const arr: CommentItem[] = this.subReplies.slice();
-        if (sIdx >= 0 && sIdx < arr.length) {
-          const cur: CommentItem = arr[sIdx];
-          arr[sIdx] = this.cloneCommentWithVote(cur, nextLike, false, Math.max(0, cur.likeCount + (nextLike ? 1 : -1)));
-          this.subReplies = arr;
-        }
+        this.syncVoteToSubAndDialog(c.rpid, nextLike, false, nextLike ? 1 : -1);
       } else {
         Toast.err('点赞失败，请检查登录状态');
       }
     });
   }
 
-  private toggleSubReplyDislike(c: CommentItem, sIdx: number): void {
+  private toggleSubReplyDislike(c: CommentItem, _sIdx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可操作');
       return;
     }
     const nextDis: boolean = c.isDisliked !== true;
+    const likeDelta: number = (nextDis && c.isLiked) ? -1 : 0;
     Haptics.tick();
     void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
       if (ok) {
-        const arr: CommentItem[] = this.subReplies.slice();
-        if (sIdx >= 0 && sIdx < arr.length) {
-          const cur: CommentItem = arr[sIdx];
-          arr[sIdx] = this.cloneCommentWithVote(cur, nextDis ? false : cur.isLiked, nextDis, cur.likeCount);
-          this.subReplies = arr;
-        }
+        this.syncVoteToSubAndDialog(c.rpid, nextDis ? false : c.isLiked, nextDis, likeDelta);
       } else {
         Toast.err('操作失败，请稍后重试');
       }
@@ -11927,7 +11966,7 @@ export struct PlayerPage {
         this.subReplyPics = [];
         this.subReplyTarget = null;
         this.subEmoteOpen = false;
-        this.adjustMainCommentReplyCount(root.rpid, 1);
+        this.adjustMainCommentReplyCount(root.rpid, 1, '', posted !== null && this.isUpComment(posted));
         Haptics.success();
         Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
         void BiliVideoApi.fetchSubComments(
@@ -12083,6 +12122,9 @@ export struct PlayerPage {
       },
       onToggleRootDislike: () => {
         this.toggleSubRootDislike();
+      },
+      onReplyRoot: () => {
+        this.subReplyTarget = null;
       },
       onToggleLike: (c: CommentItem, idx: number) => {
         this.toggleSubReplyLike(c, idx);
@@ -14391,6 +14433,14 @@ export struct PlayerPage {
     return this.playerPanelImmersive && this.hdsOn && this.materialQuality !== 'smooth';
   }
 
+  /** 沉浸光感单栏评论区下滑时自动隐藏悬浮顶栏，避免顶部功能胶囊跟随遮挡视野 */
+  private isPlayerPanelHeaderHidden(): boolean {
+    return this.isPlayerPanelImmersiveActive() &&
+      !this.isBottomDualColumnPanel() &&
+      this.activeTab === 'comments' &&
+      this.commentPanelHeaderHidden;
+  }
+
   private commentTabLabel(): string {
     if (this.commentClosed) {
       return '评论';
@@ -15400,6 +15450,8 @@ export struct PlayerPage {
       onListScrollStop: () => {
         this.commentCollapseDragAccum = 0;
         this.commentExpandPullAccum = 0;
+        this.commentHeaderScrollDownAccum = 0;
+        this.commentHeaderScrollUpAccum = 0;
       }
     })
   }
@@ -18101,6 +18153,7 @@ export struct PlayerPage {
                 FloatingBarSpec.titleOpts()
               )
               .hideBackButton(true)
+              .hideTitleBar(this.isPlayerPanelHeaderHidden(), true)
               .hideToolBar(true)
               .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
               .width('100%')

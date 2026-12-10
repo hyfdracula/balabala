@@ -720,6 +720,19 @@ export struct ArticleDetailPage {
     });
   }
 
+  private hasArticleUpReplied(c: CommentItem): boolean {
+    if (c.upReplied === true) {
+      return true;
+    }
+    for (let i = 0; i < c.subReplies.length; i++) {
+      const sr: CommentItem = c.subReplies[i];
+      if (sr.isUpOwner || (this.authorMid > 0 && sr.mid > 0 && sr.mid === this.authorMid)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private toggleSubReplyLike(c: CommentItem, idx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号后再点赞');
@@ -1023,6 +1036,9 @@ export struct ArticleDetailPage {
                 },
                 onToggleLike: (_rc: CommentItem) => {
                   this.toggleSubRootLike();
+                },
+                onReplyRoot: (_rc: CommentItem) => {
+                  this.subReplyTarget = null;
                 }
               })
             }
@@ -1111,41 +1127,60 @@ export struct ArticleDetailPage {
                       keyPrefix: 'asub_' + c.rpid
                     })
                   }
-                  Row({ space: 16 }) {
+                  Row({ space: 4 }) {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                        .fontSize(13.5)
+                        .fontSize(15.5)
                         .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                        .fontSize(11)
+                        .fontSize(12)
+                        .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                     }
-                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .constraintSize({ minWidth: 50, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .margin({ left: -8 })
+                    .borderRadius(Tokens.rSm)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                     .onClick(() => {
                       this.toggleSubReplyLike(c, sIdx);
                     })
 
-                    Text('回复')
-                      .fontSize(11)
-                      .fontColor(Tokens.dim2)
-                      .padding({ top: 4, bottom: 4, left: 4, right: 6 })
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.subReplyTarget = c;
-                      })
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(14)
+                        .fontColor([Tokens.dim2])
+                      Text('回复')
+                        .fontSize(12)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .constraintSize({ minWidth: 62, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .borderRadius(Tokens.rSm)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.subReplyTarget = c;
+                    })
 
                     if (BiliVideoApi.canDeleteComment(c, this.authorMid)) {
                       Blank()
-                      Row({ space: 2 }) {
+                      Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(12)
+                          .fontSize(13)
                           .fontColor([Tokens.dim2])
                         Text('删除')
-                          .fontSize(11)
+                          .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                       }
-                      .padding({ top: 4, bottom: 4, left: 6, right: 2 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         this.confirmDeleteSubReply(c);
                       })
@@ -1683,7 +1718,7 @@ export struct ArticleDetailPage {
                               this.openSubReplies(c);
                             })
 
-                          if (c.replyCount > 0) {
+                          if (c.replyCount > 0 && !this.hasArticleUpReplied(c)) {
                             Row({ space: 2 }) {
                               Text('共 ' + c.replyCount + ' 条回复')
                                 .fontSize(11.5)
@@ -1717,6 +1752,30 @@ export struct ArticleDetailPage {
                         }
                         .width('100%')
                         .alignItems(VerticalAlign.Center)
+
+                        if (c.replyCount > 0 && this.hasArticleUpReplied(c)) {
+                          Row({ space: 4 }) {
+                            Text(c.replyCount > 1 ? ('UP主等人共 ' + c.replyCount + ' 条回复') : 'UP主共 1 条回复')
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.accent)
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .flexShrink(1)
+                            SymbolGlyph($r('sys.symbol.chevron_right'))
+                              .fontSize(11)
+                              .fontColor([Tokens.accent])
+                              .flexShrink(0)
+                          }
+                          .padding({ left: 9, right: 8, top: 5, bottom: 5 })
+                          .borderRadius(Tokens.rSm)
+                          .backgroundColor(Tokens.accentSoft)
+                          .alignItems(VerticalAlign.Center)
+                          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                          .onClick(() => {
+                            this.openSubReplies(c);
+                          })
+                        }
                       }
                       .layoutWeight(1)
                       .alignItems(HorizontalAlign.Start)
@@ -1737,7 +1796,7 @@ export struct ArticleDetailPage {
                       this.openSubReplies(c);
                     })
                     }
-                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
+                  }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + c.replyCount + '_' + ((c.isUpOwner || (this.authorMid > 0 && c.mid > 0 && c.mid === this.authorMid)) ? 'u' : '') + (c.upLiked === true ? 'l' : '') + (this.hasArticleUpReplied(c) ? 'r' : '') + '_' + (this.highlightMainRpid === c.rpid ? 'hl' : '') + '_' + this.aiCommentFilterMode + '_' + (this.isAiFolded(c) ? ('af' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0) + (c.aiBotReason ?? '')) : (AiCommentGuard.shouldShowAiTag(c, this.aiCommentFilterMode, this.aiCommentThreshold) ? ('at' + (c.aiBotRuleHit === true ? 'r' : '') + (c.aiBotScore ?? 0)) : 'an')))
                   }
                   .width('100%')
                   .opacity(this.commentsLoading ? 0.45 : 1)

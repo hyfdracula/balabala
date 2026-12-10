@@ -4269,6 +4269,9 @@ export struct MessagesPage {
               },
               onToggleLike: (_rc: CommentItem) => {
                 this.toggleThreadRootLike();
+              },
+              onReplyRoot: (_rc: CommentItem) => {
+                this.threadReplyTarget = null;
               }
             })
           }
@@ -4354,41 +4357,60 @@ export struct MessagesPage {
                       keyPrefix: 'msg_sub_' + c.rpid
                     })
                   }
-                  Row({ space: 16 }) {
+                  Row({ space: 4 }) {
                     Row({ space: 4 }) {
                       SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                        .fontSize(13.5)
+                        .fontSize(15.5)
                         .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
                       Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
-                        .fontSize(11)
+                        .fontSize(12)
+                        .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
                     }
-                    .padding({ top: 4, bottom: 4, right: 6 })
+                    .constraintSize({ minWidth: 50, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .margin({ left: -8 })
+                    .borderRadius(Tokens.rSm)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                     .onClick(() => {
                       this.toggleThreadReplyLike(c, idx);
                     })
 
-                    Text('回复')
-                      .fontSize(11)
-                      .fontColor(Tokens.dim2)
-                      .padding({ top: 4, bottom: 4, left: 4, right: 6 })
-                      .onClick(() => {
-                        Haptics.tap();
-                        this.threadReplyTarget = c;
-                      })
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(14)
+                        .fontColor([Tokens.dim2])
+                      Text('回复')
+                        .fontSize(12)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .constraintSize({ minWidth: 62, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .borderRadius(Tokens.rSm)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.threadReplyTarget = c;
+                    })
 
                     if (BiliVideoApi.canDeleteComment(c, 0)) {
                       Blank()
-                      Row({ space: 2 }) {
+                      Row({ space: 3 }) {
                         SymbolGlyph($r('sys.symbol.trash'))
-                          .fontSize(12)
+                          .fontSize(13)
                           .fontColor([Tokens.dim2])
                         Text('删除')
-                          .fontSize(11)
+                          .fontSize(11.5)
                           .fontColor(Tokens.dim2)
                       }
-                      .padding({ top: 4, bottom: 4, left: 6, right: 2 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .borderRadius(Tokens.rSm)
                       .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                       .onClick(() => {
                         Haptics.tap();
                         AppCtx.confirm('删除回复', '确定要删除这条回复吗？删除后无法恢复。', '删除', () => {

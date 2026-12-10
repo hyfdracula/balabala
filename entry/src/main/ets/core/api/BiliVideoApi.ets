@@ -545,8 +545,21 @@ function parseCommentObj(
     }
   }
 
+  const subEntryText: string = replyCtrl !== null ? asStr(replyCtrl['sub_reply_entry_text']) : '';
+  const ctrlUpReply: boolean = replyCtrl !== null &&
+    (replyCtrl['up_reply'] === true || asNum(replyCtrl['up_reply']) === 1 || subEntryText.indexOf('UP') >= 0);
+  let subHasUpOwner: boolean = false;
+  for (let i = 0; i < subs.length; i++) {
+    if (subs[i].isUpOwner) {
+      subHasUpOwner = true;
+      break;
+    }
+  }
   const upLiked: boolean = (upAction !== null && (upAction['like'] === true || asNum(upAction['like']) === 1)) || cardUpLiked;
-  const upReplied: boolean = upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1);
+  const upReplied: boolean =
+    (upAction !== null && (upAction['reply'] === true || asNum(upAction['reply']) === 1)) ||
+    ctrlUpReply ||
+    subHasUpOwner;
   const isUpOwner: boolean = commentMidStr !== '' && upMidSet.has(commentMidStr);
   const isTopEffective: boolean = isTop || (replyCtrl !== null && replyCtrl['is_up_top'] === true);
   const sign: string = member !== null ? asStr(member['sign']) : '';
