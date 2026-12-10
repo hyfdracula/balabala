@@ -2025,6 +2025,14 @@ export struct SettingsGesturePage {
                 onTap: () => { this.openSheet('dblTap'); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                title: '双击暂停不呼出控制栏',
+                subtitle: '双击暂停或续播时不呼出控制栏、侧边按钮与中央暂停键（单击仍可唤出）',
+                isOn: this.cfg.doubleTapSilentPause,
+                disabled: this.cfg.doubleTapAction === 'none',
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.doubleTapSilentPause = v; }, false); }
+              })
+              SettingsDivider()
               SettingsLinkRow({
                 title: '双击快进/快退时长',
                 subtitle: '三区双击时左右两侧快退/快进的秒数',
@@ -2247,6 +2255,7 @@ export struct SettingsGesturePage {
               Text('单击画面：显示控制栏（3.6 秒后自动收起）').fontSize(12).fontColor(Tokens.dim)
               Text('双击画面：' + optLabel(DBL_TAP_OPTS, this.cfg.doubleTapAction)
                 + (this.cfg.doubleTapAction === 'seek_10' ? ('（±' + this.cfg.doubleTapSeekSec + 's' + (this.cfg.doubleTapStackSeek ? ' · 连续累加' : '') + '）') : '')
+                + (this.cfg.doubleTapAction !== 'none' && this.cfg.doubleTapSilentPause ? ' · 静默暂停' : '')
                 + '（直播不响应）').fontSize(12).fontColor(Tokens.dim)
               Text('横向滑动：' + (this.cfg.slideSeekOn
                 ? ('调节播放进度（整宽 = ' + optLabel(SEEK_RANGE_OPTS, this.cfg.slideSeekRange) + (this.cfg.slideSeekCancelUp ? ' · 上滑可取消' : '') + '）')

@@ -203,6 +203,8 @@ export struct PlayerPage {
   @StorageLink('playerPanelImmersive') playerPanelImmersive: boolean = false;
   @StorageLink('playerControlsImmersive') playerControlsImmersive: boolean = PrefsStore.settings().playerControlsImmersive;
   @StorageLink('playerBottomDualColumn') @Watch('onBottomDualColumnChange') playerBottomDualColumn: boolean = PrefsStore.settings().playerBottomDualColumn;
+  @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
+  @StorageLink('doubleTapSilentPause') doubleTapSilentPause: boolean = PrefsStore.settings().doubleTapSilentPause;
   @StorageLink('hiddenBottomProgress') hiddenBottomProgress: boolean = PrefsStore.settings().hiddenBottomProgress;
   @StorageLink('hidePlayerProgressBar') hidePlayerProgressBar: boolean = PrefsStore.settings().hidePlayerProgressBar;
   @StorageLink('portraitFsProgressPos') portraitFsProgressPos: string = PrefsStore.settings().portraitFsProgressPos;
@@ -246,6 +248,7 @@ export struct PlayerPage {
   @State private panelWinW: number = Adaptive.currentWidthVp();
   @State private panelWinH: number = Adaptive.currentHeightVp();
   @State private controlsVisible: boolean = true;
+  @State private silentPausedByDoubleTap: boolean = false;
   @State private aspectMode: string = 'fit'; // 'fit' | 'fill' | 'stretch' | '16:9' | '4:3' | '1:1'
   @State private stageW: number = 390;
   @State private stageH: number = 220;
@@ -1316,6 +1319,7 @@ export struct PlayerPage {
         }
         this.isPlaying = st === 'playing';
         if (st === 'playing') {
+          this.silentPausedByDoubleTap = false;
           this.switchingVideoSession = false;
           this.firstFrameReady = true;
           this.isBuffering = false;
@@ -1391,6 +1395,7 @@ export struct PlayerPage {
       },
       onCompleted: () => {
         this.isPlaying = false;
+        this.silentPausedByDoubleTap = false;
         this.controlsVisible = true;
         this.syncKeepScreenOnState(false);
         // 直播流严禁执行单集循环 seek(0)，偶发断流 EOS 自动拉最新线路重连（最多 2 次）
@@ -2131,12 +2136,13 @@ export struct PlayerPage {
    * - 以 UI 当前所见态（或强制播放意图）驱动显式 play() / pause()，杜绝音频打断/恢复竞态导致的 UI 与原生状态反相（点播放反被暂停）；
    * - 当底层播放器无源或已失效导致 play() 返回 false 时，自动重载当前视频/番剧/直播会话恢复播放。
    */
-  private handleUserPlayPause(forcePlay: boolean = false): void {
+  private handleUserPlayPause(forcePlay: boolean = false, silentPause: boolean = false): void {
     if (this.avCtrl === null) {
       return;
     }
     const wantPlay: boolean = forcePlay || !this.isPlaying;
     if (wantPlay) {
+      this.silentPausedByDoubleTap = false;
       if (this.videoCollapsed) {
         this.setVideoCollapsed(false, true);
       }
@@ -2154,6 +2160,7 @@ export struct PlayerPage {
         }
       }
     } else {
+      this.silentPausedByDoubleTap = silentPause;
       this.avCtrl.pause();
     }
   }
@@ -6823,6 +6830,7 @@ export struct PlayerPage {
     overrideStartMs: number = -1
   ): Promise<void> {
     const sessionSeq: number = ++this.videoSessionSeq;
+    this.silentPausedByDoubleTap = false;
     const adoptingLive: boolean = this.adoptedFromInAppPip;
     this.adoptedFromInAppPip = false;
     this.clearPendingSecondaryLoads();
@@ -7695,6 +7703,7 @@ export struct PlayerPage {
     this.adoptedFromInAppPip = false;
     this.suppressCloudResume = forceStartZero || overrideResumeMs >= 0;
     const sessionSeq: number = ++this.videoSessionSeq;
+    this.silentPausedByDoubleTap = false;
     this.clearPendingSecondaryLoads();
     this.currentBvid = bvid;
     const resolvedAidInit: number = preferredAid > 0
@@ -12411,6 +12420,12 @@ export struct PlayerPage {
     .flexShrink(0)
   }
 
+  private shouldShowCenterPlayOrb(): boolean {
+    return !this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
+      !this.dataSaverHold && !this.cellularConfirmHold &&
+      this.centerPlayBtn && !(this.silentPausedByDoubleTap && this.doubleTapSilentPause && !this.controlsVisible);
+  }
+
   @Builder
   playerCenterPlayOrb(inScope: boolean) {
     Stack({ alignContent: Alignment.Center }) {
@@ -15224,9 +15239,24 @@ export struct PlayerPage {
                           return;
                         }
                       }
-                      this.handleUserPlayPause(false);
-                      this.controlsVisible = true;
-                      this.scheduleAutoHideControls();
+                      const wantPause: boolean = this.isPlaying;
+                      if (cfg.doubleTapSilentPause) {
+                        if (wantPause) {
+                          this.clearHideTimer();
+                          this.clearFsControlsRevealTimer();
+                          this.controlsVisible = false;
+                          this.handleUserPlayPause(false, true);
+                        } else {
+                          this.handleUserPlayPause(false, false);
+                          if (this.controlsVisible) {
+                            this.scheduleAutoHideControls();
+                          }
+                        }
+                      } else {
+                        this.handleUserPlayPause(false, false);
+                        this.controlsVisible = true;
+                        this.scheduleAutoHideControls();
+                      }
                     }),
                   TapGesture({ count: 1 })
                     .onAction((e: GestureEvent) => {
@@ -15744,9 +15774,8 @@ export struct PlayerPage {
             .backgroundColor('#BF000000')
           }
 
-          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮」控制；听视频模式隐藏以免遮挡专辑封面）
-          if (!this.isPlaying && !this.isBuffering && this.playError === '' && !this.audioOnlyMode &&
-            !this.dataSaverHold && !this.cellularConfirmHold && PrefsStore.settings().centerPlayBtn) {
+          // 暂停时的中央大播放按钮（受「手势操控 / 中央播放按钮」及「双击暂停不呼出控制栏」控制；听视频模式隐藏以免遮挡专辑封面）
+          if (this.shouldShowCenterPlayOrb()) {
             if (this.useNativeVideoCtrlGlass()) {
               WithTheme({ colorMode: ThemeColorMode.DARK }) {
                 Tabs({ barPosition: BarPosition.End }) {
@@ -17580,6 +17609,9 @@ export struct PlayerPage {
         }
         const st: string = this.avCtrl.getState();
         this.isPlaying = st === 'playing';
+        if (st === 'playing') {
+          this.silentPausedByDoubleTap = false;
+        }
         if (st === 'paused' || st === 'prepared' || st === 'stopped') {
           this.isBuffering = false;
         }

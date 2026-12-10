@@ -296,6 +296,7 @@ export interface AppSettings {
   // 手势操控
   gesturePreset: string; // 'bili' | 'piliplus' | 'pilinara' | 'bilipai' | 'biliyou' | 'youtube' | 'onehand' | 'speed3x' | 'minimal' | 'custom'
   doubleTapAction: string; // 'play_pause' | 'seek_10' | 'none'
+  doubleTapSilentPause: boolean; // 双击暂停/续播时不呼出控制栏、侧边按钮与中央暂停键
   doubleTapStackSeek: boolean; // 连续双击累加快进/快退（-10s -> -20s -> -30s）
   slideSeekOn: boolean;
   slideSeekRange: string; // 'full' | '60' | '90' | '180'
@@ -581,6 +582,7 @@ export function defaultAppSettings(): AppSettings {
 
     gesturePreset: 'bili',
     doubleTapAction: 'play_pause',
+    doubleTapSilentPause: false,
     doubleTapStackSeek: true,
     slideSeekOn: true,
     slideSeekRange: 'full',
@@ -1545,6 +1547,7 @@ export class PrefsStore {
 
         out.gesturePreset = mergeStr('gesturePreset', def.gesturePreset);
         out.doubleTapAction = mergeStr('doubleTapAction', def.doubleTapAction);
+        out.doubleTapSilentPause = mergeBool('doubleTapSilentPause', def.doubleTapSilentPause);
         out.doubleTapStackSeek = mergeBool('doubleTapStackSeek', def.doubleTapStackSeek);
         out.slideSeekOn = mergeBool('slideSeekOn', def.slideSeekOn);
         out.slideSeekRange = mergeStr('slideSeekRange', def.slideSeekRange);
@@ -2064,6 +2067,8 @@ export class PrefsStore {
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);
+    AppStorage.setOrCreate('centerPlayBtn', cfg.centerPlayBtn);
+    AppStorage.setOrCreate('doubleTapSilentPause', cfg.doubleTapSilentPause);
     AppStorage.setOrCreate('hiddenBottomProgress', cfg.hiddenBottomProgress);
     AppStorage.setOrCreate('hidePlayerProgressBar', cfg.hidePlayerProgressBar);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
