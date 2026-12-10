@@ -21,6 +21,19 @@ import {
   normalizeFontScale,
   normalizeUiScale
 } from '../../common/DisplayScale';
+import {
+  DEFAULT_DOCK_CAPSULE_ITEMS,
+  DEFAULT_DOCK_SLOT_ORDER,
+  DOCK_ALIGN_DEFAULT,
+  DOCK_SEARCH_POS_DEFAULT,
+  DOCK_STORY_POS_DEFAULT,
+  DockCustomSnapshot,
+  normalizeDockBarAlign,
+  normalizeDockCapsuleItems,
+  normalizeDockSearchPos,
+  normalizeDockSlotOrder,
+  normalizeDockStoryPos
+} from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { DOCK_GLASS_STRENGTH_DEFAULT, normalizeDockGlassStrength } from '../../common/Mat';
 import { MOTION_CLASSIC, MOTION_VIVID, Motion } from '../../common/Motion';
@@ -219,7 +232,7 @@ export function defaultHomeFilterConfig(): HomeFilterConfig {
   };
 }
 
-export interface AppSettings {
+export interface AppSettings extends DockCustomSnapshot {
   // 外观
   themeMode: string; // 'auto' | 'light' | 'dark'
   pureBlackDark: boolean; // AMOLED 纯黑深色模式（对齐 PiliNara）
@@ -239,6 +252,13 @@ export interface AppSettings {
   dockWidth: string; // 'auto' | 'standard' | 'compact' | 'mini'
   dockLayout: string; // 'center' | 'split'
   dockAutoHide: boolean;
+  dockCustomOn: boolean; // 导航栏自定义总开关（默认关闭，保持原有布局与交互）
+  dockSearchPos: string; // 'dock_orb' | 'top_bar' | 'both' | 'dock_tab' | 'hidden'
+  dockStoryPos: string; // 'hidden' | 'dock_orb' | 'dock_tab'
+  dockBarAlign: string; // 'center' | 'right' | 'left' | 'split'
+  dockCapsuleItems: string[]; // 主导航胶囊内按键显隐与从左到右顺序
+  dockSlotOrder: string[]; // 底栏浮岛（capsule / story / search）从左到右顺序
+  dockCustomSmartGrip: boolean; // 自定义导航栏启用时是否随智感握姿左右镜像
   defaultStartTab: number; // 0 首页 | 1 动态 | 2 我的（对齐 PiliNara）
   defaultHomeTab: string; // 'rcmd' | 'hot' | 'bangumi' | 'rank' | 'live'
   upSpaceDefaultTab: string; // 'videos' | 'dynamics'
@@ -530,6 +550,13 @@ export function defaultAppSettings(): AppSettings {
     dockWidth: 'auto',
     dockLayout: 'center',
     dockAutoHide: false,
+    dockCustomOn: false,
+    dockSearchPos: DOCK_SEARCH_POS_DEFAULT,
+    dockStoryPos: DOCK_STORY_POS_DEFAULT,
+    dockBarAlign: DOCK_ALIGN_DEFAULT,
+    dockCapsuleItems: DEFAULT_DOCK_CAPSULE_ITEMS.slice(),
+    dockSlotOrder: DEFAULT_DOCK_SLOT_ORDER.slice(),
+    dockCustomSmartGrip: false,
     defaultStartTab: 0,
     defaultHomeTab: 'rcmd',
     upSpaceDefaultTab: 'videos',
@@ -1652,6 +1679,46 @@ export class PrefsStore {
         out.storyEntryOn = mergeBool('storyEntryOn', def.storyEntryOn);
         out.swapSearchStoryBtn = mergeBool('swapSearchStoryBtn', def.swapSearchStoryBtn);
         out.listenEntryOn = mergeBool('listenEntryOn', def.listenEntryOn);
+        out.dockCustomOn = mergeBool('dockCustomOn', def.dockCustomOn);
+        out.dockSearchPos = normalizeDockSearchPos(mergeStr('dockSearchPos', def.dockSearchPos));
+        const hasDockStoryPos: boolean = typeof parsed['dockStoryPos'] === 'string';
+        out.dockStoryPos = hasDockStoryPos
+          ? normalizeDockStoryPos(mergeStr('dockStoryPos', def.dockStoryPos))
+          : (out.storyEntryOn ? 'dock_orb' : 'hidden');
+        const hasDockBarAlign: boolean = typeof parsed['dockBarAlign'] === 'string';
+        out.dockBarAlign = hasDockBarAlign
+          ? normalizeDockBarAlign(mergeStr('dockBarAlign', def.dockBarAlign))
+          : (out.dockLayout === 'split' ? 'split' : 'center');
+        const rawDockCapsule = parsed['dockCapsuleItems'];
+        if (Array.isArray(rawDockCapsule)) {
+          const capIds: string[] = [];
+          for (let i = 0; i < rawDockCapsule.length; i++) {
+            capIds.push(String(rawDockCapsule[i] ?? ''));
+          }
+          out.dockCapsuleItems = normalizeDockCapsuleItems(capIds, out.dockSearchPos, out.dockStoryPos);
+        } else {
+          const initCaps: string[] = out.listenEntryOn
+            ? ['home', 'dynamic', 'listen', 'mine']
+            : ['home', 'dynamic', 'mine'];
+          out.dockCapsuleItems = normalizeDockCapsuleItems(initCaps, out.dockSearchPos, out.dockStoryPos);
+        }
+        const rawDockSlots = parsed['dockSlotOrder'];
+        if (Array.isArray(rawDockSlots)) {
+          const slotIds: string[] = [];
+          for (let i = 0; i < rawDockSlots.length; i++) {
+            slotIds.push(String(rawDockSlots[i] ?? ''));
+          }
+          out.dockSlotOrder = normalizeDockSlotOrder(slotIds);
+        } else {
+          out.dockSlotOrder = out.swapSearchStoryBtn
+            ? ['capsule', 'search', 'story']
+            : DEFAULT_DOCK_SLOT_ORDER.slice();
+        }
+        out.dockCustomSmartGrip = mergeBool('dockCustomSmartGrip', def.dockCustomSmartGrip);
+        if (out.dockCustomOn) {
+          out.listenEntryOn = out.dockCapsuleItems.indexOf('listen') >= 0;
+          out.storyEntryOn = out.dockStoryPos !== 'hidden';
+        }
         out.audioQualityPref = Math.max(0, Math.floor(mergeNum('audioQualityPref', def.audioQualityPref)));
         // 统一「竖屏视频直进 Story 沉浸刷」与「Story 视频自动竖屏连刷」为单一配置源 storyAutoVertical，
         // 兼容旧版两处独立配置：若旧版仅存 autoStoryForPortraitVideo 或曾单独开启过该项，则平滑继承并双向同步。
@@ -2035,6 +2102,18 @@ export class PrefsStore {
   static saveSettings(next: AppSettings): void {
     next.hdsOn = next.materialQuality !== 'smooth';
     next.dockGlassStrength = normalizeDockGlassStrength(next.dockGlassStrength);
+    next.dockSearchPos = normalizeDockSearchPos(next.dockSearchPos);
+    next.dockStoryPos = normalizeDockStoryPos(next.dockStoryPos);
+    next.dockBarAlign = normalizeDockBarAlign(next.dockBarAlign);
+    next.dockCapsuleItems = normalizeDockCapsuleItems(next.dockCapsuleItems, next.dockSearchPos, next.dockStoryPos);
+    next.dockSlotOrder = normalizeDockSlotOrder(next.dockSlotOrder);
+    if (next.dockCustomOn) {
+      next.listenEntryOn = next.dockCapsuleItems.indexOf('listen') >= 0;
+      next.storyEntryOn = next.dockStoryPos !== 'hidden';
+      if (next.dockBarAlign === 'center' || next.dockBarAlign === 'split') {
+        next.dockLayout = next.dockBarAlign;
+      }
+    }
     next.fontScale = normalizeFontScale(next.fontScale);
     next.uiScale = normalizeUiScale(next.uiScale);
     next.homeColumns = next.homeLayout === 'grid3' ? 3 : (next.homeLayout === 'grid2' ? 2 : 1);
@@ -2091,6 +2170,16 @@ export class PrefsStore {
     AppStorage.setOrCreate('dockWidth', cfg.dockWidth);
     AppStorage.setOrCreate('dockLayout', cfg.dockLayout);
     AppStorage.setOrCreate('dockAutoHide', cfg.dockAutoHide);
+    AppStorage.setOrCreate('dockCustomOn', cfg.dockCustomOn);
+    AppStorage.setOrCreate('dockSearchPos', normalizeDockSearchPos(cfg.dockSearchPos));
+    AppStorage.setOrCreate('dockStoryPos', normalizeDockStoryPos(cfg.dockStoryPos));
+    AppStorage.setOrCreate('dockBarAlign', normalizeDockBarAlign(cfg.dockBarAlign));
+    AppStorage.setOrCreate(
+      'dockCapsuleItemsKey',
+      normalizeDockCapsuleItems(cfg.dockCapsuleItems, cfg.dockSearchPos, cfg.dockStoryPos).join(',')
+    );
+    AppStorage.setOrCreate('dockSlotOrderKey', normalizeDockSlotOrder(cfg.dockSlotOrder).join(','));
+    AppStorage.setOrCreate('dockCustomSmartGrip', cfg.dockCustomSmartGrip);
     if (!cfg.dockAutoHide) {
       AppStorage.setOrCreate('dockHidden', false);
     }

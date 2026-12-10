@@ -8,6 +8,10 @@ import { BigImageZoomPane } from '../common/BigImageZoomPane';
 import { BiliLinkNavigator } from '../common/BiliLinkNavigator';
 import { IncomingLinkPayload, ParsedBiliLink } from '../common/BiliLinkParser';
 import { FloatingBarSpec } from '../common/Chrome';
+import {
+  resolveFirstVisiblePrimaryTab,
+  resolveVisiblePrimaryTabIndices
+} from '../common/DockConfig';
 import { DiagLog } from '../common/DiagLog';
 import { Format } from '../common/Format';
 import { GlassToastHost } from '../common/GlassToastHost';
@@ -57,6 +61,7 @@ import {
   SettingsAppearancePage
 } from '../feature/settings/SettingsAppearancePages';
 import { SettingsDafeiyuPage } from '../feature/settings/SettingsDafeiyuPage';
+import { SettingsDockCustomPage } from '../feature/settings/SettingsDockCustomPage';
 import {
   SettingsAiSummaryPage,
   SettingsAsrPage,
@@ -128,6 +133,8 @@ struct Index {
   @StorageLink('incomingLinkReq') @Watch('onIncomingLink') incomingLinkReq: string = '';
   @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
   @StorageLink('listenEntryOn') listenEntryOn: boolean = true;
+  @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
+  @StorageLink('dockCapsuleItemsKey') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
   @StorageLink('videoPreviewOpenTick') @Watch('onVideoPreviewOpenTick') videoPreviewOpenTick: number = 0;
   @StorageLink('videoPreviewCloseTick') @Watch('onVideoPreviewCloseTick') videoPreviewCloseTick: number = 0;
 
@@ -341,12 +348,15 @@ struct Index {
     if (this.stack.size() > 0) {
       return false;
     }
-    // 对齐 PiliNara「返回时直接退出」：关闭时在动态/我的页按返回先回到首页
+    // 对齐 PiliNara「返回时直接退出」：关闭时在非首项页签按返回先回到首个可见主页签
     if (!PrefsStore.settings().backExitDirect) {
-      const curTab: number = AppStorage.get<number>('shellTab') ?? 0;
-      if (curTab !== 0) {
+      const homeFallback: number = resolveFirstVisiblePrimaryTab(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      );
+      const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
+      if (curTab !== homeFallback) {
         Haptics.soft();
-        AppStorage.setOrCreate('shellTab', 0);
+        AppStorage.setOrCreate('shellTab', homeFallback);
         return true;
       }
     }
@@ -373,10 +383,13 @@ struct Index {
       return;
     }
     if (!fromAltLeft) {
-      const curTab: number = AppStorage.get<number>('shellTab') ?? 0;
-      if (curTab !== 0) {
+      const homeFallback: number = resolveFirstVisiblePrimaryTab(
+        this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+      );
+      const curTab: number = AppStorage.get<number>('shellTab') ?? homeFallback;
+      if (curTab !== homeFallback) {
         Haptics.soft();
-        AppStorage.setOrCreate('shellTab', 0);
+        AppStorage.setOrCreate('shellTab', homeFallback);
       }
     }
   }
@@ -1929,6 +1942,8 @@ struct Index {
       SettingsPage()
     } else if (name === 'settings_appearance') {
       SettingsAppearancePage({ anchorId: extractSettingsAnchor(param) })
+    } else if (name === 'settings_dock_custom') {
+      SettingsDockCustomPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_advanced_visual') {
       SettingsAdvancedVisualPage({ anchorId: extractSettingsAnchor(param) })
     } else if (name === 'settings_icon') {
@@ -2329,16 +2344,38 @@ struct Index {
       this.handleShortcutSettings();
     })
     .keyboardShortcut('1', [ModifierKey.CTRL], () => {
-      this.handleShortcutTab(0);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      if (vis.length > 0) {
+        this.handleShortcutTab(this.dockCustomOn ? vis[0] : 0);
+      }
     })
     .keyboardShortcut('2', [ModifierKey.CTRL], () => {
-      this.handleShortcutTab(1);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      if (this.dockCustomOn) {
+        if (vis.length > 1) {
+          this.handleShortcutTab(vis[1]);
+        }
+      } else {
+        this.handleShortcutTab(1);
+      }
     })
     .keyboardShortcut('3', [ModifierKey.CTRL], () => {
-      this.handleShortcutTab(2);
+      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      if (this.dockCustomOn) {
+        if (vis.length > 2) {
+          this.handleShortcutTab(vis[2]);
+        }
+      } else {
+        this.handleShortcutTab(2);
+      }
     })
     .keyboardShortcut('4', [ModifierKey.CTRL], () => {
-      if (this.listenEntryOn) {
+      const vis: number[] = resolveVisiblePrimaryTabIndices(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
+      if (this.dockCustomOn) {
+        if (vis.length > 3) {
+          this.handleShortcutTab(vis[3]);
+        }
+      } else if (this.listenEntryOn) {
         this.handleShortcutTab(3);
       }
     })

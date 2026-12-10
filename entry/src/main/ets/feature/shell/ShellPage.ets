@@ -1,5 +1,18 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { BREAKPOINT_SM_END, isCompactWidth, resolvePagePad } from '../../common/Adaptive';
+import {
+  DOCK_ALIGN_DEFAULT,
+  DOCK_SEARCH_POS_DEFAULT,
+  DOCK_STORY_POS_DEFAULT,
+  dockButtonLabel,
+  dockTabIdToIndex,
+  normalizeDockCapsuleItems,
+  parseDockKeyList,
+  resolveEffectiveDockAlign,
+  resolveEffectiveDockSlots,
+  resolveFirstVisiblePrimaryTab,
+  resolveVisiblePrimaryTabIndices
+} from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { DOCK_GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -39,6 +52,13 @@ export struct ShellPage {
   @StorageLink('dockLayout') dockLayout: string = 'center';
   @StorageLink('dockAutoHide') dockAutoHide: boolean = false;
   @StorageLink('dockHidden') dockHidden: boolean = false;
+  @StorageLink('dockCustomOn') @Watch('onDockConfigChanged') dockCustomOn: boolean = false;
+  @StorageLink('dockSearchPos') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
+  @StorageLink('dockStoryPos') dockStoryPos: string = DOCK_STORY_POS_DEFAULT;
+  @StorageLink('dockBarAlign') dockBarAlign: string = DOCK_ALIGN_DEFAULT;
+  @StorageLink('dockCapsuleItemsKey') @Watch('onDockConfigChanged') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
+  @StorageLink('dockSlotOrderKey') dockSlotOrderKey: string = 'capsule,story,search';
+  @StorageLink('dockCustomSmartGrip') dockCustomSmartGrip: boolean = false;
   @StorageLink('storyEntryOn') storyEntryOn: boolean = false;
   @StorageLink('swapSearchStoryBtn') swapSearchStoryBtn: boolean = false;
   @StorageLink('listenEntryOn') @Watch('onListenEntryChanged') listenEntryOn: boolean = true;
@@ -52,6 +72,8 @@ export struct ShellPage {
   @State private tabSwitchTick: number = -1;
   private readonly searchOrbNodeId: string = HeroTransition.allocId('search_orb');
   private readonly storyOrbNodeId: string = HeroTransition.allocId('story_orb');
+  private readonly searchTabNodeId: string = HeroTransition.allocId('search_tab');
+  private readonly storyTabNodeId: string = HeroTransition.allocId('story_tab');
   private readonly capsuleBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly searchBarModifier: CommonModifier = new CommonModifier().clip(false);
   private readonly storyBarModifier: CommonModifier = new CommonModifier().clip(false);
@@ -66,30 +88,48 @@ export struct ShellPage {
 
   aboutToAppear(): void {
     AudioPlayerManager.shared().initFromStorage();
+    const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+    );
     const saved: number | undefined = AppStorage.get<number>('shellTab');
-    const maxTab: number = this.listenEntryOn ? 3 : 2;
-    if (saved !== undefined && saved >= 0 && saved <= maxTab) {
+    if (saved !== undefined && visibleTabs.indexOf(saved) >= 0) {
       this.tabIdx = saved;
     } else {
-      const defTabRaw: number = Math.max(0, Math.min(maxTab, PrefsStore.settings().defaultStartTab));
-      const defTab: number = (defTabRaw === 3 && !this.listenEntryOn) ? 0 : defTabRaw;
+      const defTabRaw: number = PrefsStore.settings().defaultStartTab;
+      const defTab: number = visibleTabs.indexOf(defTabRaw) >= 0
+        ? defTabRaw
+        : resolveFirstVisiblePrimaryTab(this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn);
       this.tabIdx = defTab;
       AppStorage.setOrCreate('shellTab', defTab);
     }
   }
 
-  private onListenEntryChanged(): void {
-    if (!this.listenEntryOn && this.tabIdx === 3) {
-      this.tabIdx = 0;
-      AppStorage.setOrCreate('shellTab', 0);
+  private ensureCurrentTabVisible(): void {
+    const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+    );
+    if (visibleTabs.indexOf(this.tabIdx) < 0) {
+      const fallback: number = visibleTabs.length > 0 ? visibleTabs[0] : 0;
+      this.tabIdx = fallback;
+      AppStorage.setOrCreate('shellTab', fallback);
       setDockHidden(false);
       setTopBarHidden(false);
     }
   }
 
+  private onDockConfigChanged(): void {
+    this.ensureCurrentTabVisible();
+  }
+
+  private onListenEntryChanged(): void {
+    this.ensureCurrentTabVisible();
+  }
+
   private onExternalShellTab(): void {
-    const maxTab: number = this.listenEntryOn ? 3 : 2;
-    if (this.externalShellTab >= 0 && this.externalShellTab <= maxTab && this.externalShellTab !== this.tabIdx) {
+    const visibleTabs: number[] = resolveVisiblePrimaryTabIndices(
+      this.dockCustomOn, this.dockCapsuleItemsKey, this.listenEntryOn
+    );
+    if (visibleTabs.indexOf(this.externalShellTab) >= 0 && this.externalShellTab !== this.tabIdx) {
       this.tabIdx = this.externalShellTab;
       setDockHidden(false);
       setTopBarHidden(false);
@@ -122,31 +162,106 @@ export struct ShellPage {
     return this.isCompactViewport() ? Math.max(6, this.bottomInset + 4) : (this.bottomInset + 10);
   }
 
+  private customCapsuleItems(): string[] {
+    return normalizeDockCapsuleItems(
+      parseDockKeyList(this.dockCapsuleItemsKey),
+      this.dockSearchPos,
+      this.dockStoryPos
+    );
+  }
+
+  private customVisibleSlots(): string[] {
+    return resolveEffectiveDockSlots(
+      this.dockSlotOrderKey,
+      this.dockSearchPos,
+      this.dockStoryPos,
+      this.smartGripOn,
+      this.smartGripSide,
+      this.dockCustomSmartGrip
+    );
+  }
+
+  private effectiveDockAlign(): string {
+    return resolveEffectiveDockAlign(
+      this.dockCustomOn,
+      this.dockBarAlign,
+      this.dockLayout,
+      this.smartGripOn,
+      this.smartGripSide,
+      this.dockCustomSmartGrip
+    );
+  }
+
+  private shouldInsertSplitSpacerAfter(slots: string[], idx: number, align: string): boolean {
+    if (align !== 'split' || slots.length < 2 || idx >= slots.length - 1) {
+      return false;
+    }
+    if (slots.length === 2) {
+      return idx === 0;
+    }
+    if (slots[0] === 'capsule') {
+      return idx === 0;
+    }
+    if (slots[2] === 'capsule') {
+      return idx === 1;
+    }
+    return true;
+  }
+
   private resolvedCapsuleWidth(): number {
-    const fourTabs: boolean = this.listenEntryOn;
-    let desired: number;
-    if (this.dockWidth === 'standard') {
-      desired = fourTabs ? 276 : 248;
-    } else if (this.dockWidth === 'compact') {
-      desired = fourTabs ? 240 : 212;
-    } else if (this.dockWidth === 'mini') {
-      desired = fourTabs ? 212 : 182;
-    } else {
-      const base: number = fourTabs
-        ? (this.storyEntryOn ? 236 : 268)
-        : (this.storyEntryOn ? 204 : 236);
-      if (this.winWidthVp >= BREAKPOINT_SM_END) {
-        desired = fourTabs
-          ? (this.storyEntryOn ? 260 : 292)
-          : (this.storyEntryOn ? 220 : 256);
+    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+    if (!this.dockCustomOn) {
+      const fourTabs: boolean = this.listenEntryOn;
+      let desired: number;
+      if (this.dockWidth === 'standard') {
+        desired = fourTabs ? 276 : 248;
+      } else if (this.dockWidth === 'compact') {
+        desired = fourTabs ? 240 : 212;
+      } else if (this.dockWidth === 'mini') {
+        desired = fourTabs ? 212 : 182;
       } else {
-        desired = this.winWidthVp < 370 ? base - 16 : base;
+        const base: number = fourTabs
+          ? (this.storyEntryOn ? 236 : 268)
+          : (this.storyEntryOn ? 204 : 236);
+        if (this.winWidthVp >= BREAKPOINT_SM_END) {
+          desired = fourTabs
+            ? (this.storyEntryOn ? 260 : 292)
+            : (this.storyEntryOn ? 220 : 256);
+        } else {
+          desired = this.winWidthVp < 370 ? base - 16 : base;
+        }
+      }
+      const sidePad: number = this.dockLayout === 'split' ? resolvePagePad(winW) : 12;
+      const orbCount: number = this.storyEntryOn ? 2 : 1;
+      const maxAvail: number = Math.max(150, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
+      return Math.min(desired, maxAvail);
+    }
+
+    const items: string[] = this.customCapsuleItems();
+    const count: number = Math.max(1, items.length);
+    const slots: string[] = this.customVisibleSlots();
+    const orbCount: number = Math.max(0, slots.length - 1);
+    let perTab: number;
+    if (this.dockWidth === 'standard') {
+      perTab = count >= 5 ? 64 : 70;
+    } else if (this.dockWidth === 'compact') {
+      perTab = count >= 5 ? 56 : 60;
+    } else if (this.dockWidth === 'mini') {
+      perTab = count >= 5 ? 48 : 52;
+    } else {
+      if (this.winWidthVp >= BREAKPOINT_SM_END) {
+        perTab = orbCount >= 2 ? 64 : 72;
+      } else if (this.winWidthVp < 370) {
+        perTab = orbCount >= 2 ? 54 : (count >= 5 ? 56 : 62);
+      } else {
+        perTab = orbCount >= 2 ? 58 : (count >= 5 ? 60 : 68);
       }
     }
-    const winW: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-    const sidePad: number = this.dockLayout === 'split' ? resolvePagePad(winW) : 12;
-    const orbCount: number = this.storyEntryOn ? 2 : 1;
-    const maxAvail: number = Math.max(150, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
+    const maxTarget: number = this.winWidthVp >= BREAKPOINT_SM_END ? 420 : 356;
+    const desired: number = Math.min(maxTarget, Math.max(84, count * perTab + 14));
+    const align: string = this.effectiveDockAlign();
+    const sidePad: number = align === 'center' ? 12 : resolvePagePad(winW);
+    const maxAvail: number = Math.max(84, Math.floor(winW - sidePad * 2 - orbCount * this.orbSize() - orbCount * this.dockGap()));
     return Math.min(desired, maxAvail);
   }
 
@@ -183,28 +298,32 @@ export struct ShellPage {
     }
   }
 
-  private openSearch(): void {
+  private openSearchFromNode(nodeId: string, radiusVp: number): void {
     const names: string[] = this.stack.getAllPathName();
     if (names.length > 0 && names[names.length - 1] === 'search') {
       return;
     }
     Haptics.tap();
     if (!this.isDockCollapsed()) {
-      HeroTransition.captureForSearch(this.getUIContext(), this.searchOrbNodeId, this.orbSize() / 2);
+      HeroTransition.captureForSearch(this.getUIContext(), nodeId, radiusVp);
     } else {
       HeroTransition.clearPendingSearchSource();
     }
     this.pushAfterCleanNav('search', null);
   }
 
-  private openStory(): void {
+  private openSearch(): void {
+    this.openSearchFromNode(this.searchOrbNodeId, this.orbSize() / 2);
+  }
+
+  private openStoryFromNode(nodeId: string, radiusVp: number): void {
     const names: string[] = this.stack.getAllPathName();
     if (names.length > 0 && names[names.length - 1] === 'story') {
       return;
     }
     Haptics.tap();
     if (!this.isDockCollapsed()) {
-      HeroTransition.captureForStory(this.getUIContext(), this.storyOrbNodeId, this.orbSize() / 2);
+      HeroTransition.captureForStory(this.getUIContext(), nodeId, radiusVp);
     } else {
       HeroTransition.clearPendingStorySource();
     }
@@ -212,15 +331,31 @@ export struct ShellPage {
     this.pushAfterCleanNav('story', p);
   }
 
+  private openStory(): void {
+    this.openStoryFromNode(this.storyOrbNodeId, this.orbSize() / 2);
+  }
+
   private isDockCollapsed(): boolean {
     return (this.tabIdx === 0 || this.tabIdx === 1 || this.tabIdx === 3) && this.dockAutoHide && this.dockHidden;
   }
 
-  /** 方向感知阶梯延时：隐藏时右侧圆钮先退（0->1->2），恢复时左侧胶囊先回（2->1->0） */
+  /** 方向感知阶梯延时：隐藏时右侧浮岛先退，恢复时左侧浮岛先回 */
   private dockPartAnim(orderFromLeft: number): AnimateParam {
     const hiding: boolean = this.isDockCollapsed();
-    const rank: number = hiding ? (2 - orderFromLeft) : orderFromLeft;
+    const totalParts: number = this.dockCustomOn ? Math.max(1, this.customVisibleSlots().length) : 3;
+    const maxRank: number = Math.max(0, totalParts - 1);
+    const rank: number = hiding ? Math.max(0, maxRank - orderFromLeft) : orderFromLeft;
     return Motion.oneByOneAnim(rank, this.motionMode, 34, 8);
+  }
+
+  private dockTabLabelFontSize(): number {
+    if (this.isCompactViewport()) {
+      return 9.5;
+    }
+    if (this.dockCustomOn && this.customCapsuleItems().length >= 5) {
+      return 9.5;
+    }
+    return 10.5;
   }
 
   @Builder
@@ -235,8 +370,9 @@ export struct ShellPage {
         .symbolEffect(Motion.replaceEffect(), this.tabSwitchTick)
       if (this.dockWidth !== 'mini') {
         Text(label)
-          .fontSize(this.isCompactViewport() ? 9.5 : 10.5)
+          .fontSize(this.dockTabLabelFontSize())
           .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(this.tabIdx === i ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.tabIdx === i
             ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
@@ -258,14 +394,59 @@ export struct ShellPage {
   }
 
   @Builder
+  dockActionTabButton(id: string) {
+    Column({ space: (this.dockWidth === 'mini' || this.isCompactViewport()) ? 1 : 3 }) {
+      SymbolGlyph(id === 'story' ? $r('sys.symbol.play_circle_fill') : $r('sys.symbol.magnifyingglass'))
+        .fontSize((this.dockWidth === 'mini' || this.isCompactViewport()) ? 19 : 21)
+        .maxFontScale(1.15)
+        .fontColor([id === 'story'
+          ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          : Mat.dockTabIcon(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength)])
+      if (this.dockWidth !== 'mini') {
+        Text(dockButtonLabel(id))
+          .fontSize(this.dockTabLabelFontSize())
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.dockTabFg(this.themeDark, this.hdsOn, this.materialQuality, this.dockGlassStrength))
+      }
+    }
+    .id(id === 'story' ? this.storyTabNodeId : this.searchTabNodeId)
+    .layoutWeight(1)
+    .height('100%')
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Color.Transparent)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .onClick(() => {
+      if (id === 'story') {
+        this.openStoryFromNode(this.storyTabNodeId, this.orbSize() / 2);
+      } else {
+        this.openSearchFromNode(this.searchTabNodeId, this.orbSize() / 2);
+      }
+    })
+  }
+
+  @Builder
   dockMainCapsuleBar() {
     Row() {
-      this.dockTabButton(0, '首页')
-      this.dockTabButton(1, '动态')
-      if (this.listenEntryOn) {
-        this.dockTabButton(3, '听')
+      if (!this.dockCustomOn) {
+        this.dockTabButton(0, '首页')
+        this.dockTabButton(1, '动态')
+        if (this.listenEntryOn) {
+          this.dockTabButton(3, '听')
+        }
+        this.dockTabButton(2, '我的')
+      } else {
+        ForEach(this.customCapsuleItems(), (id: string) => {
+          if (id === 'search' || id === 'story') {
+            this.dockActionTabButton(id)
+          } else {
+            this.dockTabButton(dockTabIdToIndex(id), dockButtonLabel(id))
+          }
+        }, (id: string) => 'cap_' + id)
       }
-      this.dockTabButton(2, '我的')
     }
     .width('100%')
     .height('100%')
@@ -421,60 +602,100 @@ export struct ShellPage {
     .animation(this.windowRotating ? null : this.dockPartAnim(orderFromLeft))
   }
 
+  @Builder
+  dockSlotAt(idx: number) {
+    if (idx < this.customVisibleSlots().length) {
+      if (this.customVisibleSlots()[idx] === 'capsule') {
+        this.dockMainCapsule(idx)
+      } else if (this.customVisibleSlots()[idx] === 'search') {
+        this.searchOrb(idx)
+      } else if (this.customVisibleSlots()[idx] === 'story') {
+        this.storyOrb(idx)
+      }
+    }
+  }
+
   /** 底部悬浮液态玻璃导航栏浮岛行：各浮岛各自独立挂紧贴尺寸的横向 Tabs，空白边距/上下留白/浮岛间隙及自动隐藏态 100% 透传底层滑动 */
   @Builder
   floatingDockBar() {
     Row({ space: this.dockGap() }) {
-      if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
-        // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
-        if (this.storyEntryOn) {
-          if (this.swapSearchStoryBtn) {
-            this.storyOrb(0)
-            this.searchOrb(1)
+      if (!this.dockCustomOn) {
+        if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
+          // 左手握持：搜索 / Story 快捷圆钮自动切换至左侧大拇指可达区
+          if (this.storyEntryOn) {
+            if (this.swapSearchStoryBtn) {
+              this.storyOrb(0)
+              this.searchOrb(1)
+            } else {
+              this.searchOrb(0)
+              this.storyOrb(1)
+            }
           } else {
             this.searchOrb(0)
-            this.storyOrb(1)
           }
+
+          if (this.dockLayout === 'split') {
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
+          }
+
+          this.dockMainCapsule(2)
         } else {
-          this.searchOrb(0)
-        }
+          if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
+            this.searchOrb(0)
+          }
 
-        if (this.dockLayout === 'split') {
-          Blank()
-            .hitTestBehavior(HitTestMode.None)
-        }
+          this.dockMainCapsule(0)
 
-        this.dockMainCapsule(2)
-      } else {
-        if (this.storyEntryOn && this.dockLayout === 'center' && this.swapSearchStoryBtn) {
-          this.searchOrb(0)
-        }
+          if (this.dockLayout === 'split') {
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
+          }
 
-        this.dockMainCapsule(0)
-
-        if (this.dockLayout === 'split') {
-          Blank()
-            .hitTestBehavior(HitTestMode.None)
-        }
-
-        if (this.storyEntryOn) {
-          if (this.swapSearchStoryBtn) {
-            if (this.dockLayout === 'split') {
-              this.searchOrb(1)
+          if (this.storyEntryOn) {
+            if (this.swapSearchStoryBtn) {
+              if (this.dockLayout === 'split') {
+                this.searchOrb(1)
+              }
+              this.storyOrb(2)
+            } else {
+              this.storyOrb(1)
+              this.searchOrb(2)
             }
-            this.storyOrb(2)
           } else {
-            this.storyOrb(1)
-            this.searchOrb(2)
+            this.searchOrb(1)
           }
-        } else {
-          this.searchOrb(1)
         }
+      } else {
+        this.dockSlotAt(0)
+        if (this.shouldInsertSplitSpacerAfter(this.customVisibleSlots(), 0, this.effectiveDockAlign())) {
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+        }
+        this.dockSlotAt(1)
+        if (this.shouldInsertSplitSpacerAfter(this.customVisibleSlots(), 1, this.effectiveDockAlign())) {
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+        }
+        this.dockSlotAt(2)
       }
     }
-    .width(this.dockLayout === 'split' ? '100%' : undefined)
-    .constraintSize(this.dockLayout === 'split' && this.winWidthVp >= BREAKPOINT_SM_END ? { maxWidth: 680 } : {})
-    .padding(this.dockLayout === 'split' ? { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) } : 0)
+    .width(this.effectiveDockAlign() === 'center' ? undefined : '100%')
+    .justifyContent(
+      this.effectiveDockAlign() === 'right'
+        ? FlexAlign.End
+        : (this.effectiveDockAlign() === 'left' ? FlexAlign.Start : FlexAlign.Center)
+    )
+    .constraintSize(
+      this.effectiveDockAlign() === 'split' && this.winWidthVp >= BREAKPOINT_SM_END
+        ? { maxWidth: 680 }
+        : {}
+    )
+    .padding(
+      this.effectiveDockAlign() === 'center'
+        ? 0
+        : { left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) }
+    )
     .margin({ bottom: this.dockBottomMargin() })
     .alignItems(VerticalAlign.Center)
     .clip(false)

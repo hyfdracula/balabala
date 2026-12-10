@@ -1,6 +1,7 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AppIconCatalog } from '../../common/AppIconCatalog';
 import { FloatingBarSpec } from '../../common/Chrome';
+import { summarizeDockCustom } from '../../common/DockConfig';
 import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_MAX,
@@ -1149,7 +1150,12 @@ export struct SettingsAppearancePage {
         options: DOCK_LAYOUT_OPTIONS,
         selectedId: this.cfg.dockLayout,
         onPick: (id: string) => {
-          this.save((c: AppSettings) => { c.dockLayout = id; });
+          this.save((c: AppSettings) => {
+            c.dockLayout = id;
+            if (id === 'center' || id === 'split') {
+              c.dockBarAlign = id;
+            }
+          });
           this.sheetOpen = false;
         }
       })
@@ -1424,6 +1430,15 @@ export struct SettingsAppearancePage {
 
                 Column() {
                   SettingsLinkRow({
+                    title: '导航栏自定义',
+                    subtitle: '自定义搜索位置（顶栏/底栏）、单手靠右与全部按键顺序显隐',
+                    valueText: summarizeDockCustom(this.cfg),
+                    onTap: () => {
+                      this.stack.pushPathByName('settings_dock_custom', null);
+                    }
+                  })
+                  SettingsDivider()
+                  SettingsLinkRow({
                     title: '顶部导航栏宽度',
                     subtitle: '铺满 / 标准 / 紧凑 / 迷你',
                     valueText: this.optionLabel(TOP_BAR_WIDTH_OPTIONS, this.cfg.topBarWidth),
@@ -1441,7 +1456,9 @@ export struct SettingsAppearancePage {
                   SettingsDivider()
                   SettingsLinkRow({
                     title: '页签与迷你栏布局',
-                    subtitle: '居中 / 分开（默认居中）',
+                    subtitle: this.cfg.dockCustomOn
+                      ? '当前已启用「导航栏自定义」，可在上方自由设置靠右/靠左/分开'
+                      : '居中 / 分开（默认居中）',
                     valueText: this.optionLabel(DOCK_LAYOUT_OPTIONS, this.cfg.dockLayout),
                     showArrow: false,
                     onTap: () => { this.openSheet('dockL'); }

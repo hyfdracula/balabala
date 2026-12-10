@@ -433,8 +433,18 @@ export class HeroTransition {
     const swapBtn: boolean = AppStorage.get<boolean>('swapSearchStoryBtn') === true;
     const gripOn: boolean = AppStorage.get<boolean>('smartGripOn') === true;
     const gripSide: string = AppStorage.get<string>('smartGripSide') ?? 'right';
+    const customOn: boolean = AppStorage.get<boolean>('dockCustomOn') === true;
+    const searchPos: string = AppStorage.get<string>('dockSearchPos') ?? 'dock_orb';
+    const storyPos: string = AppStorage.get<string>('dockStoryPos') ?? 'hidden';
+    const barAlign: string = AppStorage.get<string>('dockBarAlign') ?? 'center';
+    const capKey: string = AppStorage.get<string>('dockCapsuleItemsKey') ?? '';
+    const slotKey: string = AppStorage.get<string>('dockSlotOrderKey') ?? '';
+    const customGrip: boolean = AppStorage.get<boolean>('dockCustomSmartGrip') === true;
+    const shellTab: number = AppStorage.get<number>('shellTab') ?? 0;
     return dockWidth + '|' + dockLayout + '|' + (storyOn ? '1' : '0') + '|' +
-      (swapBtn ? '1' : '0') + '|' + (gripOn ? gripSide : 'off');
+      (swapBtn ? '1' : '0') + '|' + (gripOn ? gripSide : 'off') + '|' +
+      (customOn ? '1' : '0') + '|' + searchPos + '|' + storyPos + '|' + barAlign + '|' +
+      capKey + '|' + slotKey + '|' + (customGrip ? '1' : '0') + '|' + String(shellTab);
   }
 
   /** 在点击底部悬浮搜索圆钮打开 SearchPage 前捕获圆钮静止态窗口坐标（忽略按压 clickEffect 瞬时微缩） */

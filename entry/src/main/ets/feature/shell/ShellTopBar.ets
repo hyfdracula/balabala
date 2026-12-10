@@ -1,5 +1,11 @@
 import { BREAKPOINT_MD_END, resolveEffectiveDynLayout, resolvePagePad } from '../../common/Adaptive';
 import { FloatingBarSpec, FloatingTextPill, FloatingTitlePill, GlassSymbolButton, TopGradientBlurBackdrop } from '../../common/Chrome';
+import {
+  DOCK_SEARCH_POS_DEFAULT,
+  hasMineTabInDock,
+  shouldShowTopSearch
+} from '../../common/DockConfig';
+import { HeroTransition } from '../../common/HeroTransition';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
@@ -189,6 +195,9 @@ export struct ShellTopBar {
   @StorageLink('topBarWidth') topBarWidth: string = 'standard';
   @StorageLink('topBarAutoHide') topBarAutoHide: boolean = false;
   @StorageLink('topBarHidden') topBarHidden: boolean = false;
+  @StorageLink('dockCustomOn') dockCustomOn: boolean = false;
+  @StorageLink('dockSearchPos') dockSearchPos: string = DOCK_SEARCH_POS_DEFAULT;
+  @StorageLink('dockCapsuleItemsKey') dockCapsuleItemsKey: string = 'home,dynamic,listen,mine';
   @StorageLink('shellTab') @Watch('onTabSwitch') shellTab: number = 0;
 
   // 首页状态同步
@@ -226,6 +235,8 @@ export struct ShellTopBar {
   @State private dynLayoutSpinAngle: number = 0;
   @State private dynLayoutIconTick: number = -1;
   private sweepTimer: number = -1;
+  private deferredPushTimer: number = -1;
+  private readonly topSearchNodeId: string = HeroTransition.allocId('top_search');
 
   aboutToAppear(): void {
     this.triggerSweep();
@@ -236,6 +247,56 @@ export struct ShellTopBar {
       clearTimeout(this.sweepTimer);
       this.sweepTimer = -1;
     }
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+  }
+
+  private showTopSearch(): boolean {
+    return shouldShowTopSearch(this.dockCustomOn, this.dockSearchPos);
+  }
+
+  private needFallbackSettings(): boolean {
+    return this.dockCustomOn && !hasMineTabInDock(this.dockCustomOn, this.dockCapsuleItemsKey);
+  }
+
+  private openTopSearch(btnSize: number): void {
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      if (names.length > 0 && names[names.length - 1] === 'search') {
+        return;
+      }
+    } catch (_e) {
+    }
+    if (!this.isTopBarCollapsed()) {
+      HeroTransition.captureForSearch(this.getUIContext(), this.topSearchNodeId, btnSize / 2);
+    } else {
+      HeroTransition.clearPendingSearchSource();
+    }
+    if (this.deferredPushTimer >= 0) {
+      clearTimeout(this.deferredPushTimer);
+      this.deferredPushTimer = -1;
+    }
+    if (HeroTransition.flushActiveNavTransition()) {
+      this.deferredPushTimer = setTimeout(() => {
+        this.deferredPushTimer = -1;
+        this.stack.pushPathByName('search', null);
+      }, 24);
+    } else {
+      this.stack.pushPathByName('search', null);
+    }
+  }
+
+  private openTopSettings(): void {
+    try {
+      const names: string[] = this.stack.getAllPathName();
+      if (names.length > 0 && names[names.length - 1] === 'settings') {
+        return;
+      }
+    } catch (_e) {
+    }
+    this.stack.pushPathByName('settings', null);
   }
 
   private onTabSwitch(): void {
@@ -313,6 +374,13 @@ export struct ShellTopBar {
     if (mode === 'mini') {
       return 36;
     }
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    if (extraBtns >= 2 && this.winWidthVp < 395) {
+      return 36;
+    }
+    if (extraBtns >= 1 && this.winWidthVp < 370) {
+      return 36;
+    }
     if (mode === 'compact') {
       return 38;
     }
@@ -320,20 +388,65 @@ export struct ShellTopBar {
   }
 
   private homeTopIconSize(): number {
-    const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'mini') {
+    const sz: number = this.homeTopBtnSize();
+    if (sz <= 36) {
       return 16;
     }
-    if (mode === 'compact') {
+    if (sz <= 38) {
       return 17;
     }
     return 18;
   }
 
+  private homeTopBtnGap(): number {
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    if (extraBtns === 0) {
+      return 10;
+    }
+    return this.winWidthVp < 380 ? 6 : 8;
+  }
+
   private homeTopCapsuleWidth(): number {
     const pad: number = resolvePagePad(this.winWidthVp);
     const btnSize: number = this.homeTopBtnSize();
-    const avail: number = Math.max(160, Math.floor(this.winWidthVp - pad * 2 - btnSize - 10));
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const totalBtns: number = 1 + extraBtns;
+    const gap: number = this.homeTopBtnGap();
+    const rightReserve: number = totalBtns * btnSize + totalBtns * gap;
+    const avail: number = Math.max(150, Math.floor(this.winWidthVp - pad * 2 - rightReserve));
+    const mode: string = this.normalizedTopBarWidth();
+    if (mode === 'fill') {
+      return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
+    }
+    if (mode === 'compact') {
+      return Math.min(avail, 212);
+    }
+    if (mode === 'mini') {
+      return Math.min(avail, 182);
+    }
+    return Math.min(avail, 248);
+  }
+
+  private homeTopSizePreset(): string {
+    const mode: string = this.normalizedTopBarWidth();
+    if (this.showTopSearch() || this.needFallbackSettings()) {
+      const w: number = this.homeTopCapsuleWidth();
+      if (w < 194) {
+        return 'mini';
+      }
+      if (w < 226 && mode !== 'mini') {
+        return 'compact';
+      }
+    }
+    return mode;
+  }
+
+  private listenTopCapsuleWidth(): number {
+    const pad: number = resolvePagePad(this.winWidthVp);
+    const btnSize: number = this.homeTopBtnSize();
+    const rightBtns: number = 1 + (this.audioActive ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const gap: number = 8;
+    const avail: number = Math.max(150, Math.floor(this.winWidthVp - pad * 2 - rightBtns * btnSize - rightBtns * gap));
     const mode: string = this.normalizedTopBarWidth();
     if (mode === 'fill') {
       return this.winWidthVp >= BREAKPOINT_MD_END ? Math.min(avail, 680) : avail;
@@ -348,6 +461,10 @@ export struct ShellTopBar {
   }
 
   private dynTopBtnSize(): number {
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    if (this.winWidthVp < 390 && extraBtns > 0 && this.dynLoggedIn && this.dynSelectedMid === 0) {
+      return 34;
+    }
     if (this.winWidthVp < 360) {
       return 36;
     }
@@ -362,21 +479,34 @@ export struct ShellTopBar {
   }
 
   private dynTopIconSize(): number {
-    if (this.winWidthVp < 360) {
+    const sz: number = this.dynTopBtnSize();
+    if (sz <= 36) {
       return 16;
     }
-    const mode: string = this.normalizedTopBarWidth();
-    if (mode === 'mini') {
-      return 16;
-    }
-    if (mode === 'compact') {
+    if (sz <= 38) {
       return 17;
     }
     return 18;
   }
 
   private dynTopGap(): number {
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    if (extraBtns > 0 && this.winWidthVp < 400) {
+      return 5;
+    }
     return this.winWidthVp < 360 ? 5 : (this.winWidthVp < 400 ? 6 : 8);
+  }
+
+  private dynTitleMaxWidth(): number {
+    const extraBtns: number = (this.showTopSearch() ? 1 : 0) + (this.needFallbackSettings() ? 1 : 0);
+    const extraW: number = extraBtns * (this.dynTopBtnSize() + this.dynTopGap());
+    if (this.dynSelectedMid > 0) {
+      return Math.max(84, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172 - extraW));
+    }
+    if (extraBtns > 0 && this.dynLoggedIn && this.winWidthVp < 420) {
+      return 74;
+    }
+    return this.winWidthVp < 360 ? 86 : 120;
   }
 
   private triggerDynLayoutCycle(): void {
@@ -400,7 +530,7 @@ export struct ShellTopBar {
           floatingGlass: true,
           capsuleWidth: this.homeTopCapsuleWidth(),
           equalWidth: true,
-          sizePreset: this.normalizedTopBarWidth(),
+          sizePreset: this.homeTopSizePreset(),
           onSelect: (id: string) => {
             this.homeActiveTab = id;
           }
@@ -409,33 +539,64 @@ export struct ShellTopBar {
         Blank(0)
           .hitTestBehavior(HitTestMode.None)
 
-        // 右上角独立悬浮圆形切列按钮（定宽占位，切入番剧页时平滑淡出不引起顶栏高度跳动）
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.homeActiveTab !== 'bangumi') {
+        // 右上角独立悬浮操作组（切列按钮 + 可选顶栏全局搜索 + 隐藏「我的」时的兜底设置按钮）
+        Row({ space: this.homeTopBtnGap() }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.homeActiveTab !== 'bangumi') {
+              GlassSymbolButton({
+                symbol: this.colIconRes(),
+                label: '切换列数',
+                btnSize: this.homeTopBtnSize(),
+                iconSize: this.homeTopIconSize(),
+                spinAngle: this.layoutSpinAngle,
+                replaceTrigger: this.layoutIconTick,
+                onTap: () => {
+                  this.layoutIconTick = this.layoutIconTick < 0 ? 1 : (this.layoutIconTick + 1);
+                  if (Motion.isFlagship(this.motionMode)) {
+                    this.layoutSpinAngle += 180;
+                  }
+                  AppStorage.setOrCreate('homeCycleLayoutTick', Date.now());
+                }
+              })
+                .transition(
+                  TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std })
+                    .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(Motion.flagshipSnappy()))
+                )
+            }
+          }
+          .width(this.homeTopBtnSize())
+          .height(this.homeTopBtnSize())
+          .hitTestBehavior(HitTestMode.Transparent)
+
+          if (this.showTopSearch()) {
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                label: '搜索',
+                btnSize: this.homeTopBtnSize(),
+                iconSize: this.homeTopIconSize(),
+                onTap: () => {
+                  this.openTopSearch(this.homeTopBtnSize());
+                }
+              })
+            }
+            .id(this.topSearchNodeId)
+          }
+
+          if (this.needFallbackSettings()) {
             GlassSymbolButton({
-              symbol: this.colIconRes(),
-              label: '切换列数',
+              symbol: $r('sys.symbol.gearshape'),
+              label: '设置',
               btnSize: this.homeTopBtnSize(),
               iconSize: this.homeTopIconSize(),
-              spinAngle: this.layoutSpinAngle,
-              replaceTrigger: this.layoutIconTick,
               onTap: () => {
-                this.layoutIconTick = this.layoutIconTick < 0 ? 1 : (this.layoutIconTick + 1);
-                if (Motion.isFlagship(this.motionMode)) {
-                  this.layoutSpinAngle += 180;
-                }
-                AppStorage.setOrCreate('homeCycleLayoutTick', Date.now());
+                this.openTopSettings();
               }
             })
-              .transition(
-                TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std })
-                  .combine(TransitionEffect.scale({ x: 0.88, y: 0.88 }).animation(Motion.flagshipSnappy()))
-              )
           }
         }
-        .width(this.homeTopBtnSize())
-        .height(this.homeTopBtnSize())
-        .margin({ left: 10 })
+        .margin({ left: this.homeTopBtnGap() })
+        .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Transparent)
       }
       .width('100%')
@@ -539,9 +700,7 @@ export struct ShellTopBar {
           title: this.dynSelectedMid > 0 && this.dynSelectedUpName !== '' ? this.dynSelectedUpName : '动态',
           subtitle: this.dynSelectedMid > 0 ? '返回全部' : '',
           dotColor: this.dynLoggedIn ? Tokens.accent : Tokens.dim2,
-          maxWidthVp: this.dynSelectedMid > 0
-            ? Math.max(108, Math.min(210, this.winWidthVp - Tokens.pagePad * 2 - 172))
-            : (this.winWidthVp < 360 ? 86 : 120),
+          maxWidthVp: this.dynTitleMaxWidth(),
           clickable: this.dynSelectedMid > 0,
           onTap: () => {
             if (this.dynSelectedMid > 0) {
@@ -590,6 +749,31 @@ export struct ShellTopBar {
               this.triggerDynLayoutCycle();
             }
           })
+          if (this.showTopSearch()) {
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                label: '搜索',
+                btnSize: this.dynTopBtnSize(),
+                iconSize: this.dynTopIconSize(),
+                onTap: () => {
+                  this.openTopSearch(this.dynTopBtnSize());
+                }
+              })
+            }
+            .id(this.topSearchNodeId)
+          }
+          if (this.needFallbackSettings()) {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.gearshape'),
+              label: '设置',
+              btnSize: this.dynTopBtnSize(),
+              iconSize: this.dynTopIconSize(),
+              onTap: () => {
+                this.openTopSettings();
+              }
+            })
+          }
         }
         .alignItems(VerticalAlign.Center)
         .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
@@ -617,6 +801,60 @@ export struct ShellTopBar {
               this.triggerDynLayoutCycle();
             }
           })
+          if (this.showTopSearch()) {
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                label: '搜索',
+                btnSize: this.dynTopBtnSize(),
+                iconSize: this.dynTopIconSize(),
+                onTap: () => {
+                  this.openTopSearch(this.dynTopBtnSize());
+                }
+              })
+            }
+            .id(this.topSearchNodeId)
+          }
+          if (this.needFallbackSettings()) {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.gearshape'),
+              label: '设置',
+              btnSize: this.dynTopBtnSize(),
+              iconSize: this.dynTopIconSize(),
+              onTap: () => {
+                this.openTopSettings();
+              }
+            })
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+      } else if (this.showTopSearch() || this.needFallbackSettings()) {
+        Row({ space: this.dynTopGap() }) {
+          if (this.showTopSearch()) {
+            Row() {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.magnifyingglass'),
+                label: '搜索',
+                btnSize: this.dynTopBtnSize(),
+                iconSize: this.dynTopIconSize(),
+                onTap: () => {
+                  this.openTopSearch(this.dynTopBtnSize());
+                }
+              })
+            }
+            .id(this.topSearchNodeId)
+          }
+          if (this.needFallbackSettings()) {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.gearshape'),
+              label: '设置',
+              btnSize: this.dynTopBtnSize(),
+              iconSize: this.dynTopIconSize(),
+              onTap: () => {
+                this.openTopSettings();
+              }
+            })
+          }
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -649,6 +887,25 @@ export struct ShellTopBar {
 
       Blank()
         .hitTestBehavior(HitTestMode.None)
+
+      if (this.showTopSearch()) {
+        Row() {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.magnifyingglass'),
+            label: '搜索',
+            btnSize: 40,
+            iconSize: 19,
+            onTap: () => {
+              this.openTopSearch(40);
+            }
+          })
+        }
+        .id(this.topSearchNodeId)
+        .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+        .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+        .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_PRIMARY_RIGHT_INNER_X : 0 })
+        .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_PRIMARY_RIGHT_INNER_DELAY, this.motionMode) : null)
+      }
 
       if (!this.hideMessageEntry && (!this.simpleSettingsMode || this.simpleMineShowMessage)) {
         Row() {
@@ -698,7 +955,7 @@ export struct ShellTopBar {
         selected: this.listenActiveSub,
         compact: true,
         floatingGlass: true,
-        capsuleWidth: this.homeTopCapsuleWidth(),
+        capsuleWidth: this.listenTopCapsuleWidth(),
         equalWidth: true,
         sizePreset: this.normalizedTopBarWidth(),
         onSelect: (id: string) => {
@@ -730,6 +987,17 @@ export struct ShellTopBar {
             AppStorage.setOrCreate('listenSearchFocusTick', Date.now());
           }
         })
+        if (this.needFallbackSettings()) {
+          GlassSymbolButton({
+            symbol: $r('sys.symbol.gearshape'),
+            label: '设置',
+            btnSize: this.homeTopBtnSize(),
+            iconSize: this.homeTopIconSize(),
+            onTap: () => {
+              this.openTopSettings();
+            }
+          })
+        }
       }
       .alignItems(VerticalAlign.Center)
     }

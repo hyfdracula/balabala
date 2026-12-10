@@ -1,5 +1,11 @@
 import { resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { FloatingBarSpec } from '../../common/Chrome';
+import {
+  isDockPrimaryId,
+  normalizeDockCapsuleItems,
+  normalizeDockSlotOrder,
+  summarizeDockCustom
+} from '../../common/DockConfig';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
@@ -331,7 +337,11 @@ export struct SettingsHomeFeedPage {
                       c.storyEntryOn = v;
                       if (!v) {
                         c.swapSearchStoryBtn = false;
+                        c.dockStoryPos = 'hidden';
+                      } else if (c.dockStoryPos === 'hidden') {
+                        c.dockStoryPos = 'dock_orb';
                       }
+                      c.dockCapsuleItems = normalizeDockCapsuleItems(c.dockCapsuleItems, c.dockSearchPos, c.dockStoryPos);
                     });
                   }
                 })
@@ -345,7 +355,18 @@ export struct SettingsHomeFeedPage {
                   isOn: this.cfg.storyEntryOn && this.cfg.swapSearchStoryBtn,
                   disabled: !this.cfg.storyEntryOn,
                   onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.swapSearchStoryBtn = v; });
+                    this.save((c: AppSettings) => {
+                      c.swapSearchStoryBtn = v;
+                      const slots: string[] = normalizeDockSlotOrder(c.dockSlotOrder);
+                      const sIdx: number = slots.indexOf('search');
+                      const tIdx: number = slots.indexOf('story');
+                      if (sIdx >= 0 && tIdx >= 0) {
+                        const tmp: string = slots[sIdx];
+                        slots[sIdx] = slots[tIdx];
+                        slots[tIdx] = tmp;
+                        c.dockSlotOrder = slots;
+                      }
+                    });
                   }
                 })
                 SettingsDivider()
@@ -355,8 +376,43 @@ export struct SettingsHomeFeedPage {
                   subtitle: '在底部导航栏显示独立「听」页签，融合 BiliMusic 歌单、纯音频连播与后台锁屏切歌',
                   isOn: this.cfg.listenEntryOn,
                   onChanged: (v: boolean) => {
-                    this.save((c: AppSettings) => { c.listenEntryOn = v; });
+                    if (!v && this.cfg.dockCustomOn) {
+                      let otherPrimary: number = 0;
+                      for (let i = 0; i < this.cfg.dockCapsuleItems.length; i++) {
+                        const cur: string = this.cfg.dockCapsuleItems[i];
+                        if (cur !== 'listen' && isDockPrimaryId(cur)) {
+                          otherPrimary += 1;
+                        }
+                      }
+                      if (otherPrimary === 0) {
+                        Toast.info('当前仅剩「听」页签，无法关闭，请在「导航栏自定义」先启用其他页签');
+                        return;
+                      }
+                    }
+                    this.save((c: AppSettings) => {
+                      c.listenEntryOn = v;
+                      const nextCaps: string[] = c.dockCapsuleItems.filter((x: string) => x !== 'listen');
+                      if (v) {
+                        const mineIdx: number = nextCaps.indexOf('mine');
+                        if (mineIdx >= 0) {
+                          nextCaps.splice(mineIdx, 0, 'listen');
+                        } else {
+                          nextCaps.push('listen');
+                        }
+                      }
+                      c.dockCapsuleItems = normalizeDockCapsuleItems(nextCaps, c.dockSearchPos, c.dockStoryPos);
+                    });
                     Toast.ok(v ? '已开启独立「听」音频入口' : '已隐藏底部「听」入口');
+                  }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  icon: $r('sys.symbol.slider_horizontal_2'),
+                  title: '导航栏自定义（搜索位置 / 单手靠右 / 全按键）',
+                  subtitle: '支持搜索上移顶栏、底栏靠右单手优化与全部按键显隐排序',
+                  valueText: summarizeDockCustom(this.cfg),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_dock_custom', null);
                   }
                 })
               }
