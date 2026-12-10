@@ -120,6 +120,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
       { id: 'wifi_download', title: '仅 Wi-Fi 下载' },
       { id: 'cache_quality', title: '默认缓存清晰度' },
       { id: 'quick_fav', title: '点按快速收藏至默认收藏夹' },
+      { id: 'exit_confirm', title: '退出应用二次确认', subtitle: '按返回退出应用前弹出确认弹框，关闭后直接退出' },
       { id: 'clear_cache', title: '清除缓存' }
     ]
   },
@@ -627,6 +628,16 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     route: '__general_group__',
     basic: true,
     simpleId: 'open_bili_links'
+  },
+  {
+    id: 'sr_exit_confirm',
+    title: '退出应用二次确认（是否退出确认弹框）',
+    subtitle: '同步与通用 → 退出应用二次确认',
+    keywords: '退出 是否退出 退出应用 退出弹框 退出弹窗 二次确认 确认弹框 确认弹窗 提示弹框 关闭弹框 不弹出 直接退出 返回退出 防误触',
+    group: '同步与通用',
+    route: '__exit_confirm__',
+    basic: true,
+    simpleId: 'exit_confirm'
   },
 
   // ===== 7. 关于与显示模式 =====

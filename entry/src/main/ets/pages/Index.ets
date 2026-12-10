@@ -39,7 +39,7 @@ import {
   WhisperChatRouteParam
 } from '../common/Types';
 import { PlayPreloadCache } from '../core/player/PlayPreloadCache';
-import { PrefsStore } from '../core/storage/PrefsStore';
+import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 import { ArticleDetailPage } from '../feature/article/ArticleDetailPage';
 import { DynamicDetailPage } from '../feature/dynamic/DynamicDetailPage';
 import { LoginPage } from '../feature/mine/LoginPage';
@@ -359,17 +359,21 @@ struct Index {
       AppStorage.setOrCreate('dynResetUpTick', Math.max(Date.now(), prevTick + 1));
       return true;
     }
+    const cfg: AppSettings = PrefsStore.settings();
     // 对齐 PiliNara「返回时直接退出」：关闭时在非首项页签按返回先回到首个可见主页签
-    if (!PrefsStore.settings().backExitDirect) {
+    if (!cfg.backExitDirect) {
       if (curTab !== homeFallback) {
         Haptics.soft();
         AppStorage.setOrCreate('shellTab', homeFallback);
         return true;
       }
     }
-    // 首页（或开启「返回时直接退出」的根页）按返回弹出二次确认，防止误触直接退出应用
-    this.showExitConfirmDialog();
-    return true;
+    // 首页（或开启「返回时直接退出」的根页）按返回：开启二次确认时弹框防误触，关闭时直接退入后台
+    if (cfg.exitConfirmDialog) {
+      this.showExitConfirmDialog();
+      return true;
+    }
+    return false;
   }
 
   private handleShortcutBack(fromAltLeft: boolean): void {

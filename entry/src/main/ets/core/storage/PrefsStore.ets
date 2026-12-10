@@ -61,6 +61,7 @@ export const DEFAULT_SIMPLE_SETTINGS_ITEMS: string[] = [
   'incognito',
   'open_bili_links',
   'wifi_download',
+  'exit_confirm',
   'clear_cache',
   'about',
   'feedback',
@@ -74,7 +75,7 @@ export const ALL_SIMPLE_SETTINGS_ITEMS: string[] = [
   'ai_summary', 'ai_content_label',
   'home_filter', 'dafeiyu', 'blacklist',
   'webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download',
-  'cache_quality', 'quick_fav', 'clear_cache',
+  'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache',
   'about', 'feedback', 'qq_group'
 ];
 
@@ -473,6 +474,7 @@ export interface AppSettings extends DockCustomSnapshot {
 
   // 通用（不含云空间）
   openBiliLinks: boolean;
+  exitConfirmDialog: boolean; // 退出应用时弹出二次确认弹框（默认开启，关闭则按返回直接退出）
   wifiOnlyDownload: boolean;
   defaultCacheQuality: number; // 0 不指定 | 80 | 64 | 32
   showVipBadge: boolean;
@@ -760,6 +762,7 @@ export function defaultAppSettings(): AppSettings {
     asrApiKey: '',
 
     openBiliLinks: true,
+    exitConfirmDialog: true,
     wifiOnlyDownload: true,
     defaultCacheQuality: 0,
     showVipBadge: true,
@@ -1949,6 +1952,7 @@ export class PrefsStore {
         out.asrApiKey = mergeStr('asrApiKey', def.asrApiKey);
 
         out.openBiliLinks = mergeBool('openBiliLinks', def.openBiliLinks);
+        out.exitConfirmDialog = mergeBool('exitConfirmDialog', def.exitConfirmDialog);
         out.wifiOnlyDownload = mergeBool('wifiOnlyDownload', def.wifiOnlyDownload);
         out.defaultCacheQuality = mergeNum('defaultCacheQuality', def.defaultCacheQuality);
         out.showVipBadge = mergeBool('showVipBadge', def.showVipBadge);

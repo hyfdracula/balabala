@@ -295,7 +295,7 @@ export struct SettingsPage {
     this.searchQuery = '';
     if (it.route === '__ai_content_label__') {
       this.scrollToSelfY(this.aiGroupY, 640);
-    } else if (it.route === '__incognito__' || it.route === '__general_group__') {
+    } else if (it.route === '__incognito__' || it.route === '__exit_confirm__' || it.route === '__general_group__') {
       this.scrollToSelfY(this.generalGroupY, 960);
     } else if (it.route === '__about__') {
       this.aboutSheetOpen = true;
@@ -467,6 +467,20 @@ export struct SettingsPage {
                         onChanged: (v: boolean) => {
                           this.save((c: AppSettings) => { c.incognitoMode = v; });
                           Toast.info(v ? '已开启无痕模式' : '已恢复观看历史记录');
+                        }
+                      })
+                    } else if (it.route === '__exit_confirm__') {
+                      SettingsSplitToggleRow({
+                        icon: $r('sys.symbol.exclamationmark_circle_fill'),
+                        title: '退出应用二次确认',
+                        subtitle: it.subtitle ?? ('分组：' + it.group),
+                        isOn: this.cfg.exitConfirmDialog,
+                        onTap: () => {
+                          this.openSearchHit(it);
+                        },
+                        onChanged: (v: boolean) => {
+                          this.save((c: AppSettings) => { c.exitConfirmDialog = v; });
+                          Toast.info(v ? '已开启退出应用二次确认' : '已关闭退出确认弹框，按返回将直接退出');
                         }
                       })
                     } else {
@@ -880,7 +894,7 @@ export struct SettingsPage {
               // 6. 同步与通用
               if (this.anyRowVis([
                 'webdav', 'mine_modules', 'incognito', 'open_bili_links',
-                'wifi_download', 'cache_quality', 'quick_fav', 'clear_cache'
+                'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm', 'clear_cache'
               ])) {
                 SettingsGroupTitle({ label: '同步与通用' })
                   .onAreaChange((_o: Area, n: Area) => {
@@ -985,8 +999,22 @@ export struct SettingsPage {
                       }
                     })
                   }
-                  if (this.isRowVis('clear_cache')) {
+                  if (this.isRowVis('exit_confirm')) {
                     if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav'])) {
+                      SettingsDivider()
+                    }
+                    SettingsToggleRow({
+                      icon: $r('sys.symbol.exclamationmark_circle_fill'),
+                      title: '退出应用二次确认',
+                      subtitle: '开启后在根页按返回弹出「退出应用」确认弹框，关闭后直接退出',
+                      isOn: this.cfg.exitConfirmDialog,
+                      onChanged: (v: boolean) => {
+                        this.save((c: AppSettings) => { c.exitConfirmDialog = v; });
+                      }
+                    })
+                  }
+                  if (this.isRowVis('clear_cache')) {
+                    if (this.anyRowVis(['webdav', 'mine_modules', 'incognito', 'open_bili_links', 'wifi_download', 'cache_quality', 'quick_fav', 'exit_confirm'])) {
                       SettingsDivider()
                     }
                     SettingsLinkRow({
