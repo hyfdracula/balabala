@@ -188,6 +188,8 @@ export struct PlayerSubReplySheetView {
   onOpenLink: (link: CommentJumpLink) => void = () => {};
   onJumpTimestamp?: (sec: number, label?: string) => void;
   onToggleExpanded: (key: string) => void = () => {};
+  onToggleRootLike: () => void = () => {};
+  onToggleRootDislike: () => void = () => {};
   onToggleLike: (c: CommentItem, idx: number) => void = () => {};
   onToggleDislike: (c: CommentItem, idx: number) => void = () => {};
   onDeleteRoot: (c: CommentItem) => void = () => {};
@@ -280,6 +282,31 @@ export struct PlayerSubReplySheetView {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
+        if (!this.subDialogOpen && this.hasSubRoot && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
+          Row({ space: 4 }) {
+            SymbolGlyph(this.subRoot.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(14)
+              .fontColor([this.subRoot.isLiked ? Tokens.accent : Tokens.dim])
+            Text(this.subRoot.likeCount > 0 ? Format.count(this.subRoot.likeCount) : '赞楼主')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.subRoot.isLiked ? Tokens.accent : Tokens.dim)
+              .maxLines(1)
+          }
+          .id('sub_header_root_like_btn')
+          .accessibilityText(this.subRoot.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
+          .height(32)
+          .padding({ left: 10, right: 11 })
+          .borderRadius(16)
+          .backgroundColor(this.subRoot.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.onToggleRootLike();
+          })
+        }
+
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -330,6 +357,7 @@ export struct PlayerSubReplySheetView {
                 thumbSize: 72,
                 keyPrefix: 'psubr_',
                 canDelete: BiliVideoApi.canDeleteComment(this.subRoot, this.ownerMid),
+                showDislike: true,
                 enableTimestamps: this.enableTimestamps,
                 maxTimestampSec: this.videoDurationSec,
                 onOpenUpSpace: (c: CommentItem) => {
@@ -341,6 +369,12 @@ export struct PlayerSubReplySheetView {
                 onJumpTimestamp: this.onJumpTimestamp,
                 onDelete: (c: CommentItem) => {
                   this.onDeleteRoot(c);
+                },
+                onToggleLike: (_c: CommentItem) => {
+                  this.onToggleRootLike();
+                },
+                onToggleDislike: (_c: CommentItem) => {
+                  this.onToggleRootDislike();
                 }
               })
             }

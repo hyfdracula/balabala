@@ -3946,6 +3946,41 @@ export struct MessagesPage {
     this.threadLoadingMore = false;
   }
 
+  private toggleThreadRootLike(): void {
+    if (this.threadRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const c: CommentItem = this.threadRoot;
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        if (this.threadRoot !== null && this.threadRoot.rpid === c.rpid) {
+          const cur: CommentItem = this.threadRoot;
+          const delta: number = (cur.isLiked === nextLiked) ? 0 : (nextLiked ? 1 : -1);
+          this.threadRoot = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + delta),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+            rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+          };
+        }
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
   private toggleThreadReplyLike(c: CommentItem, idx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号后再点赞');
@@ -4132,6 +4167,9 @@ export struct MessagesPage {
                     this.threadSheetOpen = false;
                   }
                 });
+              },
+              onToggleLike: (_rc: CommentItem) => {
+                this.toggleThreadRootLike();
               }
             })
           }

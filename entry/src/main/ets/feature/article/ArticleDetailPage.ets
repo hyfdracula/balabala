@@ -651,7 +651,40 @@ export struct ArticleDetailPage {
     });
   }
 
-  private toggleCommentLike(c: CommentItem, idx: number): void {
+  private cloneCommentWithLike(cur: CommentItem, nextLiked: boolean): CommentItem {
+    const delta: number = (cur.isLiked === nextLiked) ? 0 : (nextLiked ? 1 : -1);
+    return {
+      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+      avatar: cur.avatar, level: cur.level, content: cur.content,
+      likeCount: Math.max(0, cur.likeCount + delta),
+      replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+      ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+      subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+      upLiked: cur.upLiked, upReplied: cur.upReplied,
+      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+    };
+  }
+
+  private syncMainAndSubTargetLike(rpid: string, nextLiked: boolean): void {
+    if (this.subTarget !== null && this.subTarget.rpid === rpid) {
+      this.subTarget = this.cloneCommentWithLike(this.subTarget, nextLiked);
+    }
+    let changed: boolean = false;
+    const cloned: CommentItem[] = this.comments.slice();
+    for (let i = 0; i < cloned.length; i++) {
+      if (cloned[i].rpid === rpid) {
+        cloned[i] = this.cloneCommentWithLike(cloned[i], nextLiked);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.comments = cloned;
+    }
+  }
+
+  private toggleCommentLike(c: CommentItem, _idx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号后再点赞');
       return;
@@ -660,22 +693,29 @@ export struct ArticleDetailPage {
     Haptics.tap();
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
       if (ok && !this.pageDisposed) {
-        const cloned: CommentItem[] = this.comments.slice();
-        if (idx >= 0 && idx < cloned.length) {
-          const cur: CommentItem = cloned[idx];
-          cloned[idx] = {
-            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-            avatar: cur.avatar, level: cur.level, content: cur.content,
-            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
-            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
-            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-            upLiked: cur.upLiked, upReplied: cur.upReplied,
-            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
-          };
-          this.comments = cloned;
-        }
+        this.syncMainAndSubTargetLike(c.rpid, nextLiked);
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private toggleSubRootLike(): void {
+    if (this.subTarget === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const c: CommentItem = this.subTarget;
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        this.syncMainAndSubTargetLike(c.rpid, nextLiked);
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
       }
     });
   }
@@ -980,6 +1020,9 @@ export struct ArticleDetailPage {
                 },
                 onOpenLink: (link: CommentJumpLink) => {
                   this.openCommentLink(link, true);
+                },
+                onToggleLike: (_rc: CommentItem) => {
+                  this.toggleSubRootLike();
                 }
               })
             }

@@ -11227,6 +11227,67 @@ export struct PlayerPage {
     }
   }
 
+  private syncVoteToMainAndSubRoot(rpid: string, nextLike: boolean, nextDislike: boolean): void {
+    if (this.subRoot !== null && this.subRoot.rpid === rpid) {
+      const curRoot: CommentItem = this.subRoot;
+      const rootDelta: number = (curRoot.isLiked === nextLike) ? 0 : (nextLike ? 1 : -1);
+      this.subRoot = this.cloneCommentWithVote(curRoot, nextLike, nextDislike, Math.max(0, curRoot.likeCount + rootDelta));
+    }
+    let changed: boolean = false;
+    const nextMain: CommentItem[] = this.comments.slice();
+    for (let i = 0; i < nextMain.length; i++) {
+      if (nextMain[i].rpid === rpid) {
+        const cur: CommentItem = nextMain[i];
+        const delta: number = (cur.isLiked === nextLike) ? 0 : (nextLike ? 1 : -1);
+        nextMain[i] = this.cloneCommentWithVote(cur, nextLike, nextDislike, Math.max(0, cur.likeCount + delta));
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.comments = nextMain;
+    }
+  }
+
+  private toggleSubRootLike(): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可点赞评论');
+      return;
+    }
+    const c: CommentItem = this.subRoot;
+    const nextLike: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        this.syncVoteToMainAndSubRoot(c.rpid, nextLike, false);
+      } else if (!ok) {
+        Toast.err('点赞失败，请检查登录状态');
+      }
+    });
+  }
+
+  private toggleSubRootDislike(): void {
+    if (this.subRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可操作');
+      return;
+    }
+    const c: CommentItem = this.subRoot;
+    const nextDis: boolean = c.isDisliked !== true;
+    Haptics.tick();
+    void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        this.syncVoteToMainAndSubRoot(c.rpid, nextDis ? false : c.isLiked, nextDis);
+      } else if (!ok) {
+        Toast.err('操作失败，请稍后重试');
+      }
+    });
+  }
+
   private toggleSubDialogLike(c: CommentItem, _dIdx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可点赞评论');
@@ -11696,6 +11757,12 @@ export struct PlayerPage {
       },
       onToggleExpanded: (key: string) => {
         this.toggleCommentExpanded(key);
+      },
+      onToggleRootLike: () => {
+        this.toggleSubRootLike();
+      },
+      onToggleRootDislike: () => {
+        this.toggleSubRootDislike();
       },
       onToggleLike: (c: CommentItem, idx: number) => {
         this.toggleSubReplyLike(c, idx);
@@ -13511,7 +13578,7 @@ export struct PlayerPage {
     })
   }
 
-  private toggleMainCommentLike(c: CommentItem, cIdx: number): void {
+  private toggleMainCommentLike(c: CommentItem, _cIdx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可点赞评论');
       return;
@@ -13519,19 +13586,15 @@ export struct PlayerPage {
     const nextLike: boolean = !c.isLiked;
     Haptics.tap();
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLike).then((ok: boolean) => {
-      if (ok) {
-        const arr: CommentItem[] = this.comments.slice();
-        if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
-          arr[cIdx] = this.cloneCommentWithVote(c, nextLike, false, Math.max(0, c.likeCount + (nextLike ? 1 : -1)));
-          this.comments = arr;
-        }
-      } else {
+      if (ok && !this.pageDisposed) {
+        this.syncVoteToMainAndSubRoot(c.rpid, nextLike, false);
+      } else if (!ok) {
         Toast.err('点赞失败，请检查登录状态');
       }
     });
   }
 
-  private toggleMainCommentDislike(c: CommentItem, cIdx: number): void {
+  private toggleMainCommentDislike(c: CommentItem, _cIdx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('登录后即可操作');
       return;
@@ -13539,13 +13602,9 @@ export struct PlayerPage {
     const nextDis: boolean = c.isDisliked !== true;
     Haptics.tick();
     void BiliVideoApi.dislikeComment(c.oid, c.type, c.rpid, nextDis).then((ok: boolean) => {
-      if (ok) {
-        const arr: CommentItem[] = this.comments.slice();
-        if (cIdx >= 0 && cIdx < arr.length && arr[cIdx].rpid === c.rpid) {
-          arr[cIdx] = this.cloneCommentWithVote(c, nextDis ? false : c.isLiked, nextDis, c.likeCount);
-          this.comments = arr;
-        }
-      } else {
+      if (ok && !this.pageDisposed) {
+        this.syncVoteToMainAndSubRoot(c.rpid, nextDis ? false : c.isLiked, nextDis);
+      } else if (!ok) {
         Toast.err('操作失败，请稍后重试');
       }
     });

@@ -734,7 +734,40 @@ export struct DynamicDetailPage {
     });
   }
 
-  private toggleCommentLike(c: CommentItem, idx: number): void {
+  private cloneCommentWithLike(cur: CommentItem, nextLiked: boolean): CommentItem {
+    const delta: number = (cur.isLiked === nextLiked) ? 0 : (nextLiked ? 1 : -1);
+    return {
+      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+      avatar: cur.avatar, level: cur.level, content: cur.content,
+      likeCount: Math.max(0, cur.likeCount + delta),
+      replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+      ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+      subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+      upLiked: cur.upLiked, upReplied: cur.upReplied,
+      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+    };
+  }
+
+  private syncMainAndSubTargetLike(rpid: string, nextLiked: boolean): void {
+    if (this.subTarget !== null && this.subTarget.rpid === rpid) {
+      this.subTarget = this.cloneCommentWithLike(this.subTarget, nextLiked);
+    }
+    let changed: boolean = false;
+    const cloned: CommentItem[] = this.comments.slice();
+    for (let i = 0; i < cloned.length; i++) {
+      if (cloned[i].rpid === rpid) {
+        cloned[i] = this.cloneCommentWithLike(cloned[i], nextLiked);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.comments = cloned;
+    }
+  }
+
+  private toggleCommentLike(c: CommentItem, _idx: number): void {
     if (!BiliHttp.hasLoginCookie()) {
       Toast.info('请先登录 B 站账号');
       return;
@@ -742,23 +775,30 @@ export struct DynamicDetailPage {
     const nextLiked: boolean = !c.isLiked;
     Haptics.tap();
     void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
-      if (ok) {
-        const cloned: CommentItem[] = this.comments.slice();
-        if (idx >= 0 && idx < cloned.length) {
-          const cur: CommentItem = cloned[idx];
-          cloned[idx] = {
-            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-            avatar: cur.avatar, level: cur.level, content: cur.content,
-            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
-            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
-            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-            upLiked: cur.upLiked, upReplied: cur.upReplied,
-            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
-          };
-          this.comments = cloned;
-        }
+      if (ok && !this.pageDisposed) {
+        this.syncMainAndSubTargetLike(c.rpid, nextLiked);
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private toggleSubRootLike(): void {
+    if (this.subTarget === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const c: CommentItem = this.subTarget;
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        this.syncMainAndSubTargetLike(c.rpid, nextLiked);
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
       }
     });
   }
@@ -1037,6 +1077,31 @@ export struct DynamicDetailPage {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
+        if (this.subTarget !== null && !(this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot)) {
+          Row({ space: 4 }) {
+            SymbolGlyph(this.subTarget.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(14)
+              .fontColor([this.subTarget.isLiked ? Tokens.accent : Tokens.dim])
+            Text(this.subTarget.likeCount > 0 ? Format.count(this.subTarget.likeCount) : '赞楼主')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.subTarget.isLiked ? Tokens.accent : Tokens.dim)
+              .maxLines(1)
+          }
+          .id('dyn_sub_header_root_like_btn')
+          .accessibilityText(this.subTarget.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
+          .height(32)
+          .padding({ left: 10, right: 11 })
+          .borderRadius(16)
+          .backgroundColor(this.subTarget.isLiked ? Tokens.accentSoft : Tokens.surface2)
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+          .onClick(() => {
+            this.toggleSubRootLike();
+          })
+        }
+
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -1093,6 +1158,9 @@ export struct DynamicDetailPage {
                 },
                 onDelete: (rc: CommentItem) => {
                   this.confirmDeleteMainComment(rc);
+                },
+                onToggleLike: (_rc: CommentItem) => {
+                  this.toggleSubRootLike();
                 }
               })
             }

@@ -43,6 +43,7 @@ export struct SubReplyRootBlock {
   @Prop keyPrefix: string = 'subr_';
   @Prop forceGlass: boolean = false;
   @Prop canDelete: boolean = false;
+  @Prop showDislike: boolean = false;
   @Prop enableTimestamps: boolean = false;
   @Prop maxTimestampSec: number = 0;
 
@@ -50,6 +51,8 @@ export struct SubReplyRootBlock {
   onOpenLink?: (link: CommentJumpLink) => void;
   onJumpTimestamp?: (sec: number, label?: string) => void;
   onDelete?: (c: CommentItem) => void;
+  onToggleLike?: (c: CommentItem) => void;
+  onToggleDislike?: (c: CommentItem) => void;
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -244,9 +247,55 @@ export struct SubReplyRootBlock {
             })
           }
 
-          if (this.root.likeCount > 0 || this.root.upLiked === true || this.root.location !== '' || this.canDelete) {
-            Row({ space: 10 }) {
-              if (this.root.likeCount > 0) {
+          if (this.onToggleLike !== undefined || this.root.likeCount > 0 || this.root.upLiked === true || this.root.location !== '' || this.canDelete) {
+            Row({ space: 8 }) {
+              if (this.showDislike && this.onToggleDislike !== undefined && PrefsStore.settings().swapCommentLikeDislike) {
+                Row() {
+                  SymbolGlyph(this.root.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                    .fontSize(14)
+                    .fontColor([this.root.isDisliked === true ? this.accentColor() : Tokens.dim2])
+                }
+                .id('sub_root_dislike_btn_swapped')
+                .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
+                .constraintSize({ minWidth: 34, minHeight: 30 })
+                .padding({ left: 6, right: 6, top: 5, bottom: 5 })
+                .margin({ left: -6 })
+                .borderRadius(Tokens.rSm)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                .onClick(() => {
+                  if (this.onToggleDislike !== undefined) {
+                    this.onToggleDislike(this.root);
+                  }
+                })
+              }
+
+              if (this.onToggleLike !== undefined) {
+                Row({ space: 4 }) {
+                  SymbolGlyph(this.root.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                    .fontSize(14)
+                    .fontColor([this.root.isLiked ? this.accentColor() : Tokens.dim2])
+                  Text(this.root.likeCount > 0 ? Format.count(this.root.likeCount) : '赞')
+                    .fontSize(11.5)
+                    .fontWeight(this.root.isLiked ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.root.isLiked ? this.accentColor() : Tokens.dim2)
+                    .maxLines(1)
+                }
+                .id('sub_root_like_btn')
+                .accessibilityText(this.root.isLiked ? '取消点赞楼主评论' : '点赞楼主评论')
+                .constraintSize({ minWidth: 44, minHeight: 30 })
+                .padding({ left: 6, right: 8, top: 5, bottom: 5 })
+                .margin({ left: (this.showDislike && this.onToggleDislike !== undefined && PrefsStore.settings().swapCommentLikeDislike) ? 0 : -6 })
+                .borderRadius(Tokens.rSm)
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                .onClick(() => {
+                  if (this.onToggleLike !== undefined) {
+                    this.onToggleLike(this.root);
+                  }
+                })
+              } else if (this.root.likeCount > 0) {
                 Row({ space: 3 }) {
                   SymbolGlyph(this.root.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
                     .fontSize(12)
@@ -257,21 +306,48 @@ export struct SubReplyRootBlock {
                 }
                 .alignItems(VerticalAlign.Center)
               }
+
+              if (this.showDislike && this.onToggleDislike !== undefined && !PrefsStore.settings().swapCommentLikeDislike) {
+                Row() {
+                  SymbolGlyph(this.root.isDisliked === true ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+                    .fontSize(14)
+                    .fontColor([this.root.isDisliked === true ? this.accentColor() : Tokens.dim2])
+                }
+                .id('sub_root_dislike_btn')
+                .accessibilityText(this.root.isDisliked === true ? '取消点踩楼主评论' : '点踩楼主评论')
+                .constraintSize({ minWidth: 34, minHeight: 30 })
+                .padding({ left: 6, right: 6, top: 5, bottom: 5 })
+                .borderRadius(Tokens.rSm)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                .onClick(() => {
+                  if (this.onToggleDislike !== undefined) {
+                    this.onToggleDislike(this.root);
+                  }
+                })
+              }
+
               if (this.root.upLiked === true) {
-                Text('UP主觉得很赞')
+                Text('UP赞过')
                   .fontSize(10)
                   .fontColor(this.accentColor())
-                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                   .borderRadius(4)
                   .backgroundColor(this.accentSoftColor())
+                  .flexShrink(0)
               }
               if (this.root.location !== '') {
                 Text(this.root.location.replace('IP属地：', ''))
                   .fontSize(10.5)
                   .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              } else if (this.canDelete && this.onDelete !== undefined) {
+                Blank()
               }
               if (this.canDelete && this.onDelete !== undefined) {
-                Blank()
                 Row({ space: 3 }) {
                   SymbolGlyph($r('sys.symbol.trash'))
                     .fontSize(12)
@@ -281,8 +357,9 @@ export struct SubReplyRootBlock {
                     .fontColor(Tokens.dim2)
                 }
                 .id('sub_root_delete_btn')
-                .padding({ left: 6, right: 2, top: 3, bottom: 3 })
+                .padding({ left: 6, right: 2, top: 4, bottom: 4 })
                 .alignItems(VerticalAlign.Center)
+                .flexShrink(0)
                 .onClick(() => {
                   Haptics.tap();
                   if (this.onDelete !== undefined) {
@@ -293,7 +370,7 @@ export struct SubReplyRootBlock {
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
-            .padding({ top: 2 })
+            .padding({ top: 1 })
           }
         }
         .layoutWeight(1)
