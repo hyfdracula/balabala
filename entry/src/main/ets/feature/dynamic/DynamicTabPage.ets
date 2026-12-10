@@ -10,7 +10,6 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -1870,11 +1869,6 @@ export struct DynamicTabPage {
       }
 
       Column({ space: 6 }) {
-        Row() {
-          Blank()
-          CommentEnterModeChip({ compact: true })
-        }
-        .width('100%')
         CommentPicStrip({
           pics: this.commentPics,
           uploading: this.commentUploading,

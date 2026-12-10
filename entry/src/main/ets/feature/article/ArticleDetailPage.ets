@@ -3,7 +3,6 @@ import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeInfo, ContentNoticeKind } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -1152,8 +1151,8 @@ export struct ArticleDetailPage {
       }
 
       Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          if (this.subReplyTarget !== null) {
+        if (this.subReplyTarget !== null) {
+          Row({ space: 8 }) {
             Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
               .fontSize(11.5)
               .fontColor(Tokens.accent)
@@ -1166,13 +1165,10 @@ export struct ArticleDetailPage {
               .padding({ left: 4, right: 4, top: 2, bottom: 2 })
               .flexShrink(0)
               .onClick(() => { this.subReplyTarget = null; })
-          } else {
-            Blank()
           }
-          CommentEnterModeChip({ compact: true })
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
         CommentPicStrip({
           pics: this.subReplyPics,
           uploading: this.subReplyUploading,
@@ -1721,12 +1717,6 @@ export struct ArticleDetailPage {
 
           if (this.commentOid !== '') {
             Column({ space: 6 }) {
-              Row() {
-                Blank()
-                CommentEnterModeChip({ compact: true })
-              }
-              .width('100%')
-              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
               CommentPicStrip({
                 pics: this.commentPics,
                 uploading: this.commentUploading,

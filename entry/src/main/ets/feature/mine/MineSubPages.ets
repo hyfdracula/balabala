@@ -6,7 +6,6 @@ import {
 } from '../../common/Adaptive';
 import { AppCtx } from '../../common/AppCtx';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import {
   EmptyStateView,
   FloatingBarSpec,
@@ -4319,8 +4318,8 @@ export struct MessagesPage {
 
       if (this.threadRoot !== null) {
         Column({ space: 6 }) {
-          Row({ space: 8 }) {
-            if (this.threadReplyTarget !== null) {
+          if (this.threadReplyTarget !== null) {
+            Row({ space: 8 }) {
               Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
                 .fontSize(11.5)
                 .fontColor(Tokens.accent)
@@ -4333,13 +4332,10 @@ export struct MessagesPage {
                 .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                 .flexShrink(0)
                 .onClick(() => { this.threadReplyTarget = null; })
-            } else {
-              Blank()
             }
-            CommentEnterModeChip({ compact: true })
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
           CommentPicStrip({
             pics: this.threadPics,
             uploading: this.threadUploading,

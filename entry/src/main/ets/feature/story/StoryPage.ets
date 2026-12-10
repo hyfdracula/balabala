@@ -5,7 +5,6 @@ import { AiCommentTagBadge, AiContentLabel, ContentNoticeKind, StoryAiNoticePill
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
@@ -5384,8 +5383,8 @@ export struct StoryPage {
         }
 
         Column({ space: 6 }) {
-          Row({ space: 8 }) {
-            if (this.subReplyTarget !== null) {
+          if (this.subReplyTarget !== null) {
+            Row({ space: 8 }) {
               Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
                 .fontSize(11.5)
                 .fontColor(Tokens.accent)
@@ -5398,17 +5397,10 @@ export struct StoryPage {
                 .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                 .flexShrink(0)
                 .onClick(() => { this.subReplyTarget = null; })
-            } else {
-              Blank()
             }
-            CommentEnterModeChip({
-              compact: true,
-              customBg: this.storyCommentCtrlBg(),
-              customFg: this.storyCommentDimColor()
-            })
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
           CommentPicStrip({
             pics: this.subReplyPics,
             uploading: this.subReplyUploading,
@@ -6011,15 +6003,6 @@ export struct StoryPage {
         }
 
         Column({ space: 6 }) {
-          Row() {
-            Blank()
-            CommentEnterModeChip({
-              compact: true,
-              customBg: this.storyCommentCtrlBg(),
-              customFg: this.storyCommentDimColor()
-            })
-          }
-          .width('100%')
           CommentPicStrip({
             pics: this.commentPics,
             uploading: this.commentUploading,

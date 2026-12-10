@@ -1,6 +1,5 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -44,7 +43,6 @@ export struct PlayerCommentComposeSheetView {
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
         Blank()
-        CommentEnterModeChip()
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
@@ -1029,8 +1027,8 @@ export struct PlayerSubReplySheetView {
       .width('100%')
 
       Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          if (this.hasReplyTarget) {
+        if (this.hasReplyTarget) {
+          Row({ space: 8 }) {
             Text('正在回复 @' + PrefsStore.formatUpName(this.subReplyTarget.mid, this.subReplyTarget.uname))
               .fontSize(11.5)
               .fontColor(Tokens.accent)
@@ -1045,18 +1043,10 @@ export struct PlayerSubReplySheetView {
               .onClick(() => {
                 this.onClearReplyTarget();
               })
-          } else {
-            Text(this.hasSubRoot ? ('回复楼主 @' + PrefsStore.formatUpName(this.subRoot.mid, this.subRoot.uname)) : '发表回复')
-              .fontSize(11)
-              .fontColor(Tokens.dim2)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
           }
-          CommentEnterModeChip({ compact: true })
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
         CommentPicStrip({
           pics: this.subReplyPics,
           uploading: this.subReplyUploading,

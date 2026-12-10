@@ -4,7 +4,6 @@ import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNotice
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge, ChargeInlineBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
-import { CommentEnterModeChip } from '../../common/CommentInputHelper';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
@@ -1316,8 +1315,8 @@ export struct DynamicDetailPage {
 
       // 动态楼中楼底部快捷回复输入框（支持回复楼主或任意子评论）
       Column({ space: 6 }) {
-        Row({ space: 8 }) {
-          if (this.subReplyTarget !== null) {
+        if (this.subReplyTarget !== null) {
+          Row({ space: 8 }) {
             Text('正在回复 @' + this.subReplyTarget.uname)
               .fontSize(11.5)
               .fontColor(Tokens.accent)
@@ -1330,13 +1329,10 @@ export struct DynamicDetailPage {
               .padding({ left: 4, right: 4, top: 2, bottom: 2 })
               .flexShrink(0)
               .onClick(() => { this.subReplyTarget = null; })
-          } else {
-            Blank()
           }
-          CommentEnterModeChip({ compact: true })
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
         CommentPicStrip({
           pics: this.subReplyPics,
           uploading: this.subReplyUploading,
@@ -1439,7 +1435,6 @@ export struct DynamicDetailPage {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        CommentEnterModeChip()
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
