@@ -38,8 +38,6 @@ import {
   FavFolderItem,
   FollowGroupItem,
   MessageFeedItem,
-  MessageFeedPageResult,
-  MessageUnreadCounts,
   OfflineCacheFolder,
   OfflineCacheItem,
   OfflineHubRouteParam,
@@ -59,8 +57,11 @@ import {
   HistoryPageResult,
   LiveRoomBrief,
   LiveRoomsStatusBatchResult,
+  MessageFeedFetchResult,
+  MessageUnreadBreakdown,
   RelationActionResult,
   RelationsPageResult,
+  UnreadWhisperTarget,
   WhisperSessionsResult
 } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
@@ -3275,6 +3276,9 @@ export struct MessagesPage {
   @State private actionSession: WhisperSessionItem | null = null;
   @State private actionFeed: MessageFeedItem | null = null;
   @State private actionBusy: boolean = false;
+  @State private isLoggedIn: boolean = false;
+  @State private markingAllRead: boolean = false;
+  @State private unreadSysMsg: number = 0;
 
   private tabSwiperCtrl: SwiperController = new SwiperController();
   private tabSwiperInitIdx: number = 0;
@@ -3293,6 +3297,7 @@ export struct MessagesPage {
   private readFeedItemIds: Set<string> = new Set<string>();
   private visitedFeedTabs: Set<string> = new Set<string>();
   private unreadFetchSeq: number = 0;
+  private lastUnreadRefreshAt: number = 0;
 
   // 快捷评论楼层查看与回复半模态（供“快捷回复”或无独立正文页的评论通知兜底使用）
   @State private threadSheetOpen: boolean = false;
@@ -3318,6 +3323,7 @@ export struct MessagesPage {
 
   aboutToAppear(): void {
     this.lastLoggedIn = BiliHttp.hasLoginCookie();
+    this.isLoggedIn = this.lastLoggedIn;
     this.tabSwiperInitIdx = this.tabIndexOf(this.tab);
     if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
       this.hdrEntered = false;
@@ -3332,13 +3338,85 @@ export struct MessagesPage {
     this.ensureTabLoaded(this.tab);
   }
 
-  private syncMineUnreadTotal(): void {
-    const total: number = Math.max(0, this.unreadWhisper) +
+  private totalUnreadCount(): number {
+    return Math.max(0, this.unreadWhisper) +
       Math.max(0, this.unreadReply) +
       Math.max(0, this.unreadAt) +
       Math.max(0, this.unreadLike);
+  }
+
+  private syncMineUnreadTotal(): void {
+    const total: number = this.totalUnreadCount();
     this.mineUnreadMsg = total;
     AppStorage.setOrCreate('mineUnreadMsg', total);
+  }
+
+  private resetLocalUnread(): void {
+    this.unreadWhisper = 0;
+    this.unreadReply = 0;
+    this.unreadAt = 0;
+    this.unreadLike = 0;
+    this.unreadSysMsg = 0;
+    AppStorage.setOrCreate('msgUnreadWhisper', 0);
+    AppStorage.setOrCreate('msgUnreadReply', 0);
+    AppStorage.setOrCreate('msgUnreadAt', 0);
+    AppStorage.setOrCreate('msgUnreadLike', 0);
+    this.syncMineUnreadTotal();
+  }
+
+  private hasLocalUnreadFeedDots(): boolean {
+    const lists: MessageFeedItem[][] = [this.replyList, this.atList, this.likeList];
+    for (let i = 0; i < lists.length; i++) {
+      const arr: MessageFeedItem[] = lists[i];
+      for (let j = 0; j < arr.length; j++) {
+        if (arr[j].isUnread === true && !this.readFeedItemIds.has(arr[j].id)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private clearAllLocalFeedDots(): void {
+    let changed: boolean = false;
+    const lists: MessageFeedItem[][] = [this.replyList, this.atList, this.likeList];
+    for (let i = 0; i < lists.length; i++) {
+      const arr: MessageFeedItem[] = lists[i];
+      for (let j = 0; j < arr.length; j++) {
+        if (arr[j].isUnread === true && !this.readFeedItemIds.has(arr[j].id)) {
+          this.readFeedItemIds.add(arr[j].id);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.readFeedRev += 1;
+    }
+  }
+
+  private unreadHeaderSubtitle(): string {
+    if (!this.isLoggedIn) {
+      return '';
+    }
+    const total: number = this.totalUnreadCount();
+    if (total <= 0) {
+      return '';
+    }
+    return (total > 99 ? '99+' : String(total)) + ' 条未读';
+  }
+
+  private markAllReadLabel(): string {
+    return this.markingAllRead ? '处理中...' : '全部已读';
+  }
+
+  private hasMarkAllReadAccent(): boolean {
+    if (!this.isLoggedIn || this.markingAllRead) {
+      return false;
+    }
+    if (this.totalUnreadCount() > 0 || this.unreadSysMsg > 0) {
+      return true;
+    }
+    return this.readFeedRev >= 0 && this.hasLocalUnreadFeedDots();
   }
 
   private getTabUnread(kind: string): number {
@@ -3412,45 +3490,45 @@ export struct MessagesPage {
 
   private async refreshUnreadCounts(): Promise<void> {
     const seq: number = ++this.unreadFetchSeq;
+    this.lastUnreadRefreshAt = Date.now();
     if (!BiliHttp.hasLoginCookie()) {
-      this.unreadWhisper = 0;
-      this.unreadReply = 0;
-      this.unreadAt = 0;
-      this.unreadLike = 0;
-      AppStorage.setOrCreate('msgUnreadWhisper', 0);
-      AppStorage.setOrCreate('msgUnreadReply', 0);
-      AppStorage.setOrCreate('msgUnreadAt', 0);
-      AppStorage.setOrCreate('msgUnreadLike', 0);
-      this.syncMineUnreadTotal();
+      this.resetLocalUnread();
       return;
     }
-    const counts: MessageUnreadCounts = await BiliUserApi.fetchMessageUnreadCounts();
-    if (this.pageDisposed || seq !== this.unreadFetchSeq) {
+    const bd: MessageUnreadBreakdown = await BiliUserApi.fetchMessageUnreadBreakdown();
+    if (this.pageDisposed || seq !== this.unreadFetchSeq || this.markingAllRead) {
       return;
     }
-    if (!this.loadedTabs.has('whisper')) {
-      this.unreadWhisper = counts.whisper;
-      AppStorage.setOrCreate('msgUnreadWhisper', counts.whisper);
-    } else {
-      let sum: number = 0;
-      for (let i = 0; i < this.sessions.length; i++) {
-        if (this.sessions[i].unreadCount > 0) {
-          sum += Math.floor(this.sessions[i].unreadCount);
+    if (bd.whisperOk) {
+      if (!this.loadedTabs.has('whisper')) {
+        this.unreadWhisper = bd.whisper;
+        AppStorage.setOrCreate('msgUnreadWhisper', bd.whisper);
+      } else {
+        let sum: number = 0;
+        for (let i = 0; i < this.sessions.length; i++) {
+          if (this.sessions[i].unreadCount > 0) {
+            sum += Math.floor(this.sessions[i].unreadCount);
+          }
         }
+        this.unreadWhisper = sum;
+        AppStorage.setOrCreate('msgUnreadWhisper', sum);
       }
-      this.unreadWhisper = sum;
-      AppStorage.setOrCreate('msgUnreadWhisper', sum);
     }
-    const nextReply: number = this.visitedFeedTabs.has('reply') ? 0 : counts.reply;
-    const nextAt: number = this.visitedFeedTabs.has('at') ? 0 : counts.at;
-    const nextLike: number = this.visitedFeedTabs.has('like') ? 0 : counts.like;
-    this.unreadReply = nextReply;
-    this.unreadAt = nextAt;
-    this.unreadLike = nextLike;
-    AppStorage.setOrCreate('msgUnreadReply', nextReply);
-    AppStorage.setOrCreate('msgUnreadAt', nextAt);
-    AppStorage.setOrCreate('msgUnreadLike', nextLike);
-    this.syncMineUnreadTotal();
+    if (bd.feedOk) {
+      const nextReply: number = this.visitedFeedTabs.has('reply') ? 0 : bd.reply;
+      const nextAt: number = this.visitedFeedTabs.has('at') ? 0 : bd.at;
+      const nextLike: number = this.visitedFeedTabs.has('like') ? 0 : bd.like;
+      this.unreadReply = nextReply;
+      this.unreadAt = nextAt;
+      this.unreadLike = nextLike;
+      this.unreadSysMsg = bd.sysMsg;
+      AppStorage.setOrCreate('msgUnreadReply', nextReply);
+      AppStorage.setOrCreate('msgUnreadAt', nextAt);
+      AppStorage.setOrCreate('msgUnreadLike', nextLike);
+    }
+    if (bd.feedOk || bd.whisperOk) {
+      this.syncMineUnreadTotal();
+    }
   }
 
   private activateTab(kind: string): void {
@@ -3606,42 +3684,44 @@ export struct MessagesPage {
         }
       } else {
         const unreadHint: number = expectedUnread > 0 ? expectedUnread : this.getTabUnread(kind);
-        const page: MessageFeedPageResult = await BiliUserApi.fetchMessagesWithMeta(kind);
+        const page: MessageFeedFetchResult = await BiliUserApi.fetchMessagesWithStatus(kind);
         if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
           return;
         }
-        const items: MessageFeedItem[] = page.items;
-        if (unreadHint > 0 && items.length > 0) {
-          let marked: number = 0;
-          if (kind === 'like' && page.latestCount > 0) {
-            const cap: number = Math.min(items.length, page.latestCount);
-            for (let i = 0; i < cap; i++) {
-              items[i].isUnread = true;
-              marked += 1;
-            }
-          } else if (page.lastViewAt > 0) {
-            for (let i = 0; i < items.length; i++) {
-              if (items[i].timeSec > page.lastViewAt) {
+        if (page.ok) {
+          const items: MessageFeedItem[] = page.items;
+          if (unreadHint > 0 && items.length > 0) {
+            let marked: number = 0;
+            if (kind === 'like' && page.latestCount > 0) {
+              const cap: number = Math.min(items.length, page.latestCount);
+              for (let i = 0; i < cap; i++) {
                 items[i].isUnread = true;
                 marked += 1;
               }
+            } else if (page.lastViewAt > 0) {
+              for (let i = 0; i < items.length; i++) {
+                if (items[i].timeSec > page.lastViewAt) {
+                  items[i].isUnread = true;
+                  marked += 1;
+                }
+              }
+            }
+            if (marked === 0) {
+              const cap: number = Math.min(items.length, unreadHint);
+              for (let i = 0; i < cap; i++) {
+                items[i].isUnread = true;
+              }
             }
           }
-          if (marked === 0) {
-            const cap: number = Math.min(items.length, unreadHint);
-            for (let i = 0; i < cap; i++) {
-              items[i].isUnread = true;
-            }
+          if (kind === 'reply') {
+            this.replyList = items;
+          } else if (kind === 'at') {
+            this.atList = items;
+          } else {
+            this.likeList = items;
           }
+          this.clearFeedTabUnread(kind);
         }
-        if (kind === 'reply') {
-          this.replyList = items;
-        } else if (kind === 'at') {
-          this.atList = items;
-        } else {
-          this.likeList = items;
-        }
-        this.clearFeedTabUnread(kind);
       }
       this.loadedTabs.add(kind);
       if (isPullRefresh) {
@@ -4710,6 +4790,250 @@ export struct MessagesPage {
     }
   }
 
+  private async handleMarkAllRead(): Promise<void> {
+    if (this.markingAllRead || this.actionBusy) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    this.markingAllRead = true;
+    this.unreadFetchSeq += 1;
+    Haptics.confirm();
+    try {
+      const bdPromise: Promise<MessageUnreadBreakdown> = BiliUserApi.fetchMessageUnreadBreakdown();
+      const targetsPromise: Promise<UnreadWhisperTarget[]> = BiliUserApi.fetchUnreadWhisperTargets();
+      const sessionsPromise: Promise<WhisperSessionItem[]> = this.loadedTabs.has('whisper')
+        ? Promise.resolve(this.sessions)
+        : BiliUserApi.fetchWhisperSessions();
+      const bd: MessageUnreadBreakdown = await bdPromise;
+      const remoteTargets: UnreadWhisperTarget[] = await targetsPromise;
+      const loadedSessions: WhisperSessionItem[] = await sessionsPromise;
+
+      if (!this.pageDisposed && !this.loadedTabs.has('whisper') && loadedSessions.length > 0) {
+        this.sessions = loadedSessions;
+        this.loadedTabs.add('whisper');
+      }
+
+      const targetMap: Map<string, UnreadWhisperTarget> = new Map<string, UnreadWhisperTarget>();
+      const currentSessions: WhisperSessionItem[] = this.sessions.length > 0 ? this.sessions : loadedSessions;
+      for (let i = 0; i < currentSessions.length; i++) {
+        const cur: WhisperSessionItem = currentSessions[i];
+        if (cur.unreadCount > 0 && cur.talkerId > 0) {
+          const sType: number = cur.sessionType ?? 1;
+          const key: string = String(cur.talkerId) + '_' + String(sType);
+          targetMap.set(key, {
+            talkerId: cur.talkerId,
+            sessionType: sType,
+            unreadCount: cur.unreadCount,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        }
+      }
+      for (let i = 0; i < remoteTargets.length; i++) {
+        const rt: UnreadWhisperTarget = remoteTargets[i];
+        const key: string = String(rt.talkerId) + '_' + String(rt.sessionType);
+        const existing: UnreadWhisperTarget | undefined = targetMap.get(key);
+        if (existing === undefined || (existing.maxSeqno === '' && rt.maxSeqno !== '')) {
+          targetMap.set(key, rt);
+        }
+      }
+      const unreadTargets: UnreadWhisperTarget[] = [];
+      targetMap.forEach((v: UnreadWhisperTarget) => {
+        unreadTargets.push(v);
+      });
+
+      const needReply: boolean = bd.reply > 0 || this.unreadReply > 0 || !bd.feedOk;
+      const needAt: boolean = bd.at > 0 || this.unreadAt > 0 || !bd.feedOk;
+      const needLike: boolean = bd.like > 0 || this.unreadLike > 0 || !bd.feedOk;
+      const needSysMsg: boolean = bd.sysMsg > 0 || this.unreadSysMsg > 0 || !bd.feedOk;
+      const hasAnyWork: boolean = unreadTargets.length > 0 || needReply || needAt || needLike || needSysMsg ||
+        bd.whisper > 0 || this.totalUnreadCount() > 0;
+      const hasLocalDots: boolean = !this.pageDisposed && this.hasLocalUnreadFeedDots();
+
+      if (!hasAnyWork && !hasLocalDots) {
+        if (!this.pageDisposed) {
+          this.resetLocalUnread();
+          Toast.info('当前没有未读消息');
+        } else {
+          AppStorage.setOrCreate('msgUnreadWhisper', 0);
+          AppStorage.setOrCreate('msgUnreadReply', 0);
+          AppStorage.setOrCreate('msgUnreadAt', 0);
+          AppStorage.setOrCreate('msgUnreadLike', 0);
+          AppStorage.setOrCreate('mineUnreadMsg', 0);
+        }
+        return;
+      }
+      if (!hasAnyWork && hasLocalDots) {
+        this.clearAllLocalFeedDots();
+        this.resetLocalUnread();
+        Haptics.success();
+        Toast.ok('已全部标记为已读');
+        return;
+      }
+
+      let succeededCount: number = 0;
+      let failedCount: number = 0;
+      let replyRemaining: number = needReply ? Math.max(bd.reply, this.unreadReply) : 0;
+      let atRemaining: number = needAt ? Math.max(bd.at, this.unreadAt) : 0;
+      let likeRemaining: number = needLike ? Math.max(bd.like, this.unreadLike) : 0;
+      let sysRemaining: number = needSysMsg ? Math.max(bd.sysMsg, this.unreadSysMsg) : 0;
+
+      const feedTasks: Promise<void>[] = [];
+      if (needReply) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('reply').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            replyRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('reply');
+            if (!this.pageDisposed) {
+              this.replyList = res.items;
+              this.loadedTabs.add('reply');
+              this.visitedFeedTabs.add('reply');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needAt) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('at').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            atRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('at');
+            if (!this.pageDisposed) {
+              this.atList = res.items;
+              this.loadedTabs.add('at');
+              this.visitedFeedTabs.add('at');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needLike) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('like').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            likeRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('like');
+            if (!this.pageDisposed) {
+              this.likeList = res.items;
+              this.loadedTabs.add('like');
+              this.visitedFeedTabs.add('like');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needSysMsg) {
+        feedTasks.push(BiliUserApi.markSystemMessagesRead().then((ok: boolean) => {
+          if (ok) {
+            succeededCount += 1;
+            sysRemaining = 0;
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+
+      const ackedKeys: Set<string> = new Set<string>();
+      let whisperFailedUnread: number = 0;
+      let whisperFailedTasks: number = 0;
+      const ackWhisperAll = async (): Promise<void> => {
+        const batchSize: number = 4;
+        for (let i = 0; i < unreadTargets.length; i += batchSize) {
+          const batch: UnreadWhisperTarget[] = unreadTargets.slice(i, i + batchSize);
+          const resList: boolean[] = await Promise.all(
+            batch.map((t: UnreadWhisperTarget) => BiliUserApi.ackWhisperSession(t.talkerId, t.maxSeqno, t.sessionType))
+          );
+          for (let j = 0; j < batch.length; j++) {
+            const t: UnreadWhisperTarget = batch[j];
+            if (resList[j]) {
+              ackedKeys.add(String(t.talkerId) + '_' + String(t.sessionType));
+              succeededCount += 1;
+            } else {
+              failedCount += 1;
+              whisperFailedTasks += 1;
+              whisperFailedUnread += t.unreadCount;
+            }
+          }
+        }
+      };
+
+      const feedDone: Promise<void[]> = Promise.all(feedTasks);
+      const whisperDone: Promise<void> = ackWhisperAll();
+      await feedDone;
+      await whisperDone;
+
+      const whisperRemaining: number = whisperFailedTasks > 0 ? whisperFailedUnread : 0;
+      if (whisperRemaining === 0) {
+        BiliUserApi.markMessageUnreadKindCleared('whisper');
+      }
+      const nextTotal: number = replyRemaining + atRemaining + likeRemaining + whisperRemaining;
+
+      if (!this.pageDisposed) {
+        if (ackedKeys.size > 0 && this.sessions.length > 0) {
+          const updatedSessions: WhisperSessionItem[] = [];
+          for (let i = 0; i < this.sessions.length; i++) {
+            const cur: WhisperSessionItem = this.sessions[i];
+            const key: string = String(cur.talkerId) + '_' + String(cur.sessionType ?? 1);
+            if (ackedKeys.has(key) && cur.unreadCount > 0) {
+              updatedSessions.push({
+                talkerId: cur.talkerId,
+                sessionType: cur.sessionType ?? 1,
+                uname: cur.uname,
+                face: cur.face,
+                lastMsg: cur.lastMsg,
+                lastTimeSec: cur.lastTimeSec,
+                unreadCount: 0,
+                topTs: cur.topTs ?? 0,
+                maxSeqno: cur.maxSeqno ?? ''
+              });
+            } else {
+              updatedSessions.push(cur);
+            }
+          }
+          this.sessions = updatedSessions;
+        }
+        this.clearAllLocalFeedDots();
+        this.unreadReply = replyRemaining;
+        this.unreadAt = atRemaining;
+        this.unreadLike = likeRemaining;
+        this.unreadSysMsg = sysRemaining;
+        this.unreadWhisper = whisperRemaining;
+        this.mineUnreadMsg = nextTotal;
+      }
+
+      AppStorage.setOrCreate('msgUnreadReply', replyRemaining);
+      AppStorage.setOrCreate('msgUnreadAt', atRemaining);
+      AppStorage.setOrCreate('msgUnreadLike', likeRemaining);
+      AppStorage.setOrCreate('msgUnreadWhisper', whisperRemaining);
+      AppStorage.setOrCreate('mineUnreadMsg', nextTotal);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+
+      if (!this.pageDisposed) {
+        if (failedCount === 0) {
+          Haptics.success();
+          Toast.ok('已全部标记为已读');
+        } else if (succeededCount > 0) {
+          Haptics.warn();
+          Toast.info('部分消息标记已读失败，请稍后重试');
+        } else {
+          Haptics.warn();
+          Toast.err('标记已读失败，请稍后重试');
+        }
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.markingAllRead = false;
+      }
+    }
+  }
+
   private confirmDeleteSession(s: WhisperSessionItem): void {
     this.actionSheetOpen = false;
     const displayName: string = PrefsStore.formatUpName(s.talkerId, s.uname);
@@ -5448,8 +5772,9 @@ export struct MessagesPage {
   }
 
   private msgTitlePillMaxW(): number {
+    const rightReserve: number = this.markingAllRead ? 96 : 114;
     const pad: number = resolvePagePad(this.winWidthVp);
-    return Math.max(132, this.winWidthVp - pad * 2 - 40 - 10 - 12);
+    return Math.max(112, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   @Builder
@@ -5465,7 +5790,7 @@ export struct MessagesPage {
       }
 
       Column({ space: 8 }) {
-        // 第一行：悬浮返回圆钮 + 消息中心液态玻璃标题胶囊
+        // 第一行：悬浮返回圆钮 + 消息中心液态玻璃标题胶囊 + 右侧「全部已读」胶囊
         Row({ space: 10 }) {
           Row() {
             GlassSymbolButton({
@@ -5486,7 +5811,7 @@ export struct MessagesPage {
           Row() {
             FloatingTitlePill({
               title: '消息中心',
-              subtitle: '',
+              subtitle: this.unreadHeaderSubtitle(),
               maxWidthVp: this.msgTitlePillMaxW()
             })
           }
@@ -5497,6 +5822,21 @@ export struct MessagesPage {
 
           Blank()
             .hitTestBehavior(HitTestMode.None)
+
+          Row() {
+            FloatingTextPill({
+              label: this.markAllReadLabel(),
+              leadingSymbol: this.markingAllRead ? undefined : $r('sys.symbol.checkmark'),
+              accentText: this.hasMarkAllReadAccent(),
+              onTap: () => {
+                void this.handleMarkAllRead();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
         }
         .width('100%')
         .hitTestBehavior(HitTestMode.Transparent)
@@ -5747,16 +6087,20 @@ export struct MessagesPage {
       const nowLoggedIn: boolean = BiliHttp.hasLoginCookie();
       if (nowLoggedIn !== this.lastLoggedIn) {
         this.lastLoggedIn = nowLoggedIn;
+        this.isLoggedIn = nowLoggedIn;
         this.loadedTabs.clear();
         this.visitedFeedTabs.clear();
         this.readFeedItemIds.clear();
+        this.resetLocalUnread();
         void this.refreshUnreadCounts();
         void this.loadTab(this.tab, false);
       } else if (nowLoggedIn) {
         if (this.tab === 'whisper' && this.loadedTabs.has('whisper')) {
           void this.loadTab('whisper', false, true);
         }
-        void this.refreshUnreadCounts();
+        if (!this.markingAllRead && (Date.now() - this.lastUnreadRefreshAt) > 1500) {
+          void this.refreshUnreadCounts();
+        }
       }
     })
     .onBackPressed(() => {

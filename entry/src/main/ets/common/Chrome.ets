@@ -533,6 +533,8 @@ export struct SubPageHeader {
   @Prop scrolled: boolean = false;
   @Prop rightSymbol: Resource | undefined = undefined;
   @Prop rightLabel: string = '';
+  @Prop rightLeadingSymbol: Resource | undefined = undefined;
+  @Prop rightAccent: boolean = true;
   onBack: () => void = () => {};
   onRight: () => void = () => {};
 
@@ -573,9 +575,11 @@ export struct SubPageHeader {
   }
 
   private titlePillMaxW(): number {
-    const rightReserve: number = this.rightLabel !== '' ? 96 : (this.rightSymbol !== undefined ? 54 : 12);
+    const rightReserve: number = this.rightLabel !== ''
+      ? (this.rightLeadingSymbol !== undefined ? 114 : 96)
+      : (this.rightSymbol !== undefined ? 54 : 12);
     const pad: number = resolvePagePad(this.winWidthVp);
-    return Math.max(140, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+    return Math.max(112, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
   build() {
@@ -628,7 +632,8 @@ export struct SubPageHeader {
         Row() {
           FloatingTextPill({
             label: this.rightLabel,
-            accentText: true,
+            leadingSymbol: this.rightLeadingSymbol,
+            accentText: this.rightAccent,
             onTap: () => {
               this.onRight();
             }
