@@ -1,5 +1,7 @@
 import { webview } from '@kit.ArkWeb';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
+import { DiagLog } from '../../common/DiagLog';
 import { Haptics } from '../../common/Haptics';
 import { Mat } from '../../common/Mat';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
@@ -10,6 +12,7 @@ import {
   BiliAuthApi,
   LoginCaptchaResult,
   QrGenerateResult,
+  QrLoginMode,
   QrPollResult,
   RawCookieVerifyStatus,
   SmsLoginResult,
@@ -40,16 +43,21 @@ const COUNTRY_CODES: CountryCodeOpt[] = [
   { cid: '81', label: '+81 日本' }
 ];
 
+const GT_BASE_URL: string = 'https://passport.bilibili.com/';
+
 class GeeTestBridge {
   private onOk: (challenge: string, validate: string, seccode: string) => void;
   private onErr: (msg: string) => void;
+  private onStatus: (state: string, msg: string) => void;
 
   constructor(
     onOk: (challenge: string, validate: string, seccode: string) => void,
-    onErr: (msg: string) => void
+    onErr: (msg: string) => void,
+    onStatus: (state: string, msg: string) => void
   ) {
     this.onOk = onOk;
     this.onErr = onErr;
+    this.onStatus = onStatus;
   }
 
   onVerified(challenge: string, validate: string, seccode: string): void {
@@ -59,26 +67,72 @@ class GeeTestBridge {
   onFailed(msg: string): void {
     this.onErr(msg);
   }
+
+  onStateChange(state: string, msg: string): void {
+    this.onStatus(state, msg);
+  }
 }
 
+/**
+ * 生成极验人机验证页面 HTML：
+ * - 避免在 CSS/HTML 中出现裸 '#'（全部改用 rgb() 与类选择器），兼容所有版本 ArkWeb loadData，杜绝 '#' 截断；
+ * - 携带空 data favicon 避免无效 404 请求；
+ * - 脚本采用异步加载 + 备用地址兜底 + 超时看门狗，页面首帧即刻展示可见提示文案。
+ */
 function buildGeeTestHtml(gt: string, challenge: string): string {
   const safeGt: string = gt.replace(/[^a-zA-Z0-9_-]/g, '');
   const safeCh: string = challenge.replace(/[^a-zA-Z0-9_-]/g, '');
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"/>' +
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"/>' +
     '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>' +
-    '<style>html,body{margin:0;padding:16px;background:#fff;font-family:-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:240px;}' +
-    '#box{width:100%;max-width:320px;display:flex;justify-content:center;}' +
-    '#tip{margin-top:14px;font-size:13px;color:#666;text-align:center;}</style>' +
-    '<script src="https://static.geetest.com/static/js/gt.0.4.9.js"></script></head><body>' +
-    '<div id="box"></div><div id="tip">正在加载安全验证...</div><script>' +
-    'function fail(m){document.getElementById("tip").innerText=m;if(window.biliGtBridge){window.biliGtBridge.onFailed(m);}}' +
-    'if(typeof initGeetest==="function"){' +
-    'initGeetest({gt:"' + safeGt + '",challenge:"' + safeCh + '",offline:false,new_captcha:true,product:"bind",width:"300px",https:true},function(obj){' +
-    'obj.onReady(function(){document.getElementById("tip").innerText="请完成下方人机验证";obj.verify();});' +
-    'obj.onSuccess(function(){var r=obj.getValidate();if(r&&window.biliGtBridge){window.biliGtBridge.onVerified(r.geetest_challenge,r.geetest_validate,r.geetest_seccode);}});' +
-    'obj.onError(function(e){fail("验证加载异常");});' +
-    'obj.onClose(function(){document.getElementById("tip").innerText="已取消，点击重新获取";});' +
-    '});}else{fail("验证脚本加载失败");}' +
+    '<link rel="icon" href="data:,"/>' +
+    '<style>' +
+    '*{box-sizing:border-box;}' +
+    'html,body{margin:0;padding:0;width:100%;min-height:100%;background:rgb(255,255,255);color:rgb(24,25,28);' +
+    'font-family:-apple-system,BlinkMacSystemFont,"HarmonyOS Sans SC","PingFang SC",sans-serif;}' +
+    'body{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px 16px;min-height:360px;}' +
+    '.gt-box{width:100%;max-width:320px;display:flex;justify-content:center;align-items:center;}' +
+    '.gt-tip{margin-top:12px;font-size:14px;line-height:20px;color:rgb(97,102,109);text-align:center;}' +
+    '.gt-retry{display:none;margin-top:16px;padding:9px 20px;border:none;border-radius:999px;background:rgb(251,114,153);' +
+    'color:rgb(255,255,255);font-size:14px;font-weight:500;}' +
+    '</style></head><body>' +
+    '<div id="box" class="gt-box"></div>' +
+    '<div id="tip" class="gt-tip">正在加载安全验证...</div>' +
+    '<button id="retry" class="gt-retry" type="button">重新打开验证</button>' +
+    '<script>' +
+    '(function(){' +
+    'var tipEl=document.getElementById("tip");' +
+    'var retryEl=document.getElementById("retry");' +
+    'var gtObj=null;var settled=false;var timer=null;' +
+    'function setTip(t){if(tipEl){tipEl.innerText=t;}}' +
+    'function notify(st,m){try{if(window.biliGtBridge&&typeof window.biliGtBridge.onStateChange==="function"){window.biliGtBridge.onStateChange(st,m);}}catch(e){}}' +
+    'function clearWatchdog(){if(timer!==null){clearTimeout(timer);timer=null;}}' +
+    'function fail(m){clearWatchdog();if(settled){return;}settled=true;setTip(m);if(retryEl){retryEl.style.display="none";}try{if(window.biliGtBridge&&typeof window.biliGtBridge.onFailed==="function"){window.biliGtBridge.onFailed(m);}}catch(e){}}' +
+    'window.onerror=function(msg){fail("安全验证脚本异常："+String(msg||"未知错误"));return false;};' +
+    'if(retryEl){retryEl.onclick=function(){if(gtObj&&typeof gtObj.verify==="function"){retryEl.style.display="none";setTip("请完成下方安全验证");notify("ready","请完成下方安全验证");gtObj.verify();}};}' +
+    'timer=setTimeout(function(){fail("安全验证加载超时，请重试或改用网页登录");},15000);' +
+    'function startGeetest(){' +
+    'if(typeof window.initGeetest!=="function"){fail("安全验证初始化函数不可用");return;}' +
+    'setTip("正在初始化安全验证...");notify("loading","正在初始化安全验证...");' +
+    'try{' +
+    'window.initGeetest({gt:"' + safeGt + '",challenge:"' + safeCh + '",offline:false,new_captcha:true,product:"bind",width:"300px",https:true},function(obj){' +
+    'gtObj=obj;' +
+    'obj.onReady(function(){clearWatchdog();if(settled){return;}setTip("请完成下方安全验证");notify("ready","请完成下方安全验证");try{obj.verify();}catch(e){fail("唤起验证窗口失败");}});' +
+    'obj.onSuccess(function(){clearWatchdog();if(settled){return;}var r=obj.getValidate();if(r&&r.geetest_challenge&&r.geetest_validate&&r.geetest_seccode){settled=true;setTip("验证通过，正在发送短信...");if(window.biliGtBridge&&typeof window.biliGtBridge.onVerified==="function"){window.biliGtBridge.onVerified(r.geetest_challenge,r.geetest_validate,r.geetest_seccode);}else{fail("验证桥接回调缺失");}}else{fail("未获取到完整校验结果，请重试");}});' +
+    'obj.onError(function(e){var d=(e&&(e.msg||e.error_code))?String(e.msg||e.error_code):"验证服务异常";fail("安全验证加载异常："+d);});' +
+    'obj.onClose(function(){clearWatchdog();if(settled){return;}setTip("已关闭验证，点击下方按钮可重新验证");if(retryEl){retryEl.style.display="inline-block";}notify("closed","已关闭验证，可点击重试");});' +
+    '});' +
+    '}catch(err){fail("安全验证启动异常："+String(err));}' +
+    '}' +
+    'function loadScript(urls,idx){' +
+    'if(idx>=urls.length){fail("验证脚本加载失败，请检查网络或改用网页登录");return;}' +
+    'var s=document.createElement("script");s.async=true;s.src=urls[idx];' +
+    's.onload=function(){startGeetest();};' +
+    's.onerror=function(){loadScript(urls,idx+1);};' +
+    'document.head.appendChild(s);' +
+    '}' +
+    'notify("loading","正在加载验证脚本...");' +
+    'loadScript(["https://static.geetest.com/static/js/gt.0.4.9.js","https://static.geetest.com/static/tools/gt.js"],0);' +
+    '})();' +
     '</script></body></html>';
 }
 
@@ -99,9 +153,11 @@ export struct LoginPage {
   @StorageLink('accentRev') accentRev: number = 0;
 
   @State private loginMode: string = 'qr';
+  @State private qrAuthMode: QrLoginMode = 'web';
   @State private qrUrl: string = '';
   @State private qrKey: string = '';
   @State private statusText: string = '正在生成二维码...';
+  @State private qrPollError: boolean = false;
   @State private expired: boolean = false;
   @State private showCookieBox: boolean = false;
   @State private cookieInput: string = '';
@@ -122,8 +178,13 @@ export struct LoginPage {
   @State private gtToken: string = '';
   @State private gtId: string = '';
   @State private gtChallenge: string = '';
+  @State private gtLoading: boolean = false;
+  @State private gtStatusText: string = '正在加载安全验证...';
+  @State private gtErrorText: string = '';
+  @State private gtSessionSeq: number = 0;
   private gtWebCtrl: webview.WebviewController = new webview.WebviewController();
   private gtBridge: GeeTestBridge | null = null;
+  private gtDispatchedSeq: number = 0;
 
   // 官方 H5 网页登录兜底（无痕会话隔离 + 服务端真实登录态校验，避免退出后残留旧 Cookie 自动跳转）
   private h5WebCtrl: webview.WebviewController = new webview.WebviewController();
@@ -135,19 +196,11 @@ export struct LoginPage {
 
   private pollTimer: number = -1;
   private smsTimer: number = -1;
+  private qrLoadSeq: number = 0;
+  private qrPollInFlight: boolean = false;
 
   aboutToAppear(): void {
     this.savedAccounts = PrefsStore.loadSavedAccounts();
-    this.gtBridge = new GeeTestBridge(
-      (ch: string, val: string, sec: string) => {
-        this.gtSheetOpen = false;
-        void this.sendSmsAfterCaptcha(ch, val, sec);
-      },
-      (msg: string) => {
-        this.smsBusy = false;
-        this.smsStatusText = msg;
-      }
-    );
     void this.loadQr();
   }
 
@@ -185,20 +238,44 @@ export struct LoginPage {
     }, 1000);
   }
 
+  private qrWaitingHint(): string {
+    return this.qrAuthMode === 'web'
+      ? '使用哔哩哔哩 App 扫码（标准网页码）'
+      : '使用哔哩哔哩 App 扫码（App 授权码）';
+  }
+
+  private toggleQrAuthMode(): void {
+    Haptics.tap();
+    this.qrAuthMode = this.qrAuthMode === 'web' ? 'app' : 'web';
+    void this.loadQr();
+  }
+
   private async loadQr(): Promise<void> {
     this.stopPolling();
+    const seq: number = ++this.qrLoadSeq;
+    const mode: QrLoginMode = this.qrAuthMode;
     this.expired = false;
+    this.qrPollError = false;
     this.qrUrl = '';
-    this.statusText = '正在生成二维码...';
-    const res: QrGenerateResult = await BiliAuthApi.generateWebQr();
+    this.qrKey = '';
+    this.statusText = mode === 'web' ? '正在生成标准网页二维码...' : '正在生成 App 授权二维码...';
+    const res: QrGenerateResult = mode === 'app'
+      ? await BiliAuthApi.generateAppQr()
+      : await BiliAuthApi.generateWebQr();
+    if (this.pageDisposed || seq !== this.qrLoadSeq) {
+      return;
+    }
     if (!res.ok) {
-      this.statusText = res.message;
+      this.qrPollError = true;
+      this.statusText = res.message !== '' ? res.message : '获取二维码失败，点击刷新';
       this.expired = true;
       return;
     }
     this.qrUrl = res.url;
     this.qrKey = res.qrcodeKey;
-    this.statusText = '使用哔哩哔哩 App 扫码';
+    this.qrPollError = false;
+    this.statusText = this.qrWaitingHint();
+    hilog.info(0x0000, 'BalaLogin', 'qr_ready mode=%{public}s url=%{public}s', mode, DiagLog.cleanUrl(res.url));
     this.pollTimer = setInterval(() => {
       void this.pollOnce();
     }, 2400);
@@ -223,6 +300,8 @@ export struct LoginPage {
   private async completeLoginSuccess(): Promise<void> {
     this.stopPolling();
     await this.persistCurrentAccount();
+    // 后台静默补齐 App access_key（若已通过 App 扫码拿到则命中缓存零请求，不阻塞返回）
+    BiliAuthApi.triggerBackgroundAppAccessKey();
     Haptics.success();
     Toast.ok('登录成功');
     AppStorage.setOrCreate('authRefreshTick', Date.now());
@@ -248,19 +327,164 @@ export struct LoginPage {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.qrKey === '' || this.loginMode !== 'qr') {
+    if (this.pageDisposed || this.qrPollInFlight || this.qrKey === '' || this.loginMode !== 'qr') {
       return;
     }
-    const res: QrPollResult = await BiliAuthApi.pollWebQr(this.qrKey);
+    const targetKey: string = this.qrKey;
+    this.qrPollInFlight = true;
+    let res: QrPollResult;
+    try {
+      res = await BiliAuthApi.pollWebQr(targetKey);
+    } finally {
+      this.qrPollInFlight = false;
+    }
+    if (this.pageDisposed || this.loginMode !== 'qr' || this.qrKey !== targetKey) {
+      return;
+    }
     if (res.status === 'success') {
+      this.qrPollError = false;
       await this.completeLoginSuccess();
     } else if (res.status === 'scanned') {
-      this.statusText = '已扫码，请在手机上确认';
+      this.qrPollError = false;
+      this.statusText = '已扫码，请在手机上确认登录';
     } else if (res.status === 'expired') {
       this.stopPolling();
       this.expired = true;
+      this.qrPollError = false;
       this.statusText = '二维码已过期，点击刷新';
+    } else if (res.status === 'error') {
+      this.qrPollError = true;
+      this.statusText = res.message !== '' ? res.message : '扫码状态查询失败，请稍后重试或刷新二维码';
+      DiagLog.record('AUTH', 'qr_poll_err ' + this.statusText);
+    } else if (res.status === 'waiting' && this.qrPollError) {
+      this.qrPollError = false;
+      this.statusText = this.qrWaitingHint();
     }
+  }
+
+  private closeGtSheet(): void {
+    this.gtSheetOpen = false;
+    this.gtLoading = false;
+  }
+
+  private createGtBridgeForSession(sessionSeq: number): GeeTestBridge {
+    return new GeeTestBridge(
+      (ch: string, val: string, sec: string) => {
+        if (this.pageDisposed || this.gtSessionSeq !== sessionSeq) {
+          return;
+        }
+        this.closeGtSheet();
+        void this.sendSmsAfterCaptcha(ch, val, sec);
+      },
+      (msg: string) => {
+        if (this.pageDisposed || this.gtSessionSeq !== sessionSeq) {
+          return;
+        }
+        const detail: string = msg !== '' ? msg : '安全验证加载失败，请重试或改用网页登录';
+        this.gtLoading = false;
+        this.gtErrorText = detail;
+        this.gtStatusText = detail;
+        this.smsBusy = false;
+        this.smsStatusText = detail;
+        DiagLog.record('AUTH', 'gt_fail ' + detail);
+        hilog.warn(0x0000, 'BalaLogin', 'gt_fail seq=%{public}d msg=%{public}s', sessionSeq, detail);
+      },
+      (state: string, msg: string) => {
+        if (this.pageDisposed || this.gtSessionSeq !== sessionSeq) {
+          return;
+        }
+        if (msg !== '') {
+          this.gtStatusText = msg;
+        }
+        if (state === 'ready' || state === 'closed') {
+          this.gtLoading = false;
+          this.gtErrorText = '';
+        }
+        hilog.info(0x0000, 'BalaLogin', 'gt_state seq=%{public}d state=%{public}s', sessionSeq, state);
+      }
+    );
+  }
+
+  private openGtSheetWithCaptcha(cap: LoginCaptchaResult): void {
+    const nextSeq: number = this.gtSessionSeq + 1;
+    this.gtSessionSeq = nextSeq;
+    this.gtDispatchedSeq = 0;
+    this.gtToken = cap.token;
+    this.gtId = cap.gt;
+    this.gtChallenge = cap.challenge;
+    this.gtLoading = true;
+    this.gtErrorText = '';
+    this.gtStatusText = '正在加载安全验证...';
+    this.smsStatusText = '';
+    // 每次打开弹窗前强制重建独立 WebviewController，杜绝二次打开复用旧 controller 触发 17100001
+    this.gtWebCtrl = new webview.WebviewController();
+    this.gtBridge = this.createGtBridgeForSession(nextSeq);
+    this.gtSheetOpen = true;
+    hilog.info(0x0000, 'BalaLogin', 'gt_sheet_open seq=%{public}d', nextSeq);
+  }
+
+  private loadGtHtmlIntoWeb(sessionSeq: number, registerProxy: boolean): void {
+    if (this.pageDisposed || !this.gtSheetOpen || this.gtSessionSeq !== sessionSeq) {
+      return;
+    }
+    try {
+      if (registerProxy && this.gtBridge !== null) {
+        this.gtWebCtrl.registerJavaScriptProxy(
+          this.gtBridge,
+          'biliGtBridge',
+          ['onVerified', 'onFailed', 'onStateChange']
+        );
+      }
+      const html: string = buildGeeTestHtml(this.gtId, this.gtChallenge);
+      this.gtDispatchedSeq = sessionSeq;
+      // API 26 ArkWeb 传入 baseUrl + historyUrl 时，底层会自动对 UTF-8 HTML 做 Base64 封装，
+      // 第三参数 encoding 应传 'UTF-8' 作为 charset；且 HTML 内已完全消除裸 '#' 字符，避免截断。
+      this.gtWebCtrl.loadData(
+        html,
+        'text/html',
+        'UTF-8',
+        GT_BASE_URL,
+        GT_BASE_URL
+      );
+      hilog.info(0x0000, 'BalaLogin', 'gt_loadData_ok seq=%{public}d htmlLen=%{public}d', sessionSeq, html.length);
+    } catch (err) {
+      const errMsg: string = '安全验证组件初始化失败：' + String(err);
+      this.gtLoading = false;
+      this.gtErrorText = errMsg;
+      this.gtStatusText = errMsg;
+      this.smsStatusText = errMsg;
+      DiagLog.record('AUTH', 'gt_init_err ' + String(err));
+      hilog.error(0x0000, 'BalaLogin', 'gt_init_err seq=%{public}d err=%{public}s', sessionSeq, String(err));
+    }
+  }
+
+  private async retryGtCaptchaInSheet(): Promise<void> {
+    if (this.smsBusy) {
+      return;
+    }
+    Haptics.tap();
+    this.smsBusy = true;
+    this.gtLoading = true;
+    this.gtErrorText = '';
+    this.gtStatusText = '正在重新获取安全验证...';
+    const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
+    this.smsBusy = false;
+    if (this.pageDisposed || !this.gtSheetOpen) {
+      return;
+    }
+    if (!cap.ok) {
+      this.gtLoading = false;
+      this.gtErrorText = cap.message;
+      this.gtStatusText = cap.message;
+      this.smsStatusText = cap.message;
+      Toast.err(cap.message);
+      return;
+    }
+    this.gtToken = cap.token;
+    this.gtId = cap.gt;
+    this.gtChallenge = cap.challenge;
+    this.gtStatusText = '正在加载安全验证...';
+    this.loadGtHtmlIntoWeb(this.gtSessionSeq, false);
   }
 
   private async requestSmsCaptcha(): Promise<void> {
@@ -277,16 +501,15 @@ export struct LoginPage {
     this.smsStatusText = '正在获取安全验证...';
     const cap: LoginCaptchaResult = await BiliAuthApi.fetchLoginCaptcha();
     this.smsBusy = false;
+    if (this.pageDisposed) {
+      return;
+    }
     if (!cap.ok) {
       this.smsStatusText = cap.message;
       Toast.err(cap.message);
       return;
     }
-    this.gtToken = cap.token;
-    this.gtId = cap.gt;
-    this.gtChallenge = cap.challenge;
-    this.smsStatusText = '';
-    this.gtSheetOpen = true;
+    this.openGtSheetWithCaptcha(cap);
   }
 
   private async sendSmsAfterCaptcha(challenge: string, validate: string, seccode: string): Promise<void> {
@@ -474,13 +697,28 @@ export struct LoginPage {
 
   @Builder
   geetestSheet() {
-    Column({ space: 12 }) {
-      Row() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
         Text('安全验证')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
+        if (this.gtLoading) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(Tokens.accent)
+        }
         Blank()
+        Text('重试')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            void this.retryGtCaptchaInSheet();
+          })
         Text('改用网页登录')
           .fontSize(Tokens.fsCaption)
           .fontColor(Tokens.accent)
@@ -488,38 +726,141 @@ export struct LoginPage {
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.accentSoft)
           .onClick(() => {
-            this.gtSheetOpen = false;
+            this.closeGtSheet();
             this.enterWebLoginMode();
           })
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-      Web({ src: 'about:blank', controller: this.gtWebCtrl })
-        .width('100%')
-        .height(340)
-        .borderRadius(Tokens.rMd)
-        .backgroundColor('#FFFFFF')
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .onlineImageAccess(true)
-        .mixedMode(MixedMode.Compatible)
-        .onControllerAttached(() => {
-          try {
-            if (this.gtBridge !== null) {
-              this.gtWebCtrl.registerJavaScriptProxy(
-                this.gtBridge,
-                'biliGtBridge',
-                ['onVerified', 'onFailed']
-              );
-            }
-            const html: string = buildGeeTestHtml(this.gtId, this.gtChallenge);
-            this.gtWebCtrl.loadData(html, 'text/html', 'UTF-8', 'https://passport.bilibili.com');
-          } catch (_e) {
+      if (this.gtErrorText !== '') {
+        Column({ space: 8 }) {
+          Text(this.gtErrorText)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.err)
+            .width('100%')
+          Row({ space: 8 }) {
+            Text('重新加载验证')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                void this.retryGtCaptchaInSheet();
+              })
+            Text('改用网页登录')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                this.closeGtSheet();
+                this.enterWebLoginMode();
+              })
           }
-        })
+          .width('100%')
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface2)
+      } else if (this.gtStatusText !== '') {
+        Text(this.gtStatusText)
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .width('100%')
+      }
+
+      Stack({ alignContent: Alignment.Center }) {
+        Web({ src: '', controller: this.gtWebCtrl })
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#FFFFFF')
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .onlineImageAccess(true)
+          .mixedMode(MixedMode.Compatible)
+          .onControllerAttached(() => {
+            const seq: number = this.gtSessionSeq;
+            if (this.gtDispatchedSeq !== seq) {
+              this.loadGtHtmlIntoWeb(seq, true);
+            }
+          })
+          .onPageBegin((event: OnPageBeginEvent) => {
+            const url: string = event.url ?? '';
+            hilog.info(0x0000, 'BalaLogin', 'gt_pageBegin url=%{public}s', DiagLog.cleanUrl(url));
+          })
+          .onPageEnd((event: OnPageEndEvent) => {
+            const url: string = event.url ?? '';
+            hilog.info(0x0000, 'BalaLogin', 'gt_pageEnd url=%{public}s', DiagLog.cleanUrl(url));
+          })
+          .onErrorReceive((event: OnErrorReceiveEvent) => {
+            try {
+              const isMain: boolean = event.request.isMainFrame();
+              const code: number = event.error.getErrorCode();
+              const info: string = event.error.getErrorInfo();
+              const reqUrl: string = DiagLog.cleanUrl(event.request.getRequestUrl());
+              DiagLog.record('AUTH', 'gt_web_err main=' + String(isMain) + ' code=' + String(code) + ' info=' + info + ' url=' + reqUrl);
+              hilog.warn(0x0000, 'BalaLogin', 'gt_web_err main=%{public}s code=%{public}d info=%{public}s url=%{public}s',
+                String(isMain), code, info, reqUrl);
+              if (isMain || reqUrl.indexOf('geetest') >= 0) {
+                const msg: string = '安全验证资源加载失败（' + info + '，code ' + String(code) + '）';
+                this.gtLoading = false;
+                this.gtErrorText = msg;
+                this.gtStatusText = msg;
+                this.smsStatusText = msg;
+              }
+            } catch (e) {
+              DiagLog.record('AUTH', 'gt_web_err_cb ' + String(e));
+            }
+          })
+          .onHttpErrorReceive((event: OnHttpErrorReceiveEvent) => {
+            try {
+              const isMain: boolean = event.request.isMainFrame();
+              const status: number = event.response.getResponseCode();
+              const reason: string = event.response.getReasonMessage();
+              const reqUrl: string = DiagLog.cleanUrl(event.request.getRequestUrl());
+              DiagLog.record('AUTH', 'gt_http_err main=' + String(isMain) + ' status=' + String(status) + ' url=' + reqUrl);
+              hilog.warn(0x0000, 'BalaLogin', 'gt_http_err main=%{public}s status=%{public}d reason=%{public}s url=%{public}s',
+                String(isMain), status, reason, reqUrl);
+              if (status >= 400 && (isMain || reqUrl.indexOf('geetest') >= 0)) {
+                const msg: string = '安全验证服务异常（HTTP ' + String(status) + '）';
+                this.gtLoading = false;
+                this.gtErrorText = msg;
+                this.gtStatusText = msg;
+                this.smsStatusText = msg;
+              }
+            } catch (e) {
+              DiagLog.record('AUTH', 'gt_http_err_cb ' + String(e));
+            }
+          })
+          .onConsole((event: OnConsoleEvent): boolean => {
+            try {
+              const msg: string = event.message.getMessage();
+              const lvl: MessageLevel = event.message.getMessageLevel();
+              if (lvl === MessageLevel.Error || lvl === MessageLevel.Warn) {
+                DiagLog.record('AUTH', 'gt_console ' + msg);
+                hilog.warn(0x0000, 'BalaLogin', 'gt_console lvl=%{public}d msg=%{public}s', Number(lvl), msg);
+              }
+            } catch (_e) {
+            }
+            return false;
+          })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .constraintSize({ minHeight: 360 })
+      .borderRadius(Tokens.rMd)
+      .backgroundColor('#FFFFFF')
+      .clip(true)
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 14, bottom: 24 })
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 14, bottom: 20 })
     .backgroundColor(Tokens.bg)
   }
 
@@ -682,7 +1023,15 @@ export struct LoginPage {
             }
 
             if (this.loginMode === 'qr') {
-              Column({ space: 14 }) {
+              Column({ space: 12 }) {
+                Text(this.qrAuthMode === 'web' ? '标准网页扫码（推荐）' : 'App 授权扫码（备选）')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.qrAuthMode === 'web' ? Tokens.accent : Tokens.warn)
+                  .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.qrAuthMode === 'web' ? Tokens.accentSoft : Tokens.surface2)
+
                 Stack({ alignContent: Alignment.Center }) {
                   if (this.qrUrl !== '') {
                     QRCode(this.qrUrl)
@@ -725,21 +1074,45 @@ export struct LoginPage {
 
                 Text(this.statusText)
                   .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.dim)
+                  .fontColor(this.qrPollError ? Tokens.err : Tokens.dim)
                   .textAlign(TextAlign.Center)
 
-                Text('刷新二维码')
-                  .fontSize(Tokens.fsFoot)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    Haptics.tap();
-                    void this.loadQr();
-                  })
+                Text(this.qrAuthMode === 'web'
+                  ? '登录后自动补齐 App 凭据，避免扫码风控拦截'
+                  : '备选通道，如官方提示风险请切回标准网页码')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 8, right: 8 })
+
+                Row({ space: 10 }) {
+                  Text('刷新二维码')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.accentSoft)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      void this.loadQr();
+                    })
+
+                  Text(this.qrAuthMode === 'web' ? '切换 App 授权扫码' : '切回标准网页扫码')
+                    .fontSize(Tokens.fsFoot)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.fg)
+                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .border({ width: 1, color: Tokens.line })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                    .onClick(() => {
+                      this.toggleQrAuthMode();
+                    })
+                }
+                .justifyContent(FlexAlign.Center)
               }
               .width('100%')
               .padding(22)
@@ -1031,8 +1404,8 @@ export struct LoginPage {
             this.countryPickerOpen = false;
           }))
         Row().width(0).height(0)
-          .bindSheet($$this.gtSheetOpen, this.geetestSheet(), Mat.sheetOpts(this.hdsOn, '64%', () => {
-            this.gtSheetOpen = false;
+          .bindSheet($$this.gtSheetOpen, this.geetestSheet(), Mat.sheetOpts(this.hdsOn, '68%', () => {
+            this.closeGtSheet();
           }))
       }
       .width('100%')

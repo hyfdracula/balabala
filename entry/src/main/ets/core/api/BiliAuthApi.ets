@@ -45,6 +45,8 @@ export interface ProfileFetchResult {
   authState: ProfileAuthState;
 }
 
+export type QrLoginMode = 'web' | 'app';
+
 export interface QrGenerateResult {
   ok: boolean;
   url: string;
@@ -363,11 +365,49 @@ export class BiliAuthApi {
     return BiliAuthApi.appAccessKeyPending;
   }
 
+  /** 后台静默补齐 App access_key（不阻塞登录主流程，内部自带并发去重与异常兜底） */
+  static triggerBackgroundAppAccessKey(): void {
+    void (async (): Promise<void> => {
+      try {
+        await BiliAuthApi.ensureAppAccessKey();
+      } catch (_e) {
+      }
+    })();
+  }
+
   /**
-   * 生成登录二维码：优先申请统一 Android App+Web 扫码（一次扫码同时取得 Web Cookie 与原生 App access_key），
-   * 若统一扫码接口不可用则自动平滑回退标准 Web 扫码。
+   * 生成标准 Web 登录二维码（默认模式，避免触发官方 App 扫码高风控拦截）。
+   * 登录成功后在后台通过 ensureAppAccessKey() 静默补齐 App access_key。
    */
   static async generateWebQr(): Promise<QrGenerateResult> {
+    await BiliHttp.ensureBuvid();
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_PASS_BASE + '/x/passport-login/web/qrcode/generate',
+      undefined,
+      { 'referer': 'https://www.bilibili.com/' }
+    );
+    if (res.ok && res.raw !== null) {
+      const data = res.raw['data'] as Record<string, Object> | undefined;
+      if (data !== undefined) {
+        const url: string = String(data['url'] ?? '').trim();
+        const key: string = String(data['qrcode_key'] ?? '').trim();
+        if (url !== '' && key !== '') {
+          DiagLog.record('AUTH', 'web_qr_gen ok ' + DiagLog.cleanUrl(url));
+          return { ok: true, url: url, qrcodeKey: key, message: '' };
+        }
+      }
+    }
+    const msg: string = res.message !== '' ? res.message : '获取标准网页二维码失败';
+    DiagLog.record('AUTH', 'web_qr_gen fail code=' + String(res.code));
+    return { ok: false, url: '', qrcodeKey: '', message: msg };
+  }
+
+  /**
+   * 备选：手动切换 App 授权扫码（/x/passport-tv-login/qrcode/auth_code），
+   * 一次扫码同时取得 Web Cookie 与原生 App access_key。
+   */
+  static async generateAppQr(): Promise<QrGenerateResult> {
+    await BiliHttp.ensureBuvid();
     const appRes: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_PASS_BASE + '/x/passport-tv-login/qrcode/auth_code',
       signAppKeyParams({
@@ -384,24 +424,14 @@ export class BiliAuthApi {
         const url: string = String(data['url'] ?? '').trim();
         const authCode: string = String(data['auth_code'] ?? '').trim();
         if (url !== '' && authCode !== '') {
+          DiagLog.record('AUTH', 'app_qr_gen ok ' + DiagLog.cleanUrl(url));
           return { ok: true, url: url, qrcodeKey: 'app:' + authCode, message: '' };
         }
       }
     }
-    const res: HttpJsonResult = await BiliHttp.getJson(
-      BILI_PASS_BASE + '/x/passport-login/web/qrcode/generate'
-    );
-    if (res.ok && res.raw !== null) {
-      const data = res.raw['data'] as Record<string, Object> | undefined;
-      if (data !== undefined) {
-        const url: string = String(data['url'] ?? '');
-        const key: string = String(data['qrcode_key'] ?? '');
-        if (url !== '' && key !== '') {
-          return { ok: true, url: url, qrcodeKey: key, message: '' };
-        }
-      }
-    }
-    return { ok: false, url: '', qrcodeKey: '', message: res.message !== '' ? res.message : '获取二维码失败' };
+    const msg: string = appRes.message !== '' ? appRes.message : '获取 App 授权二维码失败';
+    DiagLog.record('AUTH', 'app_qr_gen fail code=' + String(appRes.code));
+    return { ok: false, url: '', qrcodeKey: '', message: msg };
   }
 
   private static async pollAppQr(authCode: string): Promise<QrPollResult> {
@@ -474,13 +504,15 @@ export class BiliAuthApi {
   }
 
   static async pollWebQr(qrcodeKey: string): Promise<QrPollResult> {
+    await BiliHttp.ensureBuvid();
     if (qrcodeKey.startsWith('app:')) {
       return await BiliAuthApi.pollAppQr(qrcodeKey.substring(4));
     }
     const prevSess: string = BiliHttp.getCookie('SESSDATA');
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_PASS_BASE + '/x/passport-login/web/qrcode/poll',
-      { 'qrcode_key': qrcodeKey }
+      { 'qrcode_key': qrcodeKey },
+      { 'referer': 'https://www.bilibili.com/' }
     );
     if (res.raw === null) {
       return { status: 'error', message: res.message !== '' ? res.message : '网络异常' };
@@ -501,6 +533,8 @@ export class BiliAuthApi {
         PrefsStore.saveRefreshToken(refreshTok);
       }
       BiliAuthApi.clearSessionAppKeyCache();
+      DiagLog.record('AUTH', 'web_qr_login ok mid=' + String(BiliHttp.cookieMid()));
+      BiliAuthApi.triggerBackgroundAppAccessKey();
       return { status: 'success', message: '登录成功' };
     }
     if (code === 86101) {
