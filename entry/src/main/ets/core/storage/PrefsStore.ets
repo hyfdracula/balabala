@@ -3203,6 +3203,14 @@ export class PrefsStore {
     return next;
   }
 
+  static deleteAiSummary(bvid: string): AiSummaryItem[] {
+    const cleanBvid: string = bvid.trim();
+    const list: AiSummaryItem[] = PrefsStore.loadAiSummaries().filter((it: AiSummaryItem) => it.bvid !== cleanBvid);
+    PrefsStore.putStr('ai_summaries', JSON.stringify(list));
+    AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    return list;
+  }
+
   static loadNotes(): VideoNoteItem[] {
     const raw: string = PrefsStore.getStr('video_notes', '');
     if (raw === '') {

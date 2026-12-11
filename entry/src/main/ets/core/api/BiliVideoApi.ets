@@ -117,13 +117,25 @@ export function canViewSubDialog(c: CommentItem, rootRpid: string, allSubs: Comm
 }
 
 interface CommentCursorState {
-  source: string; // 'wbi_main' | 'main' | 'legacy'
+  source: string; // 'wbi_main' | 'wbi_cursor' | 'main' | 'legacy'
   nextOffset: string;
   nextCursor: number;
   isEnd: boolean;
   seenRpids: Set<string>;
   staleStreak: number;
   pageNum: number;
+  deferredHotItems: CommentItem[];
+}
+
+interface HotScoredComment {
+  item: CommentItem;
+  score: number;
+  index: number;
+}
+
+interface HotRankResult {
+  items: CommentItem[];
+  deferred: CommentItem[];
 }
 
 interface ReplyPaginationPayload {
@@ -2064,11 +2076,251 @@ export class BiliVideoApi {
     };
   }
 
+  private static isUpInteractedComment(c: CommentItem): boolean {
+    return c.isUpOwner === true || c.upLiked === true || c.upReplied === true;
+  }
+
+  /**
+   * 评论区按热度综合打分：
+   * - 以点赞数为核心主导权重，讨论回复数按点赞规模封顶加权（防止 0 赞引战/刷评倒挂高赞）；
+   * - UP 主本人/赞过/回复过的评论给予温和提权，兼顾 B 站翻牌文化；
+   * - 对 0-1 赞、0 回复、无图且去除表情标点后 <=4 字的水评施加轻度降权，沉至同赞段末尾。
+   */
+  private static computeCommentHotScore(c: CommentItem, maxLike: number): number {
+    const likes: number = Math.max(0, c.likeCount);
+    const replies: number = Math.max(0, c.replyCount);
+    const isUp: boolean = BiliVideoApi.isUpInteractedComment(c);
+    const effectiveReplies: number = likes >= 3
+      ? Math.min(replies, Math.max(20, likes * 2))
+      : Math.min(replies, 2);
+    const replyWeight: number = effectiveReplies * 1.5;
+    let upBoost: number = 0;
+    if (c.isUpOwner === true) {
+      upBoost += Math.max(12, Math.min(120, maxLike * 0.12));
+    }
+    if (c.upReplied === true) {
+      upBoost += Math.max(8, Math.min(80, maxLike * 0.08));
+    }
+    if (c.upLiked === true) {
+      upBoost += Math.max(6, Math.min(60, maxLike * 0.06));
+    }
+    const hasImages: boolean = c.images !== undefined && c.images.length > 0;
+    let fillerPenalty: number = 0;
+    if (likes <= 1 && replies === 0 && !isUp && !hasImages) {
+      const plain: string = c.content
+        .replace(/\[[^\]]{1,16}\]/g, '')
+        .replace(/[\s,，.。!！?？~～\-_、…]/g, '');
+      if (plain.length <= 4) {
+        fillerPenalty = 0.4;
+      }
+    }
+    return likes + replyWeight + upBoost - fillerPenalty;
+  }
+
+  /** 判断 /x/v2/reply/wbi/main（带 pagination_str）首屏是否混入了冷启动低赞探索评论 */
+  private static isHotPageColdStartPolluted(page: ParsedCommentPage): boolean {
+    if (page.serverTotal < 20) {
+      return false;
+    }
+    let nonTopCount: number = 0;
+    let maxLike: number = 0;
+    let checkedTop: number = 0;
+    let hasLowLikeInTop: boolean = false;
+    for (let i = 0; i < page.items.length; i++) {
+      const c: CommentItem = page.items[i];
+      if (c.isTop) {
+        continue;
+      }
+      nonTopCount += 1;
+      if (c.likeCount > maxLike) {
+        maxLike = c.likeCount;
+      }
+      if (checkedTop < 5) {
+        checkedTop += 1;
+        if (!BiliVideoApi.isUpInteractedComment(c) && c.likeCount <= 2 && c.replyCount <= 2) {
+          hasLowLikeInTop = true;
+        }
+      }
+    }
+    if (nonTopCount === 0) {
+      return false;
+    }
+    if (hasLowLikeInTop) {
+      return true;
+    }
+    if (page.serverTotal >= 80 && maxLike < 25) {
+      return true;
+    }
+    if (page.serverTotal >= 300 && maxLike < 60) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 按热度（mode=3）页内重排与冷启动低赞后置：
+   * - 置顶评论永远保留在最顶部且顺序不变；
+   * - 非置顶评论按综合热度得分降序稳定排序，彻底消除低赞水评插队高赞热评；
+   * - 若后续仍有分页且当前页高赞基准 >=15，将服务端探索混入的 0-2 赞离群评论暂存至延后队列，
+   *   待翻页进入低赞区或到达尾页时再自然归队，做到既不顶到前排也不丢评论。
+   */
+  private static rankHotCommentsPage(
+    items: CommentItem[],
+    prevDeferred: CommentItem[],
+    isEnd: boolean,
+    isFirstPage: boolean,
+    serverTotal: number,
+    mergedWithClassic: boolean
+  ): HotRankResult {
+    const pinned: CommentItem[] = [];
+    const normal: CommentItem[] = [];
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      const c: CommentItem = items[i];
+      if (seen.has(c.rpid)) {
+        continue;
+      }
+      seen.add(c.rpid);
+      if (c.isTop) {
+        pinned.push(c);
+      } else {
+        normal.push(c);
+      }
+    }
+
+    // 先测算当前页原始点赞基准，用于判断是否应释放先前延后的低赞评论
+    const rawLikes: number[] = [];
+    for (let i = 0; i < normal.length; i++) {
+      rawLikes.push(Math.max(0, normal[i].likeCount));
+    }
+    rawLikes.sort((a: number, b: number) => b - a);
+    const batchRefHighLike: number = rawLikes.length > 0
+      ? rawLikes[Math.min(2, rawLikes.length - 1)]
+      : 0;
+
+    let carriedDeferred: CommentItem[] = [];
+    if (prevDeferred.length > 0) {
+      if (isEnd || batchRefHighLike < 15) {
+        for (let i = 0; i < prevDeferred.length; i++) {
+          const dc: CommentItem = prevDeferred[i];
+          if (!seen.has(dc.rpid)) {
+            seen.add(dc.rpid);
+            normal.push(dc);
+          }
+        }
+      } else {
+        carriedDeferred = prevDeferred.slice();
+      }
+    }
+
+    if (normal.length <= 1) {
+      return {
+        items: pinned.concat(normal),
+        deferred: isEnd ? [] : carriedDeferred
+      };
+    }
+
+    let maxLike: number = 0;
+    for (let i = 0; i < normal.length; i++) {
+      if (normal[i].likeCount > maxLike) {
+        maxLike = normal[i].likeCount;
+      }
+    }
+    const scored: HotScoredComment[] = [];
+    for (let i = 0; i < normal.length; i++) {
+      scored.push({
+        item: normal[i],
+        score: BiliVideoApi.computeCommentHotScore(normal[i], maxLike),
+        index: i
+      });
+    }
+    scored.sort((a: HotScoredComment, b: HotScoredComment) => {
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      if (b.item.likeCount !== a.item.likeCount) {
+        return b.item.likeCount - a.item.likeCount;
+      }
+      if (b.item.replyCount !== a.item.replyCount) {
+        return b.item.replyCount - a.item.replyCount;
+      }
+      return a.index - b.index;
+    });
+
+    const sortedNormal: CommentItem[] = [];
+    for (let i = 0; i < scored.length; i++) {
+      sortedNormal.push(scored[i].item);
+    }
+
+    const refHighLike: number = sortedNormal.length > 0
+      ? Math.max(0, sortedNormal[Math.min(2, sortedNormal.length - 1)].likeCount)
+      : 0;
+
+    const isColdStartOutlier = (c: CommentItem): boolean => {
+      return !BiliVideoApi.isUpInteractedComment(c) &&
+        c.likeCount <= 2 &&
+        c.replyCount <= 2 &&
+        (c.likeCount * 15) < refHighLike;
+    };
+
+    if (!isEnd && refHighLike >= 15 && sortedNormal.length >= 6) {
+      const keep: CommentItem[] = [];
+      const deferNow: CommentItem[] = [];
+      for (let i = 0; i < sortedNormal.length; i++) {
+        const c: CommentItem = sortedNormal[i];
+        if (isColdStartOutlier(c)) {
+          deferNow.push(c);
+        } else {
+          keep.push(c);
+        }
+      }
+      const minKeep: number = Math.min(sortedNormal.length, 6);
+      while (keep.length < minKeep && deferNow.length > 0) {
+        const back: CommentItem | undefined = deferNow.shift();
+        if (back !== undefined) {
+          keep.push(back);
+        }
+      }
+      if (deferNow.length > 0) {
+        const nextDeferred: CommentItem[] = carriedDeferred.concat(deferNow);
+        const cappedDeferred: CommentItem[] = nextDeferred.length > 60 ? nextDeferred.slice(0, 60) : nextDeferred;
+        return {
+          items: pinned.concat(keep),
+          deferred: cappedDeferred
+        };
+      }
+      return {
+        items: pinned.concat(keep),
+        deferred: carriedDeferred
+      };
+    }
+
+    if (isEnd && isFirstPage && mergedWithClassic && serverTotal >= 30 && refHighLike >= 15) {
+      const keep: CommentItem[] = [];
+      for (let i = 0; i < sortedNormal.length; i++) {
+        if (!isColdStartOutlier(sortedNormal[i])) {
+          keep.push(sortedNormal[i]);
+        }
+      }
+      if (keep.length >= 3) {
+        return {
+          items: pinned.concat(keep),
+          deferred: []
+        };
+      }
+    }
+
+    return {
+      items: pinned.concat(sortedNormal),
+      deferred: isEnd ? [] : carriedDeferred
+    };
+  }
+
   static async fetchComments(
     oid: string,
     type: number = 1,
     page: number = 1,
-    sort: number = 2,
+    sort: number = 3,
     fallbackUpMid: number = 0,
     extraUpMids?: number[],
     seekRpid: string = ''
@@ -2085,6 +2337,7 @@ export class BiliVideoApi {
 
     let acceptedPage: ParsedCommentPage | null = null;
     let acceptedSource: string = '';
+    let mergedWithClassic: boolean = false;
     let lastFailCode: number = -1;
     let lastFailMsg: string = '';
     let closedCode: number = 0;
@@ -2106,6 +2359,46 @@ export class BiliVideoApi {
         'web_location': '1315875'
       };
       if (includeSeek) {
+        params['seek_rpid'] = cleanSeekRpid;
+      }
+      let res: HttpJsonResult = await BiliHttp.getWbiJson(
+        BILI_API_BASE + '/x/v2/reply/wbi/main',
+        params
+      );
+      if (!res.ok && res.code === -403) {
+        await BiliHttp.getWbiMixinKey(true);
+        res = await BiliHttp.getWbiJson(
+          BILI_API_BASE + '/x/v2/reply/wbi/main',
+          params
+        );
+      }
+      if (!res.ok) {
+        if (BiliVideoApi.isCommentClosedCode(res.code)) {
+          closedCode = res.code;
+          closedMsg = res.message;
+        } else {
+          noteFail(res);
+        }
+        return null;
+      }
+      const data: Record<string, Object> | null = res.raw !== null ? asObj(res.raw['data']) : null;
+      if (data === null) {
+        noteFail(res);
+        return null;
+      }
+      return BiliVideoApi.parseCommentPageData(data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids);
+    };
+
+    const tryWbiCursorMain = async (nextVal: number, includeSeek: boolean): Promise<ParsedCommentPage | null> => {
+      const params: Record<string, string> = {
+        'oid': effectiveOid,
+        'type': String(type),
+        'mode': String(mode),
+        'next': String(nextVal),
+        'ps': '20',
+        'plat': '1'
+      };
+      if (includeSeek && cleanSeekRpid !== '') {
         params['seek_rpid'] = cleanSeekRpid;
       }
       let res: HttpJsonResult = await BiliHttp.getWbiJson(
@@ -2171,7 +2464,7 @@ export class BiliVideoApi {
 
     const tryLegacyReply = async (pnNum: number): Promise<ParsedCommentPage | null> => {
       await BiliHttp.ensureBuvid();
-      const legacySort: string = mode === 2 ? '0' : '2';
+      const legacySort: string = mode === 2 ? '0' : '1';
       let res: HttpJsonResult = await BiliHttp.getJson(
         BILI_API_BASE + '/x/v2/reply',
         {
@@ -2199,14 +2492,14 @@ export class BiliVideoApi {
       let parsed: ParsedCommentPage = BiliVideoApi.parseCommentPageData(
         data, effectiveOid, type, isFirstPage, fallbackUpMid, extraUpMids
       );
-      // 游客态下老接口 sort=0 可能返回空列表，自动切 sort=2 兜底一次
+      // 游客态下老接口 sort=0 可能返回空列表，自动切 sort=1 兜底一次
       if (isFirstPage && parsed.items.length === 0 && legacySort === '0' && parsed.serverTotal > 0) {
         res = await BiliHttp.getJson(
           BILI_API_BASE + '/x/v2/reply',
           {
             'type': String(type),
             'oid': effectiveOid,
-            'sort': '2',
+            'sort': '1',
             'pn': String(pnNum),
             'ps': '20'
           }
@@ -2227,19 +2520,17 @@ export class BiliVideoApi {
     let staleStreak: number = 0;
     let effectivePageNum: number = isFirstPage ? 1 : Math.max(2, page);
     let nextIsEnd: boolean = false;
+    let prevDeferredHot: CommentItem[] = [];
 
     const hasNextCursorFor = (src: string, p: ParsedCommentPage, prev: CommentCursorState | undefined, curPn: number): boolean => {
       if (src === 'wbi_main') {
         return p.nextOffset !== '' || p.nextCursor > 0;
       }
-      if (src === 'main') {
-        if (p.nextOffset !== '') {
+      if (src === 'wbi_cursor' || src === 'main') {
+        if (p.nextCursor > 0 && (prev === undefined || (prev.source !== 'main' && prev.source !== 'wbi_cursor') || p.nextCursor !== prev.nextCursor)) {
           return true;
         }
-        if (p.nextCursor <= 0) {
-          return false;
-        }
-        return prev === undefined || prev.source !== 'main' || p.nextCursor !== prev.nextCursor;
+        return p.nextOffset !== '';
       }
       if (p.items.length === 0) {
         return false;
@@ -2275,6 +2566,54 @@ export class BiliVideoApi {
         acceptedSource = 'wbi_main';
       } else if (pWbi !== null) {
         silentEmptyFallback = pWbi;
+      }
+
+      // 1b. 按热度（mode=3）首屏若检测到 B 站 session_id 探索流混入低赞水评，补拉经典热度游标（不带 pagination_str）融合去重
+      if (mode === 3 && cleanSeekRpid === '' && acceptedPage !== null && BiliVideoApi.isHotPageColdStartPolluted(acceptedPage)) {
+        let pClassic: ParsedCommentPage | null = await tryWbiCursorMain(0, false);
+        if (pClassic === null || pClassic.items.length === 0) {
+          pClassic = await tryCursorMain(0);
+        }
+        if (pClassic !== null && pClassic.items.length > 0) {
+          const mergedItems: CommentItem[] = [];
+          const mergeSeen: Set<string> = new Set<string>();
+          for (let i = 0; i < acceptedPage.items.length; i++) {
+            const c: CommentItem = acceptedPage.items[i];
+            if (c.isTop && !mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          for (let i = 0; i < pClassic.items.length; i++) {
+            const c: CommentItem = pClassic.items[i];
+            if (!mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          for (let i = 0; i < acceptedPage.items.length; i++) {
+            const c: CommentItem = acceptedPage.items[i];
+            if (!mergeSeen.has(c.rpid)) {
+              mergeSeen.add(c.rpid);
+              mergedItems.push(c);
+            }
+          }
+          const keepWbiPaging: boolean = !acceptedPage.isEnd && acceptedPage.nextOffset !== '';
+          const adoptClassicPaging: boolean = !keepWbiPaging && !pClassic.isEnd && pClassic.nextCursor > 0;
+          acceptedPage = {
+            items: mergedItems,
+            detectedUpMid: acceptedPage.detectedUpMid > 0 ? acceptedPage.detectedUpMid : pClassic.detectedUpMid,
+            serverTotal: Math.max(acceptedPage.serverTotal, pClassic.serverTotal),
+            rootCount: Math.max(acceptedPage.rootCount, pClassic.rootCount),
+            isEnd: adoptClassicPaging ? pClassic.isEnd : acceptedPage.isEnd,
+            nextOffset: keepWbiPaging ? acceptedPage.nextOffset : (pClassic.nextOffset !== '' ? pClassic.nextOffset : acceptedPage.nextOffset),
+            nextCursor: adoptClassicPaging ? pClassic.nextCursor : (acceptedPage.nextCursor > 0 ? acceptedPage.nextCursor : pClassic.nextCursor)
+          };
+          if (adoptClassicPaging) {
+            acceptedSource = 'wbi_cursor';
+          }
+          mergedWithClassic = true;
+        }
       }
 
       // 2. 若 WBI 主接口失败或静默返回空列表（all_count > 0），降级至 /x/v2/reply/main
@@ -2356,6 +2695,7 @@ export class BiliVideoApi {
       }
       seenRpids = prevCursor !== undefined ? prevCursor.seenRpids : new Set<string>();
       staleStreak = prevCursor !== undefined ? prevCursor.staleStreak : 0;
+      prevDeferredHot = prevCursor !== undefined ? prevCursor.deferredHotItems : [];
       let curCursor: CommentCursorState | undefined = prevCursor;
       effectivePageNum = prevCursor !== undefined ? (prevCursor.pageNum + 1) : Math.max(2, page);
 
@@ -2372,6 +2712,18 @@ export class BiliVideoApi {
             hopPage = pWbi;
             hopSource = 'wbi_main';
           } else if (curCursor.nextCursor > 0) {
+            const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
+            if (pMain !== null) {
+              hopPage = pMain;
+              hopSource = 'main';
+            }
+          }
+        } else if (curCursor !== undefined && curCursor.source === 'wbi_cursor' && curCursor.nextCursor > 0) {
+          const pWbiCur: ParsedCommentPage | null = await tryWbiCursorMain(curCursor.nextCursor, false);
+          if (pWbiCur !== null) {
+            hopPage = pWbiCur;
+            hopSource = 'wbi_cursor';
+          } else {
             const pMain: ParsedCommentPage | null = await tryCursorMain(curCursor.nextCursor);
             if (pMain !== null) {
               hopPage = pMain;
@@ -2396,18 +2748,28 @@ export class BiliVideoApi {
           break;
         }
 
-        let newRawCount: number = 0;
+        const freshItems: CommentItem[] = [];
         for (let i = 0; i < hopPage.items.length; i++) {
-          const rid: string = hopPage.items[i].rpid;
-          if (!seenRpids.has(rid)) {
-            seenRpids.add(rid);
-            newRawCount += 1;
+          const item: CommentItem = hopPage.items[i];
+          if (!seenRpids.has(item.rpid)) {
+            seenRpids.add(item.rpid);
+            freshItems.push(item);
           }
         }
-
-        const effectiveSource: string = (hopSource === 'main' && hopPage.nextOffset !== '') ? 'wbi_main' : hopSource;
+        const newRawCount: number = freshItems.length;
+        const effectiveSource: string = ((hopSource === 'main' || hopSource === 'wbi_cursor') && hopPage.nextOffset !== '' && (mode !== 3 || hopPage.nextCursor <= 0))
+          ? 'wbi_main'
+          : hopSource;
         const canContinue: boolean = !hopPage.isEnd && hasNextCursorFor(effectiveSource, hopPage, curCursor, effectivePageNum);
-        acceptedPage = hopPage;
+        acceptedPage = {
+          items: freshItems,
+          detectedUpMid: hopPage.detectedUpMid,
+          serverTotal: hopPage.serverTotal,
+          rootCount: hopPage.rootCount,
+          isEnd: hopPage.isEnd,
+          nextOffset: hopPage.nextOffset,
+          nextCursor: hopPage.nextCursor
+        };
         acceptedSource = effectiveSource;
 
         if (newRawCount > 0) {
@@ -2430,7 +2792,8 @@ export class BiliVideoApi {
           isEnd: false,
           seenRpids: seenRpids,
           staleStreak: staleStreak,
-          pageNum: effectivePageNum
+          pageNum: effectivePageNum,
+          deferredHotItems: prevDeferredHot
         };
         effectivePageNum += 1;
         nextIsEnd = false;
@@ -2455,6 +2818,21 @@ export class BiliVideoApi {
       return [];
     }
 
+    let preparedItems: CommentItem[] = acceptedPage.items;
+    let nextDeferredHot: CommentItem[] = [];
+    if (mode === 3 && cleanSeekRpid === '') {
+      const ranked: HotRankResult = BiliVideoApi.rankHotCommentsPage(
+        acceptedPage.items,
+        prevDeferredHot,
+        nextIsEnd,
+        isFirstPage,
+        acceptedPage.serverTotal,
+        mergedWithClassic
+      );
+      preparedItems = ranked.items;
+      nextDeferredHot = ranked.deferred;
+    }
+
     BiliVideoApi.putCommentCursor(cursorKey, {
       source: acceptedSource,
       nextOffset: acceptedPage.nextOffset,
@@ -2462,11 +2840,12 @@ export class BiliVideoApi {
       isEnd: nextIsEnd,
       seenRpids: seenRpids,
       staleStreak: staleStreak,
-      pageNum: effectivePageNum
+      pageNum: effectivePageNum,
+      deferredHotItems: nextDeferredHot
     });
 
     const outcome: CommentFilterOutcome = HomeFilterEngine.filterCommentsWithStats(
-      acceptedPage.items, acceptedPage.detectedUpMid, false
+      preparedItems, acceptedPage.detectedUpMid, false
     );
     AiCommentGuard.mergeScopeStats(effectiveOid, type, outcome.stats, isFirstPage);
     const prevMeta2: CommentFetchMeta = BiliVideoApi.getLastCommentFetchMeta(effectiveOid, type);
@@ -2475,8 +2854,8 @@ export class BiliVideoApi {
       closed: false,
       errorCode: 0,
       errorMsg: '',
-      rawCount: acceptedPage.items.length,
-      filteredOutCount: Math.max(0, acceptedPage.items.length - outcome.items.length),
+      rawCount: preparedItems.length,
+      filteredOutCount: Math.max(0, preparedItems.length - outcome.items.length),
       hasMore: !nextIsEnd,
       serverTotalCount: acceptedPage.serverTotal > 0 ? acceptedPage.serverTotal : (isFirstPage ? 0 : prevMeta2.serverTotalCount)
     });

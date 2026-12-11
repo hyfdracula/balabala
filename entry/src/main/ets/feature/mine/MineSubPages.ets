@@ -6369,6 +6369,7 @@ export struct PersonalHubPage {
 
   private sweepTimer: number = -1;
   private focusApplied: boolean = false;
+  private aiListScroller: ListScroller = new ListScroller();
 
   aboutToAppear(): void {
     this.reload();
@@ -6391,12 +6392,75 @@ export struct PersonalHubPage {
     }
   }
 
+  private sameAiSummaryList(a: AiSummaryItem[], b: AiSummaryItem[]): boolean {
+    if (a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].bvid !== b[i].bvid || a[i].updatedAt !== b[i].updatedAt) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private onOfflineSyncTick(): void {
-    if (this.mode === 'offline') {
+    if (this.mode === 'ai') {
+      const fresh: AiSummaryItem[] = PrefsStore.loadAiSummaries();
+      if (!this.sameAiSummaryList(this.summaries, fresh)) {
+        this.summaries = fresh;
+      }
+    } else if (this.mode === 'offline') {
       this.caches = PrefsStore.loadOfflineCaches();
       this.queueTasks = OfflineCacheManager.tasksSnapshot();
       this.reconcileActiveGroupAndSelection();
     }
+  }
+
+  private deleteAiSummaryItem(item: AiSummaryItem): void {
+    Haptics.soft();
+    try {
+      this.aiListScroller.closeAllSwipeActions();
+    } catch (_e) {
+    }
+    const nextList: AiSummaryItem[] = PrefsStore.deleteAiSummary(item.bvid);
+    try {
+      this.getUIContext().animateTo({ duration: 220, curve: Motion.std }, () => {
+        this.summaries = nextList;
+      });
+    } catch (_e) {
+      this.summaries = nextList;
+    }
+    Toast.ok('已删除 AI 总结');
+  }
+
+  @Builder
+  aiSummarySwipeEnd(item: AiSummaryItem) {
+    Row() {
+      Column({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.trash'))
+          .fontSize(19)
+          .fontColor(['#FFFFFF'])
+        Text('删除')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+      }
+      .width(74)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.themeDark ? Tokens.err : Tokens.err)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .accessibilityText('删除此条 AI 总结')
+      .onClick(() => {
+        this.deleteAiSummaryItem(item);
+      })
+    }
+    .height('100%')
+    .padding({ left: 10 })
+    .alignItems(VerticalAlign.Center)
   }
 
   private reload(): void {
@@ -7490,7 +7554,7 @@ export struct PersonalHubPage {
               desc: '在视频播放页切换「AI 总结」即可一键生成并自动归档'
             })
           } else {
-            List({ space: 10 }) {
+            List({ space: 10, scroller: this.aiListScroller }) {
               ListItem() {
                 Row().width('100%').height(FloatingBarSpec.contentTopPad(this.topInset, false))
               }
@@ -7517,14 +7581,33 @@ export struct PersonalHubPage {
                   .alignItems(HorizontalAlign.Start)
                   .onClick(() => {
                     Haptics.tap();
+                    try {
+                      this.aiListScroller.closeAllSwipeActions();
+                    } catch (_e) {
+                    }
                     this.openByBvid(item.bvid, item.title, item.cover);
                   })
                 }
+                .swipeAction({
+                  end: {
+                    builder: () => {
+                      this.aiSummarySwipeEnd(item);
+                    },
+                    actionAreaDistance: 84,
+                    onAction: () => {
+                      this.deleteAiSummaryItem(item);
+                    },
+                    onEnterActionArea: () => {
+                      Haptics.tick();
+                    }
+                  },
+                  edgeEffect: SwipeEdgeEffect.Spring
+                })
               }, (item: AiSummaryItem) => item.bvid)
             }
             .layoutWeight(1)
             .width('100%')
-            .padding({ left: Tokens.pagePad, right: Tokens.pagePad, bottom: this.bottomInset + 20 })
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
             .scrollBar(BarState.Off)
           }
         } else if (this.mode === 'notes') {
