@@ -1689,6 +1689,13 @@ export struct SettingsPlayerPage {
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyAutoVertical = v; }); }
               })
               SettingsDivider()
+              SettingsToggleRow({
+                title: 'Story 快划上报观看进度',
+                subtitle: '开启后 1 秒内直接划过的竖屏视频也会上报 B 站进度以加强服务端去重，但会写入观看历史（默认关闭，仅本地强去重）',
+                isOn: this.cfg.storyReportQuickSwipe,
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.storyReportQuickSwipe = v; }); }
+              })
+              SettingsDivider()
               SettingsLinkRow({
                 title: 'Story 双指长按切换沉浸',
                 subtitle: '前往「手势操控」开启双指长按切换纯净沉浸，或按需隐藏右上角眼睛按钮',

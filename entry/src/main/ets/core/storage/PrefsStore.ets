@@ -211,9 +211,9 @@ interface RecentSeenPayload {
 }
 
 const RECENT_FEED_SEEN_KEY: string = 'recent_feed_seen_v1';
-const MAX_RECENT_SEEN_STORY: number = 400;
-const MAX_RECENT_SEEN_RCMD: number = 400;
-const RECENT_SEEN_STORY_TTL_SEC: number = 24 * 60 * 60;
+const MAX_RECENT_SEEN_STORY: number = 1200;
+const MAX_RECENT_SEEN_RCMD: number = 600;
+const RECENT_SEEN_STORY_TTL_SEC: number = 72 * 60 * 60;
 const RECENT_SEEN_RCMD_TTL_SEC: number = 12 * 60 * 60;
 
 export interface HomeFilterProfile {
@@ -465,6 +465,7 @@ export interface AppSettings extends DockCustomSnapshot {
   storyTwoFingerImmersive: boolean; // Story 模式双指长按切换纯净沉浸（默认关闭保持现有行为，开启后与顶部沉浸按钮并存）
   storyHideImmersiveBtn: boolean; // Story 模式隐藏右上角沉浸按钮（需开启双指长按切换沉浸后可用，默认保留原按钮）
   storyCommentExpandMode: string; // 'auto' | 'full' | 'half'（Story 评论区是否铺满记忆）
+  storyReportQuickSwipe: boolean; // Story 模式 1 秒内快划时向 B 站上报轻量观看进度（默认关闭，不污染观看历史）
   homeFilter: HomeFilterConfig;
 
   // 动态与评论（全面对齐 PiliNara dynamics_setting / reply_setting）
@@ -776,6 +777,7 @@ export function defaultAppSettings(): AppSettings {
     storyTwoFingerImmersive: false,
     storyHideImmersiveBtn: false,
     storyCommentExpandMode: 'auto',
+    storyReportQuickSwipe: false,
     homeFilter: defaultHomeFilterConfig(),
 
     dynLayout: '',
@@ -936,6 +938,7 @@ export class PrefsStore {
   private static recentSeenStory: Map<string, number> = new Map<string, number>();
   private static recentSeenRcmd: Map<string, number> = new Map<string, number>();
   private static recentSeenFlushTimer: number = -1;
+  private static recentSeenDirty: boolean = false;
 
   static isInitialized(): boolean {
     return PrefsStore.ready;
@@ -1545,6 +1548,7 @@ export class PrefsStore {
         out.storyCommentExpandMode = (rawStoryCmtExp === 'full' || rawStoryCmtExp === 'half')
           ? rawStoryCmtExp
           : 'auto';
+        out.storyReportQuickSwipe = mergeBool('storyReportQuickSwipe', def.storyReportQuickSwipe);
 
         const rawFilter = parsed['homeFilter'];
         if (rawFilter !== undefined && rawFilter !== null && typeof rawFilter === 'object') {
@@ -2082,6 +2086,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('storyAutoVertical', cfg.storyAutoVertical);
     AppStorage.setOrCreate('storyTwoFingerImmersive', cfg.storyTwoFingerImmersive);
     AppStorage.setOrCreate('storyHideImmersiveBtn', cfg.storyTwoFingerImmersive && cfg.storyHideImmersiveBtn);
+    AppStorage.setOrCreate('storyReportQuickSwipe', cfg.storyReportQuickSwipe);
     AppStorage.setOrCreate('hideMessageEntry', cfg.hideMessageEntry);
     AppStorage.setOrCreate('searchResultImmersive', cfg.searchResultImmersive);
     AppStorage.setOrCreate('aiCommentFilterMode', cfg.aiCommentFilterMode);
@@ -2645,13 +2650,51 @@ export class PrefsStore {
     }
     if (normId !== '') {
       if (PrefsStore.recentSeenIdentity !== '' && PrefsStore.recentSeenIdentity !== normId) {
-        PrefsStore.recentSeenStory.clear();
-        PrefsStore.recentSeenRcmd.clear();
-        PrefsStore.recentSeenIdentity = normId;
-        PrefsStore.schedulePersistRecentSeen();
+        const isSameAccountMidUpgrade: boolean =
+          (PrefsStore.recentSeenIdentity.startsWith('s_') && normId.startsWith('u_')) ||
+          (PrefsStore.recentSeenIdentity.startsWith('u_') && normId.startsWith('s_'));
+        if (isSameAccountMidUpgrade) {
+          // 登录态补齐 DedeUserID（s_xxx -> u_mid）属同一账号身份升级，保留已看去重记录避免误清
+          if (normId.startsWith('u_')) {
+            PrefsStore.recentSeenIdentity = normId;
+            PrefsStore.recentSeenDirty = true;
+            PrefsStore.schedulePersistRecentSeen();
+          }
+        } else {
+          PrefsStore.recentSeenStory.clear();
+          PrefsStore.recentSeenRcmd.clear();
+          PrefsStore.recentSeenIdentity = normId;
+          PrefsStore.recentSeenDirty = true;
+          PrefsStore.schedulePersistRecentSeen();
+        }
       } else if (PrefsStore.recentSeenIdentity === '') {
         PrefsStore.recentSeenIdentity = normId;
       }
+    }
+  }
+
+  private static writeRecentSeenToDisk(): void {
+    if (PrefsStore.pref === null || !PrefsStore.recentSeenLoaded) {
+      return;
+    }
+    PrefsStore.recentSeenDirty = false;
+    const storyArr: RecentSeenEntry[] = [];
+    PrefsStore.recentSeenStory.forEach((ts: number, k: string) => {
+      storyArr.push({ k: k, t: ts });
+    });
+    const rcmdArr: RecentSeenEntry[] = [];
+    PrefsStore.recentSeenRcmd.forEach((ts: number, k: string) => {
+      rcmdArr.push({ k: k, t: ts });
+    });
+    const payload: RecentSeenPayload = {
+      id: PrefsStore.recentSeenIdentity,
+      story: storyArr,
+      rcmd: rcmdArr
+    };
+    try {
+      PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, JSON.stringify(payload));
+      void PrefsStore.pref.flush();
+    } catch (_e) {
     }
   }
 
@@ -2659,33 +2702,25 @@ export class PrefsStore {
     if (PrefsStore.pref === null) {
       return;
     }
+    PrefsStore.recentSeenDirty = true;
     if (PrefsStore.recentSeenFlushTimer >= 0) {
       clearTimeout(PrefsStore.recentSeenFlushTimer);
     }
     PrefsStore.recentSeenFlushTimer = setTimeout(() => {
       PrefsStore.recentSeenFlushTimer = -1;
-      if (PrefsStore.pref === null) {
-        return;
-      }
-      const storyArr: RecentSeenEntry[] = [];
-      PrefsStore.recentSeenStory.forEach((ts: number, k: string) => {
-        storyArr.push({ k: k, t: ts });
-      });
-      const rcmdArr: RecentSeenEntry[] = [];
-      PrefsStore.recentSeenRcmd.forEach((ts: number, k: string) => {
-        rcmdArr.push({ k: k, t: ts });
-      });
-      const payload: RecentSeenPayload = {
-        id: PrefsStore.recentSeenIdentity,
-        story: storyArr,
-        rcmd: rcmdArr
-      };
-      try {
-        PrefsStore.pref.putSync(RECENT_FEED_SEEN_KEY, JSON.stringify(payload));
-        void PrefsStore.pref.flush();
-      } catch (_e) {
-      }
+      PrefsStore.writeRecentSeenToDisk();
     }, 800);
+  }
+
+  /** 离开 Story 页或退后台时立即把待落盘的近期曝光去重表写入磁盘，避免快速退页丢失最后几条记录 */
+  static flushRecentSeenImmediate(): void {
+    if (PrefsStore.recentSeenFlushTimer >= 0) {
+      clearTimeout(PrefsStore.recentSeenFlushTimer);
+      PrefsStore.recentSeenFlushTimer = -1;
+    }
+    if (PrefsStore.recentSeenDirty) {
+      PrefsStore.writeRecentSeenToDisk();
+    }
   }
 
   /** 读取指定推荐流（story / rcmd）在当前账号下的近期已展示/已看去重键集合 */
@@ -2712,6 +2747,18 @@ export class PrefsStore {
     PrefsStore.ensureRecentSeenLoaded(identity);
     const map: Map<string, number> = scope === 'story' ? PrefsStore.recentSeenStory : PrefsStore.recentSeenRcmd;
     return map.get(clean) ?? 0;
+  }
+
+  /** 读取单条视频在 Story 与首页推荐去重表中的最近曝光时间戳（取较新值，供跨流冷却判断） */
+  static getCombinedSeenTimestamp(identity: string, key: string): number {
+    const clean: string = key.trim();
+    if (clean === '') {
+      return 0;
+    }
+    PrefsStore.ensureRecentSeenLoaded(identity);
+    const storyTs: number = PrefsStore.recentSeenStory.get(clean) ?? 0;
+    const rcmdTs: number = PrefsStore.recentSeenRcmd.get(clean) ?? 0;
+    return Math.max(storyTs, rcmdTs);
   }
 
   /** 记录已曝光或已消费的推荐视频键（按账号隔离、自动 TTL 淘汰与异步节流落盘） */
@@ -2766,6 +2813,7 @@ export class PrefsStore {
       PrefsStore.recentSeenFlushTimer = -1;
     }
     PrefsStore.recentSeenLoaded = true;
+    PrefsStore.recentSeenDirty = false;
     PrefsStore.recentSeenStory.clear();
     PrefsStore.recentSeenRcmd.clear();
     if (PrefsStore.pref !== null) {

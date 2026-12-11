@@ -276,7 +276,10 @@ export function storyMarkItemSeen(item: VideoCardItem | null): void {
   if (key === '') {
     return;
   }
-  PrefsStore.markRecentSeen('story', BiliHttp.authIdentityTag(), [key], !PrefsStore.settings().incognitoMode);
+  const persist: boolean = !PrefsStore.settings().incognitoMode;
+  const identity: string = BiliHttp.authIdentityTag();
+  PrefsStore.markRecentSeen('story', identity, [key], persist);
+  PrefsStore.markRecentSeen('rcmd', identity, [key], persist);
 }
 
 export function storyMergeDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {

@@ -298,7 +298,7 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     title: '播放行为（后台播放 / 自动续播 / 自动画中画 / 自动播放 / 倍速 / Story 连刷 / 省流）',
     simpleTitle: '播放设置（后台播放 / 自动播放 / Story 连刷 / 倍速）',
     subtitle: '播放与手势 → 播放设置 → 播放行为',
-    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 沉浸刷 连刷 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 重置倍速 跳过片头 番剧',
+    keywords: '播放 后台 后台播放 切回前台 自动续播 前台恢复 后台暂停 画中画 系统画中画 自动画中画 退后台浮窗 自动播放 WiFi 倍速 默认倍速 Story story 竖屏 自动竖屏 沉浸刷 连刷 快划 去重 重复 观看进度 历史 流量提醒 省流量 省流 阅读模式 循环 单集循环 自动连播 重置倍速 跳过片头 番剧',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'behavior',
