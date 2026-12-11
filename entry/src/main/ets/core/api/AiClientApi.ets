@@ -1,5 +1,7 @@
+import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { util } from '@kit.ArkTS';
+import { AppCtx } from '../../common/AppCtx';
 import { AiChatMessage, AiOutlinePart, AiOutlinePoint, AiSummaryItem, SubtitleCue, SubtitleTrackMeta } from '../../common/Types';
 import { extractFirstTimestampSec, parseTimestampToSec } from '../../common/MarkdownText';
 import { BILI_API_BASE, BILI_REFERER, BILI_WEB_UA, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
@@ -120,11 +122,29 @@ interface SummaryPassResult {
   statusCode: number;
 }
 
+export const ASR_LOCAL_TRACK_ID: string = 'asr_local';
+
+export interface AsrCachedSubtitleRecord {
+  bvid: string;
+  cid: number;
+  model: string;
+  updatedAt: number;
+  truncated: boolean;
+  estimatedTimestamps: boolean;
+  cues: SubtitleCue[];
+}
+
+interface AsrCacheFileEntry {
+  path: string;
+  mtime: number;
+}
+
 export interface AsrTranscribeResult {
   ok: boolean;
   cues: SubtitleCue[];
   error: string;
   truncated?: boolean;
+  estimatedTimestamps?: boolean;
 }
 
 interface AsrUploadAttempt {
@@ -132,10 +152,13 @@ interface AsrUploadAttempt {
   cues: SubtitleCue[];
   error: string;
   truncated?: boolean;
+  estimatedTimestamps?: boolean;
   statusCode: number;
 }
 
 const MAX_ASR_AUDIO_BYTES: number = 18 * 1024 * 1024;
+const ASR_CACHE_SUBDIR: string = 'asr_subtitles';
+const ASR_CACHE_MAX_ENTRIES: number = 50;
 
 interface ChatMessagePayload {
   role: string;
@@ -375,7 +398,148 @@ export class AiClientApi {
     return '';
   }
 
-  /** 检查用户是否已完整配置并开启无字幕语音转写 */
+  /** 获取语音转写结果磁盘缓存目录（归属 cacheDir，同步纳入「清除缓存」） */
+  private static asrCacheDirPath(): string {
+    const ctx = AppCtx.abilityOrNull();
+    if (ctx === null || ctx.cacheDir === '') {
+      return '';
+    }
+    return ctx.cacheDir + '/' + ASR_CACHE_SUBDIR;
+  }
+
+  private static asrCacheFilePath(bvid: string, cid: number): string {
+    const dir: string = AiClientApi.asrCacheDirPath();
+    if (dir === '' || cid <= 0) {
+      return '';
+    }
+    const safeBvid: string = bvid.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    if (safeBvid === '') {
+      return '';
+    }
+    return dir + '/' + safeBvid + '_' + String(Math.floor(cid)) + '.json';
+  }
+
+  /** 读取当前视频/分 P 的本地语音转写字幕缓存（损坏或无有效片段时安全返回 null） */
+  static loadAsrSubtitleCache(bvid: string, cid: number): AsrCachedSubtitleRecord | null {
+    const path: string = AiClientApi.asrCacheFilePath(bvid, cid);
+    if (path === '') {
+      return null;
+    }
+    try {
+      if (!fileIo.accessSync(path)) {
+        return null;
+      }
+      const raw: string = fileIo.readTextSync(path);
+      if (raw.trim() === '') {
+        return null;
+      }
+      const parsed = JSON.parse(raw) as Record<string, Object>;
+      if (parsed === null || typeof parsed !== 'object') {
+        return null;
+      }
+      const rawCues = parsed['cues'];
+      if (!Array.isArray(rawCues) || rawCues.length === 0) {
+        return null;
+      }
+      const cues: SubtitleCue[] = [];
+      for (let i = 0; i < rawCues.length; i++) {
+        const co: Record<string, Object> | null = asObj(rawCues[i] as Object);
+        if (co === null) {
+          continue;
+        }
+        const content: string = asStr(co['content']).trim();
+        const fromSec: number = Number(co['fromSec'] ?? 0);
+        const toSec: number = Number(co['toSec'] ?? fromSec);
+        if (content !== '' && Number.isFinite(fromSec) && Number.isFinite(toSec)) {
+          cues.push({
+            fromSec: Math.max(0, fromSec),
+            toSec: Math.max(Math.max(0, fromSec), toSec),
+            content: content
+          });
+        }
+      }
+      if (cues.length === 0) {
+        return null;
+      }
+      const updatedAtRaw: number = Number(parsed['updatedAt'] ?? 0);
+      return {
+        bvid: asStr(parsed['bvid'], bvid),
+        cid: Math.floor(cid),
+        model: asStr(parsed['model']),
+        updatedAt: Number.isFinite(updatedAtRaw) && updatedAtRaw > 0 ? updatedAtRaw : Date.now(),
+        truncated: parsed['truncated'] === true,
+        estimatedTimestamps: parsed['estimatedTimestamps'] === true,
+        cues: cues
+      };
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  /** 将语音转写结果写入本地磁盘缓存，并按 mtime 执行最多 50 条 LRU 淘汰 */
+  static saveAsrSubtitleCache(record: AsrCachedSubtitleRecord): void {
+    if (record.cues.length === 0 || record.cid <= 0 || record.bvid.trim() === '') {
+      return;
+    }
+    const dir: string = AiClientApi.asrCacheDirPath();
+    const path: string = AiClientApi.asrCacheFilePath(record.bvid, record.cid);
+    if (dir === '' || path === '') {
+      return;
+    }
+    try {
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+      const payload: string = JSON.stringify(record);
+      const f: fileIo.File = fileIo.openSync(
+        path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY
+      );
+      try {
+        fileIo.writeSync(f.fd, payload);
+      } finally {
+        fileIo.closeSync(f);
+      }
+      AiClientApi.trimAsrSubtitleCacheLru(dir);
+    } catch (_e) {
+    }
+  }
+
+  private static trimAsrSubtitleCacheLru(dir: string): void {
+    try {
+      const names: string[] = fileIo.listFileSync(dir);
+      if (names.length <= ASR_CACHE_MAX_ENTRIES) {
+        return;
+      }
+      const entries: AsrCacheFileEntry[] = [];
+      for (let i = 0; i < names.length; i++) {
+        const name: string = names[i];
+        if (!name.endsWith('.json')) {
+          continue;
+        }
+        const full: string = dir + '/' + name;
+        try {
+          const st: fileIo.Stat = fileIo.statSync(full);
+          entries.push({ path: full, mtime: st.mtime });
+        } catch (_se) {
+        }
+      }
+      if (entries.length <= ASR_CACHE_MAX_ENTRIES) {
+        return;
+      }
+      entries.sort((a: AsrCacheFileEntry, b: AsrCacheFileEntry) => a.mtime - b.mtime);
+      const removeCount: number = entries.length - ASR_CACHE_MAX_ENTRIES;
+      for (let i = 0; i < removeCount; i++) {
+        try {
+          fileIo.unlinkSync(entries[i].path);
+        } catch (_ue) {
+        }
+      }
+    } catch (_e) {
+    }
+  }
+
+  /** 检查用户是否已完整配置并开启语音转写 */
   static hasAsrConfig(cfg: AppSettings): boolean {
     if (!cfg.asrEnabled) {
       return false;
@@ -442,7 +606,8 @@ export class AiClientApi {
     cfg: AppSettings,
     audioUrls: string[],
     durationSec: number,
-    onStage?: (hint: string) => void
+    onStage?: (hint: string) => void,
+    manualTrigger: boolean = false
   ): Promise<AsrTranscribeResult> {
     if (!cfg.asrEnabled) {
       return { ok: false, cues: [], error: '未开启语音转写' };
@@ -451,14 +616,14 @@ export class AiClientApi {
     const model: string = cfg.asrModel.trim();
     const apiKey: string = AiClientApi.effectiveAsrApiKey(cfg);
     if (endpoint === '' || model === '' || apiKey === '') {
-      return { ok: false, cues: [], error: '请先在「设置 / AI 总结」补全语音转写地址、模型与 API Key' };
+      return { ok: false, cues: [], error: '请先在「设置 / AI 总结与语音转写」补全转写地址、模型与 API Key' };
     }
     if (audioUrls.length === 0) {
       return { ok: false, cues: [], error: '暂未获取到视频音频流，请稍后重试' };
     }
 
     if (onStage !== undefined) {
-      onStage('暂无官方字幕，正在拉取音频流准备转写...');
+      onStage(manualTrigger ? '正在拉取音频流准备语音转写...' : '暂无官方字幕，正在拉取音频流准备转写...');
     }
 
     let audioBytes: Uint8Array | null = null;
@@ -530,9 +695,10 @@ export class AiClientApi {
 
     const lowModel: string = model.toLowerCase();
     const lowBase: string = cfg.asrBaseUrl.trim().toLowerCase();
-    const preferVerboseJson: boolean =
-      cfg.asrProvider === 'openai' ||
-      (lowModel.indexOf('whisper') >= 0 && lowBase.indexOf('siliconflow') < 0);
+    // 优先请求 verbose_json 获取逐句精准时间轴（仅对明确不支持 verbose_json 的硅基 SenseVoiceSmall 直发标准请求，其余遇到 400/422 自动回退）
+    const isPlainTextOnlySenseVoice: boolean =
+      lowBase.indexOf('siliconflow') >= 0 && lowModel.indexOf('sensevoice') >= 0;
+    const preferVerboseJson: boolean = !isPlainTextOnlySenseVoice;
 
     const runUpload = async (withVerbose: boolean): Promise<AsrUploadAttempt> => {
       const boundary: string = '----BalaBalaAsrBoundary' + String(Date.now());
@@ -595,6 +761,7 @@ export class AiClientApi {
           return { ok: false, cues: [], error: '语音转写返回为空', statusCode: resp.statusCode };
         }
         const cues: SubtitleCue[] = [];
+        let estimatedTimestamps: boolean = false;
         try {
           const parsed = JSON.parse(trimmed) as Record<string, Object>;
           const segs = parsed['segments'];
@@ -622,17 +789,30 @@ export class AiClientApi {
             for (let i = 0; i < splitCues.length; i++) {
               cues.push(splitCues[i]);
             }
+            if (cues.length > 0) {
+              estimatedTimestamps = true;
+            }
           }
         } catch (_e) {
           const splitCues: SubtitleCue[] = splitPlainTranscriptToCues(trimmed, durationSec);
           for (let i = 0; i < splitCues.length; i++) {
             cues.push(splitCues[i]);
           }
+          if (cues.length > 0) {
+            estimatedTimestamps = true;
+          }
         }
         if (cues.length === 0) {
           return { ok: false, cues: [], error: '语音转写未识别到有效语音内容', statusCode: resp.statusCode };
         }
-        return { ok: true, cues: cues, error: '', truncated: truncated, statusCode: resp.statusCode };
+        return {
+          ok: true,
+          cues: cues,
+          error: '',
+          truncated: truncated,
+          estimatedTimestamps: estimatedTimestamps,
+          statusCode: resp.statusCode
+        };
       } catch (e) {
         return { ok: false, cues: [], error: '语音转写请求失败：' + String(e), statusCode: 0 };
       } finally {
@@ -653,7 +833,8 @@ export class AiClientApi {
       ok: attempt.ok,
       cues: attempt.cues,
       error: attempt.error,
-      truncated: attempt.truncated
+      truncated: attempt.truncated,
+      estimatedTimestamps: attempt.estimatedTimestamps
     };
   }
 

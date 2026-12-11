@@ -60,6 +60,10 @@ export struct PlayerMoreOptionsSheetView {
   @Prop subtitleOn: boolean = false;
   @Prop activeSubIdx: number = -1;
   @Prop secondarySubIdx: number = -1;
+  @Prop asrConfigured: boolean = false;
+  @Prop asrLoading: boolean = false;
+  @Prop asrStatusHint: string = '';
+  @Prop hasAsrTrack: boolean = false;
   @Prop autoRotateMode: string = 'off';
   @Prop autoRotateLargeScreenFs: boolean = false;
   @Prop autoRotateReturnComments: boolean = false;
@@ -104,6 +108,8 @@ export struct PlayerMoreOptionsSheetView {
   onExportSubtitles: (fmt: 'srt' | 'vtt') => void = () => {};
   onSelectSubtitleTrack: (idx: number) => void = () => {};
   onSelectSecondarySubtitleTrack: (idx: number) => void = () => {};
+  onTriggerAsr: (forceRefresh: boolean) => void = () => {};
+  onOpenAsrSettings: () => void = () => {};
   onSetAutoRotateMode: (rm: string) => void = () => {};
   onToggleAutoRotateLargeScreenFs: () => void = () => {};
   onToggleAutoRotateReturnComments: () => void = () => {};
@@ -492,8 +498,8 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }
 
-      // 3. CC / AI 外挂双语字幕切换与 SRT / VTT 导出
-      if (this.subtitleTracks.length > 0) {
+      // 3. CC / AI 外挂双语字幕切换、自备语音转写兜底与 SRT / VTT 导出（点播视频始终展示，兼容 0 官方轨）
+      if (!this.isLive) {
         Column({ space: 8 }) {
           Row() {
             Text('CC / AI 双语字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
@@ -522,30 +528,99 @@ export struct PlayerMoreOptionsSheetView {
             }
           }.width('100%')
 
-          Flex({ wrap: FlexWrap.Wrap }) {
-            Text('关闭字幕')
-              .fontSize(Tokens.fsCaption)
-              .fontColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accentInk : Tokens.fg)
-              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-              .margin({ right: 8, bottom: 8 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accent : Tokens.surface2)
-              .onClick(() => {
-                this.onSelectSubtitleTrack(-1);
-              })
-            ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
-              Text('主 · ' + tr.lanDoc)
+          if (this.asrLoading) {
+            Row({ space: 8 }) {
+              LoadingProgress().width(14).height(14).color(Tokens.accent)
+              Text(this.asrStatusHint !== '' ? this.asrStatusHint : '正在调用语音转写接口生成字幕...')
                 .fontSize(Tokens.fsCaption)
-                .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                .fontColor(Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor(Tokens.accentSoft)
+          }
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.subtitleTracks.length > 0) {
+              Text('关闭字幕')
+                .fontSize(Tokens.fsCaption)
+                .fontColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accentInk : Tokens.fg)
                 .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                 .margin({ right: 8, bottom: 8 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                .backgroundColor((!this.subtitleOn || this.activeSubIdx < 0) ? Tokens.accent : Tokens.surface2)
                 .onClick(() => {
-                  this.onSelectSubtitleTrack(tIdx);
+                  this.onSelectSubtitleTrack(-1);
                 })
-            }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub1_' + tr.id + '_' + tr.lan + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
+              ForEach(this.subtitleTracks, (tr: SubtitleTrackMeta, tIdx: number) => {
+                Text('主 · ' + tr.lanDoc)
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                  .margin({ right: 8, bottom: 8 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(this.subtitleOn && this.activeSubIdx === tIdx ? Tokens.accent : Tokens.surface2)
+                  .onClick(() => {
+                    this.onSelectSubtitleTrack(tIdx);
+                  })
+              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub1_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + (this.subtitleOn && this.activeSubIdx === tIdx ? '1' : '0'))
+            }
+
+            if (!this.asrLoading) {
+              if (this.asrConfigured) {
+                Row({ space: 4 }) {
+                  SymbolGlyph(this.hasAsrTrack ? $r('sys.symbol.arrow_clockwise') : $r('sys.symbol.wand_and_stars'))
+                    .fontSize(12)
+                    .fontColor([Tokens.accent])
+                  Text(this.hasAsrTrack
+                    ? '重新语音转写'
+                    : (this.subtitleTracks.length > 0 ? '改用语音转写' : '语音转写字幕'))
+                    .fontSize(Tokens.fsCaption)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Tokens.accent)
+                }
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.onTriggerAsr(this.hasAsrTrack);
+                })
+              } else {
+                Row({ space: 4 }) {
+                  SymbolGlyph($r('sys.symbol.gearshape'))
+                    .fontSize(12)
+                    .fontColor([Tokens.dim])
+                  Text('配置语音转写 API')
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.dim)
+                }
+                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+                .margin({ right: 8, bottom: 8 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+                .onClick(() => {
+                  this.onOpenAsrSettings();
+                })
+              }
+            }
           }.width('100%')
+
+          if (this.subtitleTracks.length === 0 && !this.asrLoading) {
+            Text(this.asrConfigured
+              ? '当前视频暂无官方字幕，点击「语音转写字幕」可调用自备 API 转写并挂载到画面'
+              : '当前视频暂无官方字幕，可在设置开启自备语音转写 API 生成兜底字幕')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .lineHeight(16)
+              .width('100%')
+          }
 
           if (this.subtitleTracks.length > 1 && this.subtitleOn && this.activeSubIdx >= 0) {
             Text('副字幕轨（双语同屏对照）').fontSize(11.5).fontColor(Tokens.dim).width('100%')
@@ -573,7 +648,7 @@ export struct PlayerMoreOptionsSheetView {
                       this.onSelectSecondarySubtitleTrack(tIdx);
                     })
                 }
-              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub2_' + tr.id + '_' + tr.lan + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0'))
+              }, (tr: SubtitleTrackMeta, tIdx: number) => 'sub2_' + tr.id + '_' + tr.lan + '_' + tr.lanDoc + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === tIdx ? '1' : '0'))
             }.width('100%')
           }
         }.width('100%')

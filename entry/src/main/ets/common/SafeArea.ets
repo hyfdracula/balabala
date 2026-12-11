@@ -312,16 +312,33 @@ export class SafeArea {
     await SafeArea.applyOrientationIfNeeded(win, target, true);
   }
 
-  /** 检测当前屏幕支持的视频 HDR 格式标签列表（按 HDR Vivid / HDR10 / HLG 排序去重） */
+  /** 检测当前屏幕支持的视频 HDR 格式标签列表（按 HDR Vivid / HDR10 / HLG / AIHDR 排序去重，优先读取主窗口所在屏幕兼容折叠屏内外屏） */
   static getSupportedHdrFormatLabels(): string[] {
     const labels: string[] = [];
     try {
-      const disp: display.Display = display.getDefaultDisplaySync();
-      const formats: Array<hdrCapability.HDRFormat> = disp.hdrFormats;
-      if (Array.isArray(formats)) {
+      let disp: display.Display | null = null;
+      if (SafeArea.mainWin !== null) {
+        try {
+          const props: window.WindowProperties = SafeArea.mainWin.getWindowProperties();
+          if (typeof props.displayId === 'number' && props.displayId >= 0) {
+            disp = display.getDisplayByIdSync(props.displayId);
+          }
+        } catch (_winDispErr) {
+          disp = null;
+        }
+      }
+      if (disp === null) {
+        disp = display.getDefaultDisplaySync();
+      }
+      const collectFrom = (d: display.Display): void => {
+        const formats: Array<hdrCapability.HDRFormat> = d.hdrFormats;
+        if (!Array.isArray(formats)) {
+          return;
+        }
         let hasVivid: boolean = false;
         let hasHdr10: boolean = false;
         let hasHlg: boolean = false;
+        let hasAiHdr: boolean = false;
         for (let i = 0; i < formats.length; i++) {
           const fmt: hdrCapability.HDRFormat = formats[i];
           if (fmt === hdrCapability.HDRFormat.VIDEO_HDR_VIVID) {
@@ -330,16 +347,31 @@ export class SafeArea {
             hasHdr10 = true;
           } else if (fmt === hdrCapability.HDRFormat.VIDEO_HLG) {
             hasHlg = true;
+          } else if (fmt === hdrCapability.HDRFormat.VIDEO_AIHDR) {
+            hasAiHdr = true;
           }
         }
-        if (hasVivid) {
+        if (hasVivid && labels.indexOf('HDR Vivid') < 0) {
           labels.push('HDR Vivid');
         }
-        if (hasHdr10) {
+        if (hasHdr10 && labels.indexOf('HDR10') < 0) {
           labels.push('HDR10');
         }
-        if (hasHlg) {
+        if (hasHlg && labels.indexOf('HLG') < 0) {
           labels.push('HLG');
+        }
+        if (hasAiHdr && labels.indexOf('AIHDR') < 0) {
+          labels.push('AIHDR');
+        }
+      };
+      collectFrom(disp);
+      if (labels.length === 0) {
+        try {
+          const defDisp: display.Display = display.getDefaultDisplaySync();
+          if (defDisp.id !== disp.id) {
+            collectFrom(defDisp);
+          }
+        } catch (_defErr) {
         }
       }
     } catch (_e) {
@@ -347,7 +379,7 @@ export class SafeArea {
     return labels;
   }
 
-  /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid），异常或虚拟屏安全回退 false */
+  /** 检测当前屏幕是否支持视频 HDR（HLG / HDR10 / HDR Vivid / AIHDR），异常或虚拟屏安全回退 false */
   static isDisplayHdrSupported(): boolean {
     return SafeArea.getSupportedHdrFormatLabels().length > 0;
   }
@@ -356,7 +388,7 @@ export class SafeArea {
    * 检测当前设备与系统播放管线是否支持杜比视界（Dolby Vision）原生色彩映射：
    * 鸿蒙 hdrCapability.HDRFormat 与 AVPlayer 仅支持 HLG / HDR10 / HDR Vivid / AIHDR，
    * 不含杜比视界 Profile 5 (IPTPQc2) 动态重塑管线；强行用 HEVC 硬解会无报错但画面偏紫偏绿，
-   * 因此返回 false 以触发前置自动降级（直降 4K/高画质 SDR，不降级至 HDR 真彩 125）。
+   * 因此返回 false 以触发前置自动降级（屏幕支持且开启 HDR 开关时优先降级至 HDR 真彩 125，无 125 轨或不支持 HDR 时再降级至 4K/高画质 SDR）。
    */
   static isDisplayDolbyVisionSupported(): boolean {
     return false;

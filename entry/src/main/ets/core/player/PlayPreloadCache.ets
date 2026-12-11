@@ -143,13 +143,6 @@ function pickInitialAndTargetTracksForWarm(
   const isCell: boolean = NetUtil.isCellular();
   const dvSupported: boolean = SafeArea.isDisplayDolbyVisionSupported();
   const hdrSupported: boolean = SafeArea.isDisplayHdrSupported();
-  let hasDolbyTrack: boolean = false;
-  for (let i = 0; i < tracks.length; i++) {
-    if (isDolbyVisionTrack(tracks[i])) {
-      hasDolbyTrack = true;
-      break;
-    }
-  }
   let pool: VideoStreamTrack[] = tracks;
   let dvDowngraded: boolean = false;
   if (!dvSupported) {
@@ -163,21 +156,6 @@ function pickInitialAndTargetTracksForWarm(
       pool = nonDv;
       if (isDolbyVisionQuality(targetQn)) {
         dvDowngraded = true;
-      } else if (hasDolbyTrack) {
-        if (targetQn === 125) {
-          dvDowngraded = true;
-        } else if (targetQn > 126) {
-          let hasExactHigh: boolean = false;
-          for (let i = 0; i < nonDv.length; i++) {
-            if (nonDv[i].id === targetQn) {
-              hasExactHigh = true;
-              break;
-            }
-          }
-          if (!hasExactHigh) {
-            dvDowngraded = true;
-          }
-        }
       }
     }
   }
@@ -185,9 +163,9 @@ function pickInitialAndTargetTracksForWarm(
   const allowAutoHdr: boolean = cfg.hdrPlayEnabled && hdrSupported &&
     !isCell && cfg.smoothPriority !== 'on';
   if (dvDowngraded) {
-    // 杜比视界自动降级策略：不降级到 HDR 真彩 (125)，直降 4K SDR (120) / 最高可用 SDR 轨
-    effectiveQn = 120;
-  } else if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125 && !(hasDolbyTrack && !dvSupported)) {
+    // 杜比视界自动降级策略：屏幕支持 HDR 且开启 HDR 开关时优先预热 HDR 真彩 (125)，无 125 轨或不支持 HDR 时再降级 4K SDR (120)
+    effectiveQn = (cfg.hdrPlayEnabled && hdrSupported) ? 125 : 120;
+  } else if (allowAutoHdr && effectiveQn >= 120 && effectiveQn < 125) {
     for (let i = 0; i < pool.length; i++) {
       if (pool[i].id === 125) {
         effectiveQn = 125;
@@ -196,8 +174,7 @@ function pickInitialAndTargetTracksForWarm(
     }
   }
 
-  const avoidHdr: boolean = dvDowngraded ||
-    (hasDolbyTrack && !dvSupported && !isHdrQuality(effectiveQn)) ||
+  const avoidHdr: boolean = (dvDowngraded && (!cfg.hdrPlayEnabled || !hdrSupported)) ||
     (!cfg.hdrPlayEnabled && !isHdrQuality(effectiveQn));
 
   let target: VideoStreamTrack | null = null;
@@ -212,7 +189,7 @@ function pickInitialAndTargetTracksForWarm(
       }
     }
   }
-  if (target === null && avoidHdr && effectiveQn === 120) {
+  if (target === null && avoidHdr && effectiveQn >= 120) {
     for (let i = 0; i < pool.length; i++) {
       const t: VideoStreamTrack = pool[i];
       if (t.id === 120 && !isDolbyVisionTrack(t)) {

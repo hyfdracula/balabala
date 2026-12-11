@@ -50,7 +50,7 @@ const DEFAULT_PANEL_TAB_IDS: string[] = ['comments', 'ai'];
 
 const WIFI_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时优先降级 HDR 真彩 / 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -62,7 +62,7 @@ const WIFI_QN_OPTS: PickOption[] = [
 
 const CELL_QN_OPTS: PickOption[] = [
   { id: '127', label: '8K 超高清', desc: '超高分辨率（需大会员与高规格硬解，耗流量较高）' },
-  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时自动降级 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '杜比视界高动态画质（不支持时优先降级 HDR 真彩 / 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '10bit 高动态范围广色域（需大会员与 HDR 屏幕）' },
   { id: '120', label: '4K', desc: '超高清（需登录与大会员支持）' },
   { id: '116', label: '1080P60', desc: '高帧率流畅画质' },
@@ -103,7 +103,7 @@ const ASPECT_MODE_OPTS: PickOption[] = [
 const FULLSCREEN_QN_OPTS: PickOption[] = [
   { id: '0', label: '跟随默认画质', desc: '横屏全屏时保持与竖屏相同的清晰度' },
   { id: '127', label: '8K 超高清', desc: '进入全屏自动切至 8K 超高清' },
-  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时自动降级 4K SDR）' },
+  { id: '126', label: '杜比视界', desc: '进入全屏自动切至杜比视界（不支持时优先降级 HDR 真彩 / 4K SDR）' },
   { id: '125', label: 'HDR 真彩', desc: '进入全屏自动切至 HDR 真彩' },
   { id: '120', label: '4K', desc: '进入全屏自动切至 4K 超清' },
   { id: '116', label: '1080P60', desc: '进入全屏自动切至 1080P 60帧' },

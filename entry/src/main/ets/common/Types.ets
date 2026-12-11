@@ -717,6 +717,31 @@ export interface WhisperSessionItem {
   maxSeqno?: string;
 }
 
+export interface WhisperCardPayload {
+  kind: string; // 'video_push' | 'share' | 'image' | 'notice' | 'article' | 'live'
+  badge: string;
+  title: string;
+  subtitle: string;
+  cover: string;
+  rawImageUrl?: string;
+  bvid: string;
+  aid: number;
+  epId?: number;
+  roomId?: number;
+  articleId?: string;
+  dynamicId?: string;
+  url: string;
+  author: string;
+  authorMid?: number;
+  durationSec?: number;
+  viewCount?: number;
+  danmakuCount?: number;
+  imageWidth?: number;
+  imageHeight?: number;
+  source?: number;
+  invalid?: boolean;
+}
+
 export interface WhisperMessageItem {
   msgKey: string;
   senderUid: number;
@@ -725,6 +750,7 @@ export interface WhisperMessageItem {
   timestamp: number;
   msgType: number;
   recalled: boolean;
+  card?: WhisperCardPayload;
 }
 
 export interface WhisperChatRouteParam {

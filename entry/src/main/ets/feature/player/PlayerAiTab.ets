@@ -120,6 +120,7 @@ export struct PlayerAiTabView {
   @Prop hasOfficialSubtitleTracks: boolean = false;
   @Prop subtitleTrackCount: number = 0;
   @Prop asrAvailable: boolean = false;
+  @Prop asrConfigured: boolean = false;
   @Prop asrEnabled: boolean = false;
   @Prop asrKeyMissing: boolean = false;
   @Prop subtitleAllowedForAi: boolean = true;
@@ -134,6 +135,7 @@ export struct PlayerAiTabView {
   onLoadSubtitlesForAi: () => void = () => {};
   onOpenAiSettings: () => void = () => {};
   onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
+  onForceAsrTranscript: (forceRefresh: boolean) => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -258,6 +260,7 @@ export struct PlayerAiTabView {
           transcriptSource: this.aiTranscriptSource,
           hasOfficialSubtitleTracks: this.hasOfficialSubtitleTracks,
           asrAvailable: this.asrAvailable,
+          asrConfigured: this.asrConfigured,
           asrEnabled: this.asrEnabled,
           asrKeyMissing: this.asrKeyMissing,
           subtitleAllowedForAi: this.subtitleAllowedForAi,
@@ -274,6 +277,9 @@ export struct PlayerAiTabView {
           },
           onPrepareTranscript: async (): Promise<SubtitleCue[]> => {
             return await this.onPrepareTranscript();
+          },
+          onForceAsrTranscript: async (forceRefresh: boolean): Promise<SubtitleCue[]> => {
+            return await this.onForceAsrTranscript(forceRefresh);
           }
         })
           .layoutWeight(1)
@@ -592,6 +598,21 @@ export struct PlayerAiTabView {
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
+                  if (this.asrConfigured && !this.asrLoading) {
+                    Text(this.aiTranscriptSource === 'asr' && this.subtitleCues.length > 0 ? '重新转写' : '改用语音转写')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .flexShrink(0)
+                      .onClick(() => {
+                        Haptics.tap();
+                        const force: boolean = this.aiTranscriptSource === 'asr' && this.subtitleCues.length > 0;
+                        void this.onForceAsrTranscript(force);
+                      })
+                  }
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)

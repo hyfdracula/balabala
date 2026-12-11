@@ -223,9 +223,9 @@ export function playerMergeDanmakuItems(existing: DanmakuItem[], incoming: Danma
   return merged;
 }
 
-export function playerResolveFullscreenTargetQuality(rawQn: number, _cfg: AppSettings): number {
+export function playerResolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
   if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-    return 120;
+    return (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported()) ? 125 : 120;
   }
   return rawQn;
 }

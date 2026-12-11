@@ -43,6 +43,10 @@ export struct PlayerFsFloatingPanel {
   @Prop subtitleOn: boolean = false;
   @Prop activeSubIdx: number = -1;
   @Prop secondarySubIdx: number = -1;
+  @Prop asrConfigured: boolean = false;
+  @Prop asrLoading: boolean = false;
+  @Prop asrStatusHint: string = '';
+  @Prop hasAsrTrack: boolean = false;
 
   hasTrackForQnFn: (qn: number) => boolean = () => true;
   onSelectSpeed: (sp: number) => void = () => {};
@@ -50,6 +54,7 @@ export struct PlayerFsFloatingPanel {
   onSelectVodQn: (qn: number) => void = () => {};
   onSelectSubtitleTrack: (idx: number) => void = () => {};
   onSelectSecondarySubtitleTrack: (idx: number) => void = () => {};
+  onTriggerAsr: (forceRefresh: boolean) => void = () => {};
   onOpenSubtitleSettings: () => void = () => {};
   onDismiss: () => void = () => {};
 
@@ -89,10 +94,11 @@ export struct PlayerFsFloatingPanel {
         : (this.acceptQuality.length > 0 ? this.acceptQuality.length : 4);
       return n * 46 + Math.max(0, n - 1) * 0.5 + 8;
     }
+    const asrExtraH: number = this.isLive ? 0 : 46;
     if (this.subtitleTracks.length === 0) {
-      return 100;
+      return 100 + asrExtraH;
     }
-    let h: number = 45 + this.subtitleTracks.length * 45.5 + 8;
+    let h: number = 45 + this.subtitleTracks.length * 45.5 + 8 + asrExtraH;
     if (this.subtitleTracks.length > 1 && this.subtitleOn) {
       h += 28 + 42 + Math.max(0, this.subtitleTracks.length - 1) * 42.5;
     }
@@ -366,6 +372,71 @@ export struct PlayerFsFloatingPanel {
   }
 
   @Builder
+  asrSubtitleActionRow() {
+    if (!this.isLive) {
+      Row()
+        .width('100%')
+        .height(0.5)
+        .backgroundColor(this.dividerColor())
+        .margin({ left: 16, right: 16 })
+
+      Row({ space: 6 }) {
+        if (this.asrLoading) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color(Tokens.accent)
+            .flexShrink(0)
+          Text(this.asrStatusHint !== '' ? this.asrStatusHint : '正在语音转写...')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        } else {
+          SymbolGlyph(this.hasAsrTrack ? $r('sys.symbol.arrow_clockwise') : $r('sys.symbol.wand_and_stars'))
+            .fontSize(14)
+            .fontColor([Tokens.accent])
+            .flexShrink(0)
+          Text(this.hasAsrTrack
+            ? '重新语音转写'
+            : (this.subtitleTracks.length > 0 ? '改用语音转写' : '语音转写字幕'))
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+          if (!this.asrConfigured) {
+            Text('配置')
+              .fontSize(9.5)
+              .fontColor(this.itemSubFg())
+              .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.themeDark ? '#1FFFFFFF' : '#14000000')
+              .flexShrink(0)
+          }
+          Blank()
+        }
+      }
+      .width('100%')
+      .height(45)
+      .padding({ left: 18, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .onClick(() => {
+        if (this.asrLoading) {
+          return;
+        }
+        Haptics.tap();
+        this.onDismiss();
+        this.onTriggerAsr(this.hasAsrTrack);
+      })
+    }
+  }
+
+  @Builder
   subtitleRows() {
     Column() {
       if (this.subtitleTracks.length === 0) {
@@ -379,6 +450,8 @@ export struct PlayerFsFloatingPanel {
         .height(46)
         .padding({ left: 18, right: 16 })
         .alignItems(VerticalAlign.Center)
+
+        this.asrSubtitleActionRow()
 
         Row()
           .width('100%')
@@ -543,6 +616,8 @@ export struct PlayerFsFloatingPanel {
             }
           }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub2_' + tr.id + '_' + idx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === idx ? '1' : '0'))
         }
+
+        this.asrSubtitleActionRow()
       }
     }
     .width('100%')

@@ -21,11 +21,12 @@ import {
   RelationUserItem,
   UploadedDynPic,
   VideoCardItem,
+  WhisperCardPayload,
   WhisperMessageItem,
   WhisperSessionItem
 } from '../../common/Types';
 import { BILI_API_BASE, BILI_LIVE_BASE, BILI_VC_BASE, BiliHttp, HttpJsonResult } from '../net/BiliHttp';
-import { md5Hex } from '../net/Md5';
+import { avToBv, md5Hex } from '../net/Md5';
 import { HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
 import { BiliEmoteApi } from './BiliEmoteApi';
@@ -1043,6 +1044,383 @@ interface DynRemovePayload {
 /**
  * 动态流、关注 UP 列表、我的历史/稍后再看/收藏夹（含首个视频真实封面自动拉取）、追番、消息与 UP 主空间接口。
  */
+interface ParsedWhisperContent {
+  text: string;
+  summary: string;
+  card?: WhisperCardPayload;
+}
+
+function parseWhisperMessageContent(msgType: number, rawC: string): ParsedWhisperContent {
+  const fallbackRaw: string = rawC.trim();
+  if (msgType === 5) {
+    return { text: '[已撤回消息]', summary: '[撤回了一条消息]' };
+  }
+  let parsed: Record<string, Object> | null = null;
+  try {
+    const obj: Object = JSON.parse(rawC) as Object;
+    parsed = asObj(obj);
+  } catch (_e) {
+    parsed = null;
+  }
+  if (parsed === null) {
+    return {
+      text: fallbackRaw !== '' ? fallbackRaw : '[富媒体消息]',
+      summary: fallbackRaw !== '' ? fallbackRaw : '[消息]'
+    };
+  }
+
+  const pickStr = (keys: string[]): string => {
+    for (let i = 0; i < keys.length; i++) {
+      const v: string = asStr(parsed![keys[i]]).trim();
+      if (v !== '') {
+        return v;
+      }
+    }
+    return '';
+  };
+
+  const pickNum = (keys: string[]): number => {
+    for (let i = 0; i < keys.length; i++) {
+      const v: number = asNum(parsed![keys[i]], 0);
+      if (v > 0) {
+        return Math.floor(v);
+      }
+    }
+    return 0;
+  };
+
+  const extractBvidFromUrl = (rawUrl: string): string => {
+    const m: RegExpMatchArray | null = rawUrl.match(/BV[0-9A-Za-z]{10}/);
+    return m !== null ? m[0] : '';
+  };
+
+  const normalizeJumpUrl = (u: string): string => {
+    const c: string = u.trim();
+    if (c === '') {
+      return '';
+    }
+    if (c.startsWith('//')) {
+      return 'https:' + c;
+    }
+    return c;
+  };
+
+  // msg_type=1：纯文本
+  if (msgType === 1) {
+    const plain: string = pickStr(['content', 'text', 'title']);
+    return {
+      text: plain !== '' ? plain : '[消息]',
+      summary: plain !== '' ? plain : '[消息]'
+    };
+  }
+
+  // msg_type=2：图片消息
+  if (msgType === 2) {
+    const rawImg: string = pickStr(['url', 'pic_url', 'img_url', 'src', 'cover']);
+    const fullImg: string = Format.imgUrl(rawImg, 0);
+    const thumbImg: string = Format.imgUrl(rawImg, 640);
+    const imgW: number = pickNum(['width', 'w']);
+    const imgH: number = pickNum(['height', 'h']);
+    if (thumbImg !== '') {
+      const card: WhisperCardPayload = {
+        kind: 'image',
+        badge: '图片',
+        title: '',
+        subtitle: '',
+        cover: thumbImg,
+        rawImageUrl: fullImg !== '' ? fullImg : thumbImg,
+        bvid: '',
+        aid: 0,
+        url: fullImg !== '' ? fullImg : thumbImg,
+        author: '',
+        imageWidth: imgW > 0 ? imgW : undefined,
+        imageHeight: imgH > 0 ? imgH : undefined
+      };
+      return { text: '[图片消息]', summary: '[图片]', card: card };
+    }
+    return { text: '[图片消息]', summary: '[图片]' };
+  }
+
+  // msg_type=11：UP 主视频投稿推送
+  if (msgType === 11) {
+    const title: string = pickStr(['title', 'headline', 'content', 'text']);
+    const attachMsg: string = pickStr(['attach_msg', 'desc', 'summary']);
+    const rawCover: string = pickStr(['cover', 'thumb', 'pic', 'pic_url']);
+    const cover: string = Format.imgUrl(rawCover, 640);
+    const aid: number = pickNum(['rid', 'aid', 'id']);
+    const rawUrl: string = normalizeJumpUrl(pickStr(['url', 'jump_uri', 'jump_url']));
+    let bvid: string = pickStr(['bvid']);
+    if (bvid === '' && rawUrl !== '') {
+      bvid = extractBvidFromUrl(rawUrl);
+    }
+    if (bvid === '' && aid > 0) {
+      bvid = avToBv(aid);
+    }
+    const durationSec: number = pickNum(['times', 'duration']);
+    const viewCount: number = pickNum(['view', 'play', 'views']);
+    const danmakuCount: number = pickNum(['danmaku', 'dm']);
+    const author: string = pickStr(['author', 'uname', 'up_name', 'name']);
+    const authorMid: number = pickNum(['author_id', 'up_mid', 'uid', 'mid']);
+    const invalidFlag: boolean = parsed['is_invalid'] === true ||
+      parsed['invalid'] === true ||
+      asNum(parsed['state'], 0) < 0 ||
+      title === '已失效视频' ||
+      (bvid === '' && aid <= 0 && rawUrl === '');
+    const resolvedUrl: string = rawUrl !== ''
+      ? rawUrl
+      : (bvid !== '' ? ('https://www.bilibili.com/video/' + bvid) : (aid > 0 ? ('https://www.bilibili.com/video/av' + String(aid)) : ''));
+    const card: WhisperCardPayload = {
+      kind: 'video_push',
+      badge: '视频投稿',
+      title: title !== '' ? title : (invalidFlag ? '已失效视频' : (bvid !== '' ? bvid : '视频投稿')),
+      subtitle: attachMsg !== title ? attachMsg : '',
+      cover: cover,
+      bvid: bvid,
+      aid: aid,
+      url: resolvedUrl,
+      author: author,
+      authorMid: authorMid > 0 ? authorMid : undefined,
+      durationSec: durationSec > 0 ? durationSec : undefined,
+      viewCount: viewCount > 0 ? viewCount : undefined,
+      danmakuCount: danmakuCount > 0 ? danmakuCount : undefined,
+      invalid: invalidFlag ? true : undefined
+    };
+    const labelText: string = title !== '' ? title : '[视频投稿]';
+    return {
+      text: labelText,
+      summary: '[视频投稿] ' + labelText,
+      card: card
+    };
+  }
+
+  // msg_type=7：分享卡片（视频 / 番剧 / 专栏 / 动态 / 直播等）
+  if (msgType === 7) {
+    const source: number = Math.floor(asNum(parsed['source'], 0));
+    const idNum: number = pickNum(['id', 'rid', 'aid']);
+    const title: string = pickStr(['title', 'headline', 'content', 'text']);
+    const subtitle: string = pickStr(['desc', 'attach_msg', 'summary']);
+    const rawCover: string = pickStr(['thumb', 'cover', 'pic', 'pic_url']);
+    const cover: string = Format.imgUrl(rawCover, 640);
+    const author: string = pickStr(['author', 'uname', 'name']);
+    const authorMid: number = pickNum(['author_id', 'mid', 'uid']);
+    const rawUrl: string = normalizeJumpUrl(pickStr(['url', 'jump_uri', 'jump_url']));
+    const durationSec: number = pickNum(['times', 'duration']);
+    const viewCount: number = pickNum(['view', 'play']);
+    const danmakuCount: number = pickNum(['danmaku']);
+    let bvid: string = pickStr(['bvid']);
+    if (bvid === '' && rawUrl !== '') {
+      bvid = extractBvidFromUrl(rawUrl);
+    }
+    const isBangumiShare: boolean = source === 16 || rawUrl.indexOf('/bangumi/play/') >= 0;
+    const isArticleShare: boolean = source === 6 || rawUrl.indexOf('/read/cv') >= 0;
+    const isLiveShare: boolean = source === 14 || rawUrl.indexOf('live.bilibili.com') >= 0;
+    const isDynamicShare: boolean = source === 11 || rawUrl.indexOf('/opus/') >= 0 || rawUrl.indexOf('t.bilibili.com') >= 0;
+    const isVideoShare: boolean = !isBangumiShare && !isArticleShare && !isLiveShare && !isDynamicShare &&
+      (source === 5 || bvid !== '' || (source === 0 && idNum > 0));
+    if (isVideoShare && bvid === '' && idNum > 0) {
+      bvid = avToBv(idNum);
+    }
+
+    let kind: string = 'share';
+    let badge: string = '分享';
+    let resolvedUrl: string = rawUrl;
+    let epId: number = 0;
+    let roomId: number = 0;
+    let articleId: string = '';
+    let dynamicId: string = '';
+    if (isVideoShare) {
+      kind = 'share';
+      badge = '视频分享';
+      if (resolvedUrl === '' && bvid !== '') {
+        resolvedUrl = 'https://www.bilibili.com/video/' + bvid;
+      }
+    } else if (isBangumiShare) {
+      kind = 'share';
+      badge = '番剧分享';
+      epId = idNum;
+      if (resolvedUrl === '' && epId > 0) {
+        resolvedUrl = 'https://www.bilibili.com/bangumi/play/ep' + String(epId);
+      }
+    } else if (isArticleShare) {
+      kind = 'article';
+      badge = '专栏分享';
+      articleId = idNum > 0 ? String(idNum) : '';
+      if (resolvedUrl === '' && idNum > 0) {
+        resolvedUrl = 'https://www.bilibili.com/read/cv' + String(idNum);
+      }
+    } else if (isLiveShare) {
+      kind = 'live';
+      badge = '直播分享';
+      roomId = idNum;
+      if (resolvedUrl === '' && roomId > 0) {
+        resolvedUrl = 'https://live.bilibili.com/' + String(roomId);
+      }
+    } else if (isDynamicShare) {
+      kind = 'notice';
+      badge = '动态分享';
+      dynamicId = idNum > 0 ? String(idNum) : '';
+      if (resolvedUrl === '' && dynamicId !== '') {
+        resolvedUrl = 'https://www.bilibili.com/opus/' + dynamicId;
+      }
+    }
+    const invalidFlag: boolean = parsed['is_invalid'] === true ||
+      parsed['invalid'] === true ||
+      title === '已失效视频' ||
+      (bvid === '' && epId <= 0 && roomId <= 0 && resolvedUrl === '' && idNum <= 0);
+    const card: WhisperCardPayload = {
+      kind: kind,
+      badge: badge,
+      title: title !== '' ? title : (invalidFlag ? '已失效内容' : badge),
+      subtitle: subtitle !== title ? subtitle : '',
+      cover: cover,
+      bvid: bvid,
+      aid: isVideoShare ? idNum : 0,
+      epId: epId > 0 ? epId : undefined,
+      roomId: roomId > 0 ? roomId : undefined,
+      articleId: articleId !== '' ? articleId : undefined,
+      dynamicId: dynamicId !== '' ? dynamicId : undefined,
+      url: resolvedUrl,
+      author: author,
+      authorMid: authorMid > 0 ? authorMid : undefined,
+      durationSec: durationSec > 0 ? durationSec : undefined,
+      viewCount: viewCount > 0 ? viewCount : undefined,
+      danmakuCount: danmakuCount > 0 ? danmakuCount : undefined,
+      source: source > 0 ? source : undefined,
+      invalid: invalidFlag ? true : undefined
+    };
+    const showTitle: string = title !== '' ? title : badge;
+    return {
+      text: '[' + badge + '] ' + showTitle,
+      summary: '[' + badge + '] ' + showTitle,
+      card: card
+    };
+  }
+
+  // msg_type=12：专栏推送
+  if (msgType === 12) {
+    const title: string = pickStr(['title', 'headline', 'content']);
+    const summaryText: string = pickStr(['summary', 'desc', 'text']);
+    let rawCover: string = pickStr(['cover', 'thumb', 'pic_url', 'pic']);
+    if (rawCover === '' && Array.isArray(parsed['image_urls'])) {
+      const imgs: Object[] = parsed['image_urls'] as Object[];
+      if (imgs.length > 0) {
+        rawCover = asStr(imgs[0]).trim();
+      }
+    }
+    const rid: number = pickNum(['rid', 'id']);
+    const rawUrl: string = normalizeJumpUrl(pickStr(['url', 'jump_uri', 'jump_url']));
+    const resolvedUrl: string = rawUrl !== '' ? rawUrl : (rid > 0 ? ('https://www.bilibili.com/read/cv' + String(rid)) : '');
+    const card: WhisperCardPayload = {
+      kind: 'article',
+      badge: '专栏投稿',
+      title: title !== '' ? title : '专栏推送',
+      subtitle: summaryText !== title ? summaryText : '',
+      cover: Format.imgUrl(rawCover, 640),
+      bvid: '',
+      aid: 0,
+      articleId: rid > 0 ? String(rid) : undefined,
+      url: resolvedUrl,
+      author: pickStr(['author', 'uname'])
+    };
+    const showTitle: string = title !== '' ? title : '专栏推送';
+    return {
+      text: '[专栏] ' + showTitle,
+      summary: '[专栏] ' + showTitle,
+      card: card
+    };
+  }
+
+  // msg_type=10 / 13 / 14 / 16 及其他结构化推送/通知/直播/自动回复/往期卡片
+  const rawTitle: string = pickStr(['title', 'headline', 'reply_title']);
+  let bodyText: string = pickStr(['text', 'content', 'desc', 'summary', 'attach_msg', 'reply_content', 'replay_content']);
+  if (bodyText === '' && Array.isArray(parsed['modules'])) {
+    const mods: Object[] = parsed['modules'] as Object[];
+    const modParts: string[] = [];
+    for (let mi = 0; mi < mods.length; mi++) {
+      const mo: Record<string, Object> | null = asObj(mods[mi]);
+      if (mo !== null) {
+        const mt: string = asStr(mo['title']).trim();
+        const md: string = asStr(mo['detail'] ?? mo['text'] ?? mo['content']).trim();
+        if (mt !== '' && md !== '') {
+          modParts.push(mt + '：' + md);
+        } else if (mt !== '' || md !== '') {
+          modParts.push(mt !== '' ? mt : md);
+        }
+      }
+    }
+    if (modParts.length > 0) {
+      bodyText = modParts.join('\n');
+    }
+  }
+  let rawCover: string = pickStr(['cover', 'pic_url', 'pic', 'thumb', 'image', 'img_url']);
+  if (rawCover === '' && Array.isArray(parsed['image_urls'])) {
+    const imgs: Object[] = parsed['image_urls'] as Object[];
+    if (imgs.length > 0) {
+      rawCover = asStr(imgs[0]).trim();
+    }
+  }
+  const cover: string = Format.imgUrl(rawCover, 640);
+  const rawUrl: string = normalizeJumpUrl(pickStr(['jump_uri', 'jump_url', 'url', 'link', 'uri']));
+  let bvid: string = pickStr(['bvid']);
+  if (bvid === '' && rawUrl !== '') {
+    bvid = extractBvidFromUrl(rawUrl);
+  }
+  const roomId: number = pickNum(['room_id', 'roomid']);
+  const ridNum: number = pickNum(['rid', 'aid', 'id']);
+  const isLiveCard: boolean = roomId > 0 || rawUrl.indexOf('live.bilibili.com') >= 0;
+  const isVideoCard: boolean = !isLiveCard && (bvid !== '' || (msgType === 14 && ridNum > 0 && rawUrl.indexOf('/video/') >= 0));
+  if (isVideoCard && bvid === '' && ridNum > 0) {
+    bvid = avToBv(ridNum);
+  }
+  const hasCardSignals: boolean = isLiveCard || isVideoCard || rawTitle !== '' || cover !== '' || rawUrl !== '' ||
+    msgType === 10 || msgType === 13 || msgType === 14 || msgType === 16;
+
+  if (hasCardSignals && (rawTitle !== '' || cover !== '' || rawUrl !== '' || bvid !== '' || roomId > 0)) {
+    let kind: string = 'notice';
+    let badge: string = msgType === 10 ? '通知' : (msgType === 16 ? '精选推送' : '消息卡片');
+    let resolvedUrl: string = rawUrl;
+    if (isLiveCard) {
+      kind = 'live';
+      badge = '直播';
+      if (resolvedUrl === '' && roomId > 0) {
+        resolvedUrl = 'https://live.bilibili.com/' + String(roomId);
+      }
+    } else if (isVideoCard) {
+      kind = 'video_push';
+      badge = msgType === 16 ? '往期视频' : '视频推送';
+      if (resolvedUrl === '' && bvid !== '') {
+        resolvedUrl = 'https://www.bilibili.com/video/' + bvid;
+      }
+    }
+    const cardTitle: string = rawTitle !== '' ? rawTitle : (bodyText !== '' ? bodyText : badge);
+    const cardSub: string = (rawTitle !== '' && bodyText !== '' && bodyText !== rawTitle) ? bodyText : '';
+    const card: WhisperCardPayload = {
+      kind: kind,
+      badge: badge,
+      title: cardTitle,
+      subtitle: cardSub,
+      cover: cover,
+      bvid: bvid,
+      aid: isVideoCard ? ridNum : 0,
+      roomId: roomId > 0 ? roomId : undefined,
+      url: resolvedUrl,
+      author: pickStr(['author', 'uname', 'up_name']),
+      durationSec: pickNum(['times', 'duration']) > 0 ? pickNum(['times', 'duration']) : undefined
+    };
+    return {
+      text: cardTitle,
+      summary: '[' + badge + '] ' + cardTitle,
+      card: card
+    };
+  }
+
+  const finalPlain: string = bodyText !== '' ? bodyText : (rawTitle !== '' ? rawTitle : '[富媒体消息]');
+  return {
+    text: finalPlain,
+    summary: finalPlain
+  };
+}
+
 export class BiliUserApi {
   private static appendPortalUps(
     rawList: Object | undefined,
@@ -4740,13 +5118,10 @@ export class BiliUserApi {
         const acc: Record<string, Object> | null = asObj(o['account_info']);
         let lastText: string = '';
         if (lastObj !== null) {
+          const lastType: number = Math.floor(asNum(lastObj['msg_type'], 1));
           const rawC: string = asStr(lastObj['content']);
-          try {
-            const parsed: Record<string, Object> = JSON.parse(rawC) as Record<string, Object>;
-            lastText = asStr(parsed['content'] ?? parsed['title'] ?? parsed['text']);
-          } catch (_e) {
-            lastText = rawC;
-          }
+          const parsedLast: ParsedWhisperContent = parseWhisperMessageContent(lastType, rawC);
+          lastText = parsedLast.summary;
         }
         let uname: string = acc !== null ? asStr(acc['name']).trim() : '';
         if (uname === '') {
@@ -4920,28 +5295,21 @@ export class BiliUserApi {
       if (maxSeqno === '' && msgSeq !== '' && msgSeq !== '0') {
         maxSeqno = msgSeq;
       }
-      const msgType: number = asNum(o['msg_type'], 1);
+      const msgType: number = Math.floor(asNum(o['msg_type'], 1));
       const rawC: string = asStr(o['content']);
-      let text: string = '';
-      try {
-        const parsed: Record<string, Object> = JSON.parse(rawC) as Record<string, Object>;
-        text = asStr(parsed['content'] ?? parsed['title'] ?? parsed['text']);
-        if (msgType === 7 && text !== '') {
-          text = '[分享视频] ' + text;
-        } else if (text === '' && msgType === 2) {
-          text = '[图片消息]';
-        }
-      } catch (_e) {
-        text = rawC;
-      }
+      const isRecalled: boolean = msgType === 5 || asNum(o['msg_status']) === 1;
+      const parsedMsg: ParsedWhisperContent = isRecalled
+        ? { text: '[已撤回消息]', summary: '[已撤回消息]' }
+        : parseWhisperMessageContent(msgType, rawC);
       out.push({
         msgKey: asStr(o['msg_key']),
         senderUid: asNum(o['sender_uid']),
         receiverId: asNum(o['receiver_id']),
-        content: text !== '' ? text : '[富媒体消息]',
+        content: parsedMsg.text !== '' ? parsedMsg.text : '[富媒体消息]',
         timestamp: asNum(o['timestamp']),
         msgType: msgType,
-        recalled: msgType === 5 || asNum(o['msg_status']) === 1
+        recalled: isRecalled,
+        card: parsedMsg.card
       });
     }
     if (list.length > 0 && maxSeqno === '') {

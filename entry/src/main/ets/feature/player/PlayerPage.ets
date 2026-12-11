@@ -88,7 +88,7 @@ import {
   VideoViewPoint,
   WhisperSessionItem
 } from '../../common/Types';
-import { AiClientApi, AsrTranscribeResult } from '../../core/api/AiClientApi';
+import { AiClientApi, ASR_LOCAL_TRACK_ID, AsrCachedSubtitleRecord, AsrTranscribeResult } from '../../core/api/AiClientApi';
 import {
   BiliUserApi,
   FavFoldersResult,
@@ -229,6 +229,7 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
+import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta } from './PlayerPureHelpers';
 
 /**
@@ -560,6 +561,11 @@ export struct PlayerPage {
   @State private aiAsrError: string = '';
   private aiTranscriptTaskKey: string = '';
   private aiTranscriptInFlight: Promise<SubtitleCue[]> | null = null;
+  private asrSubtitleCues: SubtitleCue[] = [];
+  private asrSubtitleTruncated: boolean = false;
+  private asrSubtitleEstimatedTs: boolean = false;
+  private asrManualTaskKey: string = '';
+  private asrManualInFlight: Promise<SubtitleCue[]> | null = null;
   private userPickedSubtitleManually: boolean = false;
   private lastSubtitlePref: string = PrefsStore.settings().subtitlePref;
   // 直播间实时 WebSocket 弹幕 / SC / 粉丝牌状态（对齐 PiliNara）
@@ -3225,8 +3231,12 @@ export struct PlayerPage {
   private tryDowngradeQualityOnStutter(): void {
     if (isDolbyVisionQuality(this.currentQuality)) {
       if (this.currentBvid !== '') {
-        Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(120));
-        void this.switchQuality(120);
+        const cfg: AppSettings = PrefsStore.settings();
+        const nextQn: number = (cfg.hdrPlayEnabled && SafeArea.isDisplayHdrSupported() && this.hasTrackForQuality(125))
+          ? 125
+          : 120;
+        Toast.info('检测到连续卡顿，已自动降至 ' + qualityLabelOf(nextQn));
+        void this.switchQuality(nextQn);
       }
       return;
     }
@@ -5628,11 +5638,11 @@ export struct PlayerPage {
         this.secondarySubtitleCues = [];
         this.activeSubtitleText = '';
         this.activeSecondarySubText = '';
-      } else if (this.subtitleTracks.length > 0 && this.activeSubIdx < 0) {
-        this.applyAutoSubtitlePreference(this.subtitleTracks, this.currentCid);
+      } else if (this.officialSubtitleTracks().length > 0 && this.activeSubIdx < 0) {
+        this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), this.currentCid);
       }
-    } else if (subPrefChanged && !this.userPickedSubtitleManually && this.subtitleOn && this.subtitleTracks.length > 0) {
-      this.applyAutoSubtitlePreference(this.subtitleTracks, this.currentCid);
+    } else if (subPrefChanged && !this.userPickedSubtitleManually && this.subtitleOn && this.officialSubtitleTracks().length > 0) {
+      this.applyAutoSubtitlePreference(this.officialSubtitleTracks(), this.currentCid);
     }
     this.autoRotateMode = resolveAutoRotateMode(cfg);
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
@@ -6178,6 +6188,62 @@ export struct PlayerPage {
     this.aiAsrError = '';
     this.aiTranscriptTaskKey = '';
     this.aiTranscriptInFlight = null;
+    this.asrSubtitleCues = [];
+    this.asrSubtitleTruncated = false;
+    this.asrSubtitleEstimatedTs = false;
+    this.asrManualTaskKey = '';
+    this.asrManualInFlight = null;
+  }
+
+  private hasAsrSubtitleTrack(): boolean {
+    for (let i = 0; i < this.subtitleTracks.length; i++) {
+      if (this.subtitleTracks[i].id === ASR_LOCAL_TRACK_ID) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private officialSubtitleTracks(): SubtitleTrackMeta[] {
+    const out: SubtitleTrackMeta[] = [];
+    for (let i = 0; i < this.subtitleTracks.length; i++) {
+      if (this.subtitleTracks[i].id !== ASR_LOCAL_TRACK_ID) {
+        out.push(this.subtitleTracks[i]);
+      }
+    }
+    return out;
+  }
+
+  private upsertAsrVirtualTrack(fromCache: boolean): number {
+    const label: string = fromCache ? '语音转写（已缓存）' : '语音转写字幕';
+    const meta: SubtitleTrackMeta = {
+      id: ASR_LOCAL_TRACK_ID,
+      lan: 'asr_local',
+      lanDoc: label,
+      url: ''
+    };
+    const next: SubtitleTrackMeta[] = this.subtitleTracks.slice();
+    for (let i = 0; i < next.length; i++) {
+      if (next[i].id === ASR_LOCAL_TRACK_ID) {
+        next[i] = meta;
+        this.subtitleTracks = next;
+        return i;
+      }
+    }
+    next.push(meta);
+    this.subtitleTracks = next;
+    return next.length - 1;
+  }
+
+  private openAsrSettingsFromPlayer(): void {
+    this.moreSheetOpen = false;
+    this.fsFloatingPanel = '';
+    if (this.isFullscreen) {
+      this.isFullscreen = false;
+      this.infoPanelMounted = true;
+      void SafeArea.setFullscreenPlayer(false, false, false, true);
+    }
+    this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
   }
 
   private applyAutoSubtitlePreference(tracks: SubtitleTrackMeta[], cid: number): void {
@@ -6247,6 +6313,37 @@ export struct PlayerPage {
     cfg.subtitleOn = true;
     PrefsStore.saveSettings(cfg);
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
+    if (this.secondarySubIdx === idx) {
+      this.secondarySubIdx = -1;
+      this.secondarySubtitleCues = [];
+      this.activeSecondarySubText = '';
+    }
+    if (track.id === ASR_LOCAL_TRACK_ID) {
+      let cues: SubtitleCue[] = this.asrSubtitleCues;
+      if (cues.length === 0) {
+        const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(this.currentBvid, reqCid);
+        if (cached !== null && cached.cues.length > 0) {
+          cues = cached.cues;
+          this.asrSubtitleCues = cues;
+          this.asrSubtitleTruncated = cached.truncated;
+          this.asrSubtitleEstimatedTs = cached.estimatedTimestamps;
+        }
+      }
+      if (cues.length === 0) {
+        Toast.info('本地转写缓存不可用，请重新发起语音转写');
+        return;
+      }
+      this.subtitleCues = cues;
+      this.syncSubtitleAtMs(this.currentMs);
+      this.aiContextCues = cues;
+      this.aiContextSource = 'asr';
+      if (this.asrSubtitleEstimatedTs) {
+        Toast.ok('主字幕：' + track.lanDoc + '（时间轴按语速估算，建议换用 Whisper 模型）');
+      } else {
+        Toast.ok('主字幕：' + track.lanDoc);
+      }
+      return;
+    }
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
     if (this.pageDisposed || reqCid !== this.currentCid || this.activeSubIdx !== idx) {
       return;
@@ -6268,10 +6365,30 @@ export struct PlayerPage {
       Toast.info('已关闭副字幕');
       return;
     }
+    const reqCid: number = this.currentCid;
     this.subtitleOn = true;
     this.secondarySubIdx = idx;
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
+    if (track.id === ASR_LOCAL_TRACK_ID) {
+      let cues: SubtitleCue[] = this.asrSubtitleCues;
+      if (cues.length === 0) {
+        const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(this.currentBvid, reqCid);
+        if (cached !== null && cached.cues.length > 0) {
+          cues = cached.cues;
+          this.asrSubtitleCues = cues;
+          this.asrSubtitleTruncated = cached.truncated;
+          this.asrSubtitleEstimatedTs = cached.estimatedTimestamps;
+        }
+      }
+      this.secondarySubtitleCues = cues;
+      this.syncSubtitleAtMs(this.currentMs);
+      Toast.ok('双语副字幕：' + track.lanDoc);
+      return;
+    }
     const cues: SubtitleCue[] = await BiliVideoApi.fetchSubtitleCuesByUrl(track.url);
+    if (this.pageDisposed || reqCid !== this.currentCid || this.secondarySubIdx !== idx) {
+      return;
+    }
     this.secondarySubtitleCues = cues;
     this.syncSubtitleAtMs(this.currentMs);
     Toast.ok('双语副字幕：' + track.lanDoc);
@@ -8087,7 +8204,11 @@ export struct PlayerPage {
             this.currentQuality = picked.id;
             if (isDolbyVisionQuality(bgmReqQn) && !isDolbyVisionQuality(picked.id) &&
               !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
-              Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id));
+              const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
+                SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
+              Toast.info(no125
+                ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
+                : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
             }
           }
         } else {
@@ -8205,7 +8326,21 @@ export struct PlayerPage {
         this.hasOfficialViewPoints = false;
         this.tryApplyDescChaptersFallback();
       }
-      this.subtitleTracks = meta.subtitles;
+      const officialTracks: SubtitleTrackMeta[] = meta.subtitles.slice();
+      const mergedTracks: SubtitleTrackMeta[] = officialTracks.slice();
+      const cachedAsr: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(bvid, cid);
+      if (cachedAsr !== null && cachedAsr.cues.length > 0) {
+        this.asrSubtitleCues = cachedAsr.cues;
+        this.asrSubtitleTruncated = cachedAsr.truncated;
+        this.asrSubtitleEstimatedTs = cachedAsr.estimatedTimestamps;
+        mergedTracks.push({
+          id: ASR_LOCAL_TRACK_ID,
+          lan: 'asr_local',
+          lanDoc: '语音转写（已缓存）',
+          url: ''
+        });
+      }
+      this.subtitleTracks = mergedTracks;
       if (meta.is360 === true) {
         this.notifyDetectedVrVideo(bvid);
       }
@@ -8231,9 +8366,9 @@ export struct PlayerPage {
         this.avCtrl.seekTo(cloudPosMs);
         Toast.info('已同步上次进度 ' + Format.durationMs(cloudPosMs));
       }
-      this.applyAutoSubtitlePreference(meta.subtitles, cid);
-      if (this.aiSubMode === 'chat' && this.aiContextCues.length === 0 && meta.subtitles.length > 0) {
-        void this.preloadOfficialAiSubtitleIfAllowed(meta.subtitles, cid);
+      this.applyAutoSubtitlePreference(officialTracks, cid);
+      if (this.aiSubMode === 'chat' && this.aiContextCues.length === 0 && officialTracks.length > 0) {
+        void this.preloadOfficialAiSubtitleIfAllowed(officialTracks, cid);
       }
     });
   }
@@ -9290,7 +9425,11 @@ export struct PlayerPage {
           this.currentQuality = picked.id;
           if (isDolbyVisionQuality(reqQn) && !isDolbyVisionQuality(picked.id) &&
             !SafeArea.isDisplayDolbyVisionSupported() && this.hasTrackForQuality(126)) {
-            Toast.info('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id));
+            const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
+              SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
+            Toast.info(no125
+              ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
+              : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)));
           }
         }
       } else if (directMp4 !== '') {
@@ -10533,8 +10672,12 @@ export struct PlayerPage {
           Toast.ok('已切换至 ' + qualityLabelOf(qn));
         }
       } else if (isDolbyVisionQuality(qn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+        const no125: boolean = picked.id !== 125 && PrefsStore.settings().hdrPlayEnabled &&
+          SafeArea.isDisplayHdrSupported() && !this.hasTrackForQuality(125);
         Toast.info(this.hasTrackForQuality(126)
-          ? ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id))
+          ? (no125
+            ? ('当前设备暂不支持杜比视界且该片源无 HDR 真彩轨，已自动降级至 ' + qualityLabelOf(picked.id))
+            : ('当前设备暂不支持杜比视界色彩映射，已自动降级至 ' + qualityLabelOf(picked.id)))
           : ('当前设备暂不支持杜比视界，已自动播放 ' + qualityLabelOf(picked.id)));
       } else {
         Toast.info('当前账号或片源暂不支持 ' + qualityLabelOf(qn) + '，当前为 ' + qualityLabelOf(picked.id));
@@ -11579,8 +11722,14 @@ export struct PlayerPage {
     if (this.settingsRev < 0) {
       return false;
     }
-    const cfg: AppSettings = PrefsStore.settings();
-    return cfg.aiSummaryOn && cfg.asrEnabled;
+    return PrefsStore.settings().asrEnabled;
+  }
+
+  private isAsrConfigured(): boolean {
+    if (this.settingsRev < 0) {
+      return false;
+    }
+    return AiClientApi.hasAsrConfig(PrefsStore.settings());
   }
 
   private isAsrKeyMissing(): boolean {
@@ -11588,7 +11737,7 @@ export struct PlayerPage {
       return false;
     }
     const cfg: AppSettings = PrefsStore.settings();
-    return cfg.aiSummaryOn && cfg.asrEnabled && AiClientApi.effectiveAsrApiKey(cfg) === '';
+    return cfg.asrEnabled && AiClientApi.effectiveAsrApiKey(cfg) === '';
   }
 
   private isAsrAvailableForAi(): boolean {
@@ -11611,12 +11760,199 @@ export struct PlayerPage {
 
   private switchAiSubMode(id: string): void {
     this.aiSubMode = id;
-    if (id === 'chat' && this.aiContextCues.length === 0 && this.subtitleTracks.length > 0) {
-      void this.preloadOfficialAiSubtitleIfAllowed(this.subtitleTracks, this.currentCid);
+    const official: SubtitleTrackMeta[] = this.officialSubtitleTracks();
+    if (id === 'chat' && this.aiContextCues.length === 0 && official.length > 0) {
+      void this.preloadOfficialAiSubtitleIfAllowed(official, this.currentCid);
     }
   }
 
   private pickAsrAudioUrls(stream: PlayStreamBundle | null): string[] { return playerPickAsrAudioUrls(stream); }
+
+  private mountAsrCuesAsPrimarySubtitle(
+    cues: SubtitleCue[],
+    fromCache: boolean,
+    truncated: boolean,
+    estimatedTs: boolean,
+    mountOnScreen: boolean
+  ): void {
+    this.asrSubtitleCues = cues;
+    this.asrSubtitleTruncated = truncated;
+    this.asrSubtitleEstimatedTs = estimatedTs;
+    this.aiContextCues = cues;
+    this.aiContextSource = 'asr';
+    const trackIdx: number = this.upsertAsrVirtualTrack(fromCache);
+    if (mountOnScreen) {
+      this.userPickedSubtitleManually = true;
+      this.subtitleOn = true;
+      this.activeSubIdx = trackIdx;
+      if (this.secondarySubIdx === trackIdx) {
+        this.secondarySubIdx = -1;
+        this.secondarySubtitleCues = [];
+        this.activeSecondarySubText = '';
+      }
+      this.subtitleCues = cues;
+      this.syncSubtitleAtMs(this.currentMs);
+      const cfgSave: AppSettings = PrefsStore.settings();
+      if (!cfgSave.subtitleOn) {
+        cfgSave.subtitleOn = true;
+        PrefsStore.saveSettings(cfgSave);
+      }
+    }
+  }
+
+  /**
+   * 手动调用自备语音转写 API（绕过官方字幕短路，兜底官方字幕缺失或识别错误）：
+   * - 结果自动写入磁盘缓存（LRU 50 条）并注入虚拟轨 `asr_local`，同时回填 AI 问答上下文；
+   * - 同视频并发请求自动去重，跨视频/切 P 通过 `videoSessionSeq` 防串台。
+   */
+  private async triggerManualAsrSubtitle(
+    forceRefresh: boolean = false,
+    mountOnScreen: boolean = true
+  ): Promise<SubtitleCue[]> {
+    if (this.param.isLive === true) {
+      return [];
+    }
+    const reqBvid: string = this.currentBvid;
+    const reqCid: number = this.currentCid;
+    const reqSession: number = this.videoSessionSeq;
+    if (reqBvid === '' || reqCid <= 0) {
+      Toast.info('视频流尚未就绪，请稍后再试');
+      return [];
+    }
+    const cfg: AppSettings = PrefsStore.settings();
+    if (!cfg.asrEnabled || !AiClientApi.hasAsrConfig(cfg)) {
+      Toast.info('请先在「设置 / AI 总结与语音转写」开启并配置转写接口');
+      this.openAsrSettingsFromPlayer();
+      return [];
+    }
+
+    if (!forceRefresh) {
+      if (this.asrSubtitleCues.length > 0) {
+        this.mountAsrCuesAsPrimarySubtitle(
+          this.asrSubtitleCues,
+          true,
+          this.asrSubtitleTruncated,
+          this.asrSubtitleEstimatedTs,
+          mountOnScreen
+        );
+        Toast.ok(this.asrSubtitleEstimatedTs
+          ? ('已切换至缓存转写字幕（' + this.asrSubtitleCues.length + ' 段，时间轴按语速估算）')
+          : ('已切换至缓存转写字幕（' + this.asrSubtitleCues.length + ' 段）'));
+        return this.asrSubtitleCues;
+      }
+      const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(reqBvid, reqCid);
+      if (cached !== null && cached.cues.length > 0) {
+        this.mountAsrCuesAsPrimarySubtitle(
+          cached.cues,
+          true,
+          cached.truncated,
+          cached.estimatedTimestamps,
+          mountOnScreen
+        );
+        Toast.ok(cached.estimatedTimestamps
+          ? ('已载入本地转写缓存（' + cached.cues.length + ' 段，时间轴按语速估算）')
+          : ('已载入本地转写缓存（' + cached.cues.length + ' 段）'));
+        return cached.cues;
+      }
+    }
+
+    const taskKey: string = reqBvid + '_' + String(reqCid);
+    if (this.asrManualInFlight !== null && this.asrManualTaskKey === taskKey) {
+      Toast.info('语音转写进行中，请稍候...');
+      return await this.asrManualInFlight;
+    }
+
+    const isStale = (): boolean =>
+      this.pageDisposed || reqSession !== this.videoSessionSeq || reqCid !== this.currentCid || reqBvid !== this.currentBvid;
+
+    const runner = async (): Promise<SubtitleCue[]> => {
+      this.aiAsrLoading = true;
+      this.aiAsrError = '';
+      this.aiAsrHint = '正在准备音频流...';
+      Toast.info('正在调用自备语音转写接口...');
+      try {
+        let audioUrls: string[] = this.pickAsrAudioUrls(this.streamBundle);
+        if (audioUrls.length === 0 && reqCid > 0) {
+          const isBgm: boolean = (this.detail !== null && this.detail.isBangumi === true) || this.param.isBangumi === true;
+          const fetchedBundle: PlayStreamBundle | null = (isBgm && this.currentEpId > 0)
+            ? await BiliVideoApi.fetchBangumiPlayUrl(this.currentEpId, reqCid, 32)
+            : await BiliVideoApi.fetchPlayUrl(reqBvid, reqCid, 32);
+          if (isStale()) {
+            return [];
+          }
+          audioUrls = this.pickAsrAudioUrls(fetchedBundle);
+        }
+        const durSec: number = this.durationMs > 0
+          ? Math.round(this.durationMs / 1000)
+          : (this.detail !== null && this.detail.duration > 0 ? this.detail.duration : 0);
+        const asrRes: AsrTranscribeResult = await AiClientApi.transcribeVideoAudio(
+          cfg,
+          audioUrls,
+          durSec,
+          (stageHint: string) => {
+            if (!isStale()) {
+              this.aiAsrHint = stageHint;
+            }
+          },
+          true
+        );
+        if (isStale()) {
+          return [];
+        }
+        if (asrRes.ok && asrRes.cues.length > 0) {
+          const truncated: boolean = asrRes.truncated === true;
+          const estimatedTs: boolean = asrRes.estimatedTimestamps === true;
+          AiClientApi.saveAsrSubtitleCache({
+            bvid: reqBvid,
+            cid: reqCid,
+            model: cfg.asrModel.trim(),
+            updatedAt: Date.now(),
+            truncated: truncated,
+            estimatedTimestamps: estimatedTs,
+            cues: asrRes.cues
+          });
+          this.mountAsrCuesAsPrimarySubtitle(asrRes.cues, false, truncated, estimatedTs, mountOnScreen);
+          this.aiAsrError = '';
+          Haptics.success();
+          if (truncated && estimatedTs) {
+            Toast.ok('转写完成（长音频已截断前 18MB，时间轴为估算，建议换用 Whisper 模型）');
+          } else if (truncated) {
+            Toast.ok('转写完成（共 ' + asrRes.cues.length + ' 段，长音频仅转写前 18MB）');
+          } else if (estimatedTs) {
+            Toast.ok('转写完成（共 ' + asrRes.cues.length + ' 段，时间轴按语速估算，建议换用 Whisper 模型）');
+          } else {
+            Toast.ok(mountOnScreen
+              ? ('语音转写完成，已挂载字幕（' + asrRes.cues.length + ' 段）')
+              : ('语音转写完成（' + asrRes.cues.length + ' 段）'));
+          }
+          return asrRes.cues;
+        }
+        this.aiAsrError = asrRes.error;
+        if (asrRes.error !== '') {
+          DiagLog.record('AI', 'Manual ASR failed bvid=' + reqBvid + ' err=' + asrRes.error);
+        }
+        Haptics.warn();
+        Toast.err(asrRes.error !== '' ? asrRes.error : '语音转写失败');
+        return [];
+      } finally {
+        if (!isStale()) {
+          this.aiAsrLoading = false;
+          this.aiAsrHint = '';
+        }
+      }
+    };
+
+    this.asrManualTaskKey = taskKey;
+    const task: Promise<SubtitleCue[]> = runner();
+    this.asrManualInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.asrManualInFlight === task) {
+        this.asrManualInFlight = null;
+      }
+    }
+  }
 
   /**
    * 统一获取供 AI 总结与 AI 字幕问答使用的视频文稿（与画面是否显示字幕解耦）：
@@ -11648,17 +11984,20 @@ export struct PlayerPage {
         this.pageDisposed || reqSession !== this.videoSessionSeq || reqCid !== this.currentCid || reqBvid !== this.currentBvid;
 
       if (this.subtitleOn && this.subtitleCues.length > 0) {
+        const activeIsAsr: boolean = this.activeSubIdx >= 0 && this.activeSubIdx < this.subtitleTracks.length &&
+          this.subtitleTracks[this.activeSubIdx].id === ASR_LOCAL_TRACK_ID;
         this.aiContextCues = this.subtitleCues;
-        this.aiContextSource = 'official';
+        this.aiContextSource = activeIsAsr ? 'asr' : 'official';
         return this.subtitleCues;
       }
 
       // 1) 静默拉取官方 CC / AI 字幕（不开启画面字幕渲染，避免与视频内嵌字幕重叠）
       let officialCues: SubtitleCue[] = [];
-      if (this.subtitleTracks.length > 0) {
-        const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(this.subtitleTracks);
+      const officialTracks: SubtitleTrackMeta[] = this.officialSubtitleTracks();
+      if (officialTracks.length > 0) {
+        const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(officialTracks);
         const pickIdx: number = zhIdx >= 0 ? zhIdx : 0;
-        officialCues = await BiliVideoApi.fetchSubtitleCuesByUrl(this.subtitleTracks[pickIdx].url);
+        officialCues = await BiliVideoApi.fetchSubtitleCuesByUrl(officialTracks[pickIdx].url);
       } else {
         officialCues = await AiClientApi.fetchBiliSubtitles(reqBvid, reqCid);
       }
@@ -11671,7 +12010,22 @@ export struct PlayerPage {
         return officialCues;
       }
 
-      // 2) 无官方字幕时，按用户配置调用无字幕语音转写兜底
+      // 2) 无官方字幕时，优先命中本地语音转写缓存，再按用户配置调用无字幕语音转写兜底
+      if (this.asrSubtitleCues.length > 0) {
+        this.aiContextCues = this.asrSubtitleCues;
+        this.aiContextSource = 'asr';
+        return this.asrSubtitleCues;
+      }
+      const cachedAsr: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(reqBvid, reqCid);
+      if (cachedAsr !== null && cachedAsr.cues.length > 0) {
+        this.asrSubtitleCues = cachedAsr.cues;
+        this.asrSubtitleTruncated = cachedAsr.truncated;
+        this.asrSubtitleEstimatedTs = cachedAsr.estimatedTimestamps;
+        this.upsertAsrVirtualTrack(true);
+        this.aiContextCues = cachedAsr.cues;
+        this.aiContextSource = 'asr';
+        return cachedAsr.cues;
+      }
       if (!cfg.aiSummaryOn || !AiClientApi.hasAsrConfig(cfg)) {
         return [];
       }
@@ -11714,6 +12068,21 @@ export struct PlayerPage {
           return [];
         }
         if (asrRes.ok && asrRes.cues.length > 0) {
+          const truncated: boolean = asrRes.truncated === true;
+          const estimatedTs: boolean = asrRes.estimatedTimestamps === true;
+          AiClientApi.saveAsrSubtitleCache({
+            bvid: reqBvid,
+            cid: reqCid,
+            model: cfg.asrModel.trim(),
+            updatedAt: Date.now(),
+            truncated: truncated,
+            estimatedTimestamps: estimatedTs,
+            cues: asrRes.cues
+          });
+          this.asrSubtitleCues = asrRes.cues;
+          this.asrSubtitleTruncated = truncated;
+          this.asrSubtitleEstimatedTs = estimatedTs;
+          this.upsertAsrVirtualTrack(false);
           this.aiContextCues = asrRes.cues;
           this.aiContextSource = 'asr';
           this.aiAsrError = '';
@@ -14278,6 +14647,10 @@ export struct PlayerPage {
       subtitleOn: this.subtitleOn,
       activeSubIdx: this.activeSubIdx,
       secondarySubIdx: this.secondarySubIdx,
+      asrConfigured: this.isAsrConfigured(),
+      asrLoading: this.aiAsrLoading,
+      asrStatusHint: this.aiAsrHint,
+      hasAsrTrack: this.hasAsrSubtitleTrack(),
       autoRotateMode: this.autoRotateMode,
       autoRotateLargeScreenFs: this.autoRotateLargeScreenFs,
       autoRotateReturnComments: this.autoRotateReturnComments,
@@ -14417,6 +14790,12 @@ export struct PlayerPage {
       },
       onSelectSecondarySubtitleTrack: (idx: number) => {
         void this.selectSecondarySubtitleTrack(idx);
+      },
+      onTriggerAsr: (forceRefresh: boolean) => {
+        void this.triggerManualAsrSubtitle(forceRefresh, true);
+      },
+      onOpenAsrSettings: () => {
+        this.openAsrSettingsFromPlayer();
       },
       onSetAutoRotateMode: (rm: string) => {
         this.setAutoRotateMode(rm);
@@ -17642,9 +18021,10 @@ export struct PlayerPage {
       videoDesc: this.detail !== null ? this.detail.desc : '',
       subtitleCues: this.effectiveAiSubtitleCues(),
       aiTranscriptSource: this.aiContextSource,
-      hasOfficialSubtitleTracks: this.subtitleTracks.length > 0,
+      hasOfficialSubtitleTracks: this.officialSubtitleTracks().length > 0,
       subtitleTrackCount: this.subtitleTracks.length,
       asrAvailable: this.isAsrAvailableForAi(),
+      asrConfigured: this.isAsrConfigured(),
       asrEnabled: this.isAsrEnabled(),
       asrKeyMissing: this.isAsrKeyMissing(),
       subtitleAllowedForAi: this.isSubtitleAllowedForAi(),
@@ -17669,10 +18049,19 @@ export struct PlayerPage {
       },
       onLoadSubtitlesForAi: () => {
         if (this.effectiveAiSubtitleCues().length === 0 && this.subtitleTracks.length > 0) {
-          const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(this.subtitleTracks);
+          const official: SubtitleTrackMeta[] = this.officialSubtitleTracks();
+          if (official.length === 0 && this.asrSubtitleCues.length > 0) {
+            this.aiContextCues = this.asrSubtitleCues;
+            this.aiContextSource = 'asr';
+            return;
+          }
+          if (official.length === 0) {
+            return;
+          }
+          const zhIdx: number = BiliVideoApi.pickChineseSubtitleIndex(official);
           const pickIdx: number = zhIdx >= 0 ? zhIdx : 0;
           const reqSession: number = this.videoSessionSeq;
-          void BiliVideoApi.fetchSubtitleCuesByUrl(this.subtitleTracks[pickIdx].url).then((cues: SubtitleCue[]) => {
+          void BiliVideoApi.fetchSubtitleCuesByUrl(official[pickIdx].url).then((cues: SubtitleCue[]) => {
             if (!this.pageDisposed && reqSession === this.videoSessionSeq && cues.length > 0) {
               this.aiContextCues = cues;
               this.aiContextSource = 'official';
@@ -17689,6 +18078,9 @@ export struct PlayerPage {
       },
       onPrepareTranscript: async (): Promise<SubtitleCue[]> => {
         return await this.resolveAiTranscriptCues(this.currentBvid, this.currentCid, this.videoSessionSeq);
+      },
+      onForceAsrTranscript: async (forceRefresh: boolean): Promise<SubtitleCue[]> => {
+        return await this.triggerManualAsrSubtitle(forceRefresh, true);
       }
     })
   }
@@ -20080,6 +20472,10 @@ export struct PlayerPage {
               subtitleOn: this.subtitleOn,
               activeSubIdx: this.activeSubIdx,
               secondarySubIdx: this.secondarySubIdx,
+              asrConfigured: this.isAsrConfigured(),
+              asrLoading: this.aiAsrLoading,
+              asrStatusHint: this.aiAsrHint,
+              hasAsrTrack: this.hasAsrSubtitleTrack(),
               hasTrackForQnFn: (qn: number): boolean => this.hasTrackForQuality(qn),
               onSelectSpeed: (sp: number) => {
                 this.applySpeed(sp);
@@ -20095,6 +20491,9 @@ export struct PlayerPage {
               },
               onSelectSecondarySubtitleTrack: (idx: number) => {
                 void this.selectSecondarySubtitleTrack(idx);
+              },
+              onTriggerAsr: (forceRefresh: boolean) => {
+                void this.triggerManualAsrSubtitle(forceRefresh, true);
               },
               onOpenSubtitleSettings: () => {
                 this.dmSettingsSheetOpen = true;

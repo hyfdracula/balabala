@@ -6,6 +6,7 @@ import { Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
+import { AiClientApi } from '../../core/api/AiClientApi';
 import { DanmakuPreviewCard, danmakuAreaShortLabel } from '../../core/danmaku/DanmakuSettingsPanel';
 import {
   AppSettings,
@@ -14,6 +15,7 @@ import {
   detectDanmakuPreset,
   resetDanmakuDefaultsTo
 } from '../../core/storage/PrefsStore';
+import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
   OptionSheetContent,
   PickOption,
@@ -961,6 +963,18 @@ export struct SettingsDanmakuPage {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '语音转写 API（字幕兜底）',
+                subtitle: '官方字幕缺失或识别出错时，手动调用自配接口转写生成画面字幕',
+                valueText: this.cfg.asrEnabled
+                  ? (AiClientApi.hasAsrConfig(this.cfg) ? '已开启' : '待补全配置')
+                  : '未开启',
+                onTap: () => {
+                  this.stack.pushPathByName('settings_ai', makeSettingsAnchorParam('asr_section'));
+                }
+              })
             }
             .width('100%')
             .borderRadius(Tokens.rLg)

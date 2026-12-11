@@ -98,7 +98,7 @@ export const SIMPLE_SETTINGS_GROUPS: SimpleGroupSpec[] = [
   {
     title: 'AI 与效率',
     items: [
-      { id: 'ai_summary', title: 'AI 总结与语音转写', subtitle: 'AI 总结总开关、播放页标签联动、模型接口与无字幕语音转写' },
+      { id: 'ai_summary', title: 'AI 总结与语音转写', subtitle: 'AI 总结总开关、模型接口与独立语音转写字幕兜底' },
       { id: 'ai_content_label', title: '显示 AI 内容辨识标签', subtitle: '在播放页、竖屏连刷、动态与卡片展示官方 AI 生成标识' }
     ]
   },
@@ -554,9 +554,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_asr_model',
-    title: '语音转写模型（无官方字幕视频转写 / 未开启画面字幕仍供 AI 使用）',
-    subtitle: 'AI 与效率 → AI 总结与语音转写 → 语音转写兜底',
-    keywords: '转写 转写模型 语音 语音转文字 ASR Whisper SenseVoice 字幕 兜底 未开启字幕 关闭字幕 内嵌字幕 重叠 AI问答',
+    title: '自备语音转写 API（兜底官方字幕识别错误 / 生成画面字幕与 AI 文稿）',
+    subtitle: 'AI 与效率 → AI 总结与语音转写 → 语音转写',
+    keywords: '转写 转写模型 语音 语音转文字 语音转写 字幕兜底 官方字幕 识别错误 画面字幕 ASR Whisper SenseVoice 字幕 兜底 未开启字幕 关闭字幕 内嵌字幕 重叠 AI问答 API Key',
     group: 'AI 与效率',
     route: 'settings_ai',
     anchorId: 'asr_section',

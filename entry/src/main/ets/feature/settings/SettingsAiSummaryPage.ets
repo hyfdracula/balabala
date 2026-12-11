@@ -156,7 +156,7 @@ export struct SettingsAiSummaryPage {
   }
 
   private isAsrControlsEnabled(): boolean {
-    return this.cfg.aiSummaryOn && this.cfg.asrEnabled;
+    return this.cfg.asrEnabled;
   }
 
   private addPromptPreset(): void {
@@ -308,7 +308,7 @@ export struct SettingsAiSummaryPage {
             Column() {
               SettingsToggleRow({
                 title: '启用 AI 总结',
-                subtitle: '开启后可在视频页顶栏「AI 总结」或播放页「更多」工具箱查看总结与字幕问答；关闭后不再读取字幕或调用模型，下方模型与转写配置同步置灰',
+                subtitle: '开启后可在视频页顶栏「AI 总结」或播放页「更多」工具箱查看总结与字幕问答；关闭后不再读取字幕或调用总结模型，下方 AI 总结配置同步置灰（语音转写可独立开启）',
                 isOn: this.cfg.aiSummaryOn,
                 onChanged: (v: boolean) => {
                   let restoredTab: boolean = false;
@@ -616,16 +616,13 @@ export struct SettingsAiSummaryPage {
             .clip(true)
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('ai_prompt', n); })
 
-            // 5. 语音转写兜底（整合原独立的「转写模型」页面，与 AI 总结总开关统一联动）
-            SettingsGroupTitle({ label: '语音转写兜底（无官方字幕视频）' })
+            // 5. 语音转写（独立于 AI 总结开关，支持播放页手动转写挂载画面字幕及 AI 问答兜底）
+            SettingsGroupTitle({ label: '语音转写（字幕兜底与 AI 文稿）' })
             Column() {
               SettingsToggleRow({
-                title: '启用无字幕语音转写',
-                subtitle: this.cfg.aiSummaryOn
-                  ? '当视频没有官方 CC/AI 字幕时，调用转写模型识别语音后交给 AI 总结与字幕问答'
-                  : '需先开启上方「启用 AI 总结」总开关',
-                isOn: this.cfg.aiSummaryOn && this.cfg.asrEnabled,
-                disabled: !this.cfg.aiSummaryOn,
+                title: '启用语音转写 API',
+                subtitle: '开启后可在播放页字幕列表、更多工具箱或 AI 问答中手动调用自配接口转写视频音频并挂载为画面字幕，兜底无字幕或官方字幕识别出错的情况（按需手动触发，不自动扣费）',
+                isOn: this.cfg.asrEnabled,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.asrEnabled = v; }); }
               })
 
@@ -635,7 +632,7 @@ export struct SettingsAiSummaryPage {
                 title: '未开启画面字幕时仍供 AI 使用',
                 subtitle: this.cfg.aiSummaryOn
                   ? '播放页关闭 CC/AI 字幕（避免与视频内嵌字幕重叠）时，AI 总结与字幕问答仍自动读取官方字幕或调用语音转写'
-                  : '需先开启上方「启用 AI 总结」总开关',
+                  : '仅作用于 AI 总结与字幕问答，需先开启上方「启用 AI 总结」总开关',
                 isOn: this.cfg.aiSummaryOn && this.cfg.asrAlwaysForAi,
                 disabled: !this.cfg.aiSummaryOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.asrAlwaysForAi = v; }); }
@@ -751,6 +748,13 @@ export struct SettingsAiSummaryPage {
             .border(settingsCardBorder(this.hdsOn, this.highlightAnchor === 'asr_section'))
             .clip(true)
             .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('asr_section', n); })
+
+            Text('支持 Whisper（可返回逐句精准时间轴）及 SenseVoice 等兼容 /audio/transcriptions 的接口；无时间戳的纯文本模型将按语速估算时间轴。单视频上传音频上限 18MB，转写结果自动本地缓存（最多 50 条，清除缓存时同步清理）。')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim2)
+              .lineHeight(17)
+              .width('100%')
+              .padding({ left: 6, right: 6 })
 
             Blank().height(this.bottomInset + 24)
           }

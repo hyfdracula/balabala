@@ -1,19 +1,24 @@
 import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
+  PlayerRouteParam,
   UpSpaceRouteParam,
+  WhisperCardPayload,
   WhisperChatRouteParam,
   WhisperMessageItem
 } from '../../common/Types';
 import { BiliUserApi, WhisperMessagesFetchResult } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
 
 /**
  * 完整 B 站私信聊天页（对齐 PiliNara 私信系统）：
@@ -43,6 +48,7 @@ export struct WhisperChatPage {
   private myMid: number = 0;
   private scroller: Scroller = new Scroller();
   private latestAckSeqno: string = '';
+  private lastCardLongPressAt: number = 0;
   private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
 
   aboutToAppear(): void {
@@ -140,6 +146,423 @@ export struct WhisperChatPage {
     return Math.max(94, this.bubbleMaxWidth(hasAvatar) - 26);
   }
 
+  private cardBubbleWidth(hasAvatar: boolean): number {
+    const maxW: number = this.bubbleMaxWidth(hasAvatar);
+    const desiredCap: number = this.containerWidth() >= 600 ? 320 : 272;
+    return Math.max(180, Math.min(maxW, desiredCap));
+  }
+
+  private cardCoverHeight(cardW: number): number {
+    return Math.max(100, Math.round(cardW * 9 / 16));
+  }
+
+  private isVideoCardPayload(card: WhisperCardPayload): boolean {
+    if (card.kind === 'video_push') {
+      return true;
+    }
+    if (card.kind === 'share') {
+      return card.bvid !== '' || card.aid > 0 || (card.epId !== undefined && card.epId > 0) || card.source === 5 || card.source === 16;
+    }
+    return false;
+  }
+
+  private resolvedImageCardW(card: WhisperCardPayload, hasAvatar: boolean): number {
+    const maxW: number = Math.min(this.bubbleMaxWidth(hasAvatar), 236);
+    const iw: number = card.imageWidth ?? 0;
+    const ih: number = card.imageHeight ?? 0;
+    if (iw > 0 && ih > 0) {
+      const ratio: number = iw / ih;
+      if (ratio < 0.72) {
+        return Math.max(120, Math.min(maxW, Math.round(210 * ratio)));
+      }
+      return Math.max(132, maxW);
+    }
+    return Math.max(132, Math.min(maxW, 204));
+  }
+
+  private resolvedImageCardH(card: WhisperCardPayload, cardW: number): number {
+    const iw: number = card.imageWidth ?? 0;
+    const ih: number = card.imageHeight ?? 0;
+    if (iw > 0 && ih > 0) {
+      return Math.max(92, Math.min(252, Math.round(cardW * ih / iw)));
+    }
+    return Math.max(112, Math.round(cardW * 0.75));
+  }
+
+  private handleCardTap(msg: WhisperMessageItem, card: WhisperCardPayload, isMine: boolean): void {
+    if (Date.now() - this.lastCardLongPressAt < 650) {
+      return;
+    }
+    Haptics.tap();
+    if (card.kind === 'image') {
+      const targetImg: string = (card.rawImageUrl !== undefined && card.rawImageUrl !== '') ? card.rawImageUrl : card.cover;
+      if (targetImg !== '') {
+        HeroTransition.openBigImage(this.getUIContext(), targetImg, 'whisper_img_' + msg.msgKey, Tokens.rMd);
+      }
+      return;
+    }
+    if (card.invalid === true) {
+      Toast.info('该视频或内容已失效，无法打开');
+      return;
+    }
+    if (card.epId !== undefined && card.epId > 0) {
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: 'https://www.bilibili.com/bangumi/play/ep' + String(card.epId),
+        titleHint: card.title
+      });
+      return;
+    }
+    if (this.isVideoCardPayload(card) && card.bvid !== '') {
+      PlayPreloadCache.warmVideo(card.bvid, 0, undefined, true);
+      const ownerName: string = card.author !== '' ? card.author : (!isMine ? this.param.uname : '');
+      const ownerMid: number = (card.authorMid !== undefined && card.authorMid > 0)
+        ? card.authorMid
+        : (!isMine ? this.param.talkerId : 0);
+      const p: PlayerRouteParam = {
+        bvid: card.bvid,
+        aid: card.aid > 0 ? card.aid : 0,
+        cid: 0,
+        title: card.title,
+        cover: card.cover,
+        ownerName: ownerName,
+        ownerMid: ownerMid,
+        ownerFace: !isMine ? this.param.face : '',
+        duration: card.durationSec ?? 0
+      };
+      this.stack.pushPathByName('player', p);
+      return;
+    }
+    if (card.url !== '') {
+      void BiliLinkNavigator.open({
+        stack: this.stack,
+        rawUrl: card.url,
+        titleHint: card.title
+      });
+      return;
+    }
+    Toast.info('该卡片暂无可跳转链接');
+  }
+
+  private whisperCardBg(isMine: boolean): ResourceColor {
+    if (isMine) {
+      return this.themeDark ? '#262936' : '#FFFFFF';
+    }
+    return Mat.cardBg(this.hdsOn);
+  }
+
+  private whisperCardBorder(isMine: boolean): BorderOptions {
+    if (isMine) {
+      return { width: 1, color: Tokens.accentSoft };
+    }
+    return Mat.cardBorder(this.hdsOn);
+  }
+
+  @Builder
+  whisperCardBubble(msg: WhisperMessageItem, card: WhisperCardPayload, isMine: boolean, hasAvatar: boolean) {
+    if (card.kind === 'image') {
+      Column({ space: 4 }) {
+        Image(card.cover)
+          .width(this.resolvedImageCardW(card, hasAvatar))
+          .height(this.resolvedImageCardH(card, this.resolvedImageCardW(card, hasAvatar)))
+          .objectFit(ImageFit.Cover)
+          .backgroundColor(Tokens.surface2)
+          .borderRadius(Tokens.rMd)
+          .clip(true)
+        Text(Format.relativeTime(msg.timestamp) + (isMine ? ' · 长按可撤回' : ''))
+          .fontSize(9.5)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 4, right: 4, bottom: 2 })
+      }
+      .padding(4)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.whisperCardBg(isMine))
+      .border(this.whisperCardBorder(isMine))
+      .alignItems(isMine ? HorizontalAlign.End : HorizontalAlign.Start)
+      .clip(true)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        this.handleCardTap(msg, card, isMine);
+      })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            if (isMine) {
+              this.lastCardLongPressAt = Date.now();
+              this.handleRecall(msg);
+            }
+          })
+      )
+    } else if (this.isVideoCardPayload(card)) {
+      Column({ space: 0 }) {
+        // 16:9 视频封面窗口（缺封面精简包自动降级可点击占位视频卡，失效视频呈现灰态）
+        Stack({ alignContent: Alignment.Center }) {
+          if (card.cover !== '' && card.invalid !== true) {
+            Image(card.cover)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+          } else {
+            Column({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.play_video'))
+                .fontSize(28)
+                .fontColor([card.invalid === true ? Tokens.dim2 : Tokens.accent])
+              Text(card.invalid === true ? '视频已失效' : (card.bvid !== '' ? card.bvid : '点击播放视频'))
+                .fontSize(11)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .backgroundColor(this.themeDark ? '#1D202A' : '#ECEFF4')
+          }
+
+          if (card.cover !== '' && card.invalid !== true) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .linearGradient({
+                direction: GradientDirection.Bottom,
+                colors: [['#22000000', 0.0], ['#00000000', 0.45], ['#88000000', 1.0]]
+              })
+              .hitTestBehavior(HitTestMode.None)
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.play_fill'))
+                .fontSize(18)
+                .fontColor(['#FFFFFF'])
+                .margin({ left: 2 })
+            }
+            .width(42)
+            .height(42)
+            .borderRadius(21)
+            .backgroundColor('#7A000000')
+            .border({ width: 0.8, color: '#55FFFFFF' })
+            .hitTestBehavior(HitTestMode.None)
+          }
+
+          // 顶部角标 + 底部播放数据/时长栏
+          Column() {
+            Row() {
+              Text(card.invalid === true ? '已失效' : card.badge)
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(card.invalid === true ? '#99555555' : '#99000000')
+              Blank()
+            }
+            .width('100%')
+
+            Blank()
+
+            Row({ space: 6 }) {
+              if (card.viewCount !== undefined && card.viewCount > 0) {
+                Text(Format.count(card.viewCount) + '播放')
+                  .fontSize(10)
+                  .fontColor('#F2FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor('#7A000000')
+              }
+              if (card.danmakuCount !== undefined && card.danmakuCount > 0) {
+                Text(Format.count(card.danmakuCount) + '弹幕')
+                  .fontSize(10)
+                  .fontColor('#F2FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor('#7A000000')
+              }
+              Blank()
+              if (card.durationSec !== undefined && card.durationSec > 0) {
+                Text(Format.duration(card.durationSec))
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rSm)
+                  .backgroundColor('#99000000')
+              }
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .height('100%')
+          .padding(8)
+          .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
+        .height(this.cardCoverHeight(this.cardBubbleWidth(hasAvatar)))
+        .backgroundColor(Tokens.surface2)
+        .opacity(card.invalid === true ? 0.65 : 1.0)
+
+        Column({ space: 5 }) {
+          Text(card.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(card.invalid === true ? Tokens.dim2 : Tokens.fg)
+            .lineHeight(20)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          if (card.subtitle !== '') {
+            Text(card.subtitle)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .lineHeight(17)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+
+          Row({ space: 6 }) {
+            if (card.author !== '') {
+              Text(card.author)
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            } else {
+              Text(card.invalid === true ? '视频已失效' : '点击观看视频')
+                .fontSize(10.5)
+                .fontColor(card.invalid === true ? Tokens.dim2 : Tokens.accent)
+                .maxLines(1)
+                .layoutWeight(1)
+            }
+            Text(Format.relativeTime(msg.timestamp) + (isMine ? ' · 长按撤回' : ''))
+              .fontSize(9.5)
+              .fontColor(Tokens.dim2)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+      }
+      .width(this.cardBubbleWidth(hasAvatar))
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.whisperCardBg(isMine))
+      .border(this.whisperCardBorder(isMine))
+      .clip(true)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        this.handleCardTap(msg, card, isMine);
+      })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            if (isMine) {
+              this.lastCardLongPressAt = Date.now();
+              this.handleRecall(msg);
+            }
+          })
+      )
+    } else {
+      // 专栏 / 直播 / 通知 / 动态 / 往期卡片
+      Column({ space: 0 }) {
+        if (card.cover !== '') {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Image(card.cover)
+              .width('100%')
+              .height(Math.max(88, Math.round(this.cardBubbleWidth(hasAvatar) * 0.48)))
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+            Text(card.badge)
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(card.kind === 'live' ? '#CCFB7299' : '#99000000')
+              .margin({ left: 8, top: 8 })
+          }
+          .width('100%')
+        }
+
+        Column({ space: 5 }) {
+          if (card.cover === '') {
+            Row({ space: 6 }) {
+              Text(card.badge)
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.accent)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+              Blank()
+            }
+            .width('100%')
+          }
+
+          Text(card.title)
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.fg)
+            .lineHeight(20)
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          if (card.subtitle !== '') {
+            Text(card.subtitle)
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.dim)
+              .lineHeight(17)
+              .maxLines(4)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+
+          Row({ space: 6 }) {
+            if (card.url !== '') {
+              Row({ space: 2 }) {
+                Text(card.kind === 'live' ? '进入直播间' : (card.kind === 'article' ? '阅读专栏' : '查看详情'))
+                  .fontSize(10.5)
+                  .fontColor(Tokens.accent)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(10)
+                  .fontColor([Tokens.accent])
+              }
+            }
+            Blank()
+            Text(Format.relativeTime(msg.timestamp) + (isMine ? ' · 长按撤回' : ''))
+              .fontSize(9.5)
+              .fontColor(Tokens.dim2)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+      }
+      .width(this.cardBubbleWidth(hasAvatar))
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(this.whisperCardBg(isMine))
+      .border(this.whisperCardBorder(isMine))
+      .clip(true)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+      .onClick(() => {
+        this.handleCardTap(msg, card, isMine);
+      })
+      .gesture(
+        LongPressGesture({ repeat: false, duration: 420 })
+          .onAction(() => {
+            if (isMine) {
+              this.lastCardLongPressAt = Date.now();
+              this.handleRecall(msg);
+            }
+          })
+      )
+    }
+  }
+
   private resolvedInputBarHeight(): number {
     return this.inputBarMeasuredH > 40 ? this.inputBarMeasuredH : (58 + this.bottomInset);
   }
@@ -209,34 +632,38 @@ export struct WhisperChatPage {
                 } else if (msg.senderUid === this.myMid) {
                   Row({ space: 8 }) {
                     Blank()
-                    Column({ space: 4 }) {
-                      RichEmoteText({
-                        content: msg.content,
-                        fontSizeVal: Tokens.fsBody,
-                        fontColorVal: Tokens.accentInk,
-                        lineHeightVal: 20,
-                        fillWidth: false,
-                        maxWidthVal: this.bubbleContentMaxWidth(false)
-                      })
-                      Text(Format.relativeTime(msg.timestamp) + ' · 长按可撤回')
-                        .fontSize(9.5)
-                        .fontColor('#CCFFFFFF')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: this.bubbleContentMaxWidth(false) })
-                    }
-                    .constraintSize({ maxWidth: this.bubbleMaxWidth(false) })
-                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Tokens.accent)
-                    .alignItems(HorizontalAlign.End)
-                    .clip(true)
-                    .gesture(
-                      LongPressGesture({ repeat: false, duration: 420 })
-                        .onAction(() => {
-                          this.handleRecall(msg);
+                    if (msg.card !== undefined) {
+                      this.whisperCardBubble(msg, msg.card, true, false)
+                    } else {
+                      Column({ space: 4 }) {
+                        RichEmoteText({
+                          content: msg.content,
+                          fontSizeVal: Tokens.fsBody,
+                          fontColorVal: Tokens.accentInk,
+                          lineHeightVal: 20,
+                          fillWidth: false,
+                          maxWidthVal: this.bubbleContentMaxWidth(false)
                         })
-                    )
+                        Text(Format.relativeTime(msg.timestamp) + ' · 长按可撤回')
+                          .fontSize(9.5)
+                          .fontColor('#CCFFFFFF')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: this.bubbleContentMaxWidth(false) })
+                      }
+                      .constraintSize({ maxWidth: this.bubbleMaxWidth(false) })
+                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rCard)
+                      .backgroundColor(Tokens.accent)
+                      .alignItems(HorizontalAlign.End)
+                      .clip(true)
+                      .gesture(
+                        LongPressGesture({ repeat: false, duration: 420 })
+                          .onAction(() => {
+                            this.handleRecall(msg);
+                          })
+                      )
+                    }
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Top)
@@ -258,36 +685,40 @@ export struct WhisperChatPage {
                           }
                         })
                     }
-                    Column({ space: 4 }) {
-                      RichEmoteText({
-                        content: msg.content,
-                        fontSizeVal: Tokens.fsBody,
-                        fontColorVal: Tokens.fg,
-                        lineHeightVal: 20,
-                        fillWidth: false,
-                        maxWidthVal: this.bubbleContentMaxWidth(this.param.face !== '')
-                      })
-                      Text(Format.relativeTime(msg.timestamp))
-                        .fontSize(9.5)
-                        .fontColor(Tokens.dim2)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: this.bubbleContentMaxWidth(this.param.face !== '') })
+                    if (msg.card !== undefined) {
+                      this.whisperCardBubble(msg, msg.card, false, this.param.face !== '')
+                    } else {
+                      Column({ space: 4 }) {
+                        RichEmoteText({
+                          content: msg.content,
+                          fontSizeVal: Tokens.fsBody,
+                          fontColorVal: Tokens.fg,
+                          lineHeightVal: 20,
+                          fillWidth: false,
+                          maxWidthVal: this.bubbleContentMaxWidth(this.param.face !== '')
+                        })
+                        Text(Format.relativeTime(msg.timestamp))
+                          .fontSize(9.5)
+                          .fontColor(Tokens.dim2)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: this.bubbleContentMaxWidth(this.param.face !== '') })
+                      }
+                      .constraintSize({ maxWidth: this.bubbleMaxWidth(this.param.face !== '') })
+                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rCard)
+                      .backgroundColor(Mat.cardBg(this.hdsOn))
+                      .border(Mat.cardBorder(this.hdsOn))
+                      .alignItems(HorizontalAlign.Start)
+                      .clip(true)
                     }
-                    .constraintSize({ maxWidth: this.bubbleMaxWidth(this.param.face !== '') })
-                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                    .alignItems(HorizontalAlign.Start)
-                    .clip(true)
                     Blank()
                   }
                   .width('100%')
                   .alignItems(VerticalAlign.Top)
                 }
               }
-            }, (msg: WhisperMessageItem) => msg.msgKey + '_' + (msg.recalled ? '1' : '0'))
+            }, (msg: WhisperMessageItem) => msg.msgKey + '_' + (msg.recalled ? '1' : '0') + '_' + (msg.card !== undefined ? msg.card.kind : 't'))
           }
           .width('100%')
           .height('100%')

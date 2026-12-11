@@ -64,6 +64,7 @@ export struct AiSubtitleChatView {
   @Prop transcriptSource: string = '';
   @Prop hasOfficialSubtitleTracks: boolean = false;
   @Prop asrAvailable: boolean = false;
+  @Prop asrConfigured: boolean = false;
   @Prop asrEnabled: boolean = false;
   @Prop asrKeyMissing: boolean = false;
   @Prop subtitleAllowedForAi: boolean = true;
@@ -75,6 +76,7 @@ export struct AiSubtitleChatView {
   onSeekSec: (sec: number) => void = () => {};
   onOpenSettings: () => void = () => {};
   onPrepareTranscript: () => Promise<SubtitleCue[]> = async () => [];
+  onForceAsrTranscript: (forceRefresh: boolean) => Promise<SubtitleCue[]> = async () => [];
 
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -172,22 +174,16 @@ export struct AiSubtitleChatView {
       (this.hasOfficialSubtitleTracks && this.subtitleAllowedForAi);
   }
 
-  private async triggerManualTranscript(): Promise<void> {
+  private async triggerManualAsr(forceRefresh: boolean): Promise<void> {
     if (this.streaming || this.preparingTranscript || this.asrLoading) {
       return;
     }
     Haptics.tap();
     this.preparingTranscript = true;
-    const cues: SubtitleCue[] = await this.onPrepareTranscript();
+    const cues: SubtitleCue[] = await this.onForceAsrTranscript(forceRefresh);
     this.preparingTranscript = false;
     if (cues.length > 0) {
       Haptics.success();
-      const isAsr: boolean = this.transcriptSource === 'asr' || (!this.hasOfficialSubtitleTracks && this.asrAvailable);
-      Toast.ok(isAsr
-        ? ('已完成语音转写（' + cues.length + ' 段），可直接提问')
-        : ('已载入 ' + cues.length + ' 条字幕'));
-    } else {
-      Toast.info('未能获取字幕或语音转写结果，可继续基于标题简介提问');
     }
   }
 
@@ -401,15 +397,20 @@ export struct AiSubtitleChatView {
                 }
               })
 
-            if (this.subtitleCues.length === 0 && !this.asrLoading && !this.preparingTranscript && this.asrAvailable) {
-              Text('语音转写')
+            if (!this.asrLoading && !this.preparingTranscript && (this.asrConfigured || this.asrAvailable)) {
+              Text(this.transcriptSource === 'asr' && this.subtitleCues.length > 0
+                ? '重新转写'
+                : (this.subtitleCues.length > 0 || this.hasOfficialSubtitleTracks ? '改用语音转写' : '语音转写'))
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Tokens.accentSoft)
-                .onClick(() => { void this.triggerManualTranscript(); })
+                .onClick(() => {
+                  const force: boolean = this.transcriptSource === 'asr' && this.subtitleCues.length > 0;
+                  void this.triggerManualAsr(force);
+                })
             }
 
             Text(effortLabel(this.thinkingEffort))

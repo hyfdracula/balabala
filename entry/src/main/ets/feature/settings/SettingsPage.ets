@@ -185,7 +185,7 @@ export struct SettingsPage {
 
   private aiSummaryStatusLabel(): string {
     if (!this.cfg.aiSummaryOn) {
-      return '已关闭';
+      return this.cfg.asrEnabled ? '仅转写开' : '已关闭';
     }
     const base: string = this.cfg.aiApiKey.trim() !== ''
       ? (this.cfg.aiPreferOfficial ? '官方优先' : '自定义模型')
