@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeKind } from '../../common/AiContentLabel';
@@ -119,6 +120,11 @@ export struct DynamicDetailPage {
   private readonly shortcutId: string = KeyboardShortcuts.allocId('dynd');
   private lastCommentLinkTapAt: number = 0;
   private lastVideoLongPressAt: number = 0;
+  private readonly commentFabBarModifier: CommonModifier = new CommonModifier().clip(false);
+
+  private commentFabSize(): number {
+    return (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56;
+  }
 
   // 转发动态半模态
   @State private repostSheetOpen: boolean = false;
@@ -1521,7 +1527,7 @@ export struct DynamicDetailPage {
         .alignItems(VerticalAlign.Bottom)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8, bottom: 20 })
+      .padding({ left: 16, right: 16, top: 8, bottom: Math.max(20, this.bottomInset + 10) })
       .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
     }
     .width('100%')
@@ -1685,6 +1691,31 @@ export struct DynamicDetailPage {
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 20, bottom: 26 })
+  }
+
+  @Builder
+  commentFabTabBar() {
+    Stack({ alignContent: Alignment.Center }) {
+      SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
+        .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
+        .maxFontScale(1.15)
+        .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.commentFabSize() / 2)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+    .accessibilityText('发表评论')
+    .onClick(() => {
+      Haptics.tap();
+      this.replyToTarget = null;
+      this.commentComposeOpen = true;
+    })
   }
 
   @Builder
@@ -2649,74 +2680,94 @@ export struct DynamicDetailPage {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
 
-        // 悬浮液态玻璃圆形发评论键（与首页搜索圆钮同款，随智感握姿左右切换；矮屏/外屏自动收小尺寸与底边距）
+        // 悬浮液态玻璃圆形发评论键（横向 Tabs BarPosition.End 作用域激活 API 26 原生 ImmersiveMaterial，随智感握姿左右切换）
         if (SmartGrip.isLeft(this.smartGripOn, this.smartGripSide)) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-              .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
-              .fontColor([Tokens.fg])
+          Stack() {
+            Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.commentFabTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width('100%')
+            .height('100%')
+            .clip(false)
+            .expandSafeArea([], [])
+            .backgroundColor(Color.Transparent)
           }
-          .width((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
-          .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
-          .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
-          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
-          .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
-          .align(Alignment.Center)
+          .width(this.commentFabSize())
+          .height(this.commentFabSize())
+          .clip(false)
+          .backgroundColor(Color.Transparent)
           .position({
             left: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,
             bottom: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? Math.max(10, this.bottomInset + 8) : (this.bottomInset + 16)
           })
           .transition(SmartGrip.edgeTransition(true))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.replyToTarget = null;
-            this.commentComposeOpen = true;
-          })
         } else {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph($r('sys.symbol.square_and_pencil_fill'))
-              .fontSize((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 18 : 21)
-              .fontColor([Tokens.fg])
+          Stack() {
+            Tabs({ barPosition: BarPosition.End, barModifier: this.commentFabBarModifier }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .tabBar(this.commentFabTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width('100%')
+            .height('100%')
+            .clip(false)
+            .expandSafeArea([], [])
+            .backgroundColor(Color.Transparent)
           }
-          .width((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
-          .height((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 46 : 56)
-          .borderRadius((this.winHeightVp > 100 && this.winHeightVp <= 460) ? 23 : 28)
-          .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-          .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-          .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
-          .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
-          .align(Alignment.Center)
+          .width(this.commentFabSize())
+          .height(this.commentFabSize())
+          .clip(false)
+          .backgroundColor(Color.Transparent)
           .position({
             right: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? 12 : 16,
             bottom: (this.winHeightVp > 100 && this.winHeightVp <= 460) ? Math.max(10, this.bottomInset + 8) : (this.bottomInset + 16)
           })
           .transition(SmartGrip.edgeTransition(false))
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            Haptics.tap();
-            this.replyToTarget = null;
-            this.commentComposeOpen = true;
-          })
         }
 
         Row().width(0).height(0)
           .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.subSheetOpen = false;
-          }))
+          }, false, true, false, this.glassStrength))
 
         Row().width(0).height(0)
           .bindSheet($$this.repostSheetOpen, this.repostDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.repostSheetOpen = false;
-          }))
+          }, false, true, false, this.glassStrength))
 
         Row().width(0).height(0)
           .bindSheet($$this.commentComposeOpen, this.commentComposeDrawer(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.commentComposeOpen = false;
             this.replyToTarget = null;
-          }))
+          }, false, true, false, this.glassStrength))
       }
       .width('100%')
       .height('100%')

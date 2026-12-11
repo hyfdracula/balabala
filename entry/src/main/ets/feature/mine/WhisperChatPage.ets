@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { EmptyStateView, FloatingBarSpec, SubPageHeader } from '../../common/Chrome';
 import { Format } from '../../common/Format';
@@ -37,10 +38,12 @@ export struct WhisperChatPage {
   @State private draft: string = '';
   @State private emoteOpen: boolean = false;
   @State private listWidthVp: number = 0;
+  @State private inputBarMeasuredH: number = 0;
 
   private myMid: number = 0;
   private scroller: Scroller = new Scroller();
   private latestAckSeqno: string = '';
+  private readonly inputBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
 
   aboutToAppear(): void {
     this.myMid = BiliHttp.cookieMid();
@@ -137,6 +140,28 @@ export struct WhisperChatPage {
     return Math.max(94, this.bubbleMaxWidth(hasAvatar) - 26);
   }
 
+  private resolvedInputBarHeight(): number {
+    return this.inputBarMeasuredH > 40 ? this.inputBarMeasuredH : (58 + this.bottomInset);
+  }
+
+  private inputFieldBg(): ResourceColor {
+    if (this.hdsOn && this.materialQuality !== 'smooth') {
+      return this.themeDark ? '#24FFFFFF' : '#12000000';
+    }
+    return Tokens.surface2;
+  }
+
+  @Builder
+  inputBarBackdrop() {
+    Row()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Mat.barBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.barEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.barMaterial(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   pageTopBar() {
     SubPageHeader({
@@ -148,14 +173,15 @@ export struct WhisperChatPage {
 
   build() {
     NavDestination() {
-      Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
         if (this.loading && this.messages.length === 0) {
           Column() {
             Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
             LoadingProgress().width(30).height(30).color(Tokens.accent)
           }
-          .layoutWeight(1)
           .width('100%')
+          .height('100%')
+          .padding({ bottom: this.resolvedInputBarHeight() })
           .justifyContent(FlexAlign.Center)
         } else if (this.messages.length === 0) {
           Column() {
@@ -166,8 +192,9 @@ export struct WhisperChatPage {
               desc: ''
             })
           }
-          .layoutWeight(1)
           .width('100%')
+          .height('100%')
+          .padding({ bottom: this.resolvedInputBarHeight() })
         } else {
           List({ space: 10, scroller: this.scroller }) {
             ForEach(this.messages, (msg: WhisperMessageItem) => {
@@ -262,65 +289,110 @@ export struct WhisperChatPage {
               }
             }, (msg: WhisperMessageItem) => msg.msgKey + '_' + (msg.recalled ? '1' : '0'))
           }
-          .layoutWeight(1)
           .width('100%')
+          .height('100%')
           .contentStartOffset(FloatingBarSpec.contentTopPad(this.topInset, false))
+          .contentEndOffset(this.resolvedInputBarHeight() + 8)
           .padding({ left: this.pagePad(), right: this.pagePad(), top: 6, bottom: 12 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
         }
 
-        Column({ space: 8 }) {
-          if (this.emoteOpen) {
-            EmotePickerBar({
-              onPick: (tok: string) => {
-                this.draft = this.draft + tok;
-              }
-            })
-          }
-          Row({ space: 8 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.face_smiling'))
-                .fontSize(19)
-                .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+        // 底部悬浮私信输入栏（底层 Tabs BarPosition.End 激活 API 26 原生 Mat.bar 光感折射，上层交互输入区不与键盘/安全区冲突）
+        Stack({ alignContent: Alignment.TopStart }) {
+          Tabs({ barPosition: BarPosition.End, barModifier: this.inputBarModifier }) {
+            TabContent() {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
             }
-            .width(36)
-            .height(36)
-            .borderRadius(18)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              this.emoteOpen = !this.emoteOpen;
-            })
+            .tabBar(this.inputBarBackdrop())
+          }
+          .vertical(false)
+          .scrollable(false)
+          .barOverlap(true)
+          .barBackgroundColor(Color.Transparent)
+          .barBackgroundBlurStyle(BlurStyle.NONE)
+          .barWidth('100%')
+          .barHeight('100%')
+          .divider(null)
+          .width('100%')
+          .height(this.resolvedInputBarHeight())
+          .clip(false)
+          .expandSafeArea([], [])
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.None)
 
-            TextInput({ text: this.draft, placeholder: '发送私信消息...' })
-              .layoutWeight(1)
-              .height(38)
-              .fontSize(Tokens.fsBody)
-              .fontColor(Tokens.fg)
-              .placeholderColor(Tokens.dim2)
-              .backgroundColor(Tokens.surface2)
-              .borderRadius(Tokens.rPill)
-              .padding({ left: 14, right: 14 })
-              .onChange((v: string) => { this.draft = v; })
-              .onSubmit(() => { void this.handleSend(); })
+          Column({ space: 0 }) {
+            Row()
+              .width('100%')
+              .height(0.5)
+              .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+                ? (this.themeDark ? '#26FFFFFF' : '#66FFFFFF')
+                : Tokens.lineSoft)
+              .hitTestBehavior(HitTestMode.None)
 
-            Text(this.sending ? '...' : '发送')
-              .fontSize(Tokens.fsFoot)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Tokens.accentInk)
-              .padding({ left: 16, right: 16, top: 9, bottom: 9 })
-              .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accent)
-              .onClick(() => { void this.handleSend(); })
+            Column({ space: 8 }) {
+              if (this.emoteOpen) {
+                EmotePickerBar({
+                  onPick: (tok: string) => {
+                    this.draft = this.draft + tok;
+                  }
+                })
+              }
+              Row({ space: 8 }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.face_smiling'))
+                    .fontSize(19)
+                    .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+                }
+                .width(36)
+                .height(36)
+                .borderRadius(18)
+                .backgroundColor(this.inputFieldBg())
+                .onClick(() => {
+                  Haptics.tick();
+                  this.emoteOpen = !this.emoteOpen;
+                })
+
+                TextInput({ text: this.draft, placeholder: '发送私信消息...' })
+                  .layoutWeight(1)
+                  .height(38)
+                  .fontSize(Tokens.fsBody)
+                  .fontColor(Tokens.fg)
+                  .placeholderColor(Tokens.dim2)
+                  .backgroundColor(this.inputFieldBg())
+                  .borderRadius(Tokens.rPill)
+                  .padding({ left: 14, right: 14 })
+                  .onChange((v: string) => { this.draft = v; })
+                  .onSubmit(() => { void this.handleSend(); })
+
+                Text(this.sending ? '...' : '发送')
+                  .fontSize(Tokens.fsFoot)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accentInk)
+                  .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.accent)
+                  .onClick(() => { void this.handleSend(); })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: this.pagePad(), right: this.pagePad(), top: 8, bottom: this.bottomInset + 12 })
           }
           .width('100%')
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            const h: number = Number(newArea.height);
+            if (Number.isFinite(h) && h >= 44 && Math.abs(h - this.inputBarMeasuredH) >= 1) {
+              this.inputBarMeasuredH = h;
+            }
+          })
         }
         .width('100%')
-        .padding({ left: this.pagePad(), right: this.pagePad(), top: 8, bottom: this.bottomInset + 12 })
-        .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.bg)
-        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .border({ width: { top: 0.5 }, color: this.hdsOn ? Mat.cardBorderColor(true) : Tokens.lineSoft })
+        .backgroundColor(Color.Transparent)
       }
       .width('100%')
       .height('100%')

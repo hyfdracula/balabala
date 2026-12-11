@@ -1,9 +1,10 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { AiCardBadge, AiContentLabel } from '../../common/AiContentLabel';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
@@ -87,6 +88,8 @@ export struct VideoDetailPreviewModal {
 
   @Consume('stack') stack: NavPathStack;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -112,11 +115,13 @@ export struct VideoDetailPreviewModal {
   @State private detailOwnerFace: string = '';
   @State private detailLoading: boolean = false;
   @State private whitelisted: boolean = false;
+  @State private cardMeasuredH: number = 0;
 
   private activeReq: VideoPreviewRequest | null = null;
   private enterTimer: number = -1;
   private closeTimer: number = -1;
   private fetchSeq: number = 0;
+  private readonly cardShellModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
 
   aboutToAppear(): void {
     const req: VideoPreviewRequest | null = VideoDetailPreview.current();
@@ -135,6 +140,7 @@ export struct VideoDetailPreviewModal {
     }
     this.entered = false;
     this.closing = false;
+    this.cardMeasuredH = 0;
     this.enterTimer = setTimeout(() => {
       this.enterTimer = -1;
       this.entered = true;
@@ -220,6 +226,48 @@ export struct VideoDetailPreviewModal {
   private cardMaxHeightVp(): number {
     const safeH: number = this.winHeightVp - this.topInset - this.bottomInset - 40;
     return Math.max(360, safeH);
+  }
+
+  private resolvedCardShellHeight(): number {
+    return this.cardMeasuredH > 120 ? this.cardMeasuredH : Math.min(this.cardMaxHeightVp(), 440);
+  }
+
+  private cardShellBg(): ResourceColor {
+    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality)) {
+      return Color.Transparent;
+    }
+    if (!this.hdsOn || this.materialQuality === 'smooth') {
+      return Tokens.surface;
+    }
+    return Color.Transparent;
+  }
+
+  private cardShellEffect(): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality) || !this.hdsOn || this.materialQuality === 'smooth') {
+      return undefined;
+    }
+    return Mat.glassEffect(true, true, this.themeDark, this.materialQuality, this.glassStrength);
+  }
+
+  private cardInnerSurfaceBg(): ResourceColor {
+    if (this.hdsOn && this.materialQuality !== 'smooth') {
+      return this.themeDark ? '#24FFFFFF' : '#10000000';
+    }
+    return Tokens.surface2;
+  }
+
+  @Builder
+  cardShellBackdrop() {
+    Row()
+      .width('100%')
+      .height('100%')
+      .borderRadius(Tokens.rLg)
+      .backgroundColor(this.cardShellBg())
+      .backgroundEffect(this.cardShellEffect())
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.sheetMaterial(this.hdsOn, this.themeDark, this.materialQuality, false, this.glassStrength))
+      .hitTestBehavior(HitTestMode.None)
   }
 
   private resolvedHdCover(): string {
@@ -400,7 +448,7 @@ export struct VideoDetailPreviewModal {
   }
 
   @Builder
-  actionPill(sym: Resource, label: string, ink: string, bg: string, onTap: () => void) {
+  actionPill(sym: Resource, label: string, ink: string, bg: ResourceColor, onTap: () => void) {
     Row({ space: 5 }) {
       SymbolGlyph(sym)
         .fontSize(13.5)
@@ -439,7 +487,7 @@ export struct VideoDetailPreviewModal {
     .width('100%')
     .padding({ left: 10, right: 10, top: 9, bottom: 9 })
     .borderRadius(Tokens.rMd)
-    .backgroundColor(Tokens.surface2)
+    .backgroundColor(this.cardInnerSurfaceBg())
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
     .onClick(() => {
@@ -454,7 +502,9 @@ export struct VideoDetailPreviewModal {
         .id('video_detail_preview_backdrop')
         .width('100%')
         .height('100%')
-        .backgroundColor(this.themeDark ? '#B3000000' : '#85000000')
+        .backgroundColor((this.hdsOn && this.materialQuality !== 'smooth')
+          ? (this.themeDark ? '#8C000000' : '#660F172A')
+          : (this.themeDark ? '#B3000000' : '#85000000'))
         .opacity(this.entered ? 1 : 0)
         .animation({ duration: 170, curve: Curve.EaseOut })
         .onClick(() => {
@@ -462,8 +512,34 @@ export struct VideoDetailPreviewModal {
           this.dismissAnimated();
         })
 
-      // 居中详情大卡片
-      Column() {
+      // 居中详情大卡片（底层 Tabs BarPosition.End 挂载原生 sheetMaterial 光感外壳，上层内容容器独立裁剪封面圆角避免截断外阴影）
+      Stack({ alignContent: Alignment.TopStart }) {
+        Tabs({ barPosition: BarPosition.End, barModifier: this.cardShellModifier }) {
+          TabContent() {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          .tabBar(this.cardShellBackdrop())
+        }
+        .vertical(false)
+        .scrollable(false)
+        .barOverlap(true)
+        .barBackgroundColor(Color.Transparent)
+        .barBackgroundBlurStyle(BlurStyle.NONE)
+        .barWidth('100%')
+        .barHeight('100%')
+        .divider(null)
+        .width('100%')
+        .height(this.resolvedCardShellHeight())
+        .clip(false)
+        .expandSafeArea([], [])
+        .backgroundColor(Color.Transparent)
+        .hitTestBehavior(HitTestMode.None)
+
+        Column() {
         // 1. 顶部高清 16:9 封面区
         Stack({ alignContent: Alignment.BottomStart }) {
           Image(this.resolvedHdCover())
@@ -736,7 +812,7 @@ export struct VideoDetailPreviewModal {
                     .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                     .margin({ right: 6, bottom: 6 })
                     .borderRadius(6)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.cardInnerSurfaceBg())
                 }
                 if (this.detailFav > 0) {
                   Text('收藏 ' + Format.count(this.detailFav))
@@ -745,7 +821,7 @@ export struct VideoDetailPreviewModal {
                     .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                     .margin({ right: 6, bottom: 6 })
                     .borderRadius(6)
-                    .backgroundColor(Tokens.surface2)
+                    .backgroundColor(this.cardInnerSurfaceBg())
                 }
               }
               .width('100%')
@@ -771,7 +847,7 @@ export struct VideoDetailPreviewModal {
               .width('100%')
               .padding({ left: 10, right: 10, top: 8, bottom: 8 })
               .borderRadius(Tokens.rMd)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.cardInnerSurfaceBg())
               .alignItems(HorizontalAlign.Start)
               .onClick(() => {
                 if (this.detailDesc.length > 72 || this.detailDesc.indexOf('\n') >= 0) {
@@ -828,7 +904,7 @@ export struct VideoDetailPreviewModal {
                 .justifyContent(FlexAlign.Center)
                 .alignItems(VerticalAlign.Center)
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.surface2)
+                .backgroundColor(this.cardInnerSurfaceBg())
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
                 .onClick(() => {
                   this.handleWatchLater();
@@ -844,14 +920,14 @@ export struct VideoDetailPreviewModal {
             // 次级快捷操作胶囊组
             Flex({ wrap: FlexWrap.Wrap }) {
               if (!this.item.isLive && this.item.bvid !== '') {
-                this.actionPill($r('sys.symbol.play_circle_fill'), '竖屏连刷', Tokens.fg, Tokens.surface2, () => {
+                this.actionPill($r('sys.symbol.play_circle_fill'), '竖屏连刷', Tokens.fg, this.cardInnerSurfaceBg(), () => {
                   this.handleOpenStory();
                 })
-                this.actionPill($r('sys.symbol.link'), '复制链接', Tokens.fg, Tokens.surface2, () => {
+                this.actionPill($r('sys.symbol.link'), '复制链接', Tokens.fg, this.cardInnerSurfaceBg(), () => {
                   this.handleCopyLink();
                 })
               } else if (this.item.isLive && this.item.roomId > 0) {
-                this.actionPill($r('sys.symbol.link'), '复制直播链接', Tokens.fg, Tokens.surface2, () => {
+                this.actionPill($r('sys.symbol.link'), '复制直播链接', Tokens.fg, this.cardInnerSurfaceBg(), () => {
                   this.handleCopyLink();
                 })
               }
@@ -871,7 +947,7 @@ export struct VideoDetailPreviewModal {
                   $r('sys.symbol.hand_thumbsdown'),
                   this.dislikeOpen ? '收起反馈' : '不感兴趣',
                   this.dislikeOpen ? Tokens.accent : Tokens.fg,
-                  this.dislikeOpen ? Tokens.accentSoft : Tokens.surface2,
+                  this.dislikeOpen ? Tokens.accentSoft : this.cardInnerSurfaceBg(),
                   () => {
                     Haptics.tap();
                     this.dislikeOpen = !this.dislikeOpen;
@@ -879,7 +955,7 @@ export struct VideoDetailPreviewModal {
                 )
               }
               if (this.item.ownerMid > 0) {
-                this.actionPill($r('sys.symbol.eye_slash'), '屏蔽 UP 主', Tokens.err, Tokens.surface2, () => {
+                this.actionPill($r('sys.symbol.eye_slash'), '屏蔽 UP 主', Tokens.err, this.cardInnerSurfaceBg(), () => {
                   this.handleBlockUp();
                 })
               }
@@ -921,15 +997,24 @@ export struct VideoDetailPreviewModal {
         .width('100%')
         .constraintSize({ maxHeight: Math.max(220, this.cardMaxHeightVp() - Math.round(this.cardWidthVp() / 1.77)) })
         .scrollBar(BarState.Off)
+        }
+        .id('video_detail_preview_card')
+        .width('100%')
+        .constraintSize({ maxHeight: this.cardMaxHeightVp() })
+        .borderRadius(Tokens.rLg)
+        .backgroundColor(Color.Transparent)
+        .clip(true)
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h: number = Number(newArea.height);
+          if (Number.isFinite(h) && h > 120 && Math.abs(h - this.cardMeasuredH) >= 1) {
+            this.cardMeasuredH = h;
+          }
+        })
       }
-      .id('video_detail_preview_card')
       .width(this.cardWidthVp())
       .constraintSize({ maxHeight: this.cardMaxHeightVp() })
-      .borderRadius(Tokens.rLg)
-      .backgroundColor(Tokens.surface)
-      .border(Mat.cardBorder(this.hdsOn))
-      .shadow(Mat.floatShadow(this.hdsOn, this.themeDark))
-      .clip(true)
+      .clip(false)
+      .backgroundColor(Color.Transparent)
       .opacity(this.entered ? 1 : 0)
       .scale({ x: this.entered ? 1 : 0.90, y: this.entered ? 1 : 0.90 })
       .translate({ y: this.entered ? 0 : 14 })

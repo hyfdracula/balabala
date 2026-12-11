@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { isCompactWidth, resolvePagePad } from '../../common/Adaptive';
 import { Haptics } from '../../common/Haptics';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -44,6 +45,8 @@ export struct AudioMiniBar {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
 
+  private readonly miniBarModifier: CommonModifier = new CommonModifier().clip(false);
+
   private shouldShow(): boolean {
     if (!this.audioActive || this.audioPlayerSheetOpen || this.playerFullscreenActive || this.bigImg !== '') {
       return false;
@@ -88,172 +91,212 @@ export struct AudioMiniBar {
     return Math.min(avail, 520);
   }
 
+  @Builder
+  miniBarCapsule() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row({ space: 10 }) {
+        // 左侧圆角专辑封面 + 播放状态呼吸环
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.audioCover !== '') {
+            Image(this.audioCover)
+              .width(40)
+              .height(40)
+              .borderRadius(20)
+              .objectFit(ImageFit.Cover)
+          } else {
+            Row()
+              .width(40)
+              .height(40)
+              .borderRadius(20)
+              .backgroundColor(Tokens.surface3)
+          }
+          if (this.audioPlaying) {
+            Row()
+              .width(16)
+              .height(16)
+              .borderRadius(8)
+              .backgroundColor('#B30B0D12')
+            SymbolGlyph($r('sys.symbol.music_fill'))
+              .fontSize(10)
+              .maxFontScale(1.15)
+              .fontColor(['#FFFFFF'])
+          }
+        }
+        .width(42)
+        .height(42)
+        .borderRadius(21)
+        .flexShrink(0)
+        .border({
+          width: 1.5,
+          color: this.audioPlaying
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : (this.hdsOn && this.materialQuality !== 'smooth'
+              ? (this.themeDark ? '#38FFFFFF' : '#24000000')
+              : Tokens.line)
+        })
+
+        // 中部曲名与副标题（高强度原生光感开启自动反色时跟随系统反色资源，经典/低强度固定高对比色）
+        Column({ space: 2 }) {
+          Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
+            .fontSize(13.5)
+            .maxFontScale(1.18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Text(this.subtitleText())
+            .fontSize(11)
+            .maxFontScale(1.15)
+            .fontColor(this.audioError !== ''
+              ? Tokens.err
+              : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
+        .alignItems(HorizontalAlign.Start)
+
+        // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭）
+        Row({ space: 4 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.audioBuffering) {
+              LoadingProgress()
+                .width(18)
+                .height(18)
+                .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            } else {
+              SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                .fontSize(17)
+                .maxFontScale(1.15)
+                .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
+            }
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(17)
+          .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            Haptics.tap();
+            AudioPlayerManager.shared().togglePlayPause();
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.forward_end_fill'))
+              .fontSize(16)
+              .maxFontScale(1.15)
+              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            Haptics.tap();
+            void AudioPlayerManager.shared().playNext(false);
+          })
+
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(13)
+              .maxFontScale(1.15)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          }
+          .width(28)
+          .height(28)
+          .borderRadius(14)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+          .onClick(() => {
+            Haptics.soft();
+            AudioPlayerManager.shared().stopAndDismiss();
+          })
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 8, right: 10 })
+      .alignItems(VerticalAlign.Center)
+
+      // 底部极细播放进度指示条
+      if (!this.audioIsLive && this.audioDurMs > 0) {
+        Row() {
+          Row() {
+            Row()
+              .width(String(Math.max(2, Math.round(this.progressRatio() * 1000) / 10)) + '%')
+              .height(2.5)
+              .borderRadius(1.25)
+              .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          }
+          .width('100%')
+          .height(2.5)
+          .borderRadius(1.25)
+          .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+            ? (this.themeDark ? '#2EFFFFFF' : '#1F000000')
+            : Tokens.line)
+          .clip(true)
+        }
+        .width('100%')
+        .height(2.5)
+        .padding({ left: 28, right: 28 })
+        .margin({ bottom: 2 })
+        .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+    .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+    .systemMaterial(Mat.dockCapsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+    .onClick(() => {
+      Haptics.tap();
+      AppStorage.setOrCreate('audioPlayerSheetOpen', true);
+    })
+  }
+
   build() {
     if (this.shouldShow()) {
       Stack({ alignContent: Alignment.Bottom }) {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Row({ space: 10 }) {
-            // 左侧圆角专辑封面 + 播放状态呼吸环
-            Stack({ alignContent: Alignment.Center }) {
-              if (this.audioCover !== '') {
-                Image(this.audioCover)
-                  .width(40)
-                  .height(40)
-                  .borderRadius(20)
-                  .objectFit(ImageFit.Cover)
-              } else {
-                Row()
-                  .width(40)
-                  .height(40)
-                  .borderRadius(20)
-                  .backgroundColor(Tokens.surface3)
-              }
-              if (this.audioPlaying) {
-                Row()
-                  .width(16)
-                  .height(16)
-                  .borderRadius(8)
-                  .backgroundColor('#B30B0D12')
-                SymbolGlyph($r('sys.symbol.music_fill'))
-                  .fontSize(10)
-                  .maxFontScale(1.15)
-                  .fontColor(['#FFFFFF'])
-              }
-            }
-            .width(42)
-            .height(42)
-            .borderRadius(21)
-            .flexShrink(0)
-            .border({
-              width: 1.5,
-              color: this.audioPlaying
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Tokens.line
-            })
-
-            // 中部曲名与副标题
-            Column({ space: 2 }) {
-              Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
-                .fontSize(13.5)
-                .maxFontScale(1.18)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.fg)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+        // 紧贴迷你音频条尺寸的横向 Tabs BarPosition.End 承载宿主：与下方 Dock 共享 API 26 原生 ImmersiveMaterial 液态折射作用域
+        Stack() {
+          Tabs({ barPosition: BarPosition.End, barModifier: this.miniBarModifier }) {
+            TabContent() {
+              Column()
                 .width('100%')
-              Text(this.subtitleText())
-                .fontSize(11)
-                .maxFontScale(1.15)
-                .fontColor(this.audioError !== '' ? Tokens.err : Tokens.dim)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
+                .height('100%')
+                .backgroundColor(Color.Transparent)
+                .hitTestBehavior(HitTestMode.None)
             }
-            .layoutWeight(1)
-            .constraintSize({ minWidth: 0 })
-            .alignItems(HorizontalAlign.Start)
-
-            // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭）
-            Row({ space: 4 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                if (this.audioBuffering) {
-                  LoadingProgress()
-                    .width(18)
-                    .height(18)
-                    .color(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                } else {
-                  SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                    .fontSize(17)
-                    .maxFontScale(1.15)
-                    .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
-                }
-              }
-              .width(34)
-              .height(34)
-              .borderRadius(17)
-              .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-              .onClick(() => {
-                Haptics.tap();
-                AudioPlayerManager.shared().togglePlayPause();
-              })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.forward_end_fill'))
-                  .fontSize(16)
-                  .maxFontScale(1.15)
-                  .fontColor([Tokens.fg])
-              }
-              .width(32)
-              .height(32)
-              .borderRadius(16)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-              .onClick(() => {
-                Haptics.tap();
-                void AudioPlayerManager.shared().playNext(false);
-              })
-
-              Stack({ alignContent: Alignment.Center }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(13)
-                  .maxFontScale(1.15)
-                  .fontColor([Tokens.dim])
-              }
-              .width(28)
-              .height(28)
-              .borderRadius(14)
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-              .onClick(() => {
-                Haptics.soft();
-                AudioPlayerManager.shared().stopAndDismiss();
-              })
-            }
-            .alignItems(VerticalAlign.Center)
-            .flexShrink(0)
+            .tabBar(this.miniBarCapsule())
           }
+          .vertical(false)
+          .scrollable(false)
+          .barOverlap(true)
+          .barBackgroundColor(Color.Transparent)
+          .barBackgroundBlurStyle(BlurStyle.NONE)
+          .barWidth('100%')
+          .barHeight('100%')
+          .divider(null)
           .width('100%')
-          .height(56)
-          .padding({ left: 8, right: 10 })
-          .alignItems(VerticalAlign.Center)
-
-          // 底部极细播放进度指示条
-          if (!this.audioIsLive && this.audioDurMs > 0) {
-            Row() {
-              Row() {
-                Row()
-                  .width(String(Math.max(2, Math.round(this.progressRatio() * 1000) / 10)) + '%')
-                  .height(2.5)
-                  .borderRadius(1.25)
-                  .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              }
-              .width('100%')
-              .height(2.5)
-              .borderRadius(1.25)
-              .backgroundColor(Tokens.line)
-              .clip(true)
-            }
-            .width('100%')
-            .height(2.5)
-            .padding({ left: 28, right: 28 })
-            .margin({ bottom: 2 })
-            .hitTestBehavior(HitTestMode.None)
-          }
+          .height('100%')
+          .clip(false)
+          .expandSafeArea([], [])
+          .backgroundColor(Color.Transparent)
         }
         .width(this.barWidth())
         .height(56)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .clip(true)
+        .clip(false)
+        .backgroundColor(Color.Transparent)
         .margin({ bottom: this.resolvedBottomOffset() })
         .animation(Motion.isFlagship(this.motionMode) ? Motion.baseElastic() : Motion.readingOpts())
         .transition(Motion.pillFloatTransition())
-        .onClick(() => {
-          Haptics.tap();
-          AppStorage.setOrCreate('audioPlayerSheetOpen', true);
-        })
       }
       .width('100%')
       .height('100%')

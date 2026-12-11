@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolvePagePad, resolveReadingMaxWidth } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge, AiContentLabel, AiContentNoticeBanner, ContentNoticeInfo, ContentNoticeKind } from '../../common/AiContentLabel';
@@ -10,7 +11,7 @@ import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion } from '../../common/Motion';
 import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
 import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
@@ -90,6 +91,8 @@ export struct ArticleDetailPage {
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('settingsRev') @Watch('onGlobalSettingsRev') settingsRev: number = 0;
@@ -137,6 +140,7 @@ export struct ArticleDetailPage {
   @State private subForceShowRoot: boolean = false;
   @State private highlightMainRpid: string = '';
   @State private highlightSubRpid: string = '';
+  @State private commentBarMeasuredH: number = 0;
   private subPage: number = 1;
   private pendingCommentJump: CommentJumpTarget | null = null;
   private subListScroller: Scroller = new Scroller();
@@ -146,7 +150,30 @@ export struct ArticleDetailPage {
   private lastAiConfigSig: string = AiCommentGuard.configSignature(PrefsStore.settings());
   private readonly aiScopeKey: string = 'article_cmt_' + String(Date.now());
   private readonly shortcutId: string = KeyboardShortcuts.allocId('art');
+  private readonly commentBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
   private lastCommentLinkTapAt: number = 0;
+
+  private resolvedCommentBarHeight(): number {
+    return this.commentBarMeasuredH > 40 ? this.commentBarMeasuredH : (54 + this.bottomInset);
+  }
+
+  private commentInputFieldBg(): ResourceColor {
+    if (this.hdsOn && this.materialQuality !== 'smooth') {
+      return this.themeDark ? '#24FFFFFF' : '#12000000';
+    }
+    return Tokens.surface2;
+  }
+
+  @Builder
+  commentBarBackdrop() {
+    Row()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Mat.barBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.barEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .systemMaterial(Mat.barMaterial(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .hitTestBehavior(HitTestMode.None)
+  }
 
   aboutToAppear(): void {
     this.title = this.param.title ?? '';
@@ -1431,7 +1458,7 @@ export struct ArticleDetailPage {
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(Tokens.surface2)
+          .backgroundColor(this.commentInputFieldBg())
           .onClick(() => {
             Haptics.tick();
             this.subEmoteOpen = !this.subEmoteOpen;
@@ -1445,7 +1472,7 @@ export struct ArticleDetailPage {
           .width(34)
           .height(34)
           .borderRadius(17)
-          .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+          .backgroundColor(this.subReplyPics.length > 0 ? Tokens.accentSoft : this.commentInputFieldBg())
           .onClick(() => {
             Haptics.tap();
             void this.pickArticleSubCommentPics();
@@ -1463,7 +1490,7 @@ export struct ArticleDetailPage {
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
             .placeholderFont({ size: Tokens.fsBody })
-            .backgroundColor(Tokens.surface2)
+            .backgroundColor(this.commentInputFieldBg())
             .borderRadius(18)
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
             .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
@@ -1488,7 +1515,7 @@ export struct ArticleDetailPage {
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 14 })
-      .backgroundColor(Tokens.bg)
+      .backgroundColor((!this.hdsOn || this.materialQuality === 'smooth') ? Tokens.bg : Color.Transparent)
       .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
     }
     .width('100%')
@@ -1529,7 +1556,8 @@ export struct ArticleDetailPage {
           .layoutWeight(1)
           .width('100%')
         } else {
-          Scroll() {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Scroll() {
             Column({ space: 14 }) {
               Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
               if (this.title !== '') {
@@ -1960,110 +1988,158 @@ export struct ArticleDetailPage {
                 .width('100%')
               }
 
-              Blank().height(this.bottomInset + 20)
+              Blank().height(this.commentOid !== '' ? (this.resolvedCommentBarHeight() + 18) : (this.bottomInset + 20))
             }
             .width('100%')
             .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
             .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 6 })
           }
-          .layoutWeight(1)
           .width('100%')
+          .height('100%')
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
 
           if (this.commentOid !== '') {
-            Column({ space: 6 }) {
-              CommentPicStrip({
-                pics: this.commentPics,
-                uploading: this.commentUploading,
-                onRemove: (idx: number) => {
-                  const next: UploadedDynPic[] = this.commentPics.slice();
-                  next.splice(idx, 1);
-                  this.commentPics = next;
-                },
-                onAddMore: () => {
-                  void this.pickArticleCommentPics();
+            // 专栏底部悬浮评论操作条（底层 Tabs BarPosition.End 激活 API 26 原生 Mat.bar 光感折射，滚动内容自底部通透穿透）
+            Stack({ alignContent: Alignment.TopStart }) {
+              Tabs({ barPosition: BarPosition.End, barModifier: this.commentBarModifier }) {
+                TabContent() {
+                  Column()
+                    .width('100%')
+                    .height('100%')
+                    .backgroundColor(Color.Transparent)
+                    .hitTestBehavior(HitTestMode.None)
                 }
-              })
-              if (this.emoteOpen) {
-                EmotePickerBar({
-                  onPick: (tok: string) => {
-                    this.commentDraft = this.commentDraft + tok;
-                  }
-                })
+                .tabBar(this.commentBarBackdrop())
               }
-              Row({ space: 8 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.face_smiling'))
-                    .fontSize(18)
-                    .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(17)
-                .backgroundColor(Tokens.surface2)
-                .onClick(() => {
-                  Haptics.tick();
-                  this.emoteOpen = !this.emoteOpen;
-                })
+              .vertical(false)
+              .scrollable(false)
+              .barOverlap(true)
+              .barBackgroundColor(Color.Transparent)
+              .barBackgroundBlurStyle(BlurStyle.NONE)
+              .barWidth('100%')
+              .barHeight('100%')
+              .divider(null)
+              .width('100%')
+              .height(this.resolvedCommentBarHeight())
+              .clip(false)
+              .expandSafeArea([], [])
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
 
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.picture_on_square'))
-                    .fontSize(17)
-                    .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(17)
-                .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
-                .onClick(() => {
-                  Haptics.tap();
-                  void this.pickArticleCommentPics();
-                })
+              Column({ space: 0 }) {
+                Row()
+                  .width('100%')
+                  .height(0.5)
+                  .backgroundColor(this.hdsOn && this.materialQuality !== 'smooth'
+                    ? (this.themeDark ? '#26FFFFFF' : '#66FFFFFF')
+                    : Tokens.lineSoft)
+                  .hitTestBehavior(HitTestMode.None)
 
-                TextArea({ text: this.commentDraft, placeholder: '发表友善专栏评论...' })
-                  .layoutWeight(1)
-                  .constraintSize({ minHeight: 36, maxHeight: 108 })
-                  .fontSize(Tokens.fsBody)
-                  .fontColor(Tokens.fg)
-                  .placeholderColor(Tokens.dim2)
-                  .placeholderFont({ size: Tokens.fsBody })
-                  .backgroundColor(Tokens.surface2)
-                  .borderRadius(18)
-                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                  .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-                  .onChange((v: string) => { this.commentDraft = v; })
-                  .onSubmit((enterKey: EnterKeyType) => {
-                    if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
-                      this.submitComment();
+                Column({ space: 6 }) {
+                  CommentPicStrip({
+                    pics: this.commentPics,
+                    uploading: this.commentUploading,
+                    onRemove: (idx: number) => {
+                      const next: UploadedDynPic[] = this.commentPics.slice();
+                      next.splice(idx, 1);
+                      this.commentPics = next;
+                    },
+                    onAddMore: () => {
+                      void this.pickArticleCommentPics();
                     }
                   })
+                  if (this.emoteOpen) {
+                    EmotePickerBar({
+                      onPick: (tok: string) => {
+                        this.commentDraft = this.commentDraft + tok;
+                      }
+                    })
+                  }
+                  Row({ space: 8 }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.face_smiling'))
+                        .fontSize(18)
+                        .fontColor([this.emoteOpen ? Tokens.accent : Tokens.dim])
+                    }
+                    .width(34)
+                    .height(34)
+                    .borderRadius(17)
+                    .backgroundColor(this.commentInputFieldBg())
+                    .onClick(() => {
+                      Haptics.tick();
+                      this.emoteOpen = !this.emoteOpen;
+                    })
 
-                Text('发送')
-                  .fontSize(Tokens.fsCaption)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.accentInk)
-                  .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accent)
-                  .onClick(() => { this.submitComment(); })
+                    Stack({ alignContent: Alignment.Center }) {
+                      SymbolGlyph($r('sys.symbol.picture_on_square'))
+                        .fontSize(17)
+                        .fontColor([(this.commentPics.length > 0 || this.commentUploading) ? Tokens.accent : Tokens.dim])
+                    }
+                    .width(34)
+                    .height(34)
+                    .borderRadius(17)
+                    .backgroundColor(this.commentPics.length > 0 ? Tokens.accentSoft : this.commentInputFieldBg())
+                    .onClick(() => {
+                      Haptics.tap();
+                      void this.pickArticleCommentPics();
+                    })
+
+                    TextArea({ text: this.commentDraft, placeholder: '发表友善专栏评论...' })
+                      .layoutWeight(1)
+                      .constraintSize({ minHeight: 36, maxHeight: 108 })
+                      .fontSize(Tokens.fsBody)
+                      .fontColor(Tokens.fg)
+                      .placeholderColor(Tokens.dim2)
+                      .placeholderFont({ size: Tokens.fsBody })
+                      .backgroundColor(this.commentInputFieldBg())
+                      .borderRadius(18)
+                      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                      .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+                      .onChange((v: string) => { this.commentDraft = v; })
+                      .onSubmit((enterKey: EnterKeyType) => {
+                        if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                          this.submitComment();
+                        }
+                      })
+
+                    Text('发送')
+                      .fontSize(Tokens.fsCaption)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accentInk)
+                      .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accent)
+                      .onClick(() => { this.submitComment(); })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Bottom)
+                  .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Center)
+                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 10 })
               }
               .width('100%')
-              .alignItems(VerticalAlign.Bottom)
-              .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
+              .onAreaChange((_oldArea: Area, newArea: Area) => {
+                const h: number = Number(newArea.height);
+                if (Number.isFinite(h) && h >= 44 && Math.abs(h - this.commentBarMeasuredH) >= 1) {
+                  this.commentBarMeasuredH = h;
+                }
+              })
             }
             .width('100%')
-            .alignItems(HorizontalAlign.Center)
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 8, bottom: this.bottomInset + 10 })
-            .backgroundColor(Tokens.bg)
-            .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+            .backgroundColor(Color.Transparent)
           }
+          }
+          .layoutWeight(1)
+          .width('100%')
         }
         Row().width(0).height(0)
           .bindSheet($$this.subSheetOpen, this.subReplyDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
             this.subSheetOpen = false;
-          }))
+          }, false, true, false, this.glassStrength))
       }
       .width('100%')
       .height('100%')

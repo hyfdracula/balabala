@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import {
   dynLayoutLabel,
@@ -172,6 +173,7 @@ export struct DynamicTabPage {
   private upCenterTimer: number = -1;
   private lastAppliedWinW: number = 390;
   private pendingWinWidthSync: boolean = false;
+  private readonly swipePreviewBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
 
   aboutToAppear(): void {
     this.loggedIn = BiliHttp.hasLoginCookie();
@@ -2074,120 +2076,154 @@ export struct DynamicTabPage {
     }
   }
 
-  /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（支持亮暗双主题与经典实色皮肤；直接切换模式下仅保留边界提示） */
+  @Builder
+  swipePreviewTabBar() {
+    Row() {
+      Row({ space: 8 }) {
+        if (this.dragDirection < 0) {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(13)
+            .fontColor([this.dragArmed
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+
+        if (this.targetIndexForDragDir(this.dragDirection) === 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.wand_and_stars'))
+              .fontSize(14)
+              .fontColor([this.dragArmed ? Tokens.accentInk : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.dragArmed
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Tokens.accentSoft)
+
+          Column({ space: 1 }) {
+            Text('全部动态')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .maxLines(1)
+            Text(this.dragArmed ? '松手切换' : '继续右滑')
+              .fontSize(10)
+              .fontColor(this.dragArmed
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .maxLines(1)
+          }
+          .alignItems(HorizontalAlign.Start)
+        } else if (this.targetIndexForDragDir(this.dragDirection) > 0 &&
+          (this.targetIndexForDragDir(this.dragDirection) - 1) < this.upList.length) {
+          Image(this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].face)
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface2)
+            .border({
+              width: this.dragArmed ? 1.5 : 1,
+              color: this.dragArmed
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Tokens.lineSoft
+            })
+
+          Column({ space: 1 }) {
+            Text(this.upRemarkRev >= 0
+              ? PrefsStore.formatUpName(
+                this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].mid,
+                this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname
+              )
+              : this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname)
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 124 })
+            Text(this.dragArmed ? '松手切换' : (this.dragDirection > 0 ? '下一位 UP' : '上一位 UP'))
+              .fontSize(10)
+              .fontColor(this.dragArmed
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .maxLines(1)
+          }
+          .alignItems(HorizontalAlign.Start)
+        } else {
+          Text(this.dragDirection < 0
+            ? '已在全部动态'
+            : ((this.upHasMore || this.loadingMoreUps) ? '正在加载更多 UP...' : '已是最后一位 UP'))
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .maxLines(1)
+        }
+
+        if (this.dragDirection > 0) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(13)
+            .fontColor([this.dragArmed
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        }
+      }
+      .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(this.dragArmed
+        ? { width: 1.5, color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent }
+        : Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .alignItems(VerticalAlign.Center)
+      .scale({
+        x: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900)),
+        y: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900))
+      })
+      .opacity(Math.min(1, Math.max(0.2, (Math.abs(this.dragOffsetX) - 10) / 30)))
+      .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 14, right: 14 })
+    .justifyContent(this.dragDirection > 0 ? FlexAlign.End : FlexAlign.Start)
+    .alignItems(VerticalAlign.Center)
+    .clip(false)
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  /** 跟手左右滑屏时的边缘液态玻璃目标预览浮标（横向 Tabs BarPosition.End 作用域激活 API 26 原生 ImmersiveMaterial） */
   @Builder
   swipePreviewOverlay() {
     if (this.dragActive && this.dragDirection !== 0 && Math.abs(this.dragOffsetX) >= 12 &&
       (!this.dynSwipeDirectSwitch || this.targetIndexForDragDir(this.dragDirection) < 0)) {
-      Row() {
-        Row({ space: 8 }) {
-          if (this.dragDirection < 0) {
-            SymbolGlyph($r('sys.symbol.chevron_left'))
-              .fontSize(13)
-              .fontColor([this.dragArmed
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Mat.floatingSubIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
-          }
-
-          if (this.targetIndexForDragDir(this.dragDirection) === 0) {
-            Stack({ alignContent: Alignment.Center }) {
-              SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                .fontSize(14)
-                .fontColor([this.dragArmed ? Tokens.accentInk : (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)])
-            }
-            .width(30)
-            .height(30)
-            .borderRadius(15)
-            .backgroundColor(this.dragArmed
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Tokens.accentSoft)
-
-            Column({ space: 1 }) {
-              Text('全部动态')
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Mat.floatingFg(this.hdsOn, false, this.themeDark, this.materialQuality))
-                .maxLines(1)
-              Text(this.dragArmed ? '松手切换' : '继续右滑')
-                .fontSize(10)
-                .fontColor(this.dragArmed
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
-                .maxLines(1)
-            }
-            .alignItems(HorizontalAlign.Start)
-          } else if (this.targetIndexForDragDir(this.dragDirection) > 0 &&
-            (this.targetIndexForDragDir(this.dragDirection) - 1) < this.upList.length) {
-            Image(this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].face)
-              .width(30)
-              .height(30)
-              .borderRadius(15)
-              .objectFit(ImageFit.Cover)
-              .backgroundColor(Tokens.surface2)
-              .border({
-                width: this.dragArmed ? 1.5 : 1,
-                color: this.dragArmed
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Tokens.lineSoft
-              })
-
-            Column({ space: 1 }) {
-              Text(this.upRemarkRev >= 0
-                ? PrefsStore.formatUpName(
-                  this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].mid,
-                  this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname
-                )
-                : this.upList[this.targetIndexForDragDir(this.dragDirection) - 1].uname)
-                .fontSize(Tokens.fsCaption)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Mat.floatingFg(this.hdsOn, false, this.themeDark, this.materialQuality))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 124 })
-              Text(this.dragArmed ? '松手切换' : (this.dragDirection > 0 ? '下一位 UP' : '上一位 UP'))
-                .fontSize(10)
-                .fontColor(this.dragArmed
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
-                .maxLines(1)
-            }
-            .alignItems(HorizontalAlign.Start)
-          } else {
-            Text(this.dragDirection < 0
-              ? '已在全部动态'
-              : ((this.upHasMore || this.loadingMoreUps) ? '正在加载更多 UP...' : '已是最后一位 UP'))
-              .fontSize(Tokens.fsCaption)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality))
-              .maxLines(1)
-          }
-
-          if (this.dragDirection > 0) {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(13)
-              .fontColor([this.dragArmed
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Mat.floatingSubIcon(this.hdsOn, false, this.themeDark, this.materialQuality)])
-          }
+      Tabs({ barPosition: BarPosition.End, barModifier: this.swipePreviewBarModifier }) {
+        TabContent() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
         }
-        .padding({ left: 10, right: 12, top: 8, bottom: 8 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .backgroundEffect(Mat.floatingEffect(this.hdsOn, false, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(this.dragArmed
-          ? { width: 1.5, color: this.accentRev >= 0 ? Tokens.accent : Tokens.accent }
-          : Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength))
-        .shadow(Mat.floatingShadow(this.hdsOn, false, this.themeDark, this.materialQuality))
-        .alignItems(VerticalAlign.Center)
-        .scale({
-          x: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900)),
-          y: this.dragArmed ? 1.03 : (0.94 + Math.min(0.06, Math.abs(this.dragOffsetX) / 900))
-        })
-        .opacity(Math.min(1, Math.max(0.2, (Math.abs(this.dragOffsetX) - 10) / 30)))
+        .tabBar(this.swipePreviewTabBar())
       }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barWidth('100%')
+      .barHeight('100%')
+      .divider(null)
       .width('100%')
-      .padding({ left: 14, right: 14 })
-      .justifyContent(this.dragDirection > 0 ? FlexAlign.End : FlexAlign.Start)
+      .height(72)
+      .clip(false)
+      .expandSafeArea([], [])
+      .backgroundColor(Color.Transparent)
       .hitTestBehavior(HitTestMode.None)
     }
   }
@@ -2712,7 +2748,7 @@ export struct DynamicTabPage {
           this.commentSheetBuilder(),
           Mat.sheetOpts(this.hdsOn, '68%', () => {
             this.commentSheetOpen = false;
-          })
+          }, false, true, false, this.glassStrength)
         )
 
       // 独立 0x0 锚点挂载发动态 / 转发半模态
@@ -2724,7 +2760,7 @@ export struct DynamicTabPage {
           this.composeSheetBuilder(),
           Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
             this.composeSheetOpen = false;
-          })
+          }, false, true, false, this.glassStrength)
         )
     }
     .width('100%')

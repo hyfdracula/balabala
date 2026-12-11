@@ -1,3 +1,4 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { GLASS_STRENGTH_DEFAULT, Mat } from './Mat';
 import { Motion, MOTION_VIVID } from './Motion';
 import { Tokens } from './Tokens';
@@ -23,6 +24,7 @@ export struct GlassToastHost {
   @State private shown: boolean = false;
   @State private iconTick: number = 0;
   private hideTimer: number = -1;
+  private readonly toastBarModifier: CommonModifier = new CommonModifier().clip(false).hitTestBehavior(HitTestMode.None);
 
   aboutToDisappear(): void {
     if (this.hideTimer >= 0) {
@@ -68,36 +70,73 @@ export struct GlassToastHost {
     return Tokens.accent;
   }
 
+  @Builder
+  toastPillTabBar() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row({ space: 8 }) {
+        SymbolGlyph(this.glyphRes())
+          .fontSize(17)
+          .maxFontScale(1.15)
+          .fontColor([this.glyphColor()])
+          .flexShrink(0)
+          .symbolEffect(Motion.bounceEffect(EffectDirection.UP), this.iconTick)
+
+        Text(this.toastText)
+          .fontSize(Tokens.fsBody)
+          .maxFontScale(1.22)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .flexShrink(1)
+      }
+      .constraintSize({ maxWidth: Math.max(220, Math.min(340, this.winWidthVp - 32)) })
+      .padding({ left: 15, right: 17, top: 10, bottom: 10 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .clip(false)
+    .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
   build() {
     Column() {
       Blank()
       if (this.shown && this.toastText !== '') {
-        Row({ space: 8 }) {
-          SymbolGlyph(this.glyphRes())
-            .fontSize(17)
-            .maxFontScale(1.15)
-            .fontColor([this.glyphColor()])
-            .flexShrink(0)
-            .symbolEffect(Motion.bounceEffect(EffectDirection.UP), this.iconTick)
-
-          Text(this.toastText)
-            .fontSize(Tokens.fsBody)
-            .maxFontScale(1.22)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ minWidth: 0 })
-            .flexShrink(1)
+        Tabs({ barPosition: BarPosition.End, barModifier: this.toastBarModifier }) {
+          TabContent() {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(Color.Transparent)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          .tabBar(this.toastPillTabBar())
         }
-        .constraintSize({ maxWidth: Math.max(220, Math.min(340, this.winWidthVp - 32)) })
-        .padding({ left: 15, right: 17, top: 10, bottom: 10 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)
-        .backgroundEffect(Mat.glassEffect(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
-        .border(Mat.glassRimBorder(this.hdsOn, this.themeDark, this.glassStrength))
-        .shadow(Mat.glassFloatShadow(this.hdsOn, this.themeDark))
-        .alignItems(VerticalAlign.Center)
+        .vertical(false)
+        .scrollable(false)
+        .barOverlap(true)
+        .barBackgroundColor(Color.Transparent)
+        .barBackgroundBlurStyle(BlurStyle.NONE)
+        .barWidth('100%')
+        .barHeight('100%')
+        .divider(null)
+        .width('100%')
+        .height(84)
+        .clip(false)
+        .expandSafeArea([], [])
+        .backgroundColor(Color.Transparent)
+        .hitTestBehavior(HitTestMode.None)
         .margin({ bottom: this.bottomInset + 96 })
         .transition(
           TransitionEffect.asymmetric(

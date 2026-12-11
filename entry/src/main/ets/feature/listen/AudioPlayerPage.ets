@@ -1,7 +1,8 @@
+import { CommonModifier } from '@kit.ArkUI';
 import { resolvePagePad } from '../../common/Adaptive';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { Motion, MOTION_VIVID } from '../../common/Motion';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -80,6 +81,7 @@ export struct AudioPlayerPage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
@@ -105,6 +107,40 @@ export struct AudioPlayerPage {
   @State private newPlaylistDraft: string = '';
 
   private lyricScroller: Scroller = new Scroller();
+  private readonly topBarModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly segBarModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly transportRowModifier: CommonModifier = new CommonModifier().clip(false);
+  private readonly utilRowModifier: CommonModifier = new CommonModifier().clip(false);
+
+  private capsuleBg(active: boolean): ResourceColor {
+    if (Mat.useNativeGlass(this.hdsOn, true, this.materialQuality)) {
+      return Color.Transparent;
+    }
+    if (active) {
+      return this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft;
+    }
+    return Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality);
+  }
+
+  private actionSheetOptions(): SheetOptions {
+    const opts: SheetOptions = Mat.sheetOpts(
+      this.hdsOn,
+      this.sheetKind === 'queue' ? SheetSize.MEDIUM : SheetSize.FIT_CONTENT,
+      () => {
+        this.sheetOpen = false;
+      },
+      false,
+      true,
+      false,
+      this.glassStrength
+    );
+    if (this.sheetKind === 'queue') {
+      opts.detents = [SheetSize.MEDIUM, SheetSize.LARGE];
+    } else {
+      opts.detents = [SheetSize.FIT_CONTENT];
+    }
+    return opts;
+  }
 
   aboutToAppear(): void {
     this.syncManagerData();
@@ -291,19 +327,23 @@ export struct AudioPlayerPage {
   }
 
   @Builder
-  topHeaderBar() {
+  topHeaderBarInner() {
     Row({ space: 10 }) {
       // 左：收起全屏音频页
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.chevron_down'))
           .fontSize(20)
-          .fontColor([Tokens.fg])
+          .maxFontScale(1.15)
+          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
       }
       .width(38)
       .height(38)
       .borderRadius(19)
-      .backgroundColor(Tokens.surface2)
-      .border({ width: 0.6, color: Tokens.line })
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         Haptics.soft();
@@ -314,22 +354,30 @@ export struct AudioPlayerPage {
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.music_fill'))
           .fontSize(13)
+          .maxFontScale(1.15)
           .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
         Text(this.audioQualityLabel)
           .fontSize(12)
+          .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
+          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
         if (!this.audioIsLive) {
           SymbolGlyph($r('sys.symbol.chevron_down'))
             .fontSize(10)
-            .fontColor([Tokens.dim])
+            .maxFontScale(1.15)
+            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
         }
       }
-      .height(32)
+      .height(34)
       .padding({ left: 12, right: 12 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(Tokens.surface2)
-      .border({ width: 0.6, color: Tokens.line })
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         if (!this.audioIsLive) {
@@ -343,22 +391,80 @@ export struct AudioPlayerPage {
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.play_video'))
           .fontSize(15)
+          .maxFontScale(1.15)
           .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
         Text('看视频')
           .fontSize(12.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
       }
       .height(34)
       .padding({ left: 12, right: 13 })
       .borderRadius(Tokens.rPill)
-      .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+      .backgroundColor(this.capsuleBg(true))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .alignItems(VerticalAlign.Center)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         this.jumpToVideo();
       })
     }
     .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  topHeaderBar() {
+    Tabs({ barPosition: BarPosition.End, barModifier: this.topBarModifier }) {
+      TabContent() {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Color.Transparent)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .tabBar(this.topHeaderBarInner())
+    }
+    .vertical(false)
+    .scrollable(false)
+    .barOverlap(true)
+    .barBackgroundColor(Color.Transparent)
+    .barBackgroundBlurStyle(BlurStyle.NONE)
+    .barWidth('100%')
+    .barHeight('100%')
+    .divider(null)
+    .width('100%')
+    .height(44)
+    .clip(false)
+    .expandSafeArea([], [])
+    .backgroundColor(Color.Transparent)
+  }
+
+  @Builder
+  phoneViewSegmentTabBar() {
+    Row() {
+      SlidingSegment({
+        options: PHONE_VIEW_TABS,
+        selected: this.phoneTab,
+        compact: true,
+        floatingGlass: true,
+        inMaterialScope: true,
+        capsuleWidth: 210,
+        equalWidth: true,
+        onSelect: (id: string) => {
+          this.phoneTab = id;
+        }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -707,6 +813,281 @@ export struct AudioPlayerPage {
   }
 
   @Builder
+  transportMainRowInner() {
+    Row() {
+      Column({ space: 1.5 }) {
+        SymbolGlyph(this.audioLoopMode === 'random'
+          ? $r('sys.symbol.arrow_left_arrow_right')
+          : $r('sys.symbol.arrow_clockwise'))
+          .fontSize(18)
+          .maxFontScale(1.15)
+          .fontColor([this.audioLoopMode === 'single'
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        Text(this.audioLoopMode === 'single' ? '单曲' : (this.audioLoopMode === 'random' ? '随机' : '循环'))
+          .fontSize(9.5)
+          .maxFontScale(1.1)
+          .maxLines(1)
+          .fontColor(this.audioLoopMode === 'single'
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      }
+      .width(46)
+      .height(46)
+      .borderRadius(23)
+      .backgroundColor(this.capsuleBg(this.audioLoopMode === 'single'))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .onClick(() => {
+        Haptics.tick();
+        const nextMode: string = AudioPlayerManager.shared().cycleLoopMode();
+        Toast.info(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
+      })
+
+      Blank()
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.backward_end_fill'))
+          .fontSize(22)
+          .maxFontScale(1.15)
+          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+      }
+      .width(48)
+      .height(48)
+      .borderRadius(24)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .onClick(() => {
+        Haptics.tap();
+        void AudioPlayerManager.shared().playPrevious();
+      })
+
+      Blank()
+
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.audioBuffering) {
+          LoadingProgress()
+            .width(28)
+            .height(28)
+            .color(Tokens.accentInk)
+        } else {
+          SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+            .fontSize(28)
+            .maxFontScale(1.15)
+            .fontColor([Tokens.accentInk])
+        }
+      }
+      .width(64)
+      .height(64)
+      .borderRadius(32)
+      .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+      .shadow({
+        radius: 18,
+        color: this.accentRev >= 0 ? Tokens.accentGlow : Tokens.accentGlow,
+        offsetX: 0,
+        offsetY: 6
+      })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        Haptics.tap();
+        AudioPlayerManager.shared().togglePlayPause();
+      })
+
+      Blank()
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.forward_end_fill'))
+          .fontSize(22)
+          .maxFontScale(1.15)
+          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+      }
+      .width(48)
+      .height(48)
+      .borderRadius(24)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .onClick(() => {
+        Haptics.tap();
+        void AudioPlayerManager.shared().playNext(false);
+      })
+
+      Blank()
+
+      Column({ space: 1.5 }) {
+        SymbolGlyph($r('sys.symbol.list_bullet'))
+          .fontSize(18)
+          .maxFontScale(1.15)
+          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        Text(String(this.queueList.length))
+          .fontSize(9.5)
+          .maxFontScale(1.1)
+          .maxLines(1)
+          .fontColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      }
+      .width(46)
+      .height(46)
+      .borderRadius(23)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .onClick(() => {
+        if (this.isSplitLayout()) {
+          this.splitTab = 'queue';
+        } else {
+          this.openSheet('queue');
+        }
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  transportUtilRowInner() {
+    Row({ space: 8 }) {
+      if (!this.audioIsLive) {
+        Row({ space: 4 }) {
+          Text(this.speedLabel())
+            .fontSize(12)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .fontWeight(this.audioSpeed !== 1.0 ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.audioSpeed !== 1.0
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        }
+        .height(34)
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.capsuleBg(this.audioSpeed !== 1.0))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          this.openSheet('speed');
+        })
+      }
+
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.clock'))
+          .fontSize(13)
+          .maxFontScale(1.15)
+          .fontColor([this.audioSleepMode !== 0
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        Text(this.sleepShortLabel())
+          .fontSize(12)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(this.audioSleepMode !== 0 ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.audioSleepMode !== 0
+            ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      }
+      .height(34)
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(this.capsuleBg(this.audioSleepMode !== 0))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.openSheet('sleep');
+      })
+
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.plus'))
+          .fontSize(13)
+          .maxFontScale(1.15)
+          .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+        Text('加歌单')
+          .fontSize(12)
+          .maxFontScale(1.15)
+          .maxLines(1)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      }
+      .height(34)
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+      .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+      .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        this.openSheet('playlist');
+      })
+
+      if (!this.audioIsLive) {
+        Row({ space: 4 }) {
+          SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+            .fontSize(13)
+            .maxFontScale(1.15)
+            .fontColor([this.liked
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          Text(this.liked ? '已赞' : '点赞')
+            .fontSize(12)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .fontWeight(this.liked ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.liked
+              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+              : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        }
+        .height(34)
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(this.capsuleBg(this.liked))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+        .onClick(() => {
+          void this.handleLikeCurrent();
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
   transportBlock() {
     Column({ space: 12 }) {
       if (this.audioError !== '') {
@@ -788,197 +1169,55 @@ export struct AudioPlayerPage {
         .padding({ top: 6, bottom: 6 })
       }
 
-      // 主播控五键：循环 / 上一首 / 播放暂停 / 下一首 / 队列
-      Row() {
-        Column({ space: 2 }) {
-          SymbolGlyph(this.audioLoopMode === 'random'
-            ? $r('sys.symbol.arrow_left_arrow_right')
-            : $r('sys.symbol.arrow_clockwise'))
-            .fontSize(20)
-            .fontColor([this.audioLoopMode === 'single'
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Tokens.fg])
-          Text(this.audioLoopMode === 'single' ? '单曲' : (this.audioLoopMode === 'random' ? '随机' : '循环'))
-            .fontSize(10)
-            .fontColor(this.audioLoopMode === 'single' ? Tokens.accent : Tokens.dim)
+      // 主播控五键：循环 / 上一首 / 播放暂停 / 下一首 / 队列（独立 Tabs BarPosition.End 作用域激活原生液态玻璃）
+      Tabs({ barPosition: BarPosition.End, barModifier: this.transportRowModifier }) {
+        TabContent() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
         }
-        .width(46)
-        .height(46)
-        .justifyContent(FlexAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .onClick(() => {
-          Haptics.tick();
-          const nextMode: string = AudioPlayerManager.shared().cycleLoopMode();
-          Toast.info(nextMode === 'single' ? '单曲循环' : (nextMode === 'random' ? '随机播放' : '列表循环'));
-        })
-
-        Blank()
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.backward_end_fill'))
-            .fontSize(26)
-            .fontColor([Tokens.fg])
-        }
-        .width(48)
-        .height(48)
-        .borderRadius(24)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .onClick(() => {
-          Haptics.tap();
-          void AudioPlayerManager.shared().playPrevious();
-        })
-
-        Blank()
-
-        Stack({ alignContent: Alignment.Center }) {
-          if (this.audioBuffering) {
-            LoadingProgress()
-              .width(28)
-              .height(28)
-              .color(Tokens.accentInk)
-          } else {
-            SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-              .fontSize(28)
-              .fontColor([Tokens.accentInk])
-          }
-        }
-        .width(64)
-        .height(64)
-        .borderRadius(32)
-        .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-        .shadow({
-          radius: 18,
-          color: this.accentRev >= 0 ? Tokens.accentGlow : Tokens.accentGlow,
-          offsetX: 0,
-          offsetY: 6
-        })
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-        .onClick(() => {
-          Haptics.tap();
-          AudioPlayerManager.shared().togglePlayPause();
-        })
-
-        Blank()
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.forward_end_fill'))
-            .fontSize(26)
-            .fontColor([Tokens.fg])
-        }
-        .width(48)
-        .height(48)
-        .borderRadius(24)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .onClick(() => {
-          Haptics.tap();
-          void AudioPlayerManager.shared().playNext(false);
-        })
-
-        Blank()
-
-        Column({ space: 2 }) {
-          SymbolGlyph($r('sys.symbol.list_bullet'))
-            .fontSize(20)
-            .fontColor([Tokens.fg])
-          Text(String(this.queueList.length))
-            .fontSize(10)
-            .fontColor(Tokens.dim)
-        }
-        .width(46)
-        .height(46)
-        .justifyContent(FlexAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-        .onClick(() => {
-          if (this.isSplitLayout()) {
-            this.splitTab = 'queue';
-          } else {
-            this.openSheet('queue');
-          }
-        })
+        .tabBar(this.transportMainRowInner())
       }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barWidth('100%')
+      .barHeight('100%')
+      .divider(null)
       .width('100%')
-      .alignItems(VerticalAlign.Center)
+      .height(72)
+      .clip(false)
+      .expandSafeArea([], [])
+      .backgroundColor(Color.Transparent)
 
       // 底部工具胶囊行（倍速 · 定时 · 加歌单 · 点赞）
-      Row({ space: 8 }) {
-        if (!this.audioIsLive) {
-          Row({ space: 4 }) {
-            Text(this.speedLabel())
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.audioSpeed !== 1.0 ? Tokens.accent : Tokens.fg)
-          }
-          .height(34)
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.audioSpeed !== 1.0 ? Tokens.accentSoft : Tokens.surface2)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            this.openSheet('speed');
-          })
+      Tabs({ barPosition: BarPosition.End, barModifier: this.utilRowModifier }) {
+        TabContent() {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .hitTestBehavior(HitTestMode.None)
         }
-
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.clock'))
-            .fontSize(13)
-            .fontColor([this.audioSleepMode !== 0 ? Tokens.accent : Tokens.fg])
-          Text(this.sleepShortLabel())
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.audioSleepMode !== 0 ? Tokens.accent : Tokens.fg)
-        }
-        .height(34)
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(this.audioSleepMode !== 0 ? Tokens.accentSoft : Tokens.surface2)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-        .onClick(() => {
-          this.openSheet('sleep');
-        })
-
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(13)
-            .fontColor([Tokens.fg])
-          Text('加歌单')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.fg)
-        }
-        .height(34)
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-        .onClick(() => {
-          this.openSheet('playlist');
-        })
-
-        if (!this.audioIsLive) {
-          Row({ space: 4 }) {
-            SymbolGlyph(this.liked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-              .fontSize(13)
-              .fontColor([this.liked ? Tokens.accent : Tokens.fg])
-            Text(this.liked ? '已赞' : '点赞')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.liked ? Tokens.accent : Tokens.fg)
-          }
-          .height(34)
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(this.liked ? Tokens.accentSoft : Tokens.surface2)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            void this.handleLikeCurrent();
-          })
-        }
+        .tabBar(this.transportUtilRowInner())
       }
+      .vertical(false)
+      .scrollable(false)
+      .barOverlap(true)
+      .barBackgroundColor(Color.Transparent)
+      .barBackgroundBlurStyle(BlurStyle.NONE)
+      .barWidth('100%')
+      .barHeight('100%')
+      .divider(null)
       .width('100%')
+      .height(42)
+      .clip(false)
+      .expandSafeArea([], [])
+      .backgroundColor(Color.Transparent)
     }
     .width('100%')
   }
@@ -1237,16 +1476,29 @@ export struct AudioPlayerPage {
         } else {
           // 手机竖屏：唱片 / 歌词 / 章节三视图切换 + 底部播控
           Row() {
-            SlidingSegment({
-              options: PHONE_VIEW_TABS,
-              selected: this.phoneTab,
-              compact: true,
-              capsuleWidth: 210,
-              equalWidth: true,
-              onSelect: (id: string) => {
-                this.phoneTab = id;
+            Tabs({ barPosition: BarPosition.End, barModifier: this.segBarModifier }) {
+              TabContent() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor(Color.Transparent)
+                  .hitTestBehavior(HitTestMode.None)
               }
-            })
+              .tabBar(this.phoneViewSegmentTabBar())
+            }
+            .vertical(false)
+            .scrollable(false)
+            .barOverlap(true)
+            .barBackgroundColor(Color.Transparent)
+            .barBackgroundBlurStyle(BlurStyle.NONE)
+            .barWidth('100%')
+            .barHeight('100%')
+            .divider(null)
+            .width(226)
+            .height(44)
+            .clip(false)
+            .expandSafeArea([], [])
+            .backgroundColor(Color.Transparent)
           }
           .width('100%')
           .justifyContent(FlexAlign.Center)
@@ -1275,19 +1527,11 @@ export struct AudioPlayerPage {
         bottom: Math.max(18, this.bottomInset + 14)
       })
 
-      // 独立 0x0 锚点承载队列 / 音质 / 倍速 / 定时 / 加歌单半模态弹窗
+      // 独立 0x0 锚点承载队列 / 音质 / 倍速 / 定时 / 加歌单半模态弹窗（同步联动原生液态玻璃与全局光感强度）
       Row()
         .width(0)
         .height(0)
-        .bindSheet($$this.sheetOpen, this.actionSheetBuilder(), {
-          detents: this.sheetKind === 'queue' ? [SheetSize.MEDIUM, SheetSize.LARGE] : [SheetSize.FIT_CONTENT],
-          backgroundColor: Tokens.surface,
-          showClose: false,
-          dragBar: true,
-          onDisappear: () => {
-            this.sheetOpen = false;
-          }
-        })
+        .bindSheet($$this.sheetOpen, this.actionSheetBuilder(), this.actionSheetOptions())
     }
     .width('100%')
     .height('100%')

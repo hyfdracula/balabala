@@ -449,15 +449,19 @@ export class Mat {
   }
 
   static bar(dark: boolean = Tokens.isDark, quality: string = '', strength?: number): uiMaterial.Material {
-    Mat.syncCache(dark, quality, strength);
+    const q: string = Mat.syncCache(dark, quality, strength);
     if (Mat.barCache === undefined) {
       const s: number = Mat.resolveGlassStrength(strength);
       const t: number = s / 100;
+      const isSoft: boolean = q === 'soft';
+      const style: uiMaterial.ImmersiveStyle = (s >= 75 && !isSoft)
+        ? uiMaterial.ImmersiveStyle.THIN
+        : (s >= 25 ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THICK);
       const alpha: number = dark
-        ? (0xC4 - t * (0xC4 - 0x7A))
-        : (0xD6 - t * (0xD6 - 0x94));
+        ? (0xC4 - t * (0xC4 - (isSoft ? 0x8A : 0x7A)))
+        : (0xD6 - t * (0xD6 - (isSoft ? 0xA4 : 0x94)));
       Mat.barCache = Mat.make(
-        uiMaterial.ImmersiveStyle.REGULAR,
+        style,
         '#' + Mat.hexAlpha(alpha) + (dark ? '121620' : 'FFFFFF'),
         false,
         false,
@@ -466,6 +470,53 @@ export class Mat {
       );
     }
     return Mat.barCache as uiMaterial.Material;
+  }
+
+  /** 底部悬浮输入栏/操作条原生沉浸光感材质（经典实色皮肤与流畅档严格返回 Material.empty） */
+  static barMaterial(
+    on: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): uiMaterial.Material {
+    if (!Mat.useNativeGlass(on, inScope, quality)) {
+      return uiMaterial.Material.empty;
+    }
+    return Mat.bar(dark, quality, strength);
+  }
+
+  /** 底部悬浮输入栏/操作条底色：原生沉浸光感与非原生模糊态透明，经典实色与流畅档安全回退高对比实底（兼容 AMOLED 纯黑） */
+  static barBg(on: boolean, inScope: boolean = true, dark: boolean = Tokens.isDark, quality: string = ''): ResourceColor {
+    if (Mat.useNativeGlass(on, inScope, quality)) {
+      return Color.Transparent;
+    }
+    if (!on) {
+      return dark ? (Tokens.pureBlackDark ? '#000000' : '#0B0D12') : '#F4F6F9';
+    }
+    const q: string = Mat.resolveQuality(quality);
+    if (q === 'smooth') {
+      return dark ? (Tokens.pureBlackDark ? '#0E1016' : '#171B24') : '#FFFFFF';
+    }
+    return Color.Transparent;
+  }
+
+  /** 底部悬浮输入栏/操作条模糊回退：原生沉浸光感、经典实色或流畅档均关闭离屏模糊，仅非原生设备沉浸态启用 Rosen 模糊 */
+  static barEffect(
+    on: boolean,
+    inScope: boolean = true,
+    dark: boolean = Tokens.isDark,
+    quality: string = '',
+    strength?: number
+  ): BackgroundEffectOptions | undefined {
+    if (Mat.useNativeGlass(on, inScope, quality) || !on) {
+      return undefined;
+    }
+    const q: string = Mat.resolveQuality(quality);
+    if (q === 'smooth') {
+      return undefined;
+    }
+    return Mat.glassEffect(true, true, dark, q, strength);
   }
 
   /** 当前悬浮胶囊/圆钮/底栏是否启用原生随底色自动变深反色（需原生沉浸光感开启、非低算力档且全局光感强度 ≥ 60%） */
