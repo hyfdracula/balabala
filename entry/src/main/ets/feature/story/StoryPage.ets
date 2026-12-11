@@ -1,16 +1,30 @@
 import { image } from '@kit.ImageKit';
 import { BREAKPOINT_SM_END, isSquareOrWideScreen } from '../../common/Adaptive';
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
-import { AiCommentTagBadge, AiContentLabel, ContentNoticeKind, StoryAiNoticePill } from '../../common/AiContentLabel';
+import {
+  AiCommentTagBadge,
+  AiContentLabel,
+  ContentNoticeKind,
+  StoryAiNoticePill
+} from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
-import { CommentImageStrip, CommentPicStrip, pickAndUploadCommentPics } from '../../common/CommentPicHelper';
+import {
+  CommentImageStrip,
+  CommentPicStrip,
+  pickAndUploadCommentPics
+} from '../../common/CommentPicHelper';
 import { DiagLog } from '../../common/DiagLog';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroPlayerHandler, HeroRectVp, HeroSearchSnapshot, HeroTransition } from '../../common/HeroTransition';
+import {
+  HeroPlayerHandler,
+  HeroRectVp,
+  HeroSearchSnapshot,
+  HeroTransition
+} from '../../common/HeroTransition';
 import { InAppPipManager } from '../../common/InAppPip';
 import { KeyboardShortcuts } from '../../common/KeyboardShortcuts';
 import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
@@ -22,7 +36,6 @@ import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
-  AccountProfile,
   CommentItem,
   CommentJumpLink,
   DanmakuItem,
@@ -50,19 +63,19 @@ import {
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine } from '../../core/filter/HomeFilterEngine';
-import { avToBv } from '../../core/net/Md5';
 import { NetUtil } from '../../core/net/NetUtil';
-import { AvPlayerController, computeVideoRenderBox, VideoRenderBox } from '../../core/player/AvPlayerController';
+import {
+  AvPlayerController,
+  computeVideoRenderBox,
+  VideoRenderBox
+} from '../../core/player/AvPlayerController';
 import { PlayPreloadCache, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
   VR_FOV_DEFAULT,
-  VR_PROJ_DUAL_EYE,
-  VR_PROJ_PLANET,
   VR_PROJ_SPHERE,
   VrController,
   vrProjectionLabel
 } from '../../core/player/VrController';
-import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyFavDeltaToFolders,
@@ -72,207 +85,7 @@ import {
   mergeFavFolderCovers,
   PlayerFavPickSheetView
 } from '../player/PlayerMediaSheets';
-
-const STORY_SPEEDS: number[] = [1.0, 1.5, 2.0, 3.0];
-const STORY_TWO_FINGER_HOLD_MS: number = 450;
-const STORY_TWO_FINGER_MAX_MOVE_VP: number = 18;
-const STORY_TWO_FINGER_MAX_PINCH_DELTA_VP: number = 12;
-const STORY_TWO_FINGER_SUPPRESS_MS: number = 320;
-
-function storyQualityLabel(qn: number): string {
-  if (qn >= 127) {
-    return '8K';
-  }
-  if (qn === 126) {
-    return '杜比';
-  }
-  if (qn === 125) {
-    return 'HDR';
-  }
-  if (qn === 120) {
-    return '4K';
-  }
-  if (qn === 116) {
-    return '1080P60';
-  }
-  if (qn === 112) {
-    return '1080P+';
-  }
-  if (qn === 80) {
-    return '1080P';
-  }
-  if (qn === 64) {
-    return '720P';
-  }
-  if (qn === 32) {
-    return '480P';
-  }
-  if (qn === 16) {
-    return '360P';
-  }
-  return '自动';
-}
-
-interface StoryQualityOption {
-  qn: number;
-  label: string;
-}
-
-interface StoryHeartBurst {
-  id: number;
-  x: number;
-  y: number;
-  angle: number;
-  flying: boolean;
-}
-
-interface StoryPlayerSlot {
-  itemId: string;
-  idx: number;
-  surfaceId: string;
-  ctrl: AvPlayerController;
-  loadSeq: number;
-  loadState: string; // 'idle' | 'loading' | 'prepared' | 'playing' | 'paused' | 'error'
-  wantPlay: boolean;
-  firstFrameReady: boolean;
-  preparedReady: boolean;
-  isHdr: boolean;
-  bvid: string;
-  cid: number;
-  videoW: number;
-  videoH: number;
-  durationMs: number;
-  currentMs: number;
-  currentQuality: number;
-  acceptQualities: number[];
-  errorMsg: string;
-  is360: boolean;
-  is360Checked: boolean;
-  vrActive: boolean;
-  vrUserDisabled: boolean;
-  vrVideoSurfaceId: string;
-  vrCtrl: VrController | null;
-}
-
-/** LazyForEach 专用数据源：增量 append 仅发 onDataAdd，绝不打断正在播放的当前滑块 XComponent */
-class StoryFeedDataSource implements IDataSource {
-  private listeners: DataChangeListener[] = [];
-  private list: VideoCardItem[] = [];
-
-  totalCount(): number {
-    return this.list.length;
-  }
-
-  getData(index: number): VideoCardItem {
-    return this.list[index];
-  }
-
-  setInitial(items: VideoCardItem[]): void {
-    this.list = items.slice();
-    for (let i = 0; i < this.listeners.length; i++) {
-      this.listeners[i].onDataReloaded();
-    }
-  }
-
-  appendItems(added: VideoCardItem[]): void {
-    if (added.length === 0) {
-      return;
-    }
-    const startIdx: number = this.list.length;
-    for (let i = 0; i < added.length; i++) {
-      this.list.push(added[i]);
-    }
-    for (let i = 0; i < this.listeners.length; i++) {
-      for (let j = 0; j < added.length; j++) {
-        this.listeners[i].onDataAdd(startIdx + j);
-      }
-    }
-  }
-
-  registerDataChangeListener(listener: DataChangeListener): void {
-    if (this.listeners.indexOf(listener) < 0) {
-      this.listeners.push(listener);
-    }
-  }
-
-  unregisterDataChangeListener(listener: DataChangeListener): void {
-    const pos: number = this.listeners.indexOf(listener);
-    if (pos >= 0) {
-      this.listeners.splice(pos, 1);
-    }
-  }
-}
-
-/** 单条 Story 视频独立硬件 Surface：配合 Swiper LazyForEach + cachedCount(1) 实现下一条后台 prepared 预加载与 360° 全景零拷贝热切换 */
-@Component
-struct StorySlideSurface {
-  itemId: string = '';
-  slideIndex: number = 0;
-  @Prop renderW: number = 390;
-  @Prop renderH: number = 844;
-  @Prop hdrActive: boolean = false;
-  @Prop vrActive: boolean = false;
-  onSurfaceLoaded: (idx: number, itemId: string, surfaceId: string) => void = () => {};
-  onNormalSurfaceDetached: (itemId: string, surfaceId: string) => void = () => {};
-  onVrSurfaceLoaded: (idx: number, itemId: string, videoSurfaceId: string, vrCtrl: VrController) => void = () => {};
-  onVrSurfaceDetached: (itemId: string, videoSurfaceId: string) => void = () => {};
-  onVrInitFailed: (itemId: string) => void = () => {};
-  onSlideDisappeared: (itemId: string) => void = () => {};
-  private xCtrl: XComponentController = new XComponentController();
-  private slideVrCtrl: VrController = new VrController();
-  private lastNormalSid: string = '';
-  private disappearedNotified: boolean = false;
-
-  aboutToDisappear(): void {
-    this.slideVrCtrl.detach();
-    if (!this.disappearedNotified) {
-      this.disappearedNotified = true;
-      this.onSlideDisappeared(this.itemId);
-    }
-  }
-
-  build() {
-    if (this.vrActive) {
-      VrSurfaceView({
-        surfaceKey: 'story_vr_' + this.itemId,
-        vrCtrl: this.slideVrCtrl,
-        hdrActive: this.hdrActive,
-        onVideoSurfaceReady: (vSid: string, _dSid: string) => {
-          this.disappearedNotified = false;
-          this.onVrSurfaceLoaded(this.slideIndex, this.itemId, vSid, this.slideVrCtrl);
-        },
-        onVideoSurfaceDestroyed: (vSid: string) => {
-          this.onVrSurfaceDetached(this.itemId, vSid);
-        },
-        onVrInitFailed: () => {
-          this.onVrInitFailed(this.itemId);
-        }
-      })
-        .width('100%')
-        .height('100%')
-    } else {
-      XComponent({
-        id: 'story_xc_' + this.itemId,
-        type: XComponentType.SURFACE,
-        controller: this.xCtrl
-      })
-        .width(this.renderW)
-        .height(this.renderH)
-        .hdrBrightness(this.hdrActive ? 1.0 : 0.0)
-        .onLoad(() => {
-          this.disappearedNotified = false;
-          const sid: string = this.xCtrl.getXComponentSurfaceId();
-          this.lastNormalSid = sid;
-          this.onSurfaceLoaded(this.slideIndex, this.itemId, sid);
-        })
-        .onDestroy(() => {
-          const oldSid: string = this.lastNormalSid;
-          this.lastNormalSid = '';
-          this.onNormalSurfaceDetached(this.itemId, oldSid);
-        })
-    }
-  }
-}
+import { STORY_SPEEDS, STORY_TWO_FINGER_HOLD_MS, STORY_TWO_FINGER_MAX_MOVE_VP, STORY_TWO_FINGER_MAX_PINCH_DELTA_VP, STORY_TWO_FINGER_SUPPRESS_MS, storyQualityLabel, StoryQualityOption, StoryHeartBurst, StoryPlayerSlot, StoryFeedDataSource, StorySlideSurface, storyTouchPointX, storyTouchPointY, storyCollectActiveTouches, storyShouldSkipNextPreload, storyResolveItemBvid, storyEffectiveSlotSurfaceId, storyMarkItemSeen, storyMergeDanmakus, storySpeedUnlockModeNow, storyResolveCurrentUserMid, storyIsLongCommentText, storyCloneCommentWithLike } from './StorySlideAndHelpers';
 
 /**
  * 沉浸式竖屏连刷 Story 模式（官方短视频双级预加载 + 预接力架构）：
@@ -876,42 +689,11 @@ export struct StoryPage {
       Date.now() < this.twoFingerSuppressUntilMs;
   }
 
-  private touchPointX(t: TouchObject): number {
-    return Number.isFinite(t.x) ? t.x : t.windowX;
-  }
+  private touchPointX(t: TouchObject): number { return storyTouchPointX(t); }
 
-  private touchPointY(t: TouchObject): number {
-    return Number.isFinite(t.y) ? t.y : t.windowY;
-  }
+  private touchPointY(t: TouchObject): number { return storyTouchPointY(t); }
 
-  private collectActiveTouches(ev: TouchEvent): TouchObject[] {
-    const out: TouchObject[] = [];
-    if (ev.type === TouchType.Cancel || ev.touches === undefined || ev.touches.length === 0) {
-      return out;
-    }
-    if (ev.type === TouchType.Up) {
-      const liftedIds: Set<number> = new Set<number>();
-      if (ev.changedTouches !== undefined) {
-        for (let i = 0; i < ev.changedTouches.length; i++) {
-          liftedIds.add(ev.changedTouches[i].id);
-        }
-      }
-      for (let i = 0; i < ev.touches.length; i++) {
-        const t: TouchObject = ev.touches[i];
-        if (t.type !== TouchType.Up && t.type !== TouchType.Cancel && !liftedIds.has(t.id)) {
-          out.push(t);
-        }
-      }
-      return out;
-    }
-    for (let i = 0; i < ev.touches.length; i++) {
-      const t: TouchObject = ev.touches[i];
-      if (t.type !== TouchType.Up && t.type !== TouchType.Cancel) {
-        out.push(t);
-      }
-    }
-    return out;
-  }
+  private collectActiveTouches(ev: TouchEvent): TouchObject[] { return storyCollectActiveTouches(ev); }
 
   /**
    * Story 双指长按切换纯净沉浸状态机：
@@ -1136,10 +918,7 @@ export struct StoryPage {
     }
   }
 
-  private shouldSkipNextPreload(): boolean {
-    const cfg: AppSettings = PrefsStore.settings();
-    return NetUtil.isCellular() && (cfg.dataSaverReadMode || cfg.cellularWarn);
-  }
+  private shouldSkipNextPreload(): boolean { return storyShouldSkipNextPreload(); }
 
   private resolveStoryQuality(): number {
     const raw: number = this.sessionQualityOverride > 0
@@ -1183,12 +962,7 @@ export struct StoryPage {
     }
   }
 
-  private resolveItemBvid(item: VideoCardItem): string {
-    if (item.bvid !== '') {
-      return item.bvid;
-    }
-    return item.aid > 0 ? avToBv(item.aid) : '';
-  }
+  private resolveItemBvid(item: VideoCardItem): string { return storyResolveItemBvid(item); }
 
   /**
    * 调度下一条视频预加载：
@@ -1594,9 +1368,7 @@ export struct StoryPage {
     return item !== null && item.is360 === true;
   }
 
-  private effectiveSlotSurfaceId(slot: StoryPlayerSlot): string {
-    return (slot.vrActive && slot.vrVideoSurfaceId !== '') ? slot.vrVideoSurfaceId : slot.surfaceId;
-  }
+  private effectiveSlotSurfaceId(slot: StoryPlayerSlot): string { return storyEffectiveSlotSurfaceId(slot); }
 
   private syncActiveVrUiFromSlot(slot: StoryPlayerSlot | null): void {
     if (slot === null) {
@@ -2436,16 +2208,7 @@ export struct StoryPage {
    * 2. 若目标槽位仍在后台预载中，原地晋升 wantPlay = true，无缝衔接不重复请求；
    * 3. 未命中或手动重试则干净走冷加载；同时调度新 idx+1 预加载与提前补流。
    */
-  private markStoryItemSeen(item: VideoCardItem | null): void {
-    if (item === null) {
-      return;
-    }
-    const key: string = BiliFeedApi.canonicalVideoKey(item);
-    if (key === '') {
-      return;
-    }
-    PrefsStore.markRecentSeen('story', BiliHttp.authIdentityTag(), [key], !PrefsStore.settings().incognitoMode);
-  }
+  private markStoryItemSeen(item: VideoCardItem | null): void { storyMarkItemSeen(item); }
 
   private reportActiveStoryHeartbeat(completed: boolean = false): void {
     const active: StoryPlayerSlot | null = this.activeSlot();
@@ -3093,32 +2856,7 @@ export struct StoryPage {
     this.setStoryDanmakuEnabled(!this.storyDanmakuOn);
   }
 
-  private mergeStoryDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {
-    if (incoming.length === 0) {
-      return existing;
-    }
-    const seen: Set<string> = new Set<string>();
-    const merged: DanmakuItem[] = [];
-    for (let i = 0; i < existing.length; i++) {
-      const it: DanmakuItem = existing[i];
-      if (it.id !== '') {
-        seen.add(it.id);
-      }
-      merged.push(it);
-    }
-    for (let i = 0; i < incoming.length; i++) {
-      const it: DanmakuItem = incoming[i];
-      if (it.id !== '' && seen.has(it.id)) {
-        continue;
-      }
-      if (it.id !== '') {
-        seen.add(it.id);
-      }
-      merged.push(it);
-    }
-    merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
-    return merged;
-  }
+  private mergeStoryDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] { return storyMergeDanmakus(existing, incoming); }
 
   private ensureStoryDanmakuForMs(ms: number, seq: number): void {
     if (!this.storyDanmakuOn || this.currentCid <= 0 || !this.pageActive || seq !== this.sessionSeq) {
@@ -3217,10 +2955,7 @@ export struct StoryPage {
     return true;
   }
 
-  private storySpeedUnlockModeNow(): string {
-    const mode: string = PrefsStore.settings().speedLockUnlockMode;
-    return (mode === 'slide_up' || mode === 'slide_down') ? mode : 'long_press';
-  }
+  private storySpeedUnlockModeNow(): string { return storySpeedUnlockModeNow(); }
 
   private isStorySwipeUnlockActive(): boolean {
     return this.longPressEnteredFromLocked && this.storySpeedUnlockModeNow() !== 'long_press';
@@ -3916,17 +3651,7 @@ export struct StoryPage {
     return Math.max(220, Math.min(340, Math.round(h * 0.46)));
   }
 
-  private resolveCurrentUserMid(): number {
-    const cookieMid: number = BiliHttp.cookieMid();
-    if (cookieMid > 0) {
-      return cookieMid;
-    }
-    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
-    if (cached !== null && cached.isLogin && cached.mid > 0) {
-      return cached.mid;
-    }
-    return 0;
-  }
+  private resolveCurrentUserMid(): number { return storyResolveCurrentUserMid(); }
 
   private storyFavSheetOpts(): SheetOptions {
     const opts: SheetOptions = Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
@@ -4165,21 +3890,7 @@ export struct StoryPage {
     this.openStoryFavPicker(mid, aid, key);
   }
 
-  private isLongCommentText(content: string): boolean {
-    if (content.length >= 160) {
-      return true;
-    }
-    let breaks: number = 0;
-    for (let i = 0; i < content.length; i++) {
-      if (content.charAt(i) === '\n') {
-        breaks += 1;
-        if (breaks >= 5) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
+  private isLongCommentText(content: string): boolean { return storyIsLongCommentText(content); }
 
   private isCommentExpanded(key: string): boolean {
     return this.expandedCommentIds.indexOf(key) >= 0;
@@ -4473,21 +4184,7 @@ export struct StoryPage {
     void this.loadStoryComments(true);
   }
 
-  private cloneStoryCommentWithLike(cur: CommentItem, nextLike: boolean): CommentItem {
-    const delta: number = (cur.isLiked === nextLike) ? 0 : (nextLike ? 1 : -1);
-    return {
-      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-      avatar: cur.avatar, level: cur.level, content: cur.content,
-      likeCount: Math.max(0, cur.likeCount + delta),
-      replyCount: cur.replyCount, isLiked: nextLike, isDisliked: nextLike ? false : cur.isDisliked, ctime: cur.ctime,
-      location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-      subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-      upLiked: cur.upLiked, upReplied: cur.upReplied,
-      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
-      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
-    };
-  }
+  private cloneStoryCommentWithLike(cur: CommentItem, nextLike: boolean): CommentItem { return storyCloneCommentWithLike(cur, nextLike); }
 
   private syncStoryMainAndSubRootLike(rpid: string, nextLike: boolean): void {
     if (this.subRoot !== null && this.subRoot.rpid === rpid) {

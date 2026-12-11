@@ -1,0 +1,3364 @@
+import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import { AppCtx } from '../../common/AppCtx';
+import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
+import {
+  EmptyStateView,
+  FloatingBarSpec,
+  FloatingTextPill,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
+import {
+  CommentImageStrip,
+  CommentPicStrip,
+  pickAndUploadCommentPics
+} from '../../common/CommentPicHelper';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
+import { Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { EmotePickerBar, RichEmoteText } from '../../common/RichEmoteText';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { SubReplyRootBlock } from '../../common/SubReplyRootBlock';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import {
+  ArticleDetailRouteParam,
+  CommentItem,
+  CommentJumpLink,
+  CommentJumpTarget,
+  DynamicDetailRouteParam,
+  DynamicFeedItem,
+  MessageFeedItem,
+  PlayerRouteParam,
+  UpSpaceRouteParam,
+  UploadedDynPic,
+  WhisperChatRouteParam,
+  WhisperSessionItem
+} from '../../common/Types';
+import {
+  BiliUserApi,
+  MessageFeedFetchResult,
+  MessageUnreadBreakdown,
+  UnreadWhisperTarget,
+  WhisperSessionsResult
+} from '../../core/api/BiliUserApi';
+import { BiliVideoApi, CommentThreadResult } from '../../core/api/BiliVideoApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { avToBv, bvToAv } from '../../core/net/Md5';
+import { PlayPreloadCache } from '../../core/player/PlayPreloadCache';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+
+const MSG_TABS: SegmentOption[] = [
+  { id: 'whisper', label: '私信' },
+  { id: 'reply', label: '回复' },
+  { id: 'at', label: '@我' },
+  { id: 'like', label: '点赞' }
+];
+
+interface ResolvedMessageTarget {
+  route: string; // 'player' | 'bangumi' | 'dynamic' | 'article' | 'comment_sheet' | 'none'
+  bvid: string;
+  aid: number;
+  epId: number;
+  seasonId: number;
+  dynId: string;
+  cvId: string;
+  isOpus: boolean;
+  commentJump: CommentJumpTarget | null;
+}
+
+function readUrlQueryParam(url: string, key: string): string {
+  const qIdx: number = url.indexOf('?');
+  if (qIdx < 0) {
+    return '';
+  }
+  const hashIdx: number = url.indexOf('#', qIdx);
+  const query: string = hashIdx >= 0 ? url.substring(qIdx + 1, hashIdx) : url.substring(qIdx + 1);
+  if (query === '') {
+    return '';
+  }
+  const pairs: string[] = query.split('&');
+  for (let i = 0; i < pairs.length; i++) {
+    const eq: number = pairs[i].indexOf('=');
+    if (eq > 0 && pairs[i].substring(0, eq) === key) {
+      const val: string = pairs[i].substring(eq + 1).trim();
+      if (val !== '' && val !== '0') {
+        return val;
+      }
+    }
+  }
+  return '';
+}
+
+function isPureDigits(s: string): boolean {
+  return /^\d+$/.test(s) && s !== '0';
+}
+
+function resolveMessageTarget(m: MessageFeedItem, resolvedUrl: string = ''): ResolvedMessageTarget {
+  const nativeUri: string = (m.nativeUri ?? '').trim();
+  const webUri: string = resolvedUrl !== '' ? resolvedUrl.trim() : (m.uri ?? '').trim();
+  const combined: string = nativeUri + ' ' + webUri;
+
+  const qRoot: string = readUrlQueryParam(nativeUri, 'comment_root_id') || readUrlQueryParam(webUri, 'comment_root_id');
+  const qSub: string = readUrlQueryParam(nativeUri, 'comment_secondary_id') || readUrlQueryParam(webUri, 'comment_secondary_id');
+  const hashMatch = combined.match(/#reply(\d+)/i);
+  const hashRpid: string = hashMatch !== null && hashMatch.length > 1 ? hashMatch[1] : '';
+
+  let detailType: number = 0;
+  let detailOid: string = '';
+  let detailRoot: string = '';
+  let detailSub: string = '';
+  const detailMatch = nativeUri.match(/bilibili:\/\/comment\/detail\/(\d+)\/(\d+)\/(\d+)(?:\/(\d+))?/i);
+  if (detailMatch !== null && detailMatch.length >= 4) {
+    detailType = Number(detailMatch[1]);
+    detailOid = detailMatch[2];
+    detailRoot = detailMatch[3];
+    detailSub = detailMatch.length > 4 && detailMatch[4] !== undefined ? detailMatch[4] : '';
+  }
+
+  const bizId: number = (m.businessId ?? 0) > 0 ? (m.businessId ?? 0) : detailType;
+  const subId: string = (m.subjectId ?? '') !== '' ? (m.subjectId ?? '') : detailOid;
+
+  let bvid: string = m.bvid.trim();
+  if (bvid === '') {
+    const bvMatch = combined.match(/BV1[0-9A-Za-z]{9}/);
+    if (bvMatch !== null && bvMatch.length > 0) {
+      bvid = bvMatch[0];
+    }
+  }
+  let aid: number = 0;
+  const avMatch = combined.match(/(?:\/video\/av|bilibili:\/\/video\/)(\d+)/i);
+  if (avMatch !== null && avMatch.length > 1) {
+    aid = Number(avMatch[1]);
+  }
+  if (aid <= 0 && bvid !== '') {
+    aid = bvToAv(bvid);
+  }
+  if (aid <= 0 && bizId === 1 && isPureDigits(subId)) {
+    const parsedAid: number = Number(subId);
+    if (Number.isFinite(parsedAid) && parsedAid > 0) {
+      aid = Math.floor(parsedAid);
+    }
+  }
+  if (bvid === '' && aid > 0) {
+    bvid = avToBv(aid);
+  }
+
+  let epId: number = 0;
+  const epMatch = combined.match(/(?:\/bangumi\/play\/ep|bilibili:\/\/pgc\/season\/ep\/)(\d+)/i);
+  if (epMatch !== null && epMatch.length > 1) {
+    epId = Number(epMatch[1]);
+  }
+  let seasonId: number = 0;
+  const ssMatch = combined.match(/(?:\/bangumi\/play\/ss|bilibili:\/\/pgc\/season\/)(\d+)/i);
+  if (ssMatch !== null && ssMatch.length > 1) {
+    seasonId = Number(ssMatch[1]);
+  }
+
+  let cvId: string = '';
+  const cvMatch = combined.match(/(?:\/read\/cv|bilibili:\/\/article\/)(\d+)/i);
+  if (cvMatch !== null && cvMatch.length > 1) {
+    cvId = cvMatch[1];
+  } else if (bizId === 12 && isPureDigits(subId)) {
+    cvId = subId;
+  }
+
+  let opusId: string = '';
+  const opusMatch = combined.match(/(?:\/opus\/|bilibili:\/\/opus\/detail\/)(\d+)/i);
+  if (opusMatch !== null && opusMatch.length > 1) {
+    opusId = opusMatch[1];
+  }
+
+  let dynId: string = '';
+  const dynMatch = combined.match(/(?:t\.bilibili\.com\/|m\.bilibili\.com\/dynamic\/|bilibili:\/\/following\/detail\/)(\d+)/i);
+  if (dynMatch !== null && dynMatch.length > 1) {
+    dynId = dynMatch[1];
+  } else if (opusId !== '' && bizId !== 12) {
+    dynId = opusId;
+  } else if (bizId === 17 && isPureDigits(subId)) {
+    dynId = subId;
+  }
+
+  const isCommentNotice: boolean = m.kind === 'reply' ||
+    (m.itemType ?? '') === 'reply' ||
+    (m.rootId ?? '') !== '' ||
+    (m.sourceId ?? '') !== '' ||
+    qRoot !== '' ||
+    qSub !== '' ||
+    hashRpid !== '' ||
+    detailRoot !== '';
+
+  let commentJump: CommentJumpTarget | null = null;
+  if (isCommentNotice) {
+    let cType: number = bizId;
+    if (cType <= 0) {
+      if (epId > 0 || seasonId > 0 || bvid !== '' || aid > 0) {
+        cType = 1;
+      } else if (cvId !== '') {
+        cType = 12;
+      } else if (dynId !== '') {
+        cType = 17;
+      }
+    }
+    let cOid: string = subId;
+    if (cOid === '') {
+      if (aid > 0) {
+        cOid = String(aid);
+      } else if (cvId !== '') {
+        cOid = cvId;
+      } else if (dynId !== '') {
+        cOid = dynId;
+      }
+    }
+    let rootId: string = '';
+    let targetRpid: string = '';
+    if (m.kind === 'like') {
+      const rawRoot: string = (m.rootId ?? '') || qRoot || detailRoot;
+      const rawSub: string = qSub || detailSub || (m.itemId ?? '') || hashRpid;
+      if (rawRoot !== '') {
+        rootId = rawRoot;
+        targetRpid = rawSub !== '' ? rawSub : rawRoot;
+      } else if (rawSub !== '') {
+        rootId = rawSub;
+        targetRpid = rawSub;
+      }
+    } else {
+      const rawRoot: string = (m.rootId ?? '') || qRoot || detailRoot;
+      const rawSource: string = (m.sourceId ?? '') || qSub || detailSub || hashRpid;
+      if (rawRoot !== '') {
+        rootId = rawRoot;
+        targetRpid = rawSource !== '' ? rawSource : rawRoot;
+      } else if (rawSource !== '') {
+        rootId = rawSource;
+        targetRpid = rawSource;
+      } else if ((m.targetId ?? '') !== '') {
+        rootId = m.targetId ?? '';
+        targetRpid = rootId;
+      }
+    }
+    if (rootId !== '' || targetRpid !== '') {
+      commentJump = {
+        oid: cOid,
+        type: cType,
+        rootId: rootId !== '' ? rootId : targetRpid,
+        targetRpid: targetRpid !== '' ? targetRpid : rootId,
+        autoReply: m.kind !== 'like',
+        hintUserName: m.userName,
+        hintContent: m.summary,
+        hintUserMid: m.userMid,
+        hintUserAvatar: m.userAvatar
+      };
+    }
+  }
+
+  let route: string = 'none';
+  let isOpus: boolean = false;
+  if (epId > 0 || seasonId > 0) {
+    route = 'bangumi';
+  } else if (bvid !== '' || aid > 0) {
+    route = 'player';
+  } else if (cvId !== '') {
+    route = 'article';
+  } else if (opusId !== '' && bizId === 12) {
+    route = 'article';
+    cvId = opusId;
+    isOpus = true;
+  } else if (dynId !== '') {
+    route = 'dynamic';
+  } else if (commentJump !== null && commentJump.oid !== '' && commentJump.type > 0) {
+    route = 'comment_sheet';
+  }
+
+  return {
+    route: route,
+    bvid: bvid,
+    aid: aid,
+    epId: epId,
+    seasonId: seasonId,
+    dynId: dynId,
+    cvId: cvId,
+    isOpus: isOpus,
+    commentJump: commentJump
+  };
+}
+
+/** 统一消息中心页（含完整私信会话列表 + 回复 / @我 / 点赞，支持评论直达、快捷回复与长按操作菜单，对齐 PiliNara） */
+@Component
+export struct MessagesPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
+  @StorageLink('msgUnreadWhisper') unreadWhisper: number = 0;
+  @StorageLink('msgUnreadReply') unreadReply: number = 0;
+  @StorageLink('msgUnreadAt') unreadAt: number = 0;
+  @StorageLink('msgUnreadLike') unreadLike: number = 0;
+  @StorageLink('mineUnreadMsg') mineUnreadMsg: number = 0;
+
+  @State private tab: string = 'whisper';
+  @State private tabDragProgress: number = -1;
+  @State private readFeedRev: number = 0;
+  @State private sessions: WhisperSessionItem[] = [];
+  @State private replyList: MessageFeedItem[] = [];
+  @State private atList: MessageFeedItem[] = [];
+  @State private likeList: MessageFeedItem[] = [];
+  @State private loadingWhisper: boolean = true;
+  @State private loadingReply: boolean = false;
+  @State private loadingAt: boolean = false;
+  @State private loadingLike: boolean = false;
+  @State private refreshingWhisper: boolean = false;
+  @State private refreshingReply: boolean = false;
+  @State private refreshingAt: boolean = false;
+  @State private refreshingLike: boolean = false;
+  @State private actionSheetOpen: boolean = false;
+  @State private actionSession: WhisperSessionItem | null = null;
+  @State private actionFeed: MessageFeedItem | null = null;
+  @State private actionBusy: boolean = false;
+  @State private isLoggedIn: boolean = false;
+  @State private markingAllRead: boolean = false;
+  @State private unreadSysMsg: number = 0;
+  @State private hiddenWhisperUnread: number = 0;
+  @State private clearingHiddenWhisper: boolean = false;
+
+  private tabSwiperCtrl: SwiperController = new SwiperController();
+  private tabSwiperInitIdx: number = 0;
+  private loadedTabs: Set<string> = new Set<string>();
+  private loadingTabs: Set<string> = new Set<string>();
+  private loadSeqs: Map<string, number> = new Map<string, number>();
+  private swiperDragging: boolean = false;
+  private gestureSwipeActive: boolean = false;
+  private lastSwipeEndAt: number = 0;
+  private lastDragProg: number = -1;
+  private programmaticTargetIdx: number = -1;
+  private programmaticTimer: number = -1;
+  private dragGuardTimer: number = -1;
+  private lastLoggedIn: boolean = false;
+  private suppressClickUntilMs: number = 0;
+  private readFeedItemIds: Set<string> = new Set<string>();
+  private visitedFeedTabs: Set<string> = new Set<string>();
+  private unreadFetchSeq: number = 0;
+  private lastUnreadRefreshAt: number = 0;
+  private lastServerWhisperUnread: number = 0;
+  private serverWhisperFetched: boolean = false;
+
+  // 快捷评论楼层查看与回复半模态（供“快捷回复”或无独立正文页的评论通知兜底使用）
+  @State private threadSheetOpen: boolean = false;
+  @State private threadLoading: boolean = false;
+  @State private threadError: string = '';
+  @State private threadRoot: CommentItem | null = null;
+  @State private threadReplies: CommentItem[] = [];
+  @State private threadLoadingMore: boolean = false;
+  @State private threadHasMore: boolean = false;
+  @State private threadHighlightRpid: string = '';
+  @State private threadReplyTarget: CommentItem | null = null;
+  @State private threadDraft: string = '';
+  @State private threadPics: UploadedDynPic[] = [];
+  @State private threadUploading: boolean = false;
+  @State private threadEmoteOpen: boolean = false;
+  @State private threadSourceMsg: MessageFeedItem | null = null;
+  private threadPage: number = 1;
+  private threadReqSeq: number = 0;
+  private threadScroller: Scroller = new Scroller();
+  private pageDisposed: boolean = false;
+  @State private hdrEntered: boolean = true;
+  private sweepTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.lastLoggedIn = BiliHttp.hasLoginCookie();
+    this.isLoggedIn = this.lastLoggedIn;
+    this.tabSwiperInitIdx = this.tabIndexOf(this.tab);
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+    void this.refreshUnreadCounts();
+    this.ensureTabLoaded(this.tab);
+  }
+
+  private totalUnreadCount(): number {
+    return Math.max(0, this.unreadWhisper) +
+      Math.max(0, this.unreadReply) +
+      Math.max(0, this.unreadAt) +
+      Math.max(0, this.unreadLike);
+  }
+
+  private syncMineUnreadTotal(): void {
+    const total: number = this.totalUnreadCount();
+    this.mineUnreadMsg = total;
+    AppStorage.setOrCreate('mineUnreadMsg', total);
+  }
+
+  private resetLocalUnread(): void {
+    this.unreadWhisper = 0;
+    this.unreadReply = 0;
+    this.unreadAt = 0;
+    this.unreadLike = 0;
+    this.unreadSysMsg = 0;
+    this.hiddenWhisperUnread = 0;
+    this.lastServerWhisperUnread = 0;
+    AppStorage.setOrCreate('msgUnreadWhisper', 0);
+    AppStorage.setOrCreate('msgUnreadReply', 0);
+    AppStorage.setOrCreate('msgUnreadAt', 0);
+    AppStorage.setOrCreate('msgUnreadLike', 0);
+    this.syncMineUnreadTotal();
+  }
+
+  private hasLocalUnreadFeedDots(): boolean {
+    const lists: MessageFeedItem[][] = [this.replyList, this.atList, this.likeList];
+    for (let i = 0; i < lists.length; i++) {
+      const arr: MessageFeedItem[] = lists[i];
+      for (let j = 0; j < arr.length; j++) {
+        if (arr[j].isUnread === true && !this.readFeedItemIds.has(arr[j].id)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private clearAllLocalFeedDots(): void {
+    let changed: boolean = false;
+    const lists: MessageFeedItem[][] = [this.replyList, this.atList, this.likeList];
+    for (let i = 0; i < lists.length; i++) {
+      const arr: MessageFeedItem[] = lists[i];
+      for (let j = 0; j < arr.length; j++) {
+        if (arr[j].isUnread === true && !this.readFeedItemIds.has(arr[j].id)) {
+          this.readFeedItemIds.add(arr[j].id);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.readFeedRev += 1;
+    }
+  }
+
+  private unreadHeaderSubtitle(): string {
+    if (!this.isLoggedIn) {
+      return '';
+    }
+    const total: number = this.totalUnreadCount();
+    if (total <= 0) {
+      return '';
+    }
+    return (total > 99 ? '99+' : String(total)) + ' 条未读';
+  }
+
+  private markAllReadLabel(): string {
+    return this.markingAllRead ? '处理中...' : '全部已读';
+  }
+
+  private hasMarkAllReadAccent(): boolean {
+    if (!this.isLoggedIn || this.markingAllRead) {
+      return false;
+    }
+    if (this.totalUnreadCount() > 0 || this.unreadSysMsg > 0) {
+      return true;
+    }
+    return this.readFeedRev >= 0 && this.hasLocalUnreadFeedDots();
+  }
+
+  private getTabUnread(kind: string): number {
+    if (kind === 'whisper') {
+      return this.unreadWhisper;
+    }
+    if (kind === 'reply') {
+      return this.unreadReply;
+    }
+    if (kind === 'at') {
+      return this.unreadAt;
+    }
+    if (kind === 'like') {
+      return this.unreadLike;
+    }
+    return 0;
+  }
+
+  private setTabUnread(kind: string, val: number): void {
+    const clean: number = Math.max(0, Math.floor(val));
+    if (kind === 'whisper') {
+      this.unreadWhisper = clean;
+      AppStorage.setOrCreate('msgUnreadWhisper', clean);
+    } else if (kind === 'reply') {
+      this.unreadReply = clean;
+      AppStorage.setOrCreate('msgUnreadReply', clean);
+    } else if (kind === 'at') {
+      this.unreadAt = clean;
+      AppStorage.setOrCreate('msgUnreadAt', clean);
+    } else if (kind === 'like') {
+      this.unreadLike = clean;
+      AppStorage.setOrCreate('msgUnreadLike', clean);
+    }
+    this.syncMineUnreadTotal();
+  }
+
+  private visibleWhisperUnreadSum(items: WhisperSessionItem[]): number {
+    let sum: number = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].unreadCount > 0) {
+        sum += Math.floor(items[i].unreadCount);
+      }
+    }
+    return sum;
+  }
+
+  private syncWhisperUnreadFromSessions(items: WhisperSessionItem[], fromUserAction: boolean = false): void {
+    const visibleSum: number = this.visibleWhisperUnreadSum(items);
+    const prevWhisper: number = this.unreadWhisper;
+    const totalWhisper: number = visibleSum + (fromUserAction ? 0 : this.hiddenWhisperUnread);
+    if (fromUserAction && totalWhisper === 0) {
+      this.hiddenWhisperUnread = 0;
+      const clearedBaseline: number = Math.max(this.lastServerWhisperUnread, prevWhisper);
+      BiliUserApi.markMessageUnreadKindCleared('whisper', clearedBaseline);
+      this.lastServerWhisperUnread = 0;
+    }
+    this.unreadWhisper = totalWhisper;
+    AppStorage.setOrCreate('msgUnreadWhisper', totalWhisper);
+    this.syncMineUnreadTotal();
+  }
+
+  private async handleClearHiddenWhisperUnread(): Promise<void> {
+    if (this.clearingHiddenWhisper || this.markingAllRead || this.actionBusy) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    this.clearingHiddenWhisper = true;
+    Haptics.confirm();
+    try {
+      const targets: UnreadWhisperTarget[] = await BiliUserApi.fetchUnreadWhisperTargets();
+      const batchSize: number = 4;
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const batch: UnreadWhisperTarget[] = targets.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map((t: UnreadWhisperTarget) => BiliUserApi.ackWhisperSession(t.talkerId, t.maxSeqno, t.sessionType))
+        );
+      }
+      if (!this.pageDisposed) {
+        const clearedBaseline: number = Math.max(this.lastServerWhisperUnread, this.unreadWhisper);
+        this.hiddenWhisperUnread = 0;
+        if (this.visibleWhisperUnreadSum(this.sessions) === 0) {
+          BiliUserApi.markMessageUnreadKindCleared('whisper', clearedBaseline);
+          this.lastServerWhisperUnread = 0;
+        }
+        this.syncWhisperUnreadFromSessions(this.sessions, this.visibleWhisperUnreadSum(this.sessions) === 0);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.success();
+        Toast.ok('已标记私信未读为已读');
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.clearingHiddenWhisper = false;
+      }
+    }
+  }
+
+  private clearFeedTabUnread(kind: string, clearedHint: number = 0): number {
+    if (kind !== 'reply' && kind !== 'at' && kind !== 'like') {
+      return 0;
+    }
+    const prev: number = this.getTabUnread(kind);
+    const baseline: number = Math.max(prev, Math.floor(clearedHint));
+    this.visitedFeedTabs.add(kind);
+    if (baseline > 0) {
+      BiliUserApi.markMessageUnreadKindCleared(kind, baseline);
+    }
+    if (prev > 0) {
+      this.setTabUnread(kind, 0);
+    }
+    return prev;
+  }
+
+  private markFeedItemRead(m: MessageFeedItem): void {
+    if (m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
+      this.readFeedItemIds.add(m.id);
+      this.readFeedRev += 1;
+    }
+  }
+
+  private async refreshUnreadCounts(): Promise<void> {
+    const seq: number = ++this.unreadFetchSeq;
+    this.lastUnreadRefreshAt = Date.now();
+    if (!BiliHttp.hasLoginCookie()) {
+      this.resetLocalUnread();
+      return;
+    }
+    const bd: MessageUnreadBreakdown = await BiliUserApi.fetchMessageUnreadBreakdown();
+    if (this.pageDisposed || seq !== this.unreadFetchSeq || this.markingAllRead) {
+      return;
+    }
+    if (bd.whisperOk) {
+      this.serverWhisperFetched = true;
+      this.lastServerWhisperUnread = bd.whisper;
+      if (!this.loadedTabs.has('whisper')) {
+        this.unreadWhisper = bd.whisper;
+        AppStorage.setOrCreate('msgUnreadWhisper', bd.whisper);
+      } else {
+        const visibleSum: number = this.visibleWhisperUnreadSum(this.sessions);
+        this.hiddenWhisperUnread = Math.max(0, bd.whisper - visibleSum);
+        const nextWhisper: number = visibleSum + this.hiddenWhisperUnread;
+        this.unreadWhisper = nextWhisper;
+        AppStorage.setOrCreate('msgUnreadWhisper', nextWhisper);
+      }
+    }
+    if (bd.feedOk) {
+      const nextReply: number = this.visitedFeedTabs.has('reply') ? 0 : bd.reply;
+      const nextAt: number = this.visitedFeedTabs.has('at') ? 0 : bd.at;
+      const nextLike: number = this.visitedFeedTabs.has('like') ? 0 : bd.like;
+      this.unreadReply = nextReply;
+      this.unreadAt = nextAt;
+      this.unreadLike = nextLike;
+      this.unreadSysMsg = bd.sysMsg;
+      AppStorage.setOrCreate('msgUnreadReply', nextReply);
+      AppStorage.setOrCreate('msgUnreadAt', nextAt);
+      AppStorage.setOrCreate('msgUnreadLike', nextLike);
+    }
+    if (bd.feedOk || bd.whisperOk) {
+      this.syncMineUnreadTotal();
+    }
+  }
+
+  private activateTab(kind: string): void {
+    if (kind === 'reply' || kind === 'at' || kind === 'like') {
+      const prevUnread: number = this.getTabUnread(kind);
+      if (prevUnread > 0) {
+        void this.loadTab(kind, false, false, prevUnread);
+        return;
+      }
+    }
+    this.ensureTabLoaded(kind);
+  }
+
+  aboutToDisappear(): void {
+    this.syncMineUnreadTotal();
+    this.pageDisposed = true;
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
+    this.clearProgrammaticTimer();
+    this.clearDragGuardTimer();
+  }
+
+  private tabIndexOf(id: string): number {
+    for (let i = 0; i < MSG_TABS.length; i++) {
+      if (MSG_TABS[i].id === id) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private clearProgrammaticTimer(): void {
+    if (this.programmaticTimer >= 0) {
+      clearTimeout(this.programmaticTimer);
+      this.programmaticTimer = -1;
+    }
+  }
+
+  private clearDragGuardTimer(): void {
+    if (this.dragGuardTimer >= 0) {
+      clearTimeout(this.dragGuardTimer);
+      this.dragGuardTimer = -1;
+    }
+  }
+
+  private resetDragProgress(): void {
+    this.lastDragProg = -1;
+    if (this.tabDragProgress >= 0) {
+      this.tabDragProgress = -1;
+    }
+  }
+
+  private scheduleDragResetGuard(): void {
+    this.clearDragGuardTimer();
+    if (!this.swiperDragging && this.lastDragProg < 0) {
+      return;
+    }
+    this.dragGuardTimer = setTimeout(() => {
+      this.dragGuardTimer = -1;
+      if (this.swiperDragging || this.lastDragProg >= 0) {
+        this.swiperDragging = false;
+        this.gestureSwipeActive = false;
+        this.resetDragProgress();
+      }
+    }, 90);
+  }
+
+  private isSwipeClickBlocked(): boolean {
+    return this.swiperDragging || (Date.now() - this.lastSwipeEndAt) < 180;
+  }
+
+  private setTabLoading(kind: string, val: boolean): void {
+    if (kind === 'whisper') {
+      this.loadingWhisper = val;
+    } else if (kind === 'reply') {
+      this.loadingReply = val;
+    } else if (kind === 'at') {
+      this.loadingAt = val;
+    } else {
+      this.loadingLike = val;
+    }
+  }
+
+  private setTabRefreshing(kind: string, val: boolean): void {
+    if (kind === 'whisper') {
+      this.refreshingWhisper = val;
+    } else if (kind === 'reply') {
+      this.refreshingReply = val;
+    } else if (kind === 'at') {
+      this.refreshingAt = val;
+    } else {
+      this.refreshingLike = val;
+    }
+  }
+
+  private hasTabData(kind: string): boolean {
+    if (kind === 'whisper') {
+      return this.sessions.length > 0;
+    }
+    if (kind === 'reply') {
+      return this.replyList.length > 0;
+    }
+    if (kind === 'at') {
+      return this.atList.length > 0;
+    }
+    return this.likeList.length > 0;
+  }
+
+  private ensureTabLoaded(kind: string): void {
+    if (this.loadedTabs.has(kind) || this.loadingTabs.has(kind)) {
+      return;
+    }
+    void this.loadTab(kind, false);
+  }
+
+  private async loadTab(kind: string, isPullRefresh: boolean, silent: boolean = false, expectedUnread: number = 0): Promise<void> {
+    const seq: number = (this.loadSeqs.get(kind) ?? 0) + 1;
+    this.loadSeqs.set(kind, seq);
+    this.loadingTabs.add(kind);
+    if (isPullRefresh) {
+      this.setTabRefreshing(kind, true);
+    } else if (!silent && !this.hasTabData(kind)) {
+      this.setTabLoading(kind, true);
+    }
+
+    if (!BiliHttp.hasLoginCookie()) {
+      if (kind === 'whisper') {
+        this.sessions = [];
+      } else if (kind === 'reply') {
+        this.replyList = [];
+      } else if (kind === 'at') {
+        this.atList = [];
+      } else {
+        this.likeList = [];
+      }
+      this.loadedTabs.add(kind);
+      this.loadingTabs.delete(kind);
+      this.setTabLoading(kind, false);
+      this.setTabRefreshing(kind, false);
+      return;
+    }
+
+    try {
+      if (kind === 'whisper') {
+        const res: WhisperSessionsResult = await BiliUserApi.fetchWhisperSessionsResult();
+        if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
+          return;
+        }
+        if (res.ok) {
+          this.sessions = res.items;
+          const visibleSum: number = this.visibleWhisperUnreadSum(res.items);
+          const expectedWhisper: number = this.serverWhisperFetched ? this.lastServerWhisperUnread : this.unreadWhisper;
+          this.hiddenWhisperUnread = Math.max(0, expectedWhisper - visibleSum);
+          this.syncWhisperUnreadFromSessions(res.items, false);
+        }
+      } else {
+        const unreadHint: number = expectedUnread > 0 ? expectedUnread : this.getTabUnread(kind);
+        const page: MessageFeedFetchResult = await BiliUserApi.fetchMessagesWithStatus(kind);
+        if (this.pageDisposed || (this.loadSeqs.get(kind) ?? 0) !== seq) {
+          return;
+        }
+        if (page.ok) {
+          const items: MessageFeedItem[] = page.items;
+          let marked: number = 0;
+          if (items.length > 0) {
+            if (kind === 'like' && page.latestCount > 0) {
+              const cap: number = Math.min(items.length, page.latestCount);
+              for (let i = 0; i < cap; i++) {
+                items[i].isUnread = true;
+                marked += 1;
+              }
+            } else if (page.lastViewAt > 0) {
+              for (let i = 0; i < items.length; i++) {
+                if (items[i].timeSec > page.lastViewAt) {
+                  items[i].isUnread = true;
+                  marked += 1;
+                }
+              }
+            }
+            if (marked === 0 && unreadHint > 0) {
+              const cap: number = Math.min(items.length, unreadHint);
+              for (let i = 0; i < cap; i++) {
+                items[i].isUnread = true;
+                marked += 1;
+              }
+            }
+          }
+          if (kind === 'reply') {
+            this.replyList = items;
+          } else if (kind === 'at') {
+            this.atList = items;
+          } else {
+            this.likeList = items;
+          }
+          this.clearFeedTabUnread(kind, Math.max(unreadHint, marked));
+        }
+      }
+      this.loadedTabs.add(kind);
+      if (isPullRefresh) {
+        void this.refreshUnreadCounts();
+      }
+    } finally {
+      if (!this.pageDisposed && (this.loadSeqs.get(kind) ?? 0) === seq) {
+        this.loadingTabs.delete(kind);
+        this.setTabLoading(kind, false);
+        this.setTabRefreshing(kind, false);
+      }
+    }
+  }
+
+  private commitSwiperTarget(targetIdx: number, playHaptic: boolean): void {
+    if (targetIdx < 0 || targetIdx >= MSG_TABS.length) {
+      return;
+    }
+    this.tabSwiperInitIdx = targetIdx;
+    const nextId: string = MSG_TABS[targetIdx].id;
+    if (this.tab !== nextId) {
+      if (playHaptic) {
+        Haptics.tick();
+      }
+      this.tab = nextId;
+    }
+    this.activateTab(nextId);
+  }
+
+  private selectTabProgrammatically(nextId: string): void {
+    const targetIdx: number = this.tabIndexOf(nextId);
+    const resolvedId: string = MSG_TABS[targetIdx].id;
+    const curIdx: number = this.tabIndexOf(this.tab);
+
+    if (this.tab === resolvedId) {
+      if (resolvedId !== 'whisper' && this.getTabUnread(resolvedId) > 0) {
+        this.activateTab(resolvedId);
+      }
+      return;
+    }
+
+    this.resetDragProgress();
+    this.swiperDragging = false;
+    this.gestureSwipeActive = false;
+    this.tab = resolvedId;
+    this.tabSwiperInitIdx = targetIdx;
+    this.activateTab(resolvedId);
+
+    this.clearProgrammaticTimer();
+    this.programmaticTargetIdx = targetIdx;
+    this.programmaticTimer = setTimeout(() => {
+      this.programmaticTimer = -1;
+      this.programmaticTargetIdx = -1;
+    }, 450);
+
+    try {
+      const animMode: SwiperAnimationMode = Math.abs(targetIdx - curIdx) > 1
+        ? SwiperAnimationMode.FAST_ANIMATION
+        : SwiperAnimationMode.DEFAULT_ANIMATION;
+      this.tabSwiperCtrl.changeIndex(targetIdx, animMode);
+    } catch (_e) {
+    }
+  }
+
+  private messageActionLabel(m: MessageFeedItem): string {
+    if (m.kind === 'reply') {
+      return '回复了你';
+    }
+    if (m.kind === 'at') {
+      return '@了你';
+    }
+    const cnt: number = m.likeCounts ?? 0;
+    if (cnt > 1) {
+      return '等' + String(cnt) + '人赞了';
+    }
+    return '赞了你';
+  }
+
+  private messageJumpHint(m: MessageFeedItem): string {
+    const resolved: ResolvedMessageTarget = resolveMessageTarget(m);
+    if (resolved.commentJump !== null) {
+      return m.kind === 'like' ? '查看评论' : '跳转评论并回复';
+    }
+    if (resolved.route === 'player' || resolved.route === 'bangumi') {
+      return '查看视频';
+    }
+    if (resolved.route === 'dynamic') {
+      return '查看动态';
+    }
+    if (resolved.route === 'article') {
+      return '查看专栏';
+    }
+    return '';
+  }
+
+  private canQuickReply(m: MessageFeedItem): boolean {
+    if (m.kind === 'like') {
+      return false;
+    }
+    const resolved: ResolvedMessageTarget = resolveMessageTarget(m);
+    return resolved.commentJump !== null &&
+      resolved.commentJump.oid !== '' &&
+      resolved.commentJump.type > 0 &&
+      resolved.commentJump.rootId !== '';
+  }
+
+  private navigateByResolved(m: MessageFeedItem, res: ResolvedMessageTarget): boolean {
+    if (res.route === 'bangumi') {
+      HeroTransition.clearPendingPlayerSource();
+      PlayPreloadCache.warmBangumi(res.seasonId, res.epId, false);
+      const bp: PlayerRouteParam = {
+        bvid: res.bvid,
+        aid: res.aid,
+        cid: 0,
+        title: m.targetTitle !== '' ? m.targetTitle : (res.epId > 0 ? ('番剧 ep' + res.epId) : ('番剧 ss' + res.seasonId)),
+        cover: m.targetCover,
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        isBangumi: true,
+        seasonId: res.seasonId > 0 ? res.seasonId : undefined,
+        epId: res.epId > 0 ? res.epId : undefined,
+        initialTab: res.commentJump !== null ? 'comments' : undefined,
+        commentJump: res.commentJump !== null ? res.commentJump : undefined
+      };
+      this.stack.pushPathByName('player', bp);
+      return true;
+    }
+    if (res.route === 'player') {
+      HeroTransition.clearPendingPlayerSource();
+      if (res.bvid !== '') {
+        PlayPreloadCache.warmVideo(res.bvid, 0);
+      }
+      const vp: PlayerRouteParam = {
+        bvid: res.bvid,
+        aid: res.aid,
+        cid: 0,
+        title: m.targetTitle !== '' ? m.targetTitle : (res.bvid !== '' ? res.bvid : ('av' + res.aid)),
+        cover: m.targetCover,
+        ownerName: '',
+        ownerMid: 0,
+        ownerFace: '',
+        duration: 0,
+        initialTab: res.commentJump !== null ? 'comments' : undefined,
+        commentJump: res.commentJump !== null ? res.commentJump : undefined
+      };
+      this.stack.pushPathByName('player', vp);
+      return true;
+    }
+    if (res.route === 'article') {
+      const ap: ArticleDetailRouteParam = {
+        id: res.cvId,
+        isOpus: res.isOpus,
+        title: m.targetTitle,
+        cover: m.targetCover,
+        commentJump: res.commentJump !== null ? res.commentJump : undefined
+      };
+      this.stack.pushPathByName('article_detail', ap);
+      return true;
+    }
+    if (res.route === 'dynamic') {
+      const seedDyn: DynamicFeedItem = {
+        id: res.dynId,
+        type: '',
+        authorMid: 0,
+        authorName: '',
+        authorFace: '',
+        pubTime: '',
+        pubAction: '',
+        text: m.targetTitle,
+        images: [],
+        videoBvid: '',
+        videoAid: 0,
+        videoTitle: '',
+        videoCover: '',
+        videoDurationText: '',
+        videoPlayText: '',
+        likeCount: 0,
+        commentCount: 0,
+        forwardCount: 0,
+        isLiked: false,
+        commentOid: res.commentJump !== null ? res.commentJump.oid : '',
+        commentType: res.commentJump !== null && res.commentJump.type > 0
+          ? res.commentJump.type
+          : ((m.businessId ?? 0) > 0 ? (m.businessId ?? 17) : 17),
+        origAuthorName: '',
+        origText: '',
+        origVideoBvid: '',
+        origVideoTitle: '',
+        origVideoCover: ''
+      };
+      const dp: DynamicDetailRouteParam = {
+        item: seedDyn,
+        focusComment: res.commentJump !== null,
+        commentJump: res.commentJump !== null ? res.commentJump : undefined
+      };
+      this.stack.pushPathByName('dynamic_detail', dp);
+      return true;
+    }
+    if (res.route === 'comment_sheet' && res.commentJump !== null) {
+      this.openQuickCommentDrawer(m, res.commentJump);
+      return true;
+    }
+    return false;
+  }
+
+  private async handleMessageClick(m: MessageFeedItem): Promise<void> {
+    Haptics.tap();
+    this.markFeedItemRead(m);
+    let res: ResolvedMessageTarget = resolveMessageTarget(m);
+    if (this.navigateByResolved(m, res)) {
+      return;
+    }
+    const rawUri: string = (m.uri ?? '').trim();
+    if (rawUri !== '' && /(?:b23\.tv|b22\.top)/i.test(rawUri)) {
+      Toast.info('正在解析目标链接...');
+      const resolvedUrl: string = await BiliHttp.resolveRedirectUrl(rawUri);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (resolvedUrl !== '') {
+        res = resolveMessageTarget(m, resolvedUrl);
+        if (this.navigateByResolved(m, res)) {
+          return;
+        }
+      }
+    }
+    if (res.commentJump !== null && res.commentJump.oid !== '' && res.commentJump.type > 0) {
+      this.openQuickCommentDrawer(m, res.commentJump);
+      return;
+    }
+    Toast.info('该通知暂不支持直接跳转原内容');
+  }
+
+  private openQuickCommentDrawer(m: MessageFeedItem, jump: CommentJumpTarget): void {
+    const seq: number = ++this.threadReqSeq;
+    this.threadSourceMsg = m;
+    this.threadRoot = null;
+    this.threadReplies = [];
+    this.threadError = '';
+    this.threadLoading = true;
+    this.threadLoadingMore = false;
+    this.threadHasMore = false;
+    this.threadPage = 1;
+    this.threadHighlightRpid = jump.targetRpid !== '' ? jump.targetRpid : jump.rootId;
+    this.threadReplyTarget = null;
+    this.threadDraft = '';
+    this.threadPics = [];
+    this.threadUploading = false;
+    this.threadEmoteOpen = false;
+    this.threadSheetOpen = true;
+    void BiliVideoApi.fetchCommentThread(jump.oid, jump.type, jump.rootId, jump.targetRpid).then((tr: CommentThreadResult) => {
+      if (this.pageDisposed || seq !== this.threadReqSeq) {
+        return;
+      }
+      this.threadLoading = false;
+      if (!tr.ok || tr.root === null) {
+        this.threadError = tr.errorMsg !== '' ? tr.errorMsg : '未找到对应评论，可能已被删除';
+        return;
+      }
+      this.threadRoot = tr.root;
+      this.threadReplies = tr.replies;
+      this.threadHasMore = tr.hasMore;
+      let matchedIdx: number = -1;
+      let matchedSub: CommentItem | null = null;
+      if (this.threadHighlightRpid !== '' && this.threadHighlightRpid !== tr.root.rpid) {
+        for (let i = 0; i < tr.replies.length; i++) {
+          if (tr.replies[i].rpid === this.threadHighlightRpid) {
+            matchedIdx = i;
+            matchedSub = tr.replies[i];
+            break;
+          }
+        }
+      }
+      this.threadReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+      if (matchedIdx >= 0) {
+        const targetIdx: number = matchedIdx + 1;
+        setTimeout(() => {
+          if (!this.pageDisposed && this.threadSheetOpen) {
+            try {
+              this.threadScroller.scrollToIndex(targetIdx, true, ScrollAlign.CENTER);
+            } catch (_e) {
+            }
+          }
+        }, 150);
+      }
+    });
+  }
+
+  private async loadMoreThreadReplies(): Promise<void> {
+    if (this.threadRoot === null || this.threadLoading || this.threadLoadingMore || !this.threadHasMore) {
+      return;
+    }
+    const root: CommentItem = this.threadRoot;
+    this.threadLoadingMore = true;
+    const nextPage: number = this.threadPage + 1;
+    const more: CommentItem[] = await BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, nextPage);
+    if (!this.pageDisposed && this.threadRoot !== null && this.threadRoot.rpid === root.rpid) {
+      if (more.length > 0) {
+        const seen: Set<string> = new Set<string>();
+        for (let i = 0; i < this.threadReplies.length; i++) {
+          seen.add(this.threadReplies[i].rpid);
+        }
+        const merged: CommentItem[] = this.threadReplies.slice();
+        let added: number = 0;
+        for (let i = 0; i < more.length; i++) {
+          if (!seen.has(more[i].rpid)) {
+            seen.add(more[i].rpid);
+            merged.push(more[i]);
+            added += 1;
+          }
+        }
+        this.threadReplies = merged;
+        this.threadPage = nextPage;
+        this.threadHasMore = added > 0 && more.length >= 10;
+      } else {
+        this.threadHasMore = false;
+      }
+    }
+    this.threadLoadingMore = false;
+  }
+
+  private toggleThreadRootLike(): void {
+    if (this.threadRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const c: CommentItem = this.threadRoot;
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        if (this.threadRoot !== null && this.threadRoot.rpid === c.rpid) {
+          const cur: CommentItem = this.threadRoot;
+          const delta: number = (cur.isLiked === nextLiked) ? 0 : (nextLiked ? 1 : -1);
+          this.threadRoot = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + delta),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+            rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+          };
+        }
+      } else if (!ok) {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private toggleThreadReplyLike(c: CommentItem, idx: number): void {
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号后再点赞');
+      return;
+    }
+    const nextLiked: boolean = !c.isLiked;
+    Haptics.tap();
+    void BiliVideoApi.likeComment(c.oid, c.type, c.rpid, nextLiked).then((ok: boolean) => {
+      if (ok && !this.pageDisposed) {
+        const cloned: CommentItem[] = this.threadReplies.slice();
+        if (idx >= 0 && idx < cloned.length) {
+          const cur: CommentItem = cloned[idx];
+          cloned[idx] = {
+            rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+            avatar: cur.avatar, level: cur.level, content: cur.content,
+            likeCount: Math.max(0, cur.likeCount + (nextLiked ? 1 : -1)),
+            replyCount: cur.replyCount, isLiked: nextLiked, isDisliked: nextLiked ? false : cur.isDisliked,
+            ctime: cur.ctime, location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+            subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+            upLiked: cur.upLiked, upReplied: cur.upReplied,
+            sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+            aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit
+          };
+          this.threadReplies = cloned;
+        }
+      } else {
+        Toast.err('点赞失败，请稍后重试');
+      }
+    });
+  }
+
+  private async pickThreadPics(): Promise<void> {
+    if (this.threadUploading) {
+      return;
+    }
+    const next: UploadedDynPic[] | null = await pickAndUploadCommentPics(
+      this.threadPics,
+      9,
+      (u: boolean) => { this.threadUploading = u; }
+    );
+    if (next !== null) {
+      this.threadPics = next;
+    }
+  }
+
+  private submitThreadReply(): void {
+    const raw: string = this.threadDraft.trim();
+    if ((raw === '' && this.threadPics.length === 0) || this.threadRoot === null) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('登录后即可回复评论');
+      return;
+    }
+    if (this.threadUploading) {
+      Toast.info('图片正在上传，请稍候...');
+      return;
+    }
+    const root: CommentItem = this.threadRoot;
+    const childTarget: CommentItem | null = this.threadReplyTarget;
+    const textPart: string = raw !== '' ? raw : '[图片]';
+    const finalMsg: string = childTarget !== null ? ('回复 @' + childTarget.uname + ' :' + textPart) : textPart;
+    const parentId: string = childTarget !== null ? childTarget.rpid : root.rpid;
+    const pics: UploadedDynPic[] = this.threadPics.slice();
+    Haptics.confirm();
+    void BiliVideoApi.postComment(root.oid, root.type, finalMsg, root.rpid, parentId, pics).then((ok: boolean) => {
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        this.threadDraft = '';
+        this.threadPics = [];
+        this.threadReplyTarget = null;
+        this.threadEmoteOpen = false;
+        Haptics.success();
+        Toast.ok(pics.length > 0 ? '带图回复已发送' : '回复已发送');
+        void BiliVideoApi.fetchSubComments(root.oid, root.type, root.rpid, 1).then((list: CommentItem[]) => {
+          if (!this.pageDisposed && this.threadRoot !== null && this.threadRoot.rpid === root.rpid && list.length > 0) {
+            this.threadReplies = list;
+          }
+        });
+      } else {
+        Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '发送回复失败');
+      }
+    });
+  }
+
+  @Builder
+  quickCommentDrawer() {
+    Column({ space: 0 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text(this.threadRoot !== null ? ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname)) : '评论详情')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.threadRoot !== null) {
+            Text('共 ' + Math.max(this.threadRoot.replyCount, this.threadReplies.length) + ' 条回复')
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.threadSourceMsg !== null && resolveMessageTarget(this.threadSourceMsg).route !== 'comment_sheet' && resolveMessageTarget(this.threadSourceMsg).route !== 'none') {
+          Text('查看原内容')
+            .fontSize(11.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .onClick(() => {
+              const src: MessageFeedItem | null = this.threadSourceMsg;
+              this.threadSheetOpen = false;
+              if (src !== null) {
+                void this.handleMessageClick(src);
+              }
+            })
+        }
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([Tokens.dim])
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(Tokens.surface2)
+        .onClick(() => {
+          this.threadSheetOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
+      .border({ width: { bottom: 0.5 }, color: Tokens.lineSoft })
+
+      if (this.threadLoading) {
+        Column({ space: 8 }) {
+          LoadingProgress().width(28).height(28).color(Tokens.accent)
+          Text('正在定位评论...').fontSize(Tokens.fsCaption).fontColor(Tokens.dim2)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else if (this.threadError !== '' || this.threadRoot === null) {
+        Column({ space: 8 }) {
+          Text(this.threadError !== '' ? this.threadError : '未找到对应评论，可能已被删除')
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim2)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 12, scroller: this.threadScroller }) {
+          ListItem() {
+            SubReplyRootBlock({
+              root: this.threadRoot,
+              replyCount: Math.max(this.threadRoot.replyCount, this.threadReplies.length),
+              isUpOwner: this.threadRoot.isUpOwner,
+              isHighlighted: this.threadHighlightRpid === this.threadRoot.rpid,
+              horizontalPad: 16,
+              thumbSize: 72,
+              keyPrefix: 'msg_root_',
+              onOpenUpSpace: (rc: CommentItem) => {
+                if (rc.mid > 0) {
+                  Haptics.tap();
+                  this.threadSheetOpen = false;
+                  const up: UpSpaceRouteParam = { mid: rc.mid, name: rc.uname, face: rc.avatar };
+                  this.stack.pushPathByName('up_space', up);
+                }
+              },
+              onOpenLink: (link: CommentJumpLink) => {
+                void BiliLinkNavigator.open({
+                  stack: this.stack,
+                  rawUrl: link.url !== '' ? link.url : link.key,
+                  titleHint: link.title,
+                  onBeforeNavigate: () => {
+                    this.threadSheetOpen = false;
+                  }
+                });
+              },
+              onToggleLike: (_rc: CommentItem) => {
+                this.toggleThreadRootLike();
+              },
+              onReplyRoot: (_rc: CommentItem) => {
+                this.threadReplyTarget = null;
+              }
+            })
+          }
+
+          if (this.threadReplies.length === 0) {
+            ListItem() {
+              Column() {
+                Text('暂无其他回复，在下方直接回复该评论')
+                  .fontSize(Tokens.fsFoot)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .padding({ top: 32, bottom: 24 })
+              .alignItems(HorizontalAlign.Center)
+            }
+          }
+
+          ForEach(this.threadReplies, (c: CommentItem, idx: number) => {
+            ListItem() {
+              Row({ space: 10 }) {
+                Image(c.avatar)
+                  .width(30).height(30).borderRadius(15).objectFit(ImageFit.Cover).backgroundColor(Tokens.surface2)
+                  .onClick(() => {
+                    if (c.mid > 0) {
+                      Haptics.tap();
+                      this.threadSheetOpen = false;
+                      const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
+                      this.stack.pushPathByName('up_space', up);
+                    }
+                  })
+                Column({ space: 4 }) {
+                  Row({ space: 6 }) {
+                    Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
+                      Text(PrefsStore.formatUpName(c.mid, c.uname))
+                        .fontSize(Tokens.fsCaption)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                      if (this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid) {
+                        Text('定位回复')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .margin({ left: 5 })
+                          .flexShrink(0)
+                      }
+                    }
+                    .layoutWeight(1)
+                    Text(Format.relativeTime(c.ctime))
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .flexShrink(0)
+                  }
+                  .width('100%')
+                  RichEmoteText({
+                    content: c.content,
+                    fontSizeVal: Tokens.fsBody,
+                    fontColorVal: Tokens.fg,
+                    lineHeightVal: 20,
+                    enableLinks: true,
+                    jumpLinks: c.jumpLinks ?? [],
+                    onLinkClick: (link: CommentJumpLink) => {
+                      void BiliLinkNavigator.open({
+                        stack: this.stack,
+                        rawUrl: link.url !== '' ? link.url : link.key,
+                        titleHint: link.title,
+                        onBeforeNavigate: () => {
+                          this.threadSheetOpen = false;
+                        }
+                      });
+                    }
+                  })
+                  if (c.images !== undefined && c.images.length > 0) {
+                    CommentImageStrip({
+                      images: c.images,
+                      thumbSize: 72,
+                      keyPrefix: 'msg_sub_' + c.rpid
+                    })
+                  }
+                  Row({ space: 4 }) {
+                    Row({ space: 4 }) {
+                      SymbolGlyph(c.isLiked ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                        .fontSize(15.5)
+                        .fontColor([c.isLiked ? Tokens.accent : Tokens.dim2])
+                      Text(c.likeCount > 0 ? Format.count(c.likeCount) : '赞')
+                        .fontSize(12)
+                        .fontWeight(c.isLiked ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(c.isLiked ? Tokens.accent : Tokens.dim2)
+                    }
+                    .constraintSize({ minWidth: 50, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 8, right: 12 })
+                    .margin({ left: -8 })
+                    .borderRadius(Tokens.rSm)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      this.toggleThreadReplyLike(c, idx);
+                    })
+
+                    Row({ space: 4 }) {
+                      SymbolGlyph($r('sys.symbol.message'))
+                        .fontSize(14)
+                        .fontColor([Tokens.dim2])
+                      Text('回复')
+                        .fontSize(12)
+                        .fontColor(Tokens.dim2)
+                    }
+                    .constraintSize({ minWidth: 62, minHeight: 38 })
+                    .padding({ top: 8, bottom: 8, left: 10, right: 12 })
+                    .borderRadius(Tokens.rSm)
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.threadReplyTarget = c;
+                    })
+
+                    if (BiliVideoApi.canDeleteComment(c, 0)) {
+                      Blank()
+                      Row({ space: 3 }) {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(13)
+                          .fontColor([Tokens.dim2])
+                        Text('删除')
+                          .fontSize(11.5)
+                          .fontColor(Tokens.dim2)
+                      }
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ top: 7, bottom: 7, left: 8, right: 6 })
+                      .borderRadius(Tokens.rSm)
+                      .alignItems(VerticalAlign.Center)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                      .onClick(() => {
+                        Haptics.tap();
+                        AppCtx.confirm('删除回复', '确定要删除这条回复吗？删除后无法恢复。', '删除', () => {
+                          const root: CommentItem | null = this.threadRoot;
+                          const oid: string = c.oid !== '' ? c.oid : (root !== null ? root.oid : '');
+                          const ctype: number = c.type > 0 ? c.type : (root !== null && root.type > 0 ? root.type : 1);
+                          void BiliVideoApi.deleteComment(oid, ctype, c.rpid).then((ok: boolean) => {
+                            if (ok) {
+                              this.threadReplies = this.threadReplies.filter((it: CommentItem) => it.rpid !== c.rpid);
+                              if (this.threadReplyTarget !== null && this.threadReplyTarget.rpid === c.rpid) {
+                                this.threadReplyTarget = null;
+                              }
+                              Haptics.success();
+                              Toast.ok('已删除回复');
+                            } else {
+                              Toast.err(BiliVideoApi.lastCommentError !== '' ? BiliVideoApi.lastCommentError : '删除回复失败');
+                            }
+                          });
+                        }, true);
+                      })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 6, bottom: 6 })
+              .backgroundColor(this.threadHighlightRpid !== '' && c.rpid === this.threadHighlightRpid ? Tokens.accentSoft : Color.Transparent)
+              .alignItems(VerticalAlign.Top)
+            }
+          }, (c: CommentItem) => c.rpid + '_' + (c.isLiked ? '1' : '0') + '_' + c.likeCount + '_' + (this.threadHighlightRpid === c.rpid ? 'hl' : ''))
+
+          if (this.threadReplies.length > 0) {
+            ListItem() {
+              Row() {
+                if (this.threadLoadingMore) {
+                  LoadingProgress().width(18).height(18).color(Tokens.accent)
+                } else if (!this.threadHasMore) {
+                  Text('已显示全部回复').fontSize(11).fontColor(Tokens.dim2)
+                }
+              }
+              .width('100%')
+              .height(36)
+              .justifyContent(FlexAlign.Center)
+            }
+          }
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ top: 0, bottom: 8 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST
+        })
+        .onReachEnd(() => {
+          void this.loadMoreThreadReplies();
+        })
+      }
+
+      if (this.threadRoot !== null) {
+        Column({ space: 6 }) {
+          if (this.threadReplyTarget !== null) {
+            Row({ space: 8 }) {
+              Text('正在回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname))
+                .fontSize(11.5)
+                .fontColor(Tokens.accent)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+              Text('取消')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim2)
+                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                .flexShrink(0)
+                .onClick(() => { this.threadReplyTarget = null; })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          CommentPicStrip({
+            pics: this.threadPics,
+            uploading: this.threadUploading,
+            onRemove: (idx: number) => {
+              const next: UploadedDynPic[] = this.threadPics.slice();
+              next.splice(idx, 1);
+              this.threadPics = next;
+            },
+            onAddMore: () => {
+              void this.pickThreadPics();
+            }
+          })
+          if (this.threadEmoteOpen) {
+            EmotePickerBar({
+              onPick: (tok: string) => {
+                this.threadDraft = this.threadDraft + tok;
+              }
+            })
+          }
+          Row({ space: 8 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.face_smiling'))
+                .fontSize(18)
+                .fontColor([this.threadEmoteOpen ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(Tokens.surface2)
+            .onClick(() => {
+              Haptics.tick();
+              this.threadEmoteOpen = !this.threadEmoteOpen;
+            })
+
+            Stack({ alignContent: Alignment.Center }) {
+              SymbolGlyph($r('sys.symbol.picture_on_square'))
+                .fontSize(17)
+                .fontColor([(this.threadPics.length > 0 || this.threadUploading) ? Tokens.accent : Tokens.dim])
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.threadPics.length > 0 ? Tokens.accentSoft : Tokens.surface2)
+            .onClick(() => {
+              Haptics.tap();
+              void this.pickThreadPics();
+            })
+
+            TextArea({
+              text: this.threadDraft,
+              placeholder: this.threadReplyTarget !== null
+                ? ('回复 @' + PrefsStore.formatUpName(this.threadReplyTarget.mid, this.threadReplyTarget.uname) + '...')
+                : ('回复 @' + PrefsStore.formatUpName(this.threadRoot.mid, this.threadRoot.uname) + '...')
+            })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: 36, maxHeight: 108 })
+              .fontSize(Tokens.fsBody)
+              .fontColor(Tokens.fg)
+              .placeholderColor(Tokens.dim2)
+              .placeholderFont({ size: Tokens.fsBody })
+              .backgroundColor(Tokens.surface2)
+              .borderRadius(18)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              .enterKeyType(this.commentEnterToSend ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+              .onChange((v: string) => { this.threadDraft = v; })
+              .onSubmit((enterKey: EnterKeyType) => {
+                if (this.commentEnterToSend && enterKey !== EnterKeyType.NEW_LINE) {
+                  this.submitThreadReply();
+                }
+              })
+
+            Text('发送')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => { this.submitThreadReply(); })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: this.bottomInset + 14 })
+        .backgroundColor(Tokens.bg)
+        .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  private feedKindLabel(kind: string): string {
+    if (kind === 'reply') {
+      return '回复我的';
+    }
+    if (kind === 'at') {
+      return '@我的';
+    }
+    if (kind === 'like') {
+      return '收到的赞';
+    }
+    return '消息通知';
+  }
+
+  private feedBodyText(m: MessageFeedItem): string {
+    if (m.summary.trim() !== '') {
+      return m.summary.trim();
+    }
+    return m.targetTitle.trim();
+  }
+
+  private openSessionMenu(s: WhisperSessionItem, fromLongPress: boolean): void {
+    if (fromLongPress) {
+      Haptics.long();
+      this.suppressClickUntilMs = Date.now() + 450;
+    } else {
+      Haptics.tap();
+    }
+    this.actionSession = s;
+    this.actionFeed = null;
+    this.actionSheetOpen = true;
+  }
+
+  private openFeedMenu(m: MessageFeedItem, fromLongPress: boolean): void {
+    if (fromLongPress) {
+      Haptics.long();
+      this.suppressClickUntilMs = Date.now() + 450;
+    } else {
+      Haptics.tap();
+    }
+    this.actionFeed = m;
+    this.actionSession = null;
+    this.actionSheetOpen = true;
+  }
+
+  private openUserSpace(mid: number, name: string, face: string): void {
+    if (mid <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const up: UpSpaceRouteParam = { mid: mid, name: name, face: face };
+    this.stack.pushPathByName('up_space', up);
+  }
+
+  private openWhisperChat(
+    talkerId: number,
+    uname: string,
+    face: string,
+    sessionType: number = 1,
+    maxSeqno: string = ''
+  ): void {
+    if (talkerId <= 0) {
+      return;
+    }
+    Haptics.tap();
+    const wp: WhisperChatRouteParam = {
+      talkerId: talkerId,
+      uname: uname,
+      face: face,
+      sessionType: sessionType,
+      maxSeqno: maxSeqno
+    };
+    this.stack.pushPathByName('whisper_chat', wp);
+  }
+
+  private openWhisperSession(s: WhisperSessionItem): void {
+    if (s.talkerId <= 0) {
+      return;
+    }
+    const sType: number = s.sessionType ?? 1;
+    const seqno: string = (s.maxSeqno ?? '').trim();
+    if (s.unreadCount > 0) {
+      BiliUserApi.markWhisperTalkerCleared(s.talkerId, sType, seqno);
+      const updated: WhisperSessionItem[] = [];
+      for (let i = 0; i < this.sessions.length; i++) {
+        const cur: WhisperSessionItem = this.sessions[i];
+        if (cur.talkerId === s.talkerId && (cur.sessionType ?? 1) === sType) {
+          updated.push({
+            talkerId: cur.talkerId,
+            sessionType: cur.sessionType ?? 1,
+            uname: cur.uname,
+            face: cur.face,
+            lastMsg: cur.lastMsg,
+            lastTimeSec: cur.lastTimeSec,
+            unreadCount: 0,
+            topTs: cur.topTs ?? 0,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        } else {
+          updated.push(cur);
+        }
+      }
+      this.sessions = updated;
+      this.syncWhisperUnreadFromSessions(updated, this.hiddenWhisperUnread === 0);
+      void BiliUserApi.ackWhisperSession(s.talkerId, seqno, sType);
+    }
+    this.openWhisperChat(s.talkerId, s.uname, s.face, sType, seqno);
+  }
+
+  private openRelatedVideo(bvid: string, title: string, cover: string): void {
+    if (bvid === '') {
+      return;
+    }
+    HeroTransition.clearPendingPlayerSource();
+    Haptics.tap();
+    const p: PlayerRouteParam = {
+      bvid: bvid,
+      aid: 0,
+      cid: 0,
+      title: title,
+      cover: cover,
+      ownerName: '',
+      ownerMid: 0,
+      ownerFace: '',
+      duration: 0
+    };
+    this.stack.pushPathByName('player', p);
+  }
+
+  private sortSessions(items: WhisperSessionItem[]): WhisperSessionItem[] {
+    const copy: WhisperSessionItem[] = items.slice();
+    copy.sort((a: WhisperSessionItem, b: WhisperSessionItem) => {
+      const aTop: number = a.topTs ?? 0;
+      const bTop: number = b.topTs ?? 0;
+      if (aTop > 0 && bTop <= 0) {
+        return -1;
+      }
+      if (aTop <= 0 && bTop > 0) {
+        return 1;
+      }
+      if (aTop > 0 && bTop > 0 && aTop !== bTop) {
+        return bTop - aTop;
+      }
+      const aUnread: boolean = a.unreadCount > 0;
+      const bUnread: boolean = b.unreadCount > 0;
+      if (aUnread && !bUnread) {
+        return -1;
+      }
+      if (!aUnread && bUnread) {
+        return 1;
+      }
+      return b.lastTimeSec - a.lastTimeSec;
+    });
+    return copy;
+  }
+
+  private async handleToggleSessionTop(s: WhisperSessionItem): Promise<void> {
+    if (this.actionBusy) {
+      return;
+    }
+    const nextTop: boolean = (s.topTs ?? 0) <= 0;
+    const sType: number = s.sessionType ?? 1;
+    this.actionBusy = true;
+    this.actionSheetOpen = false;
+    const ok: boolean = await BiliUserApi.setWhisperSessionTop(s.talkerId, nextTop, sType);
+    this.actionBusy = false;
+    if (ok) {
+      const updated: WhisperSessionItem[] = [];
+      const newTopTs: number = nextTop ? Date.now() * 1000 : 0;
+      for (let i = 0; i < this.sessions.length; i++) {
+        const cur: WhisperSessionItem = this.sessions[i];
+        if (cur.talkerId === s.talkerId && (cur.sessionType ?? 1) === sType) {
+          updated.push({
+            talkerId: cur.talkerId,
+            sessionType: cur.sessionType ?? 1,
+            uname: cur.uname,
+            face: cur.face,
+            lastMsg: cur.lastMsg,
+            lastTimeSec: cur.lastTimeSec,
+            unreadCount: cur.unreadCount,
+            topTs: newTopTs,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        } else {
+          updated.push(cur);
+        }
+      }
+      this.sessions = this.sortSessions(updated);
+      Haptics.success();
+      Toast.ok(nextTop ? '已置顶该会话' : '已取消置顶');
+    } else {
+      Toast.err(nextTop ? '置顶会话失败，请稍后重试' : '取消置顶失败，请稍后重试');
+    }
+  }
+
+  private async handleMarkSessionRead(s: WhisperSessionItem): Promise<void> {
+    if (this.actionBusy) {
+      return;
+    }
+    const sType: number = s.sessionType ?? 1;
+    this.actionBusy = true;
+    this.actionSheetOpen = false;
+    const ok: boolean = await BiliUserApi.ackWhisperSession(s.talkerId, s.maxSeqno ?? '', sType);
+    this.actionBusy = false;
+    if (ok) {
+      const updated: WhisperSessionItem[] = [];
+      for (let i = 0; i < this.sessions.length; i++) {
+        const cur: WhisperSessionItem = this.sessions[i];
+        if (cur.talkerId === s.talkerId && (cur.sessionType ?? 1) === sType) {
+          updated.push({
+            talkerId: cur.talkerId,
+            sessionType: cur.sessionType ?? 1,
+            uname: cur.uname,
+            face: cur.face,
+            lastMsg: cur.lastMsg,
+            lastTimeSec: cur.lastTimeSec,
+            unreadCount: 0,
+            topTs: cur.topTs ?? 0,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        } else {
+          updated.push(cur);
+        }
+      }
+      this.sessions = updated;
+      this.syncWhisperUnreadFromSessions(updated, this.hiddenWhisperUnread === 0);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+      Haptics.success();
+      Toast.ok('已标记为已读');
+    } else {
+      Toast.err('标记已读失败，请稍后重试');
+    }
+  }
+
+  private async handleMarkAllRead(): Promise<void> {
+    if (this.markingAllRead || this.actionBusy) {
+      return;
+    }
+    if (!BiliHttp.hasLoginCookie()) {
+      Toast.info('请先登录 B 站账号');
+      return;
+    }
+    this.markingAllRead = true;
+    this.unreadFetchSeq += 1;
+    Haptics.confirm();
+    try {
+      const bdPromise: Promise<MessageUnreadBreakdown> = BiliUserApi.fetchMessageUnreadBreakdown();
+      const targetsPromise: Promise<UnreadWhisperTarget[]> = BiliUserApi.fetchUnreadWhisperTargets();
+      const sessionsPromise: Promise<WhisperSessionItem[]> = this.loadedTabs.has('whisper')
+        ? Promise.resolve(this.sessions)
+        : BiliUserApi.fetchWhisperSessions();
+      const bd: MessageUnreadBreakdown = await bdPromise;
+      const remoteTargets: UnreadWhisperTarget[] = await targetsPromise;
+      const loadedSessions: WhisperSessionItem[] = await sessionsPromise;
+
+      if (!this.pageDisposed && !this.loadedTabs.has('whisper') && loadedSessions.length > 0) {
+        this.sessions = loadedSessions;
+        this.loadedTabs.add('whisper');
+      }
+
+      const targetMap: Map<string, UnreadWhisperTarget> = new Map<string, UnreadWhisperTarget>();
+      const currentSessions: WhisperSessionItem[] = this.sessions.length > 0 ? this.sessions : loadedSessions;
+      for (let i = 0; i < currentSessions.length; i++) {
+        const cur: WhisperSessionItem = currentSessions[i];
+        if (cur.unreadCount > 0 && cur.talkerId > 0) {
+          const sType: number = cur.sessionType ?? 1;
+          const key: string = String(cur.talkerId) + '_' + String(sType);
+          targetMap.set(key, {
+            talkerId: cur.talkerId,
+            sessionType: sType,
+            unreadCount: cur.unreadCount,
+            maxSeqno: cur.maxSeqno ?? ''
+          });
+        }
+      }
+      for (let i = 0; i < remoteTargets.length; i++) {
+        const rt: UnreadWhisperTarget = remoteTargets[i];
+        const key: string = String(rt.talkerId) + '_' + String(rt.sessionType);
+        const existing: UnreadWhisperTarget | undefined = targetMap.get(key);
+        if (existing === undefined || (existing.maxSeqno === '' && rt.maxSeqno !== '')) {
+          targetMap.set(key, rt);
+        }
+      }
+      const unreadTargets: UnreadWhisperTarget[] = [];
+      targetMap.forEach((v: UnreadWhisperTarget) => {
+        unreadTargets.push(v);
+      });
+
+      const needReply: boolean = bd.reply > 0 || this.unreadReply > 0 || !bd.feedOk;
+      const needAt: boolean = bd.at > 0 || this.unreadAt > 0 || !bd.feedOk;
+      const needLike: boolean = bd.like > 0 || this.unreadLike > 0 || !bd.feedOk;
+      const needSysMsg: boolean = bd.sysMsg > 0 || this.unreadSysMsg > 0 || !bd.feedOk;
+      const hasAnyWork: boolean = unreadTargets.length > 0 || needReply || needAt || needLike || needSysMsg ||
+        bd.whisper > 0 || this.totalUnreadCount() > 0;
+      const hasLocalDots: boolean = !this.pageDisposed && this.hasLocalUnreadFeedDots();
+
+      if (!hasAnyWork && !hasLocalDots) {
+        if (!this.pageDisposed) {
+          this.resetLocalUnread();
+          Toast.info('当前没有未读消息');
+        } else {
+          AppStorage.setOrCreate('msgUnreadWhisper', 0);
+          AppStorage.setOrCreate('msgUnreadReply', 0);
+          AppStorage.setOrCreate('msgUnreadAt', 0);
+          AppStorage.setOrCreate('msgUnreadLike', 0);
+          AppStorage.setOrCreate('mineUnreadMsg', 0);
+        }
+        return;
+      }
+      if (!hasAnyWork && hasLocalDots) {
+        this.clearAllLocalFeedDots();
+        this.resetLocalUnread();
+        Haptics.success();
+        Toast.ok('已全部标记为已读');
+        return;
+      }
+
+      let succeededCount: number = 0;
+      let failedCount: number = 0;
+      let replyRemaining: number = needReply ? Math.max(bd.reply, this.unreadReply) : 0;
+      let atRemaining: number = needAt ? Math.max(bd.at, this.unreadAt) : 0;
+      let likeRemaining: number = needLike ? Math.max(bd.like, this.unreadLike) : 0;
+      let sysRemaining: number = needSysMsg ? Math.max(bd.sysMsg, this.unreadSysMsg) : 0;
+
+      const replyBaseline: number = Math.max(bd.reply, this.unreadReply);
+      const atBaseline: number = Math.max(bd.at, this.unreadAt);
+      const likeBaseline: number = Math.max(bd.like, this.unreadLike);
+      const whisperBaseline: number = Math.max(bd.whisper, this.lastServerWhisperUnread, this.unreadWhisper);
+
+      const feedTasks: Promise<void>[] = [];
+      if (needReply) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('reply').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            replyRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('reply', replyBaseline);
+            if (!this.pageDisposed) {
+              this.replyList = res.items;
+              this.loadedTabs.add('reply');
+              this.visitedFeedTabs.add('reply');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needAt) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('at').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            atRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('at', atBaseline);
+            if (!this.pageDisposed) {
+              this.atList = res.items;
+              this.loadedTabs.add('at');
+              this.visitedFeedTabs.add('at');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needLike) {
+        feedTasks.push(BiliUserApi.fetchMessagesWithStatus('like').then((res: MessageFeedFetchResult) => {
+          if (res.ok) {
+            succeededCount += 1;
+            likeRemaining = 0;
+            BiliUserApi.markMessageUnreadKindCleared('like', likeBaseline);
+            if (!this.pageDisposed) {
+              this.likeList = res.items;
+              this.loadedTabs.add('like');
+              this.visitedFeedTabs.add('like');
+            }
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+      if (needSysMsg) {
+        feedTasks.push(BiliUserApi.markSystemMessagesRead().then((ok: boolean) => {
+          if (ok) {
+            succeededCount += 1;
+            sysRemaining = 0;
+          } else {
+            failedCount += 1;
+          }
+        }));
+      }
+
+      const ackedKeys: Set<string> = new Set<string>();
+      let whisperFailedUnread: number = 0;
+      let whisperFailedTasks: number = 0;
+      const ackWhisperAll = async (): Promise<void> => {
+        const batchSize: number = 4;
+        for (let i = 0; i < unreadTargets.length; i += batchSize) {
+          const batch: UnreadWhisperTarget[] = unreadTargets.slice(i, i + batchSize);
+          const resList: boolean[] = await Promise.all(
+            batch.map((t: UnreadWhisperTarget) => BiliUserApi.ackWhisperSession(t.talkerId, t.maxSeqno, t.sessionType))
+          );
+          for (let j = 0; j < batch.length; j++) {
+            const t: UnreadWhisperTarget = batch[j];
+            if (resList[j]) {
+              ackedKeys.add(String(t.talkerId) + '_' + String(t.sessionType));
+              succeededCount += 1;
+            } else {
+              failedCount += 1;
+              whisperFailedTasks += 1;
+              whisperFailedUnread += t.unreadCount;
+            }
+          }
+        }
+      };
+
+      const feedDone: Promise<void[]> = Promise.all(feedTasks);
+      const whisperDone: Promise<void> = ackWhisperAll();
+      await feedDone;
+      await whisperDone;
+
+      const whisperRemaining: number = whisperFailedTasks > 0 ? whisperFailedUnread : 0;
+      if (whisperRemaining === 0) {
+        BiliUserApi.markMessageUnreadKindCleared('whisper', whisperBaseline);
+      }
+      const nextTotal: number = replyRemaining + atRemaining + likeRemaining + whisperRemaining;
+
+      if (!this.pageDisposed) {
+        if (ackedKeys.size > 0 && this.sessions.length > 0) {
+          const updatedSessions: WhisperSessionItem[] = [];
+          for (let i = 0; i < this.sessions.length; i++) {
+            const cur: WhisperSessionItem = this.sessions[i];
+            const key: string = String(cur.talkerId) + '_' + String(cur.sessionType ?? 1);
+            if (ackedKeys.has(key) && cur.unreadCount > 0) {
+              updatedSessions.push({
+                talkerId: cur.talkerId,
+                sessionType: cur.sessionType ?? 1,
+                uname: cur.uname,
+                face: cur.face,
+                lastMsg: cur.lastMsg,
+                lastTimeSec: cur.lastTimeSec,
+                unreadCount: 0,
+                topTs: cur.topTs ?? 0,
+                maxSeqno: cur.maxSeqno ?? ''
+              });
+            } else {
+              updatedSessions.push(cur);
+            }
+          }
+          this.sessions = updatedSessions;
+        }
+        this.clearAllLocalFeedDots();
+        this.hiddenWhisperUnread = 0;
+        this.lastServerWhisperUnread = whisperRemaining;
+        this.unreadReply = replyRemaining;
+        this.unreadAt = atRemaining;
+        this.unreadLike = likeRemaining;
+        this.unreadSysMsg = sysRemaining;
+        this.unreadWhisper = whisperRemaining;
+        this.mineUnreadMsg = nextTotal;
+      }
+
+      AppStorage.setOrCreate('msgUnreadReply', replyRemaining);
+      AppStorage.setOrCreate('msgUnreadAt', atRemaining);
+      AppStorage.setOrCreate('msgUnreadLike', likeRemaining);
+      AppStorage.setOrCreate('msgUnreadWhisper', whisperRemaining);
+      AppStorage.setOrCreate('mineUnreadMsg', nextTotal);
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+
+      if (!this.pageDisposed) {
+        if (failedCount === 0) {
+          Haptics.success();
+          Toast.ok('已全部标记为已读');
+        } else if (succeededCount > 0) {
+          Haptics.warn();
+          Toast.info('部分消息标记已读失败，请稍后重试');
+        } else {
+          Haptics.warn();
+          Toast.err('标记已读失败，请稍后重试');
+        }
+      }
+    } finally {
+      if (!this.pageDisposed) {
+        this.markingAllRead = false;
+      }
+    }
+  }
+
+  private confirmDeleteSession(s: WhisperSessionItem): void {
+    this.actionSheetOpen = false;
+    const displayName: string = PrefsStore.formatUpName(s.talkerId, s.uname);
+    setTimeout(() => {
+      if (this.pageDisposed) {
+        return;
+      }
+      AppCtx.confirm(
+        '删除私信会话',
+        '确定从私信列表中移除与「' + displayName + '」的会话吗？（云端历史聊天记录不会被清空）',
+        '删除',
+        () => {
+          void this.performDeleteSession(s);
+        },
+        true
+      );
+    }, 60);
+  }
+
+  private async performDeleteSession(s: WhisperSessionItem): Promise<void> {
+    if (this.actionBusy) {
+      return;
+    }
+    const rawType: number = s.sessionType ?? 1;
+    const sType: number = rawType > 0 ? Math.floor(rawType) : 1;
+    this.actionBusy = true;
+    try {
+      const ok: boolean = await BiliUserApi.removeWhisperSession(s.talkerId, sType);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        const nextSessions: WhisperSessionItem[] = this.sessions.filter((it: WhisperSessionItem) => {
+          const itRawType: number = it.sessionType ?? 1;
+          const itType: number = itRawType > 0 ? Math.floor(itRawType) : 1;
+          return !(it.talkerId === s.talkerId && itType === sType);
+        });
+        this.sessions = nextSessions;
+        this.syncWhisperUnreadFromSessions(nextSessions, this.hiddenWhisperUnread === 0);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.warn();
+        Toast.ok('已删除该私信会话');
+      } else {
+        Toast.err('删除会话失败，请稍后重试');
+      }
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private confirmDeleteFeed(m: MessageFeedItem): void {
+    this.actionSheetOpen = false;
+    const rawId: string = (m.rawId ?? '').trim();
+    if (rawId === '') {
+      Toast.err('该消息缺少记录标识，暂不支持删除');
+      return;
+    }
+    setTimeout(() => {
+      if (this.pageDisposed) {
+        return;
+      }
+      AppCtx.confirm(
+        '删除该条消息',
+        '确定从消息中心删除这条「' + this.feedKindLabel(m.kind) + '」记录吗？删除后无法恢复。',
+        '删除',
+        () => {
+          void this.performDeleteFeed(m);
+        },
+        true
+      );
+    }, 60);
+  }
+
+  private async performDeleteFeed(m: MessageFeedItem): Promise<void> {
+    if (this.actionBusy) {
+      return;
+    }
+    const rawId: string = (m.rawId ?? '').trim();
+    if (rawId === '') {
+      return;
+    }
+    this.actionBusy = true;
+    try {
+      const ok: boolean = await BiliUserApi.deleteMessageFeed(m.kind, rawId);
+      if (this.pageDisposed) {
+        return;
+      }
+      if (ok) {
+        const keepItem = (it: MessageFeedItem): boolean => {
+          if (it.id === m.id) {
+            return false;
+          }
+          const itRaw: string = (it.rawId ?? '').trim();
+          return itRaw === '' || itRaw !== rawId;
+        };
+        if (m.kind === 'reply') {
+          this.replyList = this.replyList.filter(keepItem);
+        } else if (m.kind === 'at') {
+          this.atList = this.atList.filter(keepItem);
+        } else {
+          this.likeList = this.likeList.filter(keepItem);
+        }
+        this.readFeedItemIds.delete(m.id);
+        AppStorage.setOrCreate('mineAssetsTick', Date.now());
+        Haptics.warn();
+        Toast.ok('已删除该条消息');
+      } else {
+        Toast.err('删除失败，请稍后重试');
+      }
+    } finally {
+      this.actionBusy = false;
+    }
+  }
+
+  private menuPreviewAvatar(): string {
+    if (this.actionSession !== null) {
+      return this.actionSession.face;
+    }
+    if (this.actionFeed !== null) {
+      return this.actionFeed.userAvatar;
+    }
+    return '';
+  }
+
+  private menuPreviewTitle(): string {
+    if (this.actionSession !== null) {
+      return PrefsStore.formatUpName(this.actionSession.talkerId, this.actionSession.uname);
+    }
+    if (this.actionFeed !== null) {
+      return PrefsStore.formatUpName(this.actionFeed.userMid, this.actionFeed.userName);
+    }
+    return '';
+  }
+
+  private menuPreviewSubtitle(): string {
+    if (this.actionSession !== null) {
+      return this.actionSession.lastMsg;
+    }
+    if (this.actionFeed !== null) {
+      const body: string = this.feedBodyText(this.actionFeed);
+      return body !== '' ? body : this.feedKindLabel(this.actionFeed.kind);
+    }
+    return '';
+  }
+
+  @Builder
+  actionMenuRow(sym: Resource, label: string, ink: string, action: () => void) {
+    Row({ space: 12 }) {
+      SymbolGlyph(sym)
+        .fontSize(17)
+        .fontColor([ink])
+      Text(label)
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .borderRadius(Tokens.rMd)
+    .backgroundColor(Tokens.surface2)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+    .onClick(() => {
+      Haptics.tap();
+      action();
+    })
+  }
+
+  @Builder
+  messageActionSheet() {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        if (this.menuPreviewAvatar() !== '') {
+          Image(this.menuPreviewAvatar())
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor(Tokens.surface3)
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.person_fill')).fontSize(16).fontColor([Tokens.dim2])
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .backgroundColor(Tokens.surface3)
+        }
+
+        Column({ space: 2 }) {
+          Text(this.menuPreviewTitle())
+            .fontSize(Tokens.fsBody)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.menuPreviewSubtitle())
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .padding({ left: 4, right: 4, top: 2, bottom: 6 })
+
+      if (this.actionSession !== null) {
+        this.actionMenuRow(
+          $r('sys.symbol.chevron_up'),
+          (this.actionSession.topTs ?? 0) > 0 ? '取消置顶' : '置顶会话',
+          (this.actionSession.topTs ?? 0) > 0 ? Tokens.accent : Tokens.fg,
+          () => {
+            if (this.actionSession !== null) {
+              void this.handleToggleSessionTop(this.actionSession);
+            }
+          }
+        )
+
+        if (this.actionSession.unreadCount > 0) {
+          this.actionMenuRow(
+            $r('sys.symbol.checkmark_circle_fill'),
+            '标记已读',
+            Tokens.fg,
+            () => {
+              if (this.actionSession !== null) {
+                void this.handleMarkSessionRead(this.actionSession);
+              }
+            }
+          )
+        }
+
+        if ((this.actionSession.sessionType ?? 1) === 1 && this.actionSession.talkerId > 0) {
+          this.actionMenuRow(
+            $r('sys.symbol.person'),
+            '查看对方主页',
+            Tokens.fg,
+            () => {
+              if (this.actionSession !== null) {
+                const target: WhisperSessionItem = this.actionSession;
+                this.actionSheetOpen = false;
+                this.openUserSpace(target.talkerId, target.uname, target.face);
+              }
+            }
+          )
+        }
+
+        if (this.actionSession.lastMsg.trim() !== '') {
+          this.actionMenuRow(
+            $r('sys.symbol.doc_plaintext'),
+            '复制最近消息',
+            Tokens.fg,
+            () => {
+              if (this.actionSession !== null) {
+                const txt: string = this.actionSession.lastMsg.trim();
+                this.actionSheetOpen = false;
+                if (Format.copyText(txt)) {
+                  Haptics.success();
+                  Toast.ok('已复制消息内容');
+                }
+              }
+            }
+          )
+        }
+
+        this.actionMenuRow(
+          $r('sys.symbol.trash'),
+          '删除会话',
+          Tokens.err,
+          () => {
+            if (this.actionSession !== null) {
+              this.confirmDeleteSession(this.actionSession);
+            }
+          }
+        )
+      } else if (this.actionFeed !== null) {
+        if (this.actionFeed.bvid !== '') {
+          this.actionMenuRow(
+            $r('sys.symbol.play_circle'),
+            '打开相关视频',
+            Tokens.fg,
+            () => {
+              if (this.actionFeed !== null) {
+                const target: MessageFeedItem = this.actionFeed;
+                this.actionSheetOpen = false;
+                this.openRelatedVideo(target.bvid, target.targetTitle, target.targetCover);
+              }
+            }
+          )
+        }
+
+        if (this.actionFeed.userMid > 0) {
+          this.actionMenuRow(
+            $r('sys.symbol.person'),
+            '查看对方主页',
+            Tokens.fg,
+            () => {
+              if (this.actionFeed !== null) {
+                const target: MessageFeedItem = this.actionFeed;
+                this.actionSheetOpen = false;
+                this.openUserSpace(target.userMid, target.userName, target.userAvatar);
+              }
+            }
+          )
+
+          this.actionMenuRow(
+            $r('sys.symbol.message'),
+            '发私信给 TA',
+            Tokens.fg,
+            () => {
+              if (this.actionFeed !== null) {
+                const target: MessageFeedItem = this.actionFeed;
+                this.actionSheetOpen = false;
+                this.openWhisperChat(target.userMid, target.userName, target.userAvatar);
+              }
+            }
+          )
+        }
+
+        if (this.feedBodyText(this.actionFeed) !== '') {
+          this.actionMenuRow(
+            $r('sys.symbol.doc_plaintext'),
+            '复制消息内容',
+            Tokens.fg,
+            () => {
+              if (this.actionFeed !== null) {
+                const txt: string = this.feedBodyText(this.actionFeed);
+                this.actionSheetOpen = false;
+                if (Format.copyText(txt)) {
+                  Haptics.success();
+                  Toast.ok('已复制消息内容');
+                }
+              }
+            }
+          )
+        }
+
+        this.actionMenuRow(
+          $r('sys.symbol.trash'),
+          '删除该条消息',
+          Tokens.err,
+          () => {
+            if (this.actionFeed !== null) {
+              this.confirmDeleteFeed(this.actionFeed);
+            }
+          }
+        )
+      }
+
+      Text('取消')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.dim)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 12, bottom: 12 })
+        .margin({ top: 4 })
+        .borderRadius(Tokens.rMd)
+        .backgroundColor(Tokens.surface3)
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+        .onClick(() => {
+          Haptics.soft();
+          this.actionSheetOpen = false;
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.bottomInset + 14) })
+  }
+
+  @Builder
+  hiddenWhisperBanner() {
+    Row({ space: 10 }) {
+      Row()
+        .width(8)
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor('#EF4444')
+        .flexShrink(0)
+      Text('另有 ' + (this.hiddenWhisperUnread > 99 ? '99+' : String(this.hiddenWhisperUnread)) + ' 条折叠或系统通知私信未读')
+        .fontSize(Tokens.fsCaption)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.fg)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Text(this.clearingHiddenWhisper ? '处理中...' : '标为已读')
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor('#EF4444')
+        .flexShrink(0)
+        .onClick(() => {
+          void this.handleClearHiddenWhisperUnread();
+        })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(Mat.cardBg(this.hdsOn))
+    .border({ width: 0.8, color: this.themeDark ? '#44EF4444' : '#33EF4444' })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  whisperPane() {
+    Column() {
+      if (this.loadingWhisper && this.sessions.length === 0) {
+        Column() {
+          LoadingProgress().width(30).height(30).color(Tokens.accent)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ top: this.msgContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.sessions.length === 0) {
+        Column({ space: 12 }) {
+          if (this.hiddenWhisperUnread > 0) {
+            Column() {
+              this.hiddenWhisperBanner()
+            }
+            .width('100%')
+            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          }
+          EmptyStateView({
+            symbol: $r('sys.symbol.message'),
+            title: BiliHttp.hasLoginCookie() ? '暂时没有私信会话' : '登录后查看并回复私信消息',
+            actionLabel: BiliHttp.hasLoginCookie() ? '' : '去登录',
+            onAction: () => {
+              this.stack.pushPathByName('login', null);
+            }
+          })
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ top: this.msgContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        Refresh({ refreshing: $$this.refreshingWhisper }) {
+          List({ space: 10 }) {
+            if (this.hiddenWhisperUnread > 0) {
+              ListItem() {
+                this.hiddenWhisperBanner()
+              }
+            }
+            ForEach(this.sessions, (s: WhisperSessionItem) => {
+              ListItem() {
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.TopEnd }) {
+                    if (s.face !== '') {
+                      Image(s.face)
+                        .width(44)
+                        .height(44)
+                        .borderRadius(22)
+                        .objectFit(ImageFit.Cover)
+                        .backgroundColor(Tokens.surface2)
+                    } else {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.person_fill')).fontSize(20).fontColor([Tokens.dim2])
+                      }
+                      .width(44)
+                      .height(44)
+                      .borderRadius(22)
+                      .backgroundColor(Tokens.surface2)
+                    }
+                    if (s.unreadCount > 0) {
+                      Text(s.unreadCount > 99 ? '99+' : String(s.unreadCount))
+                        .fontSize(9.5)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor('#FFFFFF')
+                        .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                        .borderRadius(999)
+                        .backgroundColor('#EF4444')
+                        .border({ width: 1.5, color: Tokens.surface })
+                    }
+                  }
+
+                  Column({ space: 4 }) {
+                    Row({ space: 6 }) {
+                      Text(PrefsStore.formatUpName(s.talkerId, s.uname))
+                        .fontSize(Tokens.fsBody)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Tokens.fg)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                      if ((s.topTs ?? 0) > 0) {
+                        Text('置顶')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Tokens.accent)
+                          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                          .borderRadius(4)
+                          .backgroundColor(Tokens.accentSoft)
+                          .flexShrink(0)
+                      }
+                      Text(Format.relativeTime(s.lastTimeSec))
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                        .flexShrink(0)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Text(s.lastMsg)
+                      .fontSize(Tokens.fsFoot)
+                      .fontColor(Tokens.dim)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+                      .fontSize(14)
+                      .fontColor([Tokens.dim2])
+                  }
+                  .width(28)
+                  .height(28)
+                  .borderRadius(14)
+                  .flexShrink(0)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                  .onClick(() => {
+                    this.openSessionMenu(s, false);
+                  })
+                }
+                .width('100%')
+                .padding(12)
+                .borderRadius(Tokens.rCard)
+                .backgroundColor(Mat.cardBg(this.hdsOn))
+                .border(s.unreadCount > 0
+                  ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
+                  : Mat.cardBorder(this.hdsOn))
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                .gesture(
+                  LongPressGesture({ repeat: false, duration: 420 })
+                    .onAction(() => {
+                      this.openSessionMenu(s, true);
+                    })
+                )
+                .onClick(() => {
+                  if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
+                    return;
+                  }
+                  this.openWhisperSession(s);
+                })
+              }
+            }, (s: WhisperSessionItem) => String(s.talkerId) + '_' + String(s.sessionType ?? 1) + '_' + String(s.topTs ?? 0) + '_' + String(s.unreadCount))
+          }
+          .lanes(resolveListColumns(this.winWidthVp), 10)
+          .contentStartOffset(this.msgContentTopPad())
+          .contentEndOffset(this.bottomInset + 20)
+          .width('100%')
+          .height('100%')
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+        .onRefreshing(() => {
+          Haptics.soft();
+          void this.loadTab('whisper', true);
+        })
+        .width('100%')
+        .layoutWeight(1)
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  feedListView(kind: string, emptyTitle: string, emptySymbol: Resource) {
+    // 直接在组件 @Builder 内读取 @State 列表，规避 ArkUI 多参按值传递导致删除/刷新后 UI 不更新的缺陷
+    if ((kind === 'reply' ? this.replyList : (kind === 'at' ? this.atList : this.likeList)).length === 0) {
+      Column() {
+        EmptyStateView({
+          symbol: emptySymbol,
+          title: BiliHttp.hasLoginCookie() ? emptyTitle : '登录后查看消息通知',
+          actionLabel: BiliHttp.hasLoginCookie() ? '' : '去登录',
+          onAction: () => {
+            this.stack.pushPathByName('login', null);
+          }
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.msgContentTopPad() })
+      .justifyContent(FlexAlign.Center)
+    } else {
+      List({ space: 10 }) {
+        ForEach(
+          kind === 'reply' ? this.replyList : (kind === 'at' ? this.atList : this.likeList),
+          (m: MessageFeedItem) => {
+          ListItem() {
+            Row({ space: 10 }) {
+              Stack({ alignContent: Alignment.TopEnd }) {
+                if (m.userAvatar !== '') {
+                  Image(m.userAvatar)
+                    .width(40)
+                    .height(40)
+                    .borderRadius(20)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                    .onClick(() => {
+                      if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
+                        return;
+                      }
+                      this.markFeedItemRead(m);
+                      if (m.userMid > 0) {
+                        Haptics.tap();
+                        const up: UpSpaceRouteParam = { mid: m.userMid, name: m.userName, face: m.userAvatar };
+                        this.stack.pushPathByName('up_space', up);
+                      }
+                    })
+                } else {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.person_fill')).fontSize(18).fontColor([Tokens.dim2])
+                  }
+                  .width(40)
+                  .height(40)
+                  .borderRadius(20)
+                  .backgroundColor(Tokens.surface2)
+                }
+
+                if (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
+                  Row()
+                    .id('msg_feed_unread_dot_' + m.id)
+                    .width(9)
+                    .height(9)
+                    .borderRadius(4.5)
+                    .backgroundColor('#EF4444')
+                    .border({ width: 1.5, color: Tokens.surface })
+                    .hitTestBehavior(HitTestMode.None)
+                }
+              }
+              .width(40)
+              .height(40)
+              .flexShrink(0)
+              Column({ space: 5 }) {
+                Row({ space: 6 }) {
+                  Row({ space: 4 }) {
+                    Text(PrefsStore.formatUpName(m.userMid, m.userName))
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.fg)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .constraintSize({ maxWidth: '62%' })
+                    Text(this.messageActionLabel(m))
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  .layoutWeight(1)
+                  .alignItems(VerticalAlign.Center)
+                  if (this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id)) {
+                    Text('未读')
+                      .id('msg_feed_unread_tag_' + m.id)
+                      .fontSize(9.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#EF4444')
+                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                      .borderRadius(4)
+                      .backgroundColor(this.themeDark ? '#2EEF4444' : '#18EF4444')
+                      .flexShrink(0)
+                  }
+                  Text(Format.relativeTime(m.timeSec))
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .flexShrink(0)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                if (m.summary !== '') {
+                  Text(m.summary)
+                    .fontSize(Tokens.fsFoot)
+                    .fontColor(Tokens.fg)
+                    .lineHeight(19)
+                    .maxLines(3)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .wordBreak(WordBreak.BREAK_WORD)
+                    .width('100%')
+                }
+
+                if ((m.quotedContent ?? '') !== '' && (m.quotedContent ?? '') !== m.summary) {
+                  Row() {
+                    Text(m.quotedContent ?? '')
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(6)
+                  .backgroundColor(Tokens.surface2)
+                } else if (m.targetTitle !== '' && m.targetTitle !== m.summary) {
+                  Row() {
+                    Text(m.targetTitle)
+                      .fontSize(11.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .borderRadius(6)
+                  .backgroundColor(Tokens.surface2)
+                }
+
+                Row({ space: 8 }) {
+                  if ((m.business ?? '') !== '') {
+                    Text(m.business ?? '')
+                      .fontSize(10.5)
+                      .fontColor(Tokens.dim2)
+                      .maxLines(1)
+                  }
+                  Blank()
+                  if (this.canQuickReply(m)) {
+                    Text('快捷回复')
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                      .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(Tokens.accentSoft)
+                      .onClick(() => {
+                        if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
+                          return;
+                        }
+                        Haptics.tap();
+                        this.markFeedItemRead(m);
+                        const resolved: ResolvedMessageTarget = resolveMessageTarget(m);
+                        if (resolved.commentJump !== null) {
+                          this.openQuickCommentDrawer(m, resolved.commentJump);
+                        }
+                      })
+                  }
+                  if (this.messageJumpHint(m) !== '') {
+                    Row({ space: 2 }) {
+                      Text(this.messageJumpHint(m))
+                        .fontSize(11)
+                        .fontColor(Tokens.dim2)
+                      SymbolGlyph($r('sys.symbol.chevron_right'))
+                        .fontSize(11)
+                        .fontColor([Tokens.dim2])
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                .padding({ top: 2 })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: 4 }) {
+                if (m.targetCover !== '') {
+                  Image(m.targetCover)
+                    .width(50)
+                    .height(50)
+                    .borderRadius(Tokens.rSm)
+                    .objectFit(ImageFit.Cover)
+                    .backgroundColor(Tokens.surface2)
+                }
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
+                    .fontSize(14)
+                    .fontColor([Tokens.dim2])
+                }
+                .width(26)
+                .height(26)
+                .borderRadius(13)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+                .onClick(() => {
+                  this.openFeedMenu(m, false);
+                })
+              }
+              .alignItems(HorizontalAlign.End)
+              .flexShrink(0)
+            }
+            .width('100%')
+            .padding(12)
+            .borderRadius(Tokens.rCard)
+            .backgroundColor(Mat.cardBg(this.hdsOn))
+            .border((this.readFeedRev >= 0 && m.isUnread === true && !this.readFeedItemIds.has(m.id))
+              ? { width: 0.9, color: this.themeDark ? '#55EF4444' : '#40EF4444' }
+              : Mat.cardBorder(this.hdsOn))
+            .alignItems(VerticalAlign.Top)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .gesture(
+              LongPressGesture({ repeat: false, duration: 420 })
+                .onAction(() => {
+                  this.openFeedMenu(m, true);
+                })
+            )
+            .onClick(() => {
+              if (this.isSwipeClickBlocked() || Date.now() < this.suppressClickUntilMs) {
+                return;
+              }
+              void this.handleMessageClick(m);
+            })
+          }
+        }, (m: MessageFeedItem) => m.id + '_' + (m.isUnread === true ? '1' : '0'))
+      }
+      .lanes(resolveListColumns(this.winWidthVp), 10)
+      .contentStartOffset(this.msgContentTopPad())
+      .contentEndOffset(this.bottomInset + 20)
+      .width('100%')
+      .height('100%')
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private msgTitleH(): number {
+    return this.topInset + 108;
+  }
+
+  private msgContentTopPad(): number {
+    return this.topInset + 102;
+  }
+
+  private msgTitlePillMaxW(): number {
+    const rightReserve: number = this.markingAllRead ? 96 : 114;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(112, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+  }
+
+  @Builder
+  pageTopBar() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarMaskStyle !== 'none') {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.msgTitleH(),
+          topInset: this.topInset,
+          doubleRow: true,
+          immersive: false
+        })
+          .zIndex(0)
+      }
+
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 消息中心液态玻璃标题胶囊 + 右侧「全部已读」胶囊
+        Row({ space: 10 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+
+          Row() {
+            FloatingTitlePill({
+              title: '消息中心',
+              subtitle: this.unreadHeaderSubtitle(),
+              maxWidthVp: this.msgTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          Row() {
+            FloatingTextPill({
+              label: this.markAllReadLabel(),
+              leadingSymbol: this.markingAllRead ? undefined : $r('sys.symbol.checkmark'),
+              accentText: this.hasMarkAllReadAccent(),
+              onTap: () => {
+                void this.handleMarkAllRead();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：私信 / 回复 / @我 / 点赞 悬浮液态玻璃分段胶囊（置于 NavDestination.title 作用域内激活原生沉浸光感）
+        Row() {
+          SlidingSegment({
+            options: MSG_TABS,
+            selected: this.tab,
+            dragProgress: this.tabDragProgress,
+            compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
+            badgeCounts: [this.unreadWhisper, this.unreadReply, this.unreadAt, this.unreadLike],
+            showBadgeCount: true,
+            onSelect: (id: string) => {
+              this.selectTabProgrammatically(id);
+            }
+          })
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        Swiper(this.tabSwiperCtrl) {
+          this.whisperPane()
+
+          Column() {
+            if (this.loadingReply && this.replyList.length === 0) {
+              Column() {
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Refresh({ refreshing: $$this.refreshingReply }) {
+                this.feedListView('reply', '暂时没有回复消息', $r('sys.symbol.message'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('reply', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .height('100%')
+
+          Column() {
+            if (this.loadingAt && this.atList.length === 0) {
+              Column() {
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Refresh({ refreshing: $$this.refreshingAt }) {
+                this.feedListView('at', '暂时没有 @我的消息', $r('sys.symbol.bell'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('at', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .height('100%')
+
+          Column() {
+            if (this.loadingLike && this.likeList.length === 0) {
+              Column() {
+                LoadingProgress().width(30).height(30).color(Tokens.accent)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ top: this.msgContentTopPad() })
+              .justifyContent(FlexAlign.Center)
+            } else {
+              Refresh({ refreshing: $$this.refreshingLike }) {
+                this.feedListView('like', '暂时没有收到的赞', $r('sys.symbol.hand_thumbsup'))
+              }
+              .onRefreshing(() => {
+                Haptics.soft();
+                void this.loadTab('like', true);
+              })
+              .width('100%')
+              .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .height('100%')
+        }
+        .index(this.tabSwiperInitIdx)
+        .loop(false)
+        .indicator(false)
+        .cachedCount(3)
+        .effectMode(EdgeEffect.Spring)
+        .duration(260)
+        .curve(Curve.FastOutSlowIn)
+        .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+          if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+            if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+              const startX: number = event.fingerList[0].globalX;
+              if (startX < 24 || startX > (this.winWidthVp - 24)) {
+                return GestureJudgeResult.REJECT;
+              }
+            }
+            const panEvt: PanGestureEvent = event as PanGestureEvent;
+            const absX: number = Math.abs(panEvt.offsetX);
+            const absY: number = Math.abs(panEvt.offsetY);
+            if ((absX > 0 || absY > 0) && absX < absY * 1.1) {
+              return GestureJudgeResult.REJECT;
+            }
+          }
+          return GestureJudgeResult.CONTINUE;
+        })
+        .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+          this.programmaticTargetIdx = -1;
+          this.clearProgrammaticTimer();
+          this.clearDragGuardTimer();
+          this.swiperDragging = true;
+          this.gestureSwipeActive = true;
+          const off: number = extraInfo.currentOffset;
+          const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+          const rawProg: number = index - (off / width);
+          const clampedProg: number = Math.max(0, Math.min(MSG_TABS.length - 1, rawProg));
+          if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
+            this.lastDragProg = clampedProg;
+            this.tabDragProgress = clampedProg;
+          }
+          if (off < -6 && (index + 1) < MSG_TABS.length) {
+            const nextId: string = MSG_TABS[index + 1].id;
+            if (nextId === 'whisper') {
+              this.ensureTabLoaded(nextId);
+            }
+          } else if (off > 6 && (index - 1) >= 0) {
+            const prevId: string = MSG_TABS[index - 1].id;
+            if (prevId === 'whisper') {
+              this.ensureTabLoaded(prevId);
+            }
+          }
+        })
+        .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+          this.clearDragGuardTimer();
+          this.swiperDragging = false;
+          if (this.gestureSwipeActive) {
+            this.lastSwipeEndAt = Date.now();
+          }
+          if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+            this.resetDragProgress();
+            return;
+          }
+          this.commitSwiperTarget(targetIdx, true);
+          this.resetDragProgress();
+        })
+        .onAnimationEnd((idx: number) => {
+          this.clearDragGuardTimer();
+          this.swiperDragging = false;
+          if (this.gestureSwipeActive) {
+            this.lastSwipeEndAt = Date.now();
+            this.gestureSwipeActive = false;
+          }
+          this.resetDragProgress();
+          if (this.programmaticTargetIdx >= 0) {
+            if (idx !== this.programmaticTargetIdx) {
+              return;
+            }
+            this.programmaticTargetIdx = -1;
+            this.clearProgrammaticTimer();
+          }
+          this.commitSwiperTarget(idx, false);
+        })
+        .onChange((idx: number) => {
+          if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+            return;
+          }
+          if (idx === this.programmaticTargetIdx) {
+            this.programmaticTargetIdx = -1;
+            this.clearProgrammaticTimer();
+          }
+          this.commitSwiperTarget(idx, true);
+        })
+        .onTouch((ev: TouchEvent) => {
+          if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+            this.scheduleDragResetGuard();
+          }
+        })
+        .layoutWeight(1)
+        .width('100%')
+
+        // 独立 0x0 锚点挂载长按操作菜单半模态
+        Row().width(0).height(0)
+          .bindSheet($$this.actionSheetOpen, this.messageActionSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.actionSheetOpen = false;
+            this.actionSession = null;
+            this.actionFeed = null;
+          }))
+        // 独立 0x0 锚点挂载快捷评论回复抽屉半模态
+        Row().width(0).height(0)
+          .bindSheet($$this.threadSheetOpen, this.quickCommentDrawer(), Mat.sheetOpts(this.hdsOn, '74%', () => {
+            this.threadSheetOpen = false;
+          }))
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: this.msgTitleH() },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      const nowLoggedIn: boolean = BiliHttp.hasLoginCookie();
+      if (nowLoggedIn !== this.lastLoggedIn) {
+        this.lastLoggedIn = nowLoggedIn;
+        this.isLoggedIn = nowLoggedIn;
+        this.loadedTabs.clear();
+        this.visitedFeedTabs.clear();
+        this.readFeedItemIds.clear();
+        this.serverWhisperFetched = false;
+        BiliUserApi.resetUnreadClearGuards();
+        this.resetLocalUnread();
+        void this.refreshUnreadCounts();
+        void this.loadTab(this.tab, false);
+      } else if (nowLoggedIn) {
+        if (this.tab === 'whisper' && this.loadedTabs.has('whisper')) {
+          void this.loadTab('whisper', false, true);
+        }
+        if (!this.markingAllRead && (Date.now() - this.lastUnreadRefreshAt) > 1500) {
+          void this.refreshUnreadCounts();
+        }
+      }
+    })
+    .onBackPressed(() => {
+      const openImg: string | undefined = AppStorage.get<string>('bigImg');
+      if (openImg !== undefined && openImg !== '') {
+        AppStorage.setOrCreate('bigImgCloseReq', Date.now());
+        return true;
+      }
+      return false;
+    })
+  }
+}

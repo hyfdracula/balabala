@@ -1,0 +1,325 @@
+import { fileIo } from '@kit.CoreFileKit';
+import { AppCtx } from '../../common/AppCtx';
+import { Format } from '../../common/Format';
+import { Haptics } from '../../common/Haptics';
+import { HeroRectVp } from '../../common/HeroTransition';
+import { SafeArea } from '../../common/SafeArea';
+import { Toast } from '../../common/Toast';
+import {
+  AccountProfile,
+  CommentItem,
+  DanmakuItem,
+  PlayStreamBundle,
+  SubtitleCue,
+  VideoStreamTrack,
+  VideoViewPoint
+} from '../../common/Types';
+import { isDolbyVisionQuality } from '../../core/api/BiliVideoApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import { ASPECT_MODES, formatSubStamp, formatVideoScale } from './PlayerModels';
+
+export const IDLE_SHEET_OPTS: SheetOptions = {
+  preferType: SheetType.BOTTOM,
+  dragBar: false,
+  showClose: false
+};
+
+export interface FlyerTransform {
+  scaleX: number;
+  scaleY: number;
+  tx: number;
+  ty: number;
+  radius: number;
+  fit: ImageFit;
+}
+
+export function playerComputeFlyerTransform(
+  srcRect: HeroRectVp,
+  srcRadiusVp: number,
+  dstRect: HeroRectVp,
+  forceContain: boolean = false
+): FlyerTransform {
+  const dstW: number = Math.max(1, dstRect.width);
+  const dstH: number = Math.max(1, dstRect.height);
+  const rawSx: number = srcRect.width / dstW;
+  const rawSy: number = srcRect.height / dstH;
+  const srcAspect: number = srcRect.width / Math.max(1, srcRect.height);
+  const dstAspect: number = dstW / dstH;
+  const ratioDiff: number = Math.max(srcAspect / Math.max(0.05, dstAspect), dstAspect / Math.max(0.05, srcAspect));
+  if (!forceContain && ratioDiff <= 1.48) {
+    const sx: number = Math.max(0.08, Math.min(1.8, rawSx));
+    const sy: number = Math.max(0.08, Math.min(1.8, rawSy));
+    const minS: number = Math.max(0.12, Math.min(sx, sy));
+    return {
+      scaleX: sx,
+      scaleY: sy,
+      tx: srcRect.left,
+      ty: srcRect.top,
+      radius: Math.min(56, Math.max(0, srcRadiusVp / minS)),
+      fit: ImageFit.Cover
+    };
+  }
+  const uScale: number = Math.max(0.08, Math.min(1.8, Math.min(rawSx, rawSy)));
+  return {
+    scaleX: uScale,
+    scaleY: uScale,
+    tx: srcRect.left + (srcRect.width - dstW * uScale) * 0.5,
+    ty: srcRect.top + (srcRect.height - dstH * uScale) * 0.5,
+    radius: Math.min(56, Math.max(0, srcRadiusVp / Math.max(0.12, uScale))),
+    fit: ImageFit.Contain
+  };
+}
+
+export function playerScalePresetLabel(preset: number): string {
+  if (Math.abs(preset - 0.5) < 0.005) {
+    return '0.5x';
+  }
+  return formatVideoScale(preset);
+}
+
+export function playerComputeSlideSeekDeltaMs(
+  offsetX: number,
+  seekPanStartOffsetX: number,
+  durationMs: number,
+  stageW: number,
+  rangeCfg: string
+): number {
+  if (durationMs <= 0) {
+    return 0;
+  }
+  const dx: number = offsetX - seekPanStartOffsetX;
+  if (dx === 0) {
+    return 0;
+  }
+  const refW: number = Math.max(520, stageW);
+  let spanMs: number = 0;
+  if (rangeCfg === '30') {
+    spanMs = 30000;
+  } else if (rangeCfg === '60') {
+    spanMs = 60000;
+  } else if (rangeCfg === '90') {
+    spanMs = 90000;
+  } else if (rangeCfg === '180') {
+    spanMs = 180000;
+  } else {
+    const durSec: number = durationMs / 1000;
+    const adaptiveSec: number = Math.min(durSec * 0.6, 20 + Math.sqrt(durSec) * 2.0);
+    spanMs = Math.min(durationMs, Math.max(15000, Math.round(adaptiveSec * 1000)));
+  }
+  const absU: number = Math.abs(dx) / refW;
+  const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
+  return (dx >= 0 ? 1 : -1) * curvedU * spanMs;
+}
+
+export function playerResolveDefaultAspectMode(isPortrait: boolean): string {
+  const cfg: AppSettings = PrefsStore.settings();
+  const raw: string = isPortrait ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
+  return ASPECT_MODES.indexOf(raw) >= 0 ? raw : 'fit';
+}
+
+export function playerExportSubtitles(
+  subtitleCues: SubtitleCue[],
+  currentBvid: string,
+  currentCid: number,
+  fmt: 'srt' | 'vtt'
+): void {
+  if (subtitleCues.length === 0) {
+    Toast.info('当前视频暂无已加载的字幕可导出');
+    return;
+  }
+  const lines: string[] = [];
+  if (fmt === 'vtt') {
+    lines.push('WEBVTT');
+    lines.push('');
+  }
+  for (let i = 0; i < subtitleCues.length; i++) {
+    const c: SubtitleCue = subtitleCues[i];
+    if (fmt === 'srt') {
+      lines.push(String(i + 1));
+    }
+    lines.push(formatSubStamp(c.fromSec, fmt === 'srt') + ' --> ' + formatSubStamp(c.toSec, fmt === 'srt'));
+    lines.push(c.content);
+    lines.push('');
+  }
+  const text: string = lines.join('\n');
+  const ctx = AppCtx.abilityOrNull();
+  if (ctx !== null) {
+    try {
+      const dir: string = ctx.filesDir + '/subtitles';
+      try {
+        fileIo.mkdirSync(dir);
+      } catch (_e) {
+      }
+      const path: string = dir + '/' + currentBvid + '_' + currentCid + '.' + fmt;
+      const fd = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(fd.fd, text);
+      fileIo.closeSync(fd.fd);
+    } catch (_e) {
+    }
+  }
+  Format.copyText(text);
+  Haptics.success();
+  Toast.ok('已保存并复制 ' + fmt.toUpperCase() + ' 字幕（共 ' + subtitleCues.length + ' 条）');
+}
+
+export function playerChapterIndexAtMs(viewPoints: VideoViewPoint[], ms: number): number {
+  if (viewPoints.length === 0) {
+    return -1;
+  }
+  const sec: number = Math.max(0, ms / 1000);
+  let fallbackIdx: number = -1;
+  for (let i = 0; i < viewPoints.length; i++) {
+    const vp: VideoViewPoint = viewPoints[i];
+    if (sec >= vp.fromSec && (vp.toSec > vp.fromSec ? sec < vp.toSec : sec <= vp.toSec)) {
+      return i;
+    }
+    if (sec >= vp.fromSec) {
+      fallbackIdx = i;
+    }
+  }
+  if (fallbackIdx >= 0) {
+    return fallbackIdx;
+  }
+  return sec < viewPoints[0].fromSec ? -1 : (viewPoints.length - 1);
+}
+
+export function playerBuildSponsorConfigSig(cfg: AppSettings): string {
+  if (!cfg.sponsorBlockOn) {
+    return 'off';
+  }
+  return cfg.sponsorBlockServer + '|' + JSON.stringify(cfg.sponsorActions);
+}
+
+export function playerMergeDanmakuItems(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {
+  if (incoming.length === 0) {
+    return existing;
+  }
+  if (existing.length === 0) {
+    const copy: DanmakuItem[] = incoming.slice();
+    copy.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+    return copy;
+  }
+  const seen: Set<string> = new Set<string>();
+  const merged: DanmakuItem[] = [];
+  for (let i = 0; i < existing.length; i++) {
+    const it: DanmakuItem = existing[i];
+    if (it.id !== '') {
+      seen.add(it.id);
+    }
+    merged.push(it);
+  }
+  for (let i = 0; i < incoming.length; i++) {
+    const it: DanmakuItem = incoming[i];
+    if (it.id !== '' && seen.has(it.id)) {
+      continue;
+    }
+    if (it.id !== '') {
+      seen.add(it.id);
+    }
+    merged.push(it);
+  }
+  merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+  return merged;
+}
+
+export function playerResolveFullscreenTargetQuality(rawQn: number, _cfg: AppSettings): number {
+  if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
+    return 120;
+  }
+  return rawQn;
+}
+
+export function playerResolveCurrentUserMid(): number {
+  const cookieMid: number = BiliHttp.cookieMid();
+  if (cookieMid > 0) {
+    return cookieMid;
+  }
+  const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
+  if (cached !== null && cached.isLogin && cached.mid > 0) {
+    return cached.mid;
+  }
+  return 0;
+}
+
+export function playerCloneCommentWithVote(
+  cur: CommentItem,
+  nextLike: boolean,
+  nextDislike: boolean,
+  nextLikeCount: number
+): CommentItem {
+  return {
+    rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+    avatar: cur.avatar, level: cur.level, content: cur.content,
+    likeCount: nextLikeCount,
+    replyCount: cur.replyCount, isLiked: nextLike, isDisliked: nextDislike, ctime: cur.ctime,
+    location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+    subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+    upLiked: cur.upLiked, upReplied: cur.upReplied,
+    sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+    aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+    rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+  };
+}
+
+export function playerCloneCommentWithReplyDelta(
+  cur: CommentItem,
+  delta: number,
+  removeSubRpid: string = '',
+  markUpReplied: boolean = false
+): CommentItem {
+  const nextSubs: CommentItem[] = removeSubRpid !== ''
+    ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
+    : cur.subReplies;
+  return {
+    rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
+    avatar: cur.avatar, level: cur.level, content: cur.content,
+    likeCount: cur.likeCount,
+    replyCount: Math.max(0, cur.replyCount + delta), isLiked: cur.isLiked, isDisliked: cur.isDisliked, ctime: cur.ctime,
+    location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
+    subReplies: nextSubs, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
+    upLiked: cur.upLiked, upReplied: markUpReplied ? true : cur.upReplied,
+    sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
+    aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
+    rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
+  };
+}
+
+export function playerPickAsrAudioUrls(stream: PlayStreamBundle | null): string[] {
+  if (stream === null || stream.dashAudios.length === 0) {
+    return [];
+  }
+  const standardTracks: VideoStreamTrack[] = [];
+  const fallbackTracks: VideoStreamTrack[] = [];
+  for (let i = 0; i < stream.dashAudios.length; i++) {
+    const tr: VideoStreamTrack = stream.dashAudios[i];
+    const codecsLow: string = tr.codecs.toLowerCase();
+    const isSpecial: boolean = tr.id === 30250 || tr.id === 30251 ||
+      codecsLow.indexOf('ec-3') >= 0 || codecsLow.indexOf('flac') >= 0;
+    if (!isSpecial) {
+      standardTracks.push(tr);
+    } else {
+      fallbackTracks.push(tr);
+    }
+  }
+  const pool: VideoStreamTrack[] = standardTracks.length > 0 ? standardTracks : fallbackTracks;
+  pool.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
+    const ba: number = a.bandwidth > 0 ? a.bandwidth : 99999999;
+    const bb: number = b.bandwidth > 0 ? b.bandwidth : 99999999;
+    return ba - bb;
+  });
+  const urls: string[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const tr: VideoStreamTrack = pool[i];
+    if (tr.baseUrl !== '' && urls.indexOf(tr.baseUrl) < 0) {
+      urls.push(tr.baseUrl);
+    }
+    for (let j = 0; j < tr.backupUrls.length; j++) {
+      const bu: string = tr.backupUrls[j];
+      if (bu !== '' && urls.indexOf(bu) < 0) {
+        urls.push(bu);
+      }
+    }
+  }
+  return urls;
+}

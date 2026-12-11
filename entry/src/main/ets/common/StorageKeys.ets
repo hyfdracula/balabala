@@ -1,0 +1,78 @@
+/**
+ * 全局 AppStorage 响应式状态键名注册表（单一事实源）。
+ * 新增跨组件 @StorageLink / @StorageProp / AppStorage 读写时统一引用本文件常量，避免魔法字符串拼写漂移。
+ */
+export class StorageKeys {
+  // ===================== 主题、材质与外观 =====================
+  static readonly THEME_DARK: string = 'themeDark';
+  static readonly SYS_DARK: string = 'sysDark';
+  static readonly PURE_BLACK_DARK: string = 'pureBlackDark';
+  static readonly DARK_COVER_DIM: string = 'darkCoverDim';
+  static readonly ACCENT_REV: string = 'accentRev';
+  static readonly HDS_ON: string = 'hdsOn';
+  static readonly MATERIAL_QUALITY: string = 'materialQuality';
+  static readonly MOTION_MODE: string = 'motionMode';
+  static readonly ITEM_ENTER_ANIM: string = 'itemEnterAnim';
+  static readonly DOCK_GLASS_STRENGTH: string = 'dockGlassStrength';
+  static readonly TOP_BAR_MASK_STYLE: string = 'topBarMaskStyle';
+  static readonly EFFECTIVE_FONT_SCALE: string = 'effectiveFontScale';
+  static readonly SYS_FONT_SCALE: string = 'sysFontScale';
+
+  // ===================== 窗口尺寸、安全区与导航壳层 =====================
+  static readonly TOP_INSET: string = 'topInset';
+  static readonly BOTTOM_INSET: string = 'bottomInset';
+  static readonly WIN_WIDTH_VP: string = 'winWidthVp';
+  static readonly WIN_HEIGHT_VP: string = 'winHeightVp';
+  static readonly PLAYER_WIN_WIDTH_VP: string = 'playerWinWidthVp';
+  static readonly PLAYER_WIN_HEIGHT_VP: string = 'playerWinHeightVp';
+  static readonly WINDOW_ROTATING: string = 'windowRotating';
+  static readonly SHELL_TAB: string = 'shellTab';
+  static readonly NAV_STACK_DEPTH: string = 'navStackDepth';
+  static readonly DOCK_HIDDEN: string = 'dockHidden';
+  static readonly DOCK_AUTO_HIDE: string = 'dockAutoHide';
+  static readonly TOP_BAR_HIDDEN: string = 'topBarHidden';
+  static readonly TOP_BAR_AUTO_HIDE: string = 'topBarAutoHide';
+
+  // ===================== 设置修订号、账号与资产刷新触发器 =====================
+  static readonly SETTINGS_REV: string = 'settingsRev';
+  static readonly SIMPLE_SETTINGS_MODE: string = 'simpleSettingsMode';
+  static readonly AUTH_REFRESH_TICK: string = 'authRefreshTick';
+  static readonly MINE_ASSETS_TICK: string = 'mineAssetsTick';
+  static readonly UP_REMARK_REV: string = 'upRemarkRev';
+  static readonly CHARGE_VIDEO_REV: string = 'chargeVideoRev';
+  static readonly DISLIKED_VIDEOS_TICK: string = 'dislikedVideosTick';
+  static readonly DYN_RESET_UP_TICK: string = 'dynResetUpTick';
+
+  // ===================== 播放路由、大图预览与智感握持 =====================
+  static readonly PLAYER_ROUTE_ACTIVE: string = 'playerRouteActive';
+  static readonly PLAYER_FULLSCREEN_ACTIVE: string = 'playerFullscreenActive';
+  static readonly BIG_IMG: string = 'bigImg';
+  static readonly BIG_IMG_CLOSE_REQ: string = 'bigImgCloseReq';
+  static readonly SMART_GRIP_ON: string = 'smartGripOn';
+  static readonly SMART_GRIP_SIDE: string = 'smartGripSide';
+  static readonly SMART_GRIP_STATUS: string = 'smartGripStatus';
+
+  // ===================== 独立「听」音频播放队列 =====================
+  static readonly AUDIO_ACTIVE: string = 'audioActive';
+  static readonly AUDIO_PLAYING: string = 'audioPlaying';
+  static readonly AUDIO_BUFFERING: string = 'audioBuffering';
+  static readonly AUDIO_PLAYER_SHEET_OPEN: string = 'audioPlayerSheetOpen';
+  static readonly AUDIO_POS_MS: string = 'audioPosMs';
+  static readonly AUDIO_DUR_MS: string = 'audioDurMs';
+  static readonly AUDIO_ERROR: string = 'audioError';
+  static readonly AUDIO_QUALITY_LABEL: string = 'audioQualityLabel';
+  static readonly AUDIO_SLEEP_MODE: string = 'audioSleepMode';
+  static readonly AUDIO_SLEEP_REMAIN_SEC: string = 'audioSleepRemainSec';
+
+  // ===================== 消息未读与评论/AI 过滤偏好 =====================
+  static readonly MINE_UNREAD_MSG: string = 'mineUnreadMsg';
+  static readonly MSG_UNREAD_WHISPER: string = 'msgUnreadWhisper';
+  static readonly MSG_UNREAD_REPLY: string = 'msgUnreadReply';
+  static readonly MSG_UNREAD_AT: string = 'msgUnreadAt';
+  static readonly MSG_UNREAD_LIKE: string = 'msgUnreadLike';
+  static readonly COMMENT_ENTER_TO_SEND: string = 'commentEnterToSend';
+  static readonly SHOW_AI_CONTENT_LABEL: string = 'showAiContentLabel';
+  static readonly AI_COMMENT_FILTER_MODE: string = 'aiCommentFilterMode';
+  static readonly AI_COMMENT_THRESHOLD: string = 'aiCommentThreshold';
+  static readonly AI_COMMENT_AVATAR_SCAN: string = 'aiCommentAvatarScan';
+}

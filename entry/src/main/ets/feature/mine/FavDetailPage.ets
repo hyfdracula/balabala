@@ -1,0 +1,754 @@
+import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import {
+  EmptyStateView,
+  FloatingBarSpec,
+  FloatingTextPill,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
+import { HeroTransition } from '../../common/HeroTransition';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { FavDetailRouteParam, FavFolderItem, VideoCardItem } from '../../common/Types';
+import { BiliUserApi, FavFolderPageResult } from '../../core/api/BiliUserApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { VideoCardView } from '../home/VideoCardView';
+import { pushVideoFromCard } from './MineNavHelper';
+
+const FAV_ORDER_TABS: SegmentOption[] = [
+  { id: 'mtime', label: '最近收藏' },
+  { id: 'view', label: '最多播放' },
+  { id: 'pubtime', label: '最新发布' }
+];
+
+/** 单个收藏夹详情页（夹内搜索 / 排序 / 编辑名称隐私 / 批量移动复制与移除 / 连播，对齐 PiliNara） */
+@Component
+export struct FavDetailPage {
+  @Consume('stack') stack: NavPathStack;
+  @Prop param: FavDetailRouteParam = { mediaId: 0, title: '', cover: '', mediaCount: 0 };
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+
+  @State private folderTitle: string = '';
+  @State private items: VideoCardItem[] = [];
+  @State private keyword: string = '';
+  @State private sortOrder: string = 'mtime';
+  @State private loading: boolean = true;
+  @State private loadingMore: boolean = false;
+  @State private loadingAll: boolean = false;
+  @State private hasMore: boolean = false;
+  @State private totalCount: number = 0;
+  @State private batchMode: boolean = false;
+  @State private selectedAids: number[] = [];
+  @State private editSheetOpen: boolean = false;
+  @State private editTitleDraft: string = '';
+  @State private editIntroDraft: string = '';
+  @State private editPrivate: boolean = false;
+  @State private moveSheetOpen: boolean = false;
+  @State private targetFolders: FavFolderItem[] = [];
+  @State private hdrEntered: boolean = true;
+  private pageNum: number = 1;
+  private pageAlive: boolean = true;
+  private sweepTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.pageAlive = true;
+    this.folderTitle = this.param.title !== '' ? this.param.title : '收藏夹';
+    this.editTitleDraft = this.folderTitle;
+    this.totalCount = this.param.mediaCount;
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+    void this.load(true);
+  }
+
+  aboutToDisappear(): void {
+    this.pageAlive = false;
+    this.loadingAll = false;
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
+  }
+
+  private async load(reset: boolean): Promise<void> {
+    if (!reset && (this.loading || this.loadingMore || !this.hasMore)) {
+      return;
+    }
+    if (reset) {
+      this.pageNum = 1;
+      this.loading = true;
+      this.loadingMore = false;
+      this.loadingAll = false;
+      this.hasMore = true;
+    } else {
+      this.loadingMore = true;
+    }
+    const res: FavFolderPageResult = await BiliUserApi.fetchFavFolderVideosPage(
+      this.param.mediaId,
+      this.pageNum,
+      this.keyword,
+      this.sortOrder,
+      40
+    );
+    if (!this.pageAlive) {
+      return;
+    }
+    if (res.totalCount > 0) {
+      this.totalCount = res.totalCount;
+    }
+    if (reset) {
+      this.items = res.items;
+    } else {
+      const seen: Set<string> = new Set<string>();
+      const next: VideoCardItem[] = [];
+      for (let i = 0; i < this.items.length; i++) {
+        const key: string = this.items[i].bvid !== '' ? this.items[i].bvid : String(this.items[i].aid);
+        seen.add(key);
+        next.push(this.items[i]);
+      }
+      for (let i = 0; i < res.items.length; i++) {
+        const key: string = res.items[i].bvid !== '' ? res.items[i].bvid : String(res.items[i].aid);
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(res.items[i]);
+        }
+      }
+      this.items = next;
+    }
+    this.hasMore = res.hasMore && res.items.length > 0;
+    if (res.items.length > 0) {
+      this.pageNum += 1;
+    }
+    this.loading = false;
+    this.loadingMore = false;
+  }
+
+  private async loadAllRemaining(): Promise<void> {
+    if (this.loadingAll || !this.hasMore) {
+      return;
+    }
+    Haptics.tap();
+    this.loadingAll = true;
+    let guard: number = 0;
+    while (this.pageAlive && this.loadingAll && this.hasMore && guard < 60) {
+      guard += 1;
+      await this.load(false);
+    }
+    this.loadingAll = false;
+    if (this.pageAlive && !this.hasMore) {
+      Haptics.success();
+      Toast.ok('已加载全部 ' + this.items.length + ' 个收藏视频');
+    }
+  }
+
+  private removeOne(item: VideoCardItem): void {
+    void BiliUserApi.removeFavResource(this.param.mediaId, item.aid).then((ok: boolean) => {
+      if (ok) {
+        Haptics.soft();
+        this.items = this.items.filter((v: VideoCardItem) => v.aid !== item.aid);
+        Toast.ok('已移出该收藏夹');
+      } else {
+        Toast.err('移除失败');
+      }
+    });
+  }
+
+  private toggleSelectAid(aid: number): void {
+    Haptics.tick();
+    const next: number[] = this.selectedAids.slice();
+    const idx: number = next.indexOf(aid);
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(aid);
+    }
+    this.selectedAids = next;
+  }
+
+  private batchRemoveSelected(): void {
+    if (this.selectedAids.length === 0) {
+      Toast.info('请先勾选要移除的视频');
+      return;
+    }
+    const ids: number[] = this.selectedAids.slice();
+    Haptics.warn();
+    void BiliUserApi.batchDeleteFavResources(this.param.mediaId, ids).then((ok: boolean) => {
+      if (ok) {
+        this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
+        this.selectedAids = [];
+        this.batchMode = false;
+        Toast.ok('已批量移出 ' + ids.length + ' 个视频');
+      } else {
+        Toast.err('批量移出失败');
+      }
+    });
+  }
+
+  private openMoveSheet(): void {
+    if (this.selectedAids.length === 0) {
+      Toast.info('请先勾选要移动的视频');
+      return;
+    }
+    Haptics.tap();
+    this.moveSheetOpen = true;
+    const mid: number = BiliHttp.cookieMid();
+    if (mid > 0) {
+      void BiliUserApi.fetchFavFoldersWithFirstCovers(mid).then((list: FavFolderItem[]) => {
+        this.targetFolders = list.filter((f: FavFolderItem) => f.id !== this.param.mediaId);
+      });
+    }
+  }
+
+  @Builder
+  editFavSheet() {
+    Column({ space: 12 }) {
+      Text('编辑收藏夹信息')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      TextInput({ text: this.editTitleDraft, placeholder: '收藏夹名称' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsBody)
+        .fontColor(Tokens.fg)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.editTitleDraft = v; })
+      TextInput({ text: this.editIntroDraft, placeholder: '简介（可选）' })
+        .width('100%')
+        .height(40)
+        .fontSize(Tokens.fsFoot)
+        .fontColor(Tokens.fg)
+        .backgroundColor(Tokens.surface2)
+        .borderRadius(Tokens.rMd)
+        .onChange((v: string) => { this.editIntroDraft = v; })
+      Row() {
+        Text('设为私密收藏夹').fontSize(Tokens.fsFoot).fontColor(Tokens.fg)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.editPrivate })
+          .selectedColor(Tokens.accent)
+          .onChange((v: boolean) => { this.editPrivate = v; })
+      }.width('100%')
+      Text('保存修改')
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.accentInk)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .padding({ top: 11, bottom: 11 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Tokens.accent)
+        .onClick(() => {
+          const t: string = this.editTitleDraft.trim();
+          if (t === '') {
+            Toast.info('名称不能为空');
+            return;
+          }
+          void BiliUserApi.editFavFolder(this.param.mediaId, t, this.editIntroDraft, this.editPrivate).then((ok: boolean) => {
+            if (ok) {
+              this.folderTitle = t;
+              this.editSheetOpen = false;
+              Haptics.success();
+              Toast.ok('收藏夹信息已更新');
+            } else {
+              Toast.err('保存失败（默认收藏夹不可重命名）');
+            }
+          });
+        })
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  batchMoveSheet() {
+    Column({ space: 10 }) {
+      Text('批量移动 ' + this.selectedAids.length + ' 个视频至')
+        .fontSize(Tokens.fsSection)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(Tokens.fg)
+        .width('100%')
+      if (this.targetFolders.length === 0) {
+        Text('暂无其他目标收藏夹').fontSize(Tokens.fsFoot).fontColor(Tokens.dim2).padding({ top: 14, bottom: 14 })
+      } else {
+        ForEach(this.targetFolders, (f: FavFolderItem) => {
+          Row({ space: 8 }) {
+            Text(f.title).fontSize(Tokens.fsBody).fontColor(Tokens.fg).layoutWeight(1)
+            Text('移动')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accentInk)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accent)
+              .onClick(() => {
+                const ids: number[] = this.selectedAids.slice();
+                void BiliUserApi.batchMoveFavResources(this.param.mediaId, f.id, ids, false).then((ok: boolean) => {
+                  this.moveSheetOpen = false;
+                  if (ok) {
+                    this.items = this.items.filter((v: VideoCardItem) => ids.indexOf(v.aid) < 0);
+                    this.selectedAids = [];
+                    this.batchMode = false;
+                    Haptics.success();
+                    Toast.ok('已移动至「' + f.title + '」');
+                  } else {
+                    Toast.err('移动失败');
+                  }
+                });
+              })
+            Text('复制')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.accent)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => {
+                const ids: number[] = this.selectedAids.slice();
+                void BiliUserApi.batchMoveFavResources(this.param.mediaId, f.id, ids, true).then((ok: boolean) => {
+                  this.moveSheetOpen = false;
+                  if (ok) {
+                    this.selectedAids = [];
+                    this.batchMode = false;
+                    Haptics.success();
+                    Toast.ok('已复制到「' + f.title + '」');
+                  } else {
+                    Toast.err('复制失败');
+                  }
+                });
+              })
+          }
+          .width('100%')
+          .padding(10)
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.surface2)
+        }, (f: FavFolderItem) => String(f.id))
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 10, bottom: 26 })
+  }
+
+  @Builder
+  favDetailFooter() {
+    Row({ space: 10 }) {
+      if (this.loadingMore || this.loadingAll) {
+        LoadingProgress().width(18).height(18).color(Tokens.accent)
+        Text('正在加载更多收藏视频（已载 ' + this.items.length + ' 个）...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      } else if (this.hasMore) {
+        Text('加载更多')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            void this.load(false);
+          })
+        Text('一键加载全部')
+          .fontSize(Tokens.fsCaption)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.accentSoft)
+          .onClick(() => {
+            void this.loadAllRemaining();
+          })
+      } else {
+        Text('已展示全部 ' + this.items.length + ' 个视频')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private favDetailTitleH(): number {
+    return this.topInset + 156;
+  }
+
+  private favDetailContentTopPad(): number {
+    return this.topInset + 150;
+  }
+
+  private favDetailTitlePillMaxW(): number {
+    const rightReserve: number = (this.items.length > 0 && !this.batchMode) ? 124 : 76;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(108, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+  }
+
+  @Builder
+  pageTopBar() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarMaskStyle !== 'none') {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.favDetailTitleH(),
+          topInset: this.topInset,
+          doubleRow: true,
+          immersive: false
+        })
+          .zIndex(0)
+      }
+
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 收藏夹标题胶囊 + 管理/完成 + 连播悬浮圆钮
+        Row({ space: 8 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+
+          Row() {
+            FloatingTitlePill({
+              title: this.folderTitle,
+              subtitle: this.keyword.trim() === ''
+                ? ('已载 ' + this.items.length + ' / ' + Math.max(this.totalCount, this.items.length) + ' 个视频')
+                : ('筛选结果 ' + this.items.length + ' 个'),
+              maxWidthVp: this.favDetailTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          Row({ space: 6 }) {
+            FloatingTextPill({
+              label: this.batchMode ? '完成' : '管理',
+              accentText: true,
+              onTap: () => {
+                this.batchMode = !this.batchMode;
+                if (!this.batchMode) {
+                  this.selectedAids = [];
+                }
+              }
+            })
+
+            if (this.items.length > 0 && !this.batchMode) {
+              GlassSymbolButton({
+                symbol: $r('sys.symbol.play_fill'),
+                label: '连播收藏夹',
+                btnSize: 40,
+                iconSize: 17,
+                accentTint: true,
+                onTap: () => {
+                  HeroTransition.clearPendingPlayerSource();
+                  Haptics.confirm();
+                  pushVideoFromCard(this.stack, this.items[0], this.items, 0);
+                }
+              })
+            }
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：最近收藏 / 最多播放 / 最新发布 悬浮液态玻璃分段胶囊 + 编辑胶囊
+        Row({ space: 8 }) {
+          SlidingSegment({
+            options: FAV_ORDER_TABS,
+            selected: this.sortOrder,
+            compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
+            onSelect: (id: string) => {
+              if (this.sortOrder !== id) {
+                this.sortOrder = id;
+                void this.load(true);
+              }
+            }
+          })
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(12.5)
+              .maxFontScale(1.15)
+              .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            Text('编辑')
+              .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .maxLines(1)
+          }
+          .height(32)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .alignItems(VerticalAlign.Center)
+          .flexShrink(0)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.editTitleDraft = this.folderTitle;
+            this.editSheetOpen = true;
+          })
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第三行：悬浮液态玻璃夹内搜索胶囊
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(15)
+            .maxFontScale(1.15)
+            .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+          TextInput({ text: this.keyword, placeholder: '夹内搜索...' })
+            .layoutWeight(1)
+            .height(36)
+            .fontSize(Tokens.fsFoot)
+            .placeholderFont({ size: Tokens.fsFoot })
+            .maxFontScale(1.18)
+            .padding({ left: 2, right: 2, top: 0, bottom: 0 })
+            .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .backgroundColor(Color.Transparent)
+            .onChange((v: string) => { this.keyword = v; })
+            .onSubmit(() => { void this.load(true); })
+          if (this.keyword !== '') {
+            SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+              .fontSize(15)
+              .maxFontScale(1.15)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+              .onClick(() => {
+                Haptics.tap();
+                this.keyword = '';
+                void this.load(true);
+              })
+          }
+        }
+        .width('100%')
+        .height(38)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(Tokens.rPill)
+        .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+        .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+        .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        if (this.loading && this.items.length === 0) {
+          Column() {
+            LoadingProgress().width(32).height(32).color(Tokens.accent)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ top: this.favDetailContentTopPad() })
+          .justifyContent(FlexAlign.Center)
+        } else if (this.items.length === 0) {
+          Column() {
+            EmptyStateView({ symbol: $r('sys.symbol.folder'), title: '该收藏夹暂无匹配视频' })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ top: this.favDetailContentTopPad() })
+          .justifyContent(FlexAlign.Center)
+        } else {
+          List({ space: 10 }) {
+            ListItemGroup({ space: 10, footer: () => { this.favDetailFooter(); } }) {
+              ForEach(this.items, (item: VideoCardItem, idx: number) => {
+                ListItem() {
+                  Row({ space: 8 }) {
+                    if (this.batchMode) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        if (this.selectedAids.indexOf(item.aid) >= 0) {
+                          SymbolGlyph($r('sys.symbol.checkmark'))
+                            .fontSize(13)
+                            .fontColor([Tokens.accentInk])
+                        }
+                      }
+                      .width(24)
+                      .height(24)
+                      .borderRadius(12)
+                      .backgroundColor(this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.surface2)
+                      .border({ width: 1, color: this.selectedAids.indexOf(item.aid) >= 0 ? Tokens.accent : Tokens.line })
+                      .flexShrink(0)
+                      .onClick(() => { this.toggleSelectAid(item.aid); })
+                    }
+
+                    Column() {
+                      VideoCardView({
+                        item: item,
+                        columns: 1,
+                        compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+                        narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
+                        entered: true,
+                        onOpen: (v: VideoCardItem) => {
+                          if (this.batchMode) {
+                            this.toggleSelectAid(v.aid);
+                          } else {
+                            pushVideoFromCard(this.stack, v, this.items, idx);
+                          }
+                        }
+                      })
+                    }
+                    .layoutWeight(1)
+
+                    if (!this.batchMode) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        SymbolGlyph($r('sys.symbol.trash'))
+                          .fontSize(15)
+                          .fontColor([Tokens.dim2])
+                      }
+                      .width(32)
+                      .height(32)
+                      .borderRadius(16)
+                      .backgroundColor(Tokens.surface2)
+                      .flexShrink(0)
+                      .onClick(() => {
+                        this.removeOne(item);
+                      })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                }
+              }, (item: VideoCardItem) => item.id + '_' + this.batchMode + '_' + (this.selectedAids.indexOf(item.aid) >= 0 ? '1' : '0'))
+            }
+          }
+          .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+          .contentStartOffset(this.favDetailContentTopPad())
+          .layoutWeight(1)
+          .width('100%')
+          .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+          .scrollBar(BarState.Off)
+          .onReachEnd(() => {
+            if (this.hasMore && !this.loading && !this.loadingMore) {
+              void this.load(false);
+            }
+          })
+        }
+
+        if (this.batchMode) {
+          Row({ space: 10 }) {
+            Text('已选 ' + this.selectedAids.length + ' 项')
+              .fontSize(Tokens.fsFoot)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.fg)
+            Blank()
+            Text('移动 / 复制')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .onClick(() => { this.openMoveSheet(); })
+            Text('批量移出')
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.err)
+              .onClick(() => { this.batchRemoveSelected(); })
+          }
+          .width('100%')
+          .padding({ left: Tokens.pagePad, right: Tokens.pagePad, top: 10, bottom: this.bottomInset + 10 })
+          .backgroundColor(Tokens.bg)
+          .border({ width: { top: 0.5 }, color: Tokens.lineSoft })
+        }
+
+        Row().width(0).height(0)
+          .bindSheet($$this.editSheetOpen, this.editFavSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.editSheetOpen = false;
+          }))
+        Row().width(0).height(0)
+          .bindSheet($$this.moveSheetOpen, this.batchMoveSheet(), Mat.sheetOpts(this.hdsOn, SheetSize.FIT_CONTENT, () => {
+            this.moveSheetOpen = false;
+          }))
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: this.favDetailTitleH() },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+  }
+}

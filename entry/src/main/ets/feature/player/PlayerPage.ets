@@ -4,7 +4,14 @@ import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { connection } from '@kit.NetworkKit';
-import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolveListColumns } from '../../common/Adaptive';
+import {
+  Adaptive,
+  BREAKPOINT_SM_END,
+  isCompactHeight,
+  isCompactWidth,
+  isSquareOrWideScreen,
+  resolveListColumns
+} from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
 import { ChargeContentLabel } from '../../common/ChargeContentLabel';
@@ -14,7 +21,12 @@ import { AppCtx } from '../../common/AppCtx';
 import { pickAndUploadCommentPics } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
-import { HeroPlayerHandler, HeroRectVp, HeroSourceSnapshot, HeroTransition } from '../../common/HeroTransition';
+import {
+  HeroPlayerHandler,
+  HeroRectVp,
+  HeroSourceSnapshot,
+  HeroTransition
+} from '../../common/HeroTransition';
 import { InAppPipHandoff, InAppPipManager } from '../../common/InAppPip';
 import {
   hasModifierKey,
@@ -42,7 +54,6 @@ import { SmartGrip } from '../../common/SmartGrip';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
 import {
-  AccountProfile,
   ActiveContinuePayload,
   AiSummaryItem,
   CommentItem,
@@ -74,13 +85,31 @@ import {
   VideoPagePart,
   VideoSeasonEpisode,
   VideoShotInfo,
-  VideoStreamTrack,
   VideoViewPoint,
   WhisperSessionItem
 } from '../../common/Types';
 import { AiClientApi, AsrTranscribeResult } from '../../core/api/AiClientApi';
-import { BiliUserApi, FavFoldersResult, LiveRoomBrief, OwnerCardStats, RepostVideoResult } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentDialogPage, CommentFetchMeta, CommentThreadResult, DealFavoriteResult, isDolbyVisionQuality, isHdrQuality, liveQualityLabelOf, PlayerV2Meta, qualityBadgeText, qualityLabelOf, resolveCommentDialogId } from '../../core/api/BiliVideoApi';
+import {
+  BiliUserApi,
+  FavFoldersResult,
+  LiveRoomBrief,
+  OwnerCardStats,
+  RepostVideoResult
+} from '../../core/api/BiliUserApi';
+import {
+  BiliVideoApi,
+  CommentDialogPage,
+  CommentFetchMeta,
+  CommentThreadResult,
+  DealFavoriteResult,
+  isDolbyVisionQuality,
+  isHdrQuality,
+  liveQualityLabelOf,
+  PlayerV2Meta,
+  qualityBadgeText,
+  qualityLabelOf,
+  resolveCommentDialogId
+} from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
   SponsorSubmitResult,
@@ -96,10 +125,7 @@ import {
   DanmakuSendResult,
   DanmakuThumbupResult
 } from '../../core/danmaku/DanmakuProto';
-import {
-  DanmakuQuickPanel,
-  danmakuColorHexOf
-} from '../../core/danmaku/DanmakuSettingsPanel';
+import { DanmakuQuickPanel, danmakuColorHexOf } from '../../core/danmaku/DanmakuSettingsPanel';
 import { AiCommentGuard } from '../../core/filter/AiCommentGuard';
 import { HomeFilterEngine, matchAnyPattern } from '../../core/filter/HomeFilterEngine';
 import { LiveWsClient } from '../../core/live/LiveWsClient';
@@ -107,7 +133,12 @@ import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
 import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
-import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
+import {
+  AvPlayerController,
+  computeVideoRenderBox,
+  PlayerCallbacks,
+  VideoRenderBox
+} from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
 import { PlayPreloadCache, WarmBangumiEntry, WarmVideoEntry } from '../../core/player/PlayPreloadCache';
 import {
@@ -133,7 +164,6 @@ import {
   filterListAfterNotInterested,
   VideoNotInterestedReason
 } from '../home/VideoCardView';
-
 import {
   AI_SUB_TABS,
   ASPECT_MODES,
@@ -148,7 +178,6 @@ import {
   EMPTY_COMMENT_ITEM,
   findCueTextAtSec,
   formatNowClockText,
-  formatSubStamp,
   formatVideoScale,
   fullscreenStatusItemsSummary,
   loopModeLabel,
@@ -168,8 +197,14 @@ import {
 } from './PlayerModels';
 import { ChapterTrackMarkersView, HighEnergyWaveView } from './PlayerWidgets';
 import { PlayerCastSheetView } from './PlayerCastSheet';
-import { PlayerDanmakuComposeSheetView, PlayerDanmakuListSheetView } from './PlayerDanmakuSheets';
-import { PlayerCommentComposeSheetView, PlayerSubReplySheetView } from './PlayerCommentSheets';
+import {
+  PlayerDanmakuComposeSheetView,
+  PlayerDanmakuListSheetView
+} from './PlayerDanmakuSheets';
+import {
+  PlayerCommentComposeSheetView,
+  PlayerSubReplySheetView
+} from './PlayerCommentSheets';
 import {
   applyFavDeltaToFolders,
   buildFavCommitToast,
@@ -192,21 +227,7 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
-
-const IDLE_SHEET_OPTS: SheetOptions = {
-  preferType: SheetType.BOTTOM,
-  dragBar: false,
-  showClose: false
-};
-
-interface FlyerTransform {
-  scaleX: number;
-  scaleY: number;
-  tx: number;
-  ty: number;
-  radius: number;
-  fit: ImageFit;
-}
+import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta } from './PlayerPureHelpers';
 
 /**
  * 旗舰原生播放页（AVPlayer DASH+MP4 / TaskPool+DisplaySync 弹幕 / 空降助手 / 画中画 / AI 总结 / 笔记）：
@@ -2323,35 +2344,7 @@ export struct PlayerPage {
   }
 
   private computeFlyerTransform(srcRect: HeroRectVp, srcRadiusVp: number, dstRect: HeroRectVp, forceContain: boolean = false): FlyerTransform {
-    const dstW: number = Math.max(1, dstRect.width);
-    const dstH: number = Math.max(1, dstRect.height);
-    const rawSx: number = srcRect.width / dstW;
-    const rawSy: number = srcRect.height / dstH;
-    const srcAspect: number = srcRect.width / Math.max(1, srcRect.height);
-    const dstAspect: number = dstW / dstH;
-    const ratioDiff: number = Math.max(srcAspect / Math.max(0.05, dstAspect), dstAspect / Math.max(0.05, srcAspect));
-    if (!forceContain && ratioDiff <= 1.48) {
-      const sx: number = Math.max(0.08, Math.min(1.8, rawSx));
-      const sy: number = Math.max(0.08, Math.min(1.8, rawSy));
-      const minS: number = Math.max(0.12, Math.min(sx, sy));
-      return {
-        scaleX: sx,
-        scaleY: sy,
-        tx: srcRect.left,
-        ty: srcRect.top,
-        radius: Math.min(56, Math.max(0, srcRadiusVp / minS)),
-        fit: ImageFit.Cover
-      };
-    }
-    const uScale: number = Math.max(0.08, Math.min(1.8, Math.min(rawSx, rawSy)));
-    return {
-      scaleX: uScale,
-      scaleY: uScale,
-      tx: srcRect.left + (srcRect.width - dstW * uScale) * 0.5,
-      ty: srcRect.top + (srcRect.height - dstH * uScale) * 0.5,
-      radius: Math.min(56, Math.max(0, srcRadiusVp / Math.max(0.12, uScale))),
-      fit: ImageFit.Contain
-    };
+    return playerComputeFlyerTransform(srcRect, srcRadiusVp, dstRect, forceContain);
   }
 
   private startForwardVideoSwitchAnim(prevCover: string, newCover: string, snap: HeroSourceSnapshot | null): void {
@@ -3432,12 +3425,7 @@ export struct PlayerPage {
     return Math.abs(this.videoScale - preset) <= (preset < 1.0 ? 0.03 : 0.05);
   }
 
-  private scalePresetLabel(preset: number): string {
-    if (Math.abs(preset - 0.5) < 0.005) {
-      return '0.5x';
-    }
-    return formatVideoScale(preset);
-  }
+  private scalePresetLabel(preset: number): string { return playerScalePresetLabel(preset); }
 
   private applyVideoScalePreset(target: number): void {
     const clamped: number = Math.max(VIDEO_SCALE_MIN, Math.min(VIDEO_SCALE_MAX, target));
@@ -4612,31 +4600,7 @@ export struct PlayerPage {
    * - 默认自适应模式按时长平方根阻尼封顶，并采用低加速渐进曲线，微调细腻易控。
    */
   private computeSlideSeekDeltaMs(offsetX: number, rangeCfg: string): number {
-    if (this.durationMs <= 0) {
-      return 0;
-    }
-    const dx: number = offsetX - this.seekPanStartOffsetX;
-    if (dx === 0) {
-      return 0;
-    }
-    const refW: number = Math.max(520, this.stageW);
-    let spanMs: number = 0;
-    if (rangeCfg === '30') {
-      spanMs = 30000;
-    } else if (rangeCfg === '60') {
-      spanMs = 60000;
-    } else if (rangeCfg === '90') {
-      spanMs = 90000;
-    } else if (rangeCfg === '180') {
-      spanMs = 180000;
-    } else {
-      const durSec: number = this.durationMs / 1000;
-      const adaptiveSec: number = Math.min(durSec * 0.6, 20 + Math.sqrt(durSec) * 2.0);
-      spanMs = Math.min(this.durationMs, Math.max(15000, Math.round(adaptiveSec * 1000)));
-    }
-    const absU: number = Math.abs(dx) / refW;
-    const curvedU: number = 0.48 * absU + 0.52 * absU * Math.min(1.0, absU);
-    return (dx >= 0 ? 1 : -1) * curvedU * spanMs;
+    return playerComputeSlideSeekDeltaMs(offsetX, this.seekPanStartOffsetX, this.durationMs, this.stageW, rangeCfg);
   }
 
   private shouldShowOnlineWatching(): boolean {
@@ -4966,11 +4930,7 @@ export struct PlayerPage {
     }, 850);
   }
 
-  private resolveDefaultAspectMode(isPortrait: boolean): string {
-    const cfg: AppSettings = PrefsStore.settings();
-    const raw: string = isPortrait ? cfg.portraitAspectRatio : cfg.landscapeAspectRatio;
-    return ASPECT_MODES.indexOf(raw) >= 0 ? raw : 'fit';
-  }
+  private resolveDefaultAspectMode(isPortrait: boolean): string { return playerResolveDefaultAspectMode(isPortrait); }
 
   private applyAspectMode(next: string): void {
     this.userOverrodeAspectInVideo = true;
@@ -6328,43 +6288,7 @@ export struct PlayerPage {
   }
 
   private exportSubtitles(fmt: 'srt' | 'vtt'): void {
-    if (this.subtitleCues.length === 0) {
-      Toast.info('当前视频暂无已加载的字幕可导出');
-      return;
-    }
-    const lines: string[] = [];
-    if (fmt === 'vtt') {
-      lines.push('WEBVTT');
-      lines.push('');
-    }
-    for (let i = 0; i < this.subtitleCues.length; i++) {
-      const c: SubtitleCue = this.subtitleCues[i];
-      if (fmt === 'srt') {
-        lines.push(String(i + 1));
-      }
-      lines.push(formatSubStamp(c.fromSec, fmt === 'srt') + ' --> ' + formatSubStamp(c.toSec, fmt === 'srt'));
-      lines.push(c.content);
-      lines.push('');
-    }
-    const text: string = lines.join('\n');
-    const ctx = AppCtx.abilityOrNull();
-    if (ctx !== null) {
-      try {
-        const dir: string = ctx.filesDir + '/subtitles';
-        try {
-          fileIo.mkdirSync(dir);
-        } catch (_e) {
-        }
-        const path: string = dir + '/' + this.currentBvid + '_' + this.currentCid + '.' + fmt;
-        const fd = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-        fileIo.writeSync(fd.fd, text);
-        fileIo.closeSync(fd.fd);
-      } catch (_e) {
-      }
-    }
-    Format.copyText(text);
-    Haptics.success();
-    Toast.ok('已保存并复制 ' + fmt.toUpperCase() + ' 字幕（共 ' + this.subtitleCues.length + ' 条）');
+    playerExportSubtitles(this.subtitleCues, this.currentBvid, this.currentCid, fmt);
   }
 
   private tryAdvanceNextEpisode(mode: string): boolean {
@@ -7501,26 +7425,7 @@ export struct PlayerPage {
     this.syncActiveChapterIndex(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs);
   }
 
-  private chapterIndexAtMs(ms: number): number {
-    if (this.viewPoints.length === 0) {
-      return -1;
-    }
-    const sec: number = Math.max(0, ms / 1000);
-    let fallbackIdx: number = -1;
-    for (let i = 0; i < this.viewPoints.length; i++) {
-      const vp: VideoViewPoint = this.viewPoints[i];
-      if (sec >= vp.fromSec && (vp.toSec > vp.fromSec ? sec < vp.toSec : sec <= vp.toSec)) {
-        return i;
-      }
-      if (sec >= vp.fromSec) {
-        fallbackIdx = i;
-      }
-    }
-    if (fallbackIdx >= 0) {
-      return fallbackIdx;
-    }
-    return sec < this.viewPoints[0].fromSec ? -1 : (this.viewPoints.length - 1);
-  }
+  private chapterIndexAtMs(ms: number): number { return playerChapterIndexAtMs(this.viewPoints, ms); }
 
   private syncActiveChapterIndex(ms: number): void {
     const nextIdx: number = this.chapterIndexAtMs(ms);
@@ -9584,12 +9489,7 @@ export struct PlayerPage {
     this.loadSponsorSegments(bvid, activeCid, sessionSeq, false);
   }
 
-  private buildSponsorConfigSig(cfg: AppSettings): string {
-    if (!cfg.sponsorBlockOn) {
-      return 'off';
-    }
-    return cfg.sponsorBlockServer + '|' + JSON.stringify(cfg.sponsorActions);
-  }
+  private buildSponsorConfigSig(cfg: AppSettings): string { return playerBuildSponsorConfigSig(cfg); }
 
   private loadSponsorSegments(
     bvid: string,
@@ -9830,35 +9730,7 @@ export struct PlayerPage {
   }
 
   private mergeDanmakuItems(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {
-    if (incoming.length === 0) {
-      return existing;
-    }
-    if (existing.length === 0) {
-      const copy: DanmakuItem[] = incoming.slice();
-      copy.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
-      return copy;
-    }
-    const seen: Set<string> = new Set<string>();
-    const merged: DanmakuItem[] = [];
-    for (let i = 0; i < existing.length; i++) {
-      const it: DanmakuItem = existing[i];
-      if (it.id !== '') {
-        seen.add(it.id);
-      }
-      merged.push(it);
-    }
-    for (let i = 0; i < incoming.length; i++) {
-      const it: DanmakuItem = incoming[i];
-      if (it.id !== '' && seen.has(it.id)) {
-        continue;
-      }
-      if (it.id !== '') {
-        seen.add(it.id);
-      }
-      merged.push(it);
-    }
-    merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
-    return merged;
+    return playerMergeDanmakuItems(existing, incoming);
   }
 
   private ensureDanmakuForMs(ms: number, preloadNext: boolean = true): void {
@@ -10997,11 +10869,8 @@ export struct PlayerPage {
     }
   }
 
-  private resolveFullscreenTargetQuality(rawQn: number, _cfg: AppSettings): number {
-    if (isDolbyVisionQuality(rawQn) && !SafeArea.isDisplayDolbyVisionSupported()) {
-      return 120;
-    }
-    return rawQn;
+  private resolveFullscreenTargetQuality(rawQn: number, cfg: AppSettings): number {
+    return playerResolveFullscreenTargetQuality(rawQn, cfg);
   }
 
   private isCenterSwipeDownForCurrentMode(mode: string): boolean {
@@ -11677,44 +11546,7 @@ export struct PlayerPage {
     }
   }
 
-  private pickAsrAudioUrls(stream: PlayStreamBundle | null): string[] {
-    if (stream === null || stream.dashAudios.length === 0) {
-      return [];
-    }
-    const standardTracks: VideoStreamTrack[] = [];
-    const fallbackTracks: VideoStreamTrack[] = [];
-    for (let i = 0; i < stream.dashAudios.length; i++) {
-      const tr: VideoStreamTrack = stream.dashAudios[i];
-      const codecsLow: string = tr.codecs.toLowerCase();
-      const isSpecial: boolean = tr.id === 30250 || tr.id === 30251 ||
-        codecsLow.indexOf('ec-3') >= 0 || codecsLow.indexOf('flac') >= 0;
-      if (!isSpecial) {
-        standardTracks.push(tr);
-      } else {
-        fallbackTracks.push(tr);
-      }
-    }
-    const pool: VideoStreamTrack[] = standardTracks.length > 0 ? standardTracks : fallbackTracks;
-    pool.sort((a: VideoStreamTrack, b: VideoStreamTrack) => {
-      const ba: number = a.bandwidth > 0 ? a.bandwidth : 99999999;
-      const bb: number = b.bandwidth > 0 ? b.bandwidth : 99999999;
-      return ba - bb;
-    });
-    const urls: string[] = [];
-    for (let i = 0; i < pool.length; i++) {
-      const tr: VideoStreamTrack = pool[i];
-      if (tr.baseUrl !== '' && urls.indexOf(tr.baseUrl) < 0) {
-        urls.push(tr.baseUrl);
-      }
-      for (let j = 0; j < tr.backupUrls.length; j++) {
-        const bu: string = tr.backupUrls[j];
-        if (bu !== '' && urls.indexOf(bu) < 0) {
-          urls.push(bu);
-        }
-      }
-    }
-    return urls;
-  }
+  private pickAsrAudioUrls(stream: PlayStreamBundle | null): string[] { return playerPickAsrAudioUrls(stream); }
 
   /**
    * 统一获取供 AI 总结与 AI 字幕问答使用的视频文稿（与画面是否显示字幕解耦）：
@@ -12675,17 +12507,7 @@ export struct PlayerPage {
     return Math.max(220, Math.min(360, Math.round(h * 0.48)));
   }
 
-  private resolveCurrentUserMid(): number {
-    const cookieMid: number = BiliHttp.cookieMid();
-    if (cookieMid > 0) {
-      return cookieMid;
-    }
-    const cached: AccountProfile | null = PrefsStore.loadCachedProfile();
-    if (cached !== null && cached.isLogin && cached.mid > 0) {
-      return cached.mid;
-    }
-    return 0;
-  }
+  private resolveCurrentUserMid(): number { return playerResolveCurrentUserMid(); }
 
   private openFavPickerSheet(mid: number, aid: number): void {
     if (aid <= 0) {
@@ -13055,36 +12877,11 @@ export struct PlayerPage {
   }
 
   private cloneCommentWithVote(cur: CommentItem, nextLike: boolean, nextDislike: boolean, nextLikeCount: number): CommentItem {
-    return {
-      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-      avatar: cur.avatar, level: cur.level, content: cur.content,
-      likeCount: nextLikeCount,
-      replyCount: cur.replyCount, isLiked: nextLike, isDisliked: nextDislike, ctime: cur.ctime,
-      location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-      subReplies: cur.subReplies, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-      upLiked: cur.upLiked, upReplied: cur.upReplied,
-      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
-      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
-    };
+    return playerCloneCommentWithVote(cur, nextLike, nextDislike, nextLikeCount);
   }
 
   private cloneCommentWithReplyDelta(cur: CommentItem, delta: number, removeSubRpid: string = '', markUpReplied: boolean = false): CommentItem {
-    const nextSubs: CommentItem[] = removeSubRpid !== ''
-      ? cur.subReplies.filter((sr: CommentItem) => sr.rpid !== removeSubRpid)
-      : cur.subReplies;
-    return {
-      rpid: cur.rpid, oid: cur.oid, type: cur.type, mid: cur.mid, uname: cur.uname,
-      avatar: cur.avatar, level: cur.level, content: cur.content,
-      likeCount: cur.likeCount,
-      replyCount: Math.max(0, cur.replyCount + delta), isLiked: cur.isLiked, isDisliked: cur.isDisliked, ctime: cur.ctime,
-      location: cur.location, isTop: cur.isTop, isUpOwner: cur.isUpOwner,
-      subReplies: nextSubs, isGoods: cur.isGoods, images: cur.images, jumpLinks: cur.jumpLinks,
-      upLiked: cur.upLiked, upReplied: markUpReplied ? true : cur.upReplied,
-      sign: cur.sign, vipStatus: cur.vipStatus, officialVerify: cur.officialVerify,
-      aiBotScore: cur.aiBotScore, aiBotReason: cur.aiBotReason, aiBotRuleHit: cur.aiBotRuleHit,
-      rootRpid: cur.rootRpid, parentRpid: cur.parentRpid, dialogRpid: cur.dialogRpid
-    };
+    return playerCloneCommentWithReplyDelta(cur, delta, removeSubRpid, markUpReplied);
   }
 
   private adjustMainCommentReplyCount(rootRpid: string, delta: number, removeSubRpid: string = '', markUpReplied: boolean = false): void {

@@ -1,0 +1,1353 @@
+import { resolveListColumns, resolvePagePad } from '../../common/Adaptive';
+import {
+  EmptyStateView,
+  FloatingBarSpec,
+  FloatingTitlePill,
+  GlassSymbolButton,
+  TOP_BAR_MASK_DEFAULT,
+  TopBarMaskStyle,
+  TopGradientBlurBackdrop
+} from '../../common/Chrome';
+import { Haptics } from '../../common/Haptics';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
+import { Motion, MOTION_VIVID } from '../../common/Motion';
+import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
+import { Toast } from '../../common/Toast';
+import { Tokens } from '../../common/Tokens';
+import { VideoCardItem } from '../../common/Types';
+import {
+  BiliUserApi,
+  HistoryPageResult,
+  LiveRoomBrief,
+  LiveRoomsStatusBatchResult
+} from '../../core/api/BiliUserApi';
+import { BiliHttp } from '../../core/net/BiliHttp';
+import { PrefsStore } from '../../core/storage/PrefsStore';
+import { VideoCardView } from '../home/VideoCardView';
+import { pushVideoFromCard } from './MineNavHelper';
+
+const HISTORY_FILTER_TABS: SegmentOption[] = [
+  { id: 'all', label: '全部' },
+  { id: 'archive', label: '视频' },
+  { id: 'live', label: '直播' }
+];
+
+interface IndexedHistoryItem {
+  item: VideoCardItem;
+  index: number;
+}
+
+interface LiveHistoryEnrichResult {
+  items: VideoCardItem[];
+  batch: LiveRoomsStatusBatchResult | null;
+}
+
+const HISTORY_PAGE_SIZE: number = 30;
+const HISTORY_SEARCH_DEBOUNCE_MS: number = 480;
+
+/** 观看历史页（支持横向滑动切换全部/视频/直播、历史搜索、单条删除、一键清空与触底自动续载） */
+@Component
+export struct HistoryPage {
+  @Consume('stack') stack: NavPathStack;
+  @StorageLink('topInset') topInset: number = 40;
+  @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('hdsOn') hdsOn: boolean = true;
+  @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
+  @StorageLink('themeDark') themeDark: boolean = false;
+  @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('topBarMaskStyle') topBarMaskStyle: TopBarMaskStyle = TOP_BAR_MASK_DEFAULT;
+  @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
+
+  @State private allItems: VideoCardItem[] = [];
+  @State private archiveItems: VideoCardItem[] = [];
+  @State private liveItems: VideoCardItem[] = [];
+  @State private allLoading: boolean = true;
+  @State private archiveLoading: boolean = false;
+  @State private liveLoading: boolean = false;
+  @State private allLoadingMore: boolean = false;
+  @State private archiveLoadingMore: boolean = false;
+  @State private liveLoadingMore: boolean = false;
+  @State private allHasMore: boolean = false;
+  @State private archiveHasMore: boolean = false;
+  @State private liveHasMore: boolean = false;
+  @State private draftKeyword: string = '';
+  @State private appliedKeyword: string = '';
+  @State private searchRowVisible: boolean = false;
+  @State private historyTab: string = 'all';
+  @State private dragProgress: number = -1;
+  @State private liveStatusRefreshing: boolean = false;
+  @State private hdrEntered: boolean = true;
+
+  private searchInputCtrl: TextInputController = new TextInputController();
+  private searchDebounceTimer: number = -1;
+  private latestInputText: string = '';
+  private imeComposing: boolean = false;
+  private searchFocused: boolean = false;
+  private tabSwiperCtrl: SwiperController = new SwiperController();
+  private tabSwiperInitIdx: number = 0;
+  private programmaticTargetIdx: number = -1;
+  private gestureSwipeActive: boolean = false;
+  private lastDragProg: number = -1;
+  private tabLoaded: Record<string, boolean> = { 'all': false, 'archive': false, 'live': false };
+  private tabNextMax: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabNextViewAt: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabNextBusiness: Record<string, string> = { 'all': '', 'archive': '', 'live': '' };
+  private tabLoadSeq: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private tabLastAutoLoadMs: Record<string, number> = { 'all': 0, 'archive': 0, 'live': 0 };
+  private liveStatusRefreshSeq: number = 0;
+  private lastLiveStatusRefreshMs: number = 0;
+  private sweepTimer: number = -1;
+  private pageDisposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.pageDisposed = false;
+    this.searchRowVisible = PrefsStore.loadLocalHistory().length > 0;
+    if (Motion.isFlagship(this.motionMode) && !Motion.isEnterSuppressed()) {
+      this.hdrEntered = false;
+      this.sweepTimer = setTimeout(() => {
+        this.sweepTimer = -1;
+        this.hdrEntered = true;
+      }, 24);
+    } else {
+      this.hdrEntered = true;
+    }
+    void this.loadTab('all', true);
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisposed = true;
+    this.cancelSearchDebounce();
+    if (this.sweepTimer >= 0) {
+      clearTimeout(this.sweepTimer);
+      this.sweepTimer = -1;
+    }
+  }
+
+  private tabIndexOf(tabId: string): number {
+    for (let i = 0; i < HISTORY_FILTER_TABS.length; i++) {
+      if (HISTORY_FILTER_TABS[i].id === tabId) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  private tabIdAt(idx: number): string {
+    if (idx < 0 || idx >= HISTORY_FILTER_TABS.length) {
+      return 'all';
+    }
+    return HISTORY_FILTER_TABS[idx].id;
+  }
+
+  private itemsOf(tab: string): VideoCardItem[] {
+    if (tab === 'archive') {
+      return this.archiveItems;
+    }
+    if (tab === 'live') {
+      return this.liveItems;
+    }
+    return this.allItems;
+  }
+
+  private setItemsOf(tab: string, list: VideoCardItem[]): void {
+    if (tab === 'archive') {
+      this.archiveItems = list;
+    } else if (tab === 'live') {
+      this.liveItems = list;
+    } else {
+      this.allItems = list;
+    }
+  }
+
+  private loadingOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveLoading;
+    }
+    if (tab === 'live') {
+      return this.liveLoading;
+    }
+    return this.allLoading;
+  }
+
+  private setLoadingOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveLoading = v;
+    } else if (tab === 'live') {
+      this.liveLoading = v;
+    } else {
+      this.allLoading = v;
+    }
+  }
+
+  private loadingMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveLoadingMore;
+    }
+    if (tab === 'live') {
+      return this.liveLoadingMore;
+    }
+    return this.allLoadingMore;
+  }
+
+  private setLoadingMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveLoadingMore = v;
+    } else if (tab === 'live') {
+      this.liveLoadingMore = v;
+    } else {
+      this.allLoadingMore = v;
+    }
+  }
+
+  private hasMoreOf(tab: string): boolean {
+    if (tab === 'archive') {
+      return this.archiveHasMore;
+    }
+    if (tab === 'live') {
+      return this.liveHasMore;
+    }
+    return this.allHasMore;
+  }
+
+  private setHasMoreOf(tab: string, v: boolean): void {
+    if (tab === 'archive') {
+      this.archiveHasMore = v;
+    } else if (tab === 'live') {
+      this.liveHasMore = v;
+    } else {
+      this.allHasMore = v;
+    }
+  }
+
+  private hasAnyItems(): boolean {
+    return this.allItems.length > 0 || this.archiveItems.length > 0 || this.liveItems.length > 0;
+  }
+
+  private ensureTabLoaded(tab: string): void {
+    if (!this.tabLoaded[tab] && !this.loadingOf(tab)) {
+      void this.loadTab(tab, true);
+    } else if (tab === 'live' && this.liveItems.length > 0 && !this.liveStatusRefreshing &&
+      (Date.now() - this.lastLiveStatusRefreshMs) > 15000) {
+      void this.refreshLiveStatusesInPlace(false);
+    }
+  }
+
+  private commitTabIndex(idx: number, playHaptic: boolean): void {
+    const safeIdx: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, idx));
+    const targetTab: string = this.tabIdAt(safeIdx);
+    this.tabSwiperInitIdx = safeIdx;
+    if (this.historyTab !== targetTab) {
+      this.historyTab = targetTab;
+      if (playHaptic) {
+        Haptics.tick();
+      }
+    }
+    this.ensureTabLoaded(targetTab);
+  }
+
+  private selectTabById(id: string): void {
+    const targetIdx: number = this.tabIndexOf(id);
+    if (id === this.historyTab) {
+      return;
+    }
+    this.programmaticTargetIdx = targetIdx;
+    this.dragProgress = -1;
+    this.lastDragProg = -1;
+    this.historyTab = id;
+    this.tabSwiperInitIdx = targetIdx;
+    this.ensureTabLoaded(id);
+    try {
+      this.tabSwiperCtrl.changeIndex(targetIdx, SwiperAnimationMode.DEFAULT_ANIMATION);
+    } catch (_e) {
+      this.programmaticTargetIdx = -1;
+    }
+  }
+
+  private historyKeyOf(it: VideoCardItem): string {
+    if (it.isLive) {
+      return 'live_' + String(it.roomId > 0 ? it.roomId : it.aid);
+    }
+    if (it.isBangumi === true && (it.seasonId ?? 0) > 0) {
+      return 'pgc_' + String(it.seasonId);
+    }
+    if (it.bvid !== '') {
+      return 'v_' + it.bvid;
+    }
+    if (it.isBangumi === true && (it.epId ?? 0) > 0) {
+      return 'ep_' + String(it.epId);
+    }
+    return 'v_' + String(it.aid);
+  }
+
+  private localHistoryForTab(tab: string): VideoCardItem[] {
+    const allLocal: VideoCardItem[] = PrefsStore.loadLocalHistory();
+    if (tab === 'live') {
+      return allLocal.filter((v: VideoCardItem) => v.isLive);
+    }
+    if (tab === 'archive') {
+      return allLocal.filter((v: VideoCardItem) => !v.isLive);
+    }
+    return allLocal;
+  }
+
+  private mergeFirstPageWithLocal(cloudItems: VideoCardItem[], tab: string): VideoCardItem[] {
+    const localList: VideoCardItem[] = this.localHistoryForTab(tab);
+    if (cloudItems.length === 0) {
+      return localList;
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i = 0; i < cloudItems.length; i++) {
+      seen.add(this.historyKeyOf(cloudItems[i]));
+    }
+    const recentLocalLive: VideoCardItem[] = [];
+    for (let i = 0; i < localList.length; i++) {
+      const loc: VideoCardItem = localList[i];
+      if (!loc.isLive) {
+        continue;
+      }
+      const key: string = this.historyKeyOf(loc);
+      if (!seen.has(key)) {
+        seen.add(key);
+        recentLocalLive.push(loc);
+      }
+    }
+    if (recentLocalLive.length === 0) {
+      return cloudItems;
+    }
+    const combined: VideoCardItem[] = recentLocalLive.concat(cloudItems);
+    combined.sort((a: VideoCardItem, b: VideoCardItem) => (b.pubdate ?? 0) - (a.pubdate ?? 0));
+    return combined;
+  }
+
+  private liveBadgeTextOf(status: number): string {
+    if (status === 1) {
+      return '直播中';
+    }
+    if (status === 2) {
+      return '轮播中';
+    }
+    return '未开播';
+  }
+
+  private countLiveNowItems(list: VideoCardItem[]): number {
+    let cnt: number = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].isLive && list[i].liveStatus === 1) {
+        cnt += 1;
+      }
+    }
+    return cnt;
+  }
+
+  /** 将当前正在直播（liveStatus === 1）的房间优先置顶，同组内按观看时间倒序稳定排列 */
+  private sortLiveHistoryItems(list: VideoCardItem[]): VideoCardItem[] {
+    if (list.length <= 1) {
+      return list;
+    }
+    const wrapped: IndexedHistoryItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      wrapped.push({ item: list[i], index: i });
+    }
+    wrapped.sort((a: IndexedHistoryItem, b: IndexedHistoryItem) => {
+      const aLive: number = a.item.liveStatus === 1 ? 1 : 0;
+      const bLive: number = b.item.liveStatus === 1 ? 1 : 0;
+      if (aLive !== bLive) {
+        return bLive - aLive;
+      }
+      const timeDiff: number = (b.item.pubdate ?? 0) - (a.item.pubdate ?? 0);
+      if (timeDiff !== 0) {
+        return timeDiff;
+      }
+      return a.index - b.index;
+    });
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < wrapped.length; i++) {
+      out.push(wrapped[i].item);
+    }
+    return out;
+  }
+
+  private applyLiveStatusBatchToList(
+    list: VideoCardItem[],
+    batch: LiveRoomsStatusBatchResult,
+    dedupLiveRooms: boolean
+  ): VideoCardItem[] {
+    if (list.length === 0) {
+      return list;
+    }
+    const out: VideoCardItem[] = [];
+    const seenRealRooms: Set<number> = new Set<number>();
+    for (let i = 0; i < list.length; i++) {
+      const cur: VideoCardItem = list[i];
+      if (!cur.isLive) {
+        out.push(cur);
+        continue;
+      }
+      const rid: number = cur.roomId > 0 ? cur.roomId : cur.aid;
+      let hit: LiveRoomBrief | undefined = rid > 0 ? batch.byRoomId.get(rid) : undefined;
+      if (hit === undefined && cur.ownerMid > 0) {
+        hit = batch.byUid.get(cur.ownerMid);
+      }
+      const resolvedRoomId: number = hit !== undefined && hit.roomId > 0 ? hit.roomId : rid;
+      if (dedupLiveRooms && resolvedRoomId > 0) {
+        if (seenRealRooms.has(resolvedRoomId)) {
+          continue;
+        }
+        seenRealRooms.add(resolvedRoomId);
+      }
+      if (hit === undefined) {
+        const fallbackStatus: number = cur.liveStatus !== undefined ? cur.liveStatus : 0;
+        const fallbackBadge: string = this.liveBadgeTextOf(fallbackStatus);
+        if (cur.liveStatus === fallbackStatus && cur.badgeText === fallbackBadge) {
+          out.push(cur);
+        } else {
+          out.push({
+            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
+            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
+            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
+            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
+            likeCount: cur.likeCount, duration: cur.duration,
+            pubdate: cur.pubdate, tname: cur.tname,
+            badgeText: fallbackBadge,
+            isLive: cur.isLive, roomId: cur.roomId,
+            progressSec: cur.progressSec,
+            width: cur.width, height: cur.height,
+            isChargeOnly: cur.isChargeOnly,
+            historyBusiness: cur.historyBusiness,
+            liveStatus: fallbackStatus
+          });
+        }
+        continue;
+      }
+      const st: number = hit.liveStatus;
+      const nextBadge: string = this.liveBadgeTextOf(st);
+      const nextTitle: string = (st === 1 && hit.title !== '')
+        ? hit.title
+        : ((cur.title === '' || cur.title === ('直播间 ' + rid)) && hit.title !== '' ? hit.title : cur.title);
+      const nextCover: string = (st === 1 && hit.cover !== '')
+        ? hit.cover
+        : (cur.cover === '' && hit.cover !== '' ? hit.cover : cur.cover);
+      const nextOwnerName: string = cur.ownerName !== '' ? cur.ownerName : hit.ownerName;
+      const nextOwnerMid: number = cur.ownerMid > 0 ? cur.ownerMid : hit.ownerMid;
+      const nextOwnerFace: string = cur.ownerFace !== '' ? cur.ownerFace : hit.ownerFace;
+      const nextArea: string = hit.areaName !== '' ? hit.areaName : cur.tname;
+      const nextOnline: number = st === 1 && hit.online !== undefined && hit.online > 0 ? hit.online : 0;
+      out.push({
+        id: cur.id,
+        bvid: cur.bvid,
+        aid: resolvedRoomId > 0 ? resolvedRoomId : cur.aid,
+        cid: cur.cid,
+        title: nextTitle,
+        cover: nextCover,
+        ownerName: nextOwnerName,
+        ownerMid: nextOwnerMid,
+        ownerFace: nextOwnerFace,
+        viewCount: nextOnline,
+        danmakuCount: cur.danmakuCount,
+        likeCount: cur.likeCount,
+        duration: cur.duration,
+        pubdate: cur.pubdate,
+        tname: nextArea,
+        badgeText: nextBadge,
+        isLive: true,
+        roomId: resolvedRoomId > 0 ? resolvedRoomId : cur.roomId,
+        progressSec: cur.progressSec,
+        width: cur.width,
+        height: cur.height,
+        isChargeOnly: cur.isChargeOnly,
+        historyBusiness: cur.historyBusiness !== undefined && cur.historyBusiness !== '' ? cur.historyBusiness : 'live',
+        liveStatus: st
+      });
+    }
+    return out;
+  }
+
+  private async enrichLiveHistoryItems(items: VideoCardItem[], dedupLiveRooms: boolean): Promise<LiveHistoryEnrichResult> {
+    const roomIds: number[] = [];
+    const uids: number[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it: VideoCardItem = items[i];
+      if (!it.isLive) {
+        continue;
+      }
+      const rid: number = it.roomId > 0 ? it.roomId : it.aid;
+      if (rid > 0) {
+        roomIds.push(rid);
+      }
+      if (it.ownerMid > 0) {
+        uids.push(it.ownerMid);
+      }
+    }
+    if (roomIds.length === 0 && uids.length === 0) {
+      return { items: items, batch: null };
+    }
+    const batch: LiveRoomsStatusBatchResult = await BiliUserApi.fetchLiveRoomsStatusBatch(roomIds, uids);
+    if (batch.byRoomId.size === 0 && batch.byUid.size === 0) {
+      return { items: items, batch: null };
+    }
+    return {
+      items: this.applyLiveStatusBatchToList(items, batch, dedupLiveRooms),
+      batch: batch
+    };
+  }
+
+  private syncLiveBatchToAllItems(batch: LiveRoomsStatusBatchResult | null): void {
+    if (batch === null || this.allItems.length === 0) {
+      return;
+    }
+    let hasLiveInAll: boolean = false;
+    for (let i = 0; i < this.allItems.length; i++) {
+      if (this.allItems[i].isLive) {
+        hasLiveInAll = true;
+        break;
+      }
+    }
+    if (hasLiveInAll) {
+      this.allItems = this.applyLiveStatusBatchToList(this.allItems, batch, false);
+    }
+  }
+
+  private async refreshLiveStatusesInPlace(showToast: boolean = false): Promise<void> {
+    if (this.pageDisposed || this.liveItems.length === 0) {
+      return;
+    }
+    const seq: number = ++this.liveStatusRefreshSeq;
+    this.liveStatusRefreshing = true;
+    const snapshot: VideoCardItem[] = this.liveItems.slice();
+    const enriched: LiveHistoryEnrichResult = await this.enrichLiveHistoryItems(snapshot, true);
+    if (this.pageDisposed || seq !== this.liveStatusRefreshSeq) {
+      return;
+    }
+    this.liveStatusRefreshing = false;
+    this.lastLiveStatusRefreshMs = Date.now();
+    if (enriched.batch !== null) {
+      // 将最新状态应用到当前实时 liveItems，防止刷新期间用户删除的条目被还原
+      const updatedCurrent: VideoCardItem[] = this.applyLiveStatusBatchToList(this.liveItems, enriched.batch, true);
+      this.liveItems = this.sortLiveHistoryItems(updatedCurrent);
+      this.syncLiveBatchToAllItems(enriched.batch);
+      if (showToast) {
+        const liveCnt: number = this.countLiveNowItems(this.liveItems);
+        Toast.ok(liveCnt > 0 ? ('已刷新，当前 ' + liveCnt + ' 个直播间正在开播') : '已刷新，当前暂无开播主播');
+      }
+    } else if (showToast) {
+      Toast.info('暂时无法获取最新开播状态');
+    }
+  }
+
+  private maybeAutoLoadMore(tab: string): void {
+    if (this.pageDisposed || this.historyTab !== tab || this.appliedKeyword !== '') {
+      return;
+    }
+    if (!this.hasMoreOf(tab) || this.loadingOf(tab) || this.loadingMoreOf(tab)) {
+      return;
+    }
+    const now: number = Date.now();
+    const lastMs: number = this.tabLastAutoLoadMs[tab] ?? 0;
+    if ((now - lastMs) < 400) {
+      return;
+    }
+    this.tabLastAutoLoadMs[tab] = now;
+    void this.loadTab(tab, false);
+  }
+
+  private async loadTab(tab: string, reset: boolean): Promise<void> {
+    if (!reset && (this.loadingOf(tab) || this.loadingMoreOf(tab) || !this.hasMoreOf(tab))) {
+      return;
+    }
+    const seq: number = (this.tabLoadSeq[tab] ?? 0) + 1;
+    this.tabLoadSeq[tab] = seq;
+    if (reset) {
+      this.setLoadingOf(tab, true);
+      this.setLoadingMoreOf(tab, false);
+      this.tabNextMax[tab] = 0;
+      this.tabNextViewAt[tab] = 0;
+      this.tabNextBusiness[tab] = '';
+      this.tabLastAutoLoadMs[tab] = 0;
+    } else {
+      this.setLoadingMoreOf(tab, true);
+    }
+    let nextItems: VideoCardItem[] = [];
+    if (BiliHttp.hasLoginCookie()) {
+      const merged: VideoCardItem[] = reset ? [] : this.itemsOf(tab).slice();
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < merged.length; i++) {
+        seen.add(this.historyKeyOf(merged[i]));
+      }
+      const initialCount: number = merged.length;
+      let rounds: number = 0;
+      let hasMoreNow: boolean = false;
+      while (rounds < 2) {
+        rounds += 1;
+        const res: HistoryPageResult = await BiliUserApi.fetchHistory(
+          this.tabNextMax[tab] ?? 0,
+          this.tabNextViewAt[tab] ?? 0,
+          HISTORY_PAGE_SIZE,
+          tab,
+          this.tabNextBusiness[tab] ?? ''
+        );
+        if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
+          return;
+        }
+        this.tabNextMax[tab] = res.nextMax;
+        this.tabNextViewAt[tab] = res.nextViewAt;
+        this.tabNextBusiness[tab] = res.nextBusiness;
+        hasMoreNow = res.hasMore;
+        for (let i = 0; i < res.items.length; i++) {
+          const k: string = this.historyKeyOf(res.items[i]);
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(res.items[i]);
+          }
+        }
+        const added: number = merged.length - initialCount;
+        // 若首屏因非视频项被过滤导致不足 20 条，或翻页当批无新增条目且仍有游标，自动再续拉一页（最多 2 轮）
+        const needOneMore: boolean = hasMoreNow && (reset ? merged.length < 20 : added === 0);
+        if (!needOneMore) {
+          break;
+        }
+      }
+      this.setHasMoreOf(tab, hasMoreNow);
+      nextItems = reset ? this.mergeFirstPageWithLocal(merged, tab) : merged;
+    } else {
+      nextItems = this.localHistoryForTab(tab);
+      this.setHasMoreOf(tab, false);
+    }
+
+    if (tab === 'live') {
+      const enriched: LiveHistoryEnrichResult = await this.enrichLiveHistoryItems(nextItems, true);
+      if (this.pageDisposed || seq !== this.tabLoadSeq[tab]) {
+        return;
+      }
+      const sortedLive: VideoCardItem[] = this.sortLiveHistoryItems(enriched.items);
+      this.setItemsOf('live', sortedLive);
+      this.lastLiveStatusRefreshMs = Date.now();
+      this.syncLiveBatchToAllItems(enriched.batch);
+    } else {
+      this.setItemsOf(tab, nextItems);
+      if (tab === 'all') {
+        void this.enrichLiveHistoryItems(nextItems, false).then((enriched: LiveHistoryEnrichResult) => {
+          if (!this.pageDisposed && seq === this.tabLoadSeq['all'] && enriched.batch !== null) {
+            this.allItems = this.applyLiveStatusBatchToList(this.allItems, enriched.batch, false);
+          }
+        });
+      }
+    }
+    this.tabLoaded[tab] = true;
+    this.setLoadingOf(tab, false);
+    this.setLoadingMoreOf(tab, false);
+    this.syncSearchRowVisible();
+  }
+
+  private refreshProgressInList(list: VideoCardItem[]): VideoCardItem[] | null {
+    if (list.length === 0) {
+      return null;
+    }
+    let changed: boolean = false;
+    const next: VideoCardItem[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const cur: VideoCardItem = list[i];
+      if (!cur.isLive && cur.bvid !== '') {
+        const savedSec: number = PrefsStore.loadProgressSec(cur.bvid);
+        if (savedSec > 0 && Math.abs(savedSec - cur.progressSec) >= 1) {
+          const clone: VideoCardItem = {
+            id: cur.id, bvid: cur.bvid, aid: cur.aid, cid: cur.cid,
+            title: cur.title, cover: cur.cover, ownerName: cur.ownerName,
+            ownerMid: cur.ownerMid, ownerFace: cur.ownerFace,
+            viewCount: cur.viewCount, danmakuCount: cur.danmakuCount,
+            likeCount: cur.likeCount, duration: cur.duration,
+            pubdate: cur.pubdate, tname: cur.tname,
+            badgeText: cur.duration > 0 && savedSec >= (cur.duration - 3) ? '已看完' : '',
+            isLive: cur.isLive, roomId: cur.roomId,
+            progressSec: savedSec,
+            width: cur.width, height: cur.height,
+            isChargeOnly: cur.isChargeOnly,
+            historyBusiness: cur.historyBusiness,
+            liveStatus: cur.liveStatus,
+            isBangumi: cur.isBangumi,
+            seasonId: cur.seasonId,
+            epId: cur.epId,
+            argueMsg: cur.argueMsg,
+            argueLink: cur.argueLink,
+            isAigc: cur.isAigc
+          };
+          next.push(clone);
+          changed = true;
+          continue;
+        }
+      }
+      next.push(cur);
+    }
+    return changed ? next : null;
+  }
+
+  private refreshVisibleProgress(): void {
+    const nextAll: VideoCardItem[] | null = this.refreshProgressInList(this.allItems);
+    if (nextAll !== null) {
+      this.allItems = nextAll;
+    }
+    const nextArc: VideoCardItem[] | null = this.refreshProgressInList(this.archiveItems);
+    if (nextArc !== null) {
+      this.archiveItems = nextArc;
+    }
+  }
+
+  private filteredItemsOf(tab: string): VideoCardItem[] {
+    const src: VideoCardItem[] = this.itemsOf(tab);
+    const q: string = this.appliedKeyword.trim().toLowerCase();
+    if (q === '') {
+      return src;
+    }
+    const out: VideoCardItem[] = [];
+    for (let i = 0; i < src.length; i++) {
+      const it: VideoCardItem = src[i];
+      if (it.title.toLowerCase().indexOf(q) >= 0 || it.ownerName.toLowerCase().indexOf(q) >= 0) {
+        out.push(it);
+      }
+    }
+    return out;
+  }
+
+  private deleteOne(item: VideoCardItem): void {
+    Haptics.soft();
+    const targetKey: string = this.historyKeyOf(item);
+    PrefsStore.deleteLocalHistoryEntry(item);
+    this.allItems = this.allItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
+    this.syncSearchRowVisible();
+    const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
+      ? item.historyBusiness
+      : (item.isLive ? 'live' : (item.isBangumi === true ? 'pgc' : 'archive'));
+    const oid: number = item.isLive
+      ? (item.roomId > 0 ? item.roomId : item.aid)
+      : (biz === 'pgc' && (item.seasonId ?? 0) > 0 ? (item.seasonId ?? item.aid) : item.aid);
+    if (BiliHttp.hasLoginCookie() && oid > 0) {
+      void BiliUserApi.deleteHistoryItem(oid, biz);
+    }
+    Toast.ok('已删除该条历史');
+  }
+
+  private clearAll(): void {
+    Haptics.warn();
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = '';
+    this.draftKeyword = '';
+    this.appliedKeyword = '';
+    this.searchFocused = false;
+    try {
+      this.searchInputCtrl.stopEditing();
+    } catch (_e) {
+    }
+    this.tabLoadSeq['all'] = (this.tabLoadSeq['all'] ?? 0) + 1;
+    this.tabLoadSeq['archive'] = (this.tabLoadSeq['archive'] ?? 0) + 1;
+    this.tabLoadSeq['live'] = (this.tabLoadSeq['live'] ?? 0) + 1;
+    PrefsStore.clearLocalHistory();
+    this.allItems = [];
+    this.archiveItems = [];
+    this.liveItems = [];
+    this.allHasMore = false;
+    this.archiveHasMore = false;
+    this.liveHasMore = false;
+    this.allLoadingMore = false;
+    this.archiveLoadingMore = false;
+    this.liveLoadingMore = false;
+    this.syncSearchRowVisible();
+    if (BiliHttp.hasLoginCookie()) {
+      void BiliUserApi.clearHistory();
+    }
+    Toast.ok('已清空观看历史');
+  }
+
+  private sweepOn(): boolean {
+    return Motion.isFlagship(this.motionMode);
+  }
+
+  private syncSearchRowVisible(): void {
+    const nextVisible: boolean = this.hasAnyItems() || this.searchFocused ||
+      this.draftKeyword !== '' || this.appliedKeyword !== '' || this.latestInputText !== '';
+    if (this.searchRowVisible !== nextVisible) {
+      this.searchRowVisible = nextVisible;
+    }
+  }
+
+  private cancelSearchDebounce(): void {
+    if (this.searchDebounceTimer >= 0) {
+      clearTimeout(this.searchDebounceTimer);
+      this.searchDebounceTimer = -1;
+    }
+  }
+
+  private scheduleSearchApply(): void {
+    this.cancelSearchDebounce();
+    this.searchDebounceTimer = setTimeout(() => {
+      this.searchDebounceTimer = -1;
+      if (this.pageDisposed || this.imeComposing) {
+        return;
+      }
+      const nextApplied: string = this.latestInputText.trim();
+      if (this.appliedKeyword !== nextApplied) {
+        this.appliedKeyword = nextApplied;
+      }
+      this.syncSearchRowVisible();
+    }, HISTORY_SEARCH_DEBOUNCE_MS);
+  }
+
+  private handleSearchInputChange(v: string, previewText?: PreviewText): void {
+    this.latestInputText = v;
+    const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+    this.imeComposing = composing;
+    if (composing) {
+      // 输入法拼音组词/选字预上屏阶段不回写受控状态、不触发结果刷新，防止打断选字
+      this.cancelSearchDebounce();
+      return;
+    }
+    if (this.draftKeyword !== v) {
+      this.draftKeyword = v;
+    }
+    this.scheduleSearchApply();
+  }
+
+  private commitSearch(rawText: string, dismissKeyboard: boolean): void {
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = rawText;
+    if (this.draftKeyword !== rawText) {
+      this.draftKeyword = rawText;
+    }
+    const nextApplied: string = rawText.trim();
+    if (this.appliedKeyword !== nextApplied) {
+      this.appliedKeyword = nextApplied;
+    }
+    if (dismissKeyboard) {
+      this.searchFocused = false;
+      try {
+        this.searchInputCtrl.stopEditing();
+      } catch (_e) {
+      }
+    }
+    this.syncSearchRowVisible();
+  }
+
+  private clearSearch(): void {
+    this.cancelSearchDebounce();
+    this.imeComposing = false;
+    this.latestInputText = '';
+    this.draftKeyword = '';
+    this.appliedKeyword = '';
+    this.syncSearchRowVisible();
+  }
+
+  private historyTitleH(): number {
+    return this.topInset + (this.searchRowVisible ? 154 : 108);
+  }
+
+  private historyContentTopPad(): number {
+    return this.topInset + (this.searchRowVisible ? 148 : 102);
+  }
+
+  private historyTitlePillMaxW(): number {
+    const rightReserve: number = this.hasAnyItems() ? 92 : 12;
+    const pad: number = resolvePagePad(this.winWidthVp);
+    return Math.max(132, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
+  }
+
+  @Builder
+  historyLoadMoreFooter(tab: string) {
+    Row({ space: 8 }) {
+      if (this.loadingMoreOf(tab)) {
+        LoadingProgress().width(18).height(18).color(Tokens.accent)
+        Text('正在加载更早记录...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      } else if (this.hasMoreOf(tab)) {
+        Text(this.appliedKeyword !== '' ? '加载更早记录继续筛选' : '加载更早记录')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            void this.loadTab(tab, false);
+          })
+      } else if (this.filteredItemsOf(tab).length > 0) {
+        Text('已展示全部 ' + this.filteredItemsOf(tab).length + ' 条记录')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
+  }
+
+  @Builder
+  liveHistoryStatusBar() {
+    Row({ space: 6 }) {
+      Row()
+        .width(6)
+        .height(6)
+        .borderRadius(3)
+        .backgroundColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.accent : Tokens.dim2)
+      Text(
+        this.countLiveNowItems(this.filteredItemsOf('live')) > 0
+          ? ('正在直播 ' + this.countLiveNowItems(this.filteredItemsOf('live')) + ' · 已置顶排列')
+          : '当前暂无正在开播的直播间'
+      )
+        .fontSize(11.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.countLiveNowItems(this.filteredItemsOf('live')) > 0 ? Tokens.fg : Tokens.dim2)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(11.5)
+          .fontColor([this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent])
+        Text(this.liveStatusRefreshing ? '刷新中' : '刷新状态')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.liveStatusRefreshing ? Tokens.dim2 : Tokens.accent)
+      }
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .borderRadius(Tokens.rPill)
+      .backgroundColor(Tokens.accentSoft)
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+      .onClick(() => {
+        if (!this.liveStatusRefreshing) {
+          Haptics.tap();
+          void this.refreshLiveStatusesInPlace(true);
+        }
+      })
+    }
+    .width('100%')
+    .padding({ bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  historyCardRow(item: VideoCardItem) {
+    Row({ space: 8 }) {
+      Column() {
+        VideoCardView({
+          item: item,
+          columns: 1,
+          compactList: this.winWidthVp >= 720 && this.winWidthVp < 860,
+          narrowList: this.winWidthVp < 500 || (this.winWidthVp >= 860 && this.winWidthVp < 980),
+          entered: true,
+          onOpen: (v: VideoCardItem) => {
+            pushVideoFromCard(this.stack, v);
+          }
+        })
+      }
+      .layoutWeight(1)
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.trash'))
+          .fontSize(15)
+          .fontColor([Tokens.dim2])
+      }
+      .width(32)
+      .height(32)
+      .borderRadius(16)
+      .backgroundColor(Tokens.surface2)
+      .flexShrink(0)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+      .onClick(() => {
+        this.deleteOne(item);
+      })
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  historyTabPane(tab: string) {
+    Column() {
+      if (this.loadingOf(tab)) {
+        Column() {
+          LoadingProgress().width(32).height(32).color(Tokens.accent)
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.historyContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.filteredItemsOf(tab).length === 0) {
+        Column() {
+          EmptyStateView({
+            symbol: $r('sys.symbol.play_circle'),
+            title: this.itemsOf(tab).length === 0
+              ? (tab === 'live' ? '暂无直播观看历史' : (tab === 'archive' ? '暂无视频观看历史' : '暂无观看历史'))
+              : '没有匹配的历史记录',
+            desc: ''
+          })
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.historyContentTopPad() })
+        .justifyContent(FlexAlign.Center)
+      } else {
+        List({ space: 10 }) {
+          if (tab === 'live') {
+            ListItemGroup({
+              space: 10,
+              header: () => { this.liveHistoryStatusBar(); },
+              footer: () => { this.historyLoadMoreFooter(tab); }
+            }) {
+              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+                ListItem() {
+                  this.historyCardRow(item)
+                }
+              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+            }
+          } else {
+            ListItemGroup({
+              space: 10,
+              footer: () => { this.historyLoadMoreFooter(tab); }
+            }) {
+              ForEach(this.filteredItemsOf(tab), (item: VideoCardItem) => {
+                ListItem() {
+                  this.historyCardRow(item)
+                }
+              }, (item: VideoCardItem) => tab + '_' + item.id + '_' + item.progressSec + '_' + String(item.liveStatus ?? -1) + '_' + item.badgeText + '_' + item.title)
+            }
+          }
+        }
+        .lanes(resolveListColumns(this.winWidthVp, 720), 10)
+        .contentStartOffset(this.historyContentTopPad())
+        .width('100%')
+        .height('100%')
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
+        .scrollBar(BarState.Off)
+        .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+          const total: number = this.filteredItemsOf(tab).length;
+          if (total <= 0) {
+            return;
+          }
+          if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+            (end.itemIndexInGroup !== undefined && total >= 6 && end.itemIndexInGroup >= total - 4)) {
+            this.maybeAutoLoadMore(tab);
+          }
+        })
+        .onReachEnd(() => {
+          if (this.filteredItemsOf(tab).length > 0) {
+            this.maybeAutoLoadMore(tab);
+          }
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  pageTopBar() {
+    Stack({ alignContent: Alignment.Top }) {
+      if (this.topBarMaskStyle !== 'none') {
+        TopGradientBlurBackdrop({
+          maskHeightVp: this.historyTitleH(),
+          topInset: this.topInset,
+          doubleRow: this.historyTitleH() > this.topInset + FloatingBarSpec.SINGLE_H + 16,
+          immersive: false
+        })
+          .zIndex(0)
+      }
+
+      Column({ space: 8 }) {
+        // 第一行：悬浮返回圆钮 + 标题胶囊 + 右侧悬浮清空玻璃胶囊
+        Row({ space: 10 }) {
+          Row() {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_BACK_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_BACK_DELAY, this.motionMode) : null)
+
+          Row() {
+            FloatingTitlePill({
+              title: '观看历史',
+              subtitle: '',
+              maxWidthVp: this.historyTitlePillMaxW()
+            })
+          }
+          .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+          .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+          .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_TITLE_X : 0 })
+          .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_TITLE_DELAY, this.motionMode) : null)
+
+          Blank()
+            .hitTestBehavior(HitTestMode.None)
+
+          if (this.hasAnyItems()) {
+            Row() {
+              Row({ space: 4 }) {
+                SymbolGlyph($r('sys.symbol.trash'))
+                  .fontSize(13)
+                  .maxFontScale(1.15)
+                  .fontColor([Tokens.err])
+                Text('清空')
+                  .fontSize(Tokens.fsFoot)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.err)
+                  .maxLines(1)
+              }
+              .height(40)
+              .padding({ left: 13, right: 14 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+              .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+              .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .accessibilityText('清空观看历史')
+              .onClick(() => {
+                this.clearAll();
+              })
+            }
+            .opacity(this.sweepOn() ? (this.hdrEntered ? 1 : 0) : 1)
+            .animation(this.hdrEntered ? Motion.headerOpacityAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+            .translate({ x: this.sweepOn() && !this.hdrEntered ? Motion.HDR_SUB_RIGHT_X : 0 })
+            .animation(this.hdrEntered ? Motion.headerSweepAnim(Motion.HDR_SUB_RIGHT_DELAY, this.motionMode) : null)
+          }
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+        .alignItems(VerticalAlign.Center)
+
+        // 第二行：全部 / 视频 / 直播 悬浮液态玻璃分段胶囊（对齐首页与搜索页原生沉浸光感）
+        Row() {
+          SlidingSegment({
+            options: HISTORY_FILTER_TABS,
+            selected: this.historyTab,
+            dragProgress: this.dragProgress,
+            compact: true,
+            floatingGlass: true,
+            inMaterialScope: true,
+            onSelect: (id: string) => {
+              this.selectTabById(id);
+            }
+          })
+        }
+        .width('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        // 第三行：悬浮液态玻璃历史搜索胶囊
+        if (this.searchRowVisible) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .maxFontScale(1.15)
+              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+            TextInput({
+              text: this.draftKeyword,
+              placeholder: '搜索历史标题或 UP 主...',
+              controller: this.searchInputCtrl
+            })
+              .id('balabala_history_search_input')
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(Tokens.fsFoot)
+              .placeholderFont({ size: Tokens.fsFoot })
+              .maxFontScale(1.18)
+              .padding({ left: 2, right: 2, top: 0, bottom: 0 })
+              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+              .backgroundColor(Color.Transparent)
+              .enterKeyType(EnterKeyType.Search)
+              .onFocus(() => {
+                this.searchFocused = true;
+              })
+              .onBlur(() => {
+                this.searchFocused = false;
+                this.imeComposing = false;
+                this.syncSearchRowVisible();
+              })
+              .onChange((v: string, previewText?: PreviewText) => {
+                this.handleSearchInputChange(v, previewText);
+              })
+              .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+                Haptics.tap();
+                const submitted: string = event !== undefined && event.text !== undefined
+                  ? event.text
+                  : this.latestInputText;
+                this.commitSearch(submitted, false);
+              })
+            if (this.draftKeyword !== '' || this.appliedKeyword !== '') {
+              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                .fontSize(15)
+                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .accessibilityText('清空搜索关键词')
+                .onClick(() => {
+                  Haptics.tap();
+                  this.clearSearch();
+                })
+            }
+            if (this.draftKeyword.trim() !== '') {
+              Text('搜索')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+                .flexShrink(0)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                .onClick(() => {
+                  Haptics.tap();
+                  this.commitSearch(this.latestInputText, true);
+                })
+            }
+          }
+          .width('100%')
+          .height(38)
+          .padding({ left: 12, right: this.draftKeyword.trim() !== '' ? 8 : 12 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+          .alignItems(VerticalAlign.Center)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Motion.std }))
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  build() {
+    NavDestination() {
+      Swiper(this.tabSwiperCtrl) {
+        this.historyTabPane('all')
+        this.historyTabPane('archive')
+        this.historyTabPane('live')
+      }
+      .index(this.tabSwiperInitIdx)
+      .loop(false)
+      .indicator(false)
+      .cachedCount(2)
+      .effectMode(EdgeEffect.Spring)
+      .duration(260)
+      .curve(Curve.FastOutSlowIn)
+      .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+        if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+          if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+            const startX: number = event.fingerList[0].globalX;
+            if (startX < 24 || startX > (this.winWidthVp - 24)) {
+              return GestureJudgeResult.REJECT;
+            }
+          }
+          const panEvt: PanGestureEvent = event as PanGestureEvent;
+          const absX: number = Math.abs(panEvt.offsetX);
+          const absY: number = Math.abs(panEvt.offsetY);
+          if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
+            return GestureJudgeResult.REJECT;
+          }
+        }
+        return GestureJudgeResult.CONTINUE;
+      })
+      .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+        this.programmaticTargetIdx = -1;
+        this.gestureSwipeActive = true;
+        const off: number = extraInfo.currentOffset;
+        const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+        const rawProg: number = index - (off / width);
+        const clampedProg: number = Math.max(0, Math.min(HISTORY_FILTER_TABS.length - 1, rawProg));
+        if (Math.abs(clampedProg - this.lastDragProg) > 0.004) {
+          this.lastDragProg = clampedProg;
+          this.dragProgress = clampedProg;
+        }
+        if (off < -6 && (index + 1) < HISTORY_FILTER_TABS.length) {
+          this.ensureTabLoaded(this.tabIdAt(index + 1));
+        } else if (off > 6 && (index - 1) >= 0) {
+          this.ensureTabLoaded(this.tabIdAt(index - 1));
+        }
+      })
+      .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+        this.dragProgress = -1;
+        this.lastDragProg = -1;
+        if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+          return;
+        }
+        this.commitTabIndex(targetIdx, this.gestureSwipeActive);
+      })
+      .onAnimationEnd((idx: number) => {
+        this.gestureSwipeActive = false;
+        this.dragProgress = -1;
+        this.lastDragProg = -1;
+        if (this.programmaticTargetIdx >= 0) {
+          if (idx !== this.programmaticTargetIdx) {
+            return;
+          }
+          this.programmaticTargetIdx = -1;
+        }
+        this.commitTabIndex(idx, false);
+      })
+      .onChange((idx: number) => {
+        if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+          return;
+        }
+        if (idx === this.programmaticTargetIdx) {
+          this.programmaticTargetIdx = -1;
+        }
+        this.commitTabIndex(idx, true);
+      })
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Tokens.bg)
+    }
+    .title(
+      { builder: () => { this.pageTopBar(); }, height: this.historyTitleH() },
+      FloatingBarSpec.titleOpts()
+    )
+    .hideBackButton(true)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+    .backgroundColor(Tokens.bg)
+    .onShown(() => {
+      this.refreshVisibleProgress();
+      if (this.tabLoaded['live'] && !this.loadingOf('live') && !this.liveStatusRefreshing) {
+        if (this.liveItems.length > 0) {
+          void this.refreshLiveStatusesInPlace(false);
+        } else {
+          void this.loadTab('live', true);
+        }
+      }
+    })
+  }
+}
