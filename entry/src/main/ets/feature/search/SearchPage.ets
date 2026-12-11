@@ -1672,6 +1672,7 @@ export struct SearchPage {
           } else {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(16)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
 
@@ -1679,8 +1680,10 @@ export struct SearchPage {
             .id('balabala_search_input')
             .layoutWeight(1)
             .height(38)
-            .padding({ left: 2, right: 2 })
+            .padding({ left: 2, right: 2, top: 0, bottom: 0 })
             .fontSize(Tokens.fsBody)
+            .placeholderFont({ size: Tokens.fsBody })
+            .maxFontScale(1.18)
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
@@ -1709,6 +1712,7 @@ export struct SearchPage {
           if (this.query !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(16)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
@@ -1750,6 +1754,8 @@ export struct SearchPage {
               ForEach(VIDEO_ORDERS, (o: SegmentOption) => {
                 Text(o.label)
                   .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
                   .fontWeight(this.videoOrder === o.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.videoOrder === o.id
                     ? Tokens.accentInk
@@ -1779,6 +1785,8 @@ export struct SearchPage {
               ForEach(VIDEO_DURATIONS, (d: SegmentOption) => {
                 Text(d.label)
                   .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
                   .fontWeight(String(this.videoDuration) === d.id ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(String(this.videoDuration) === d.id
                     ? Tokens.accentInk
@@ -1809,11 +1817,14 @@ export struct SearchPage {
               Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.funnel'))
                   .fontSize(11.5)
+                  .maxFontScale(1.15)
                   .fontColor([this.isWordFilterActive()
                     ? Tokens.accentInk
                     : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 Text(this.includeKw !== '' || this.excludeKw !== '' ? '已筛选' : '词过滤')
                   .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
                   .fontWeight(this.isWordFilterActive() ? FontWeight.Medium : FontWeight.Normal)
                   .fontColor(this.isWordFilterActive()
                     ? Tokens.accentInk
@@ -1856,10 +1867,12 @@ export struct SearchPage {
               .width('100%')
               .height(34)
               .fontSize(Tokens.fsCaption)
+              .placeholderFont({ size: Tokens.fsCaption })
+              .maxFontScale(1.15)
               .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
-              .padding({ left: 2, right: 2 })
+              .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .onChange((v: string) => { this.includeKw = v; })
           }
           .layoutWeight(1)
@@ -1878,10 +1891,12 @@ export struct SearchPage {
               .width('100%')
               .height(34)
               .fontSize(Tokens.fsCaption)
+              .placeholderFont({ size: Tokens.fsCaption })
+              .maxFontScale(1.15)
               .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
-              .padding({ left: 2, right: 2 })
+              .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .onChange((v: string) => { this.excludeKw = v; })
           }
           .layoutWeight(1)
@@ -1899,6 +1914,8 @@ export struct SearchPage {
             Row() {
               Text('清空')
                 .fontSize(Tokens.fsCaption)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             }

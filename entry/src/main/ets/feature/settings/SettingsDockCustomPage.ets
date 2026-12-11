@@ -453,9 +453,11 @@ export struct SettingsDockCustomPage {
             Column({ space: 1 }) {
               SymbolGlyph(this.previewItemSymbol(id))
                 .fontSize(12)
+                .maxFontScale(1.1)
                 .fontColor([this.previewCapsuleItems().indexOf(id) === 0 ? Tokens.accent : Tokens.fg])
               Text(dockButtonLabel(id))
                 .fontSize(8.5)
+                .maxFontScale(1.1)
                 .maxLines(1)
                 .fontWeight(this.previewCapsuleItems().indexOf(id) === 0 ? FontWeight.Bold : FontWeight.Medium)
                 .fontColor(this.previewCapsuleItems().indexOf(id) === 0 ? Tokens.accent : Tokens.dim)
@@ -477,6 +479,7 @@ export struct SettingsDockCustomPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(13)
+            .maxFontScale(1.1)
             .fontColor([Tokens.fg])
         }
         .width(34)
@@ -488,6 +491,7 @@ export struct SettingsDockCustomPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.play_circle_fill'))
             .fontSize(14)
+            .maxFontScale(1.1)
             .fontColor([Tokens.accent])
         }
         .width(34)
@@ -533,13 +537,16 @@ export struct SettingsDockCustomPage {
           Row({ space: 8 }) {
             Text('推荐')
               .fontSize(10)
+              .maxFontScale(1.1)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.accent)
             Text('热门')
               .fontSize(10)
+              .maxFontScale(1.1)
               .fontColor(Tokens.dim2)
             Text('番剧')
               .fontSize(10)
+              .maxFontScale(1.1)
               .fontColor(Tokens.dim2)
           }
           .height(26)

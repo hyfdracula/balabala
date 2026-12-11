@@ -289,6 +289,7 @@ export interface AppSettings extends DockCustomSnapshot {
   darkCoverDim: boolean; // 深色模式封面压暗护眼
   topBarGlassMask: boolean; // 顶部栏目渐变玻璃遮罩（可选，默认关闭）
   topBarGlassMaskMigratedV2: boolean; // 一次性确保旧版本遗留值回落为默认关闭
+  upSpaceImmersive: boolean; // 用户主页与账号主页光感效果，强度与全局统一（默认关闭，开启增加渲染功耗）
   playerPanelImmersive: boolean; // 播放页信息区按钮与右下发布键沉浸光感实时反射（可选，默认关闭，开启增加额外功耗）
   playerControlsImmersive: boolean; // 播放界面控制按钮（播放页 & Story 竖屏连刷）沉浸光感（默认关闭即原始黑色模糊，开启增加额外功耗）
   haptics: boolean;
@@ -594,6 +595,7 @@ export function defaultAppSettings(): AppSettings {
     darkCoverDim: false,
     topBarGlassMask: false,
     topBarGlassMaskMigratedV2: true,
+    upSpaceImmersive: false,
     playerPanelImmersive: false,
     playerControlsImmersive: false,
     haptics: true,
@@ -1549,6 +1551,7 @@ export class PrefsStore {
           out.topBarGlassMask = false;
           out.topBarGlassMaskMigratedV2 = true;
         }
+        out.upSpaceImmersive = mergeBool('upSpaceImmersive', def.upSpaceImmersive);
         out.playerPanelImmersive = mergeBool('playerPanelImmersive', def.playerPanelImmersive);
         out.playerControlsImmersive = mergeBool('playerControlsImmersive', def.playerControlsImmersive);
         out.haptics = mergeBool('haptics', def.haptics);
@@ -2263,6 +2266,7 @@ export class PrefsStore {
     AppStorage.setOrCreate('pureBlackDark', cfg.pureBlackDark);
     AppStorage.setOrCreate('darkCoverDim', cfg.darkCoverDim);
     AppStorage.setOrCreate('topBarGlassMask', cfg.topBarGlassMask);
+    AppStorage.setOrCreate('upSpaceImmersive', cfg.upSpaceImmersive);
     AppStorage.setOrCreate('playerPanelImmersive', cfg.playerPanelImmersive);
     AppStorage.setOrCreate('playerControlsImmersive', cfg.playerControlsImmersive);
     AppStorage.setOrCreate('playerBottomDualColumn', cfg.playerBottomDualColumn);

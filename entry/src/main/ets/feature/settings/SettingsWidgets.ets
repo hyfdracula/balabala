@@ -106,11 +106,15 @@ export struct SettingsHeader {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
+            .maxFontScale(1.15)
             .fontColor([Tokens.accent])
           TextInput({ text: this.searchQuery, placeholder: '搜索设置项，如 动效、4K、空降、AI、底栏...' })
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsBody)
+            .placeholderFont({ size: Tokens.fsBody })
+            .maxFontScale(1.18)
+            .padding({ left: 2, right: 2, top: 0, bottom: 0 })
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
@@ -121,6 +125,7 @@ export struct SettingsHeader {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.xmark'))
               .fontSize(14)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           }
           .width(26)
@@ -261,6 +266,17 @@ export struct SettingsLinkRow {
 
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
+
+  private valueMaxWidthVp(): number {
+    if (this.winWidthVp < 345) {
+      return 88;
+    }
+    if (this.winWidthVp < 380) {
+      return 108;
+    }
+    return 132;
+  }
 
   build() {
     Row({ space: 12 }) {
@@ -288,23 +304,28 @@ export struct SettingsLinkRow {
         }
       }
       .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
 
       Row({ space: 4 }) {
         if (this.valueText !== '') {
           Text(this.valueText)
             .fontSize(Tokens.fsFoot)
+            .maxFontScale(1.25)
             .fontColor(Tokens.dim2)
             .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .textAlign(TextAlign.End)
-            .constraintSize({ maxWidth: 132 })
+            .constraintSize({ maxWidth: this.valueMaxWidthVp() })
         }
         if (this.showArrow) {
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
+            .maxFontScale(1.15)
             .fontColor([Tokens.dim2])
         }
       }
+      .flexShrink(0)
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
@@ -455,6 +476,7 @@ export struct SettingsSplitToggleRow {
 
         SymbolGlyph($r('sys.symbol.chevron_right'))
           .fontSize(13)
+          .maxFontScale(1.15)
           .fontColor([Tokens.dim2])
       }
       .layoutWeight(1)
@@ -535,6 +557,7 @@ export struct SettingsReorderToggleRow {
       if (this.showMoveArrows) {
         SymbolGlyph($r('sys.symbol.chevron_up'))
           .fontSize(16)
+          .maxFontScale(1.15)
           .fontColor([this.canMoveUp ? Tokens.dim : Tokens.line])
           .padding(6)
           .opacity(this.disabled ? 0.45 : 1.0)
@@ -546,6 +569,7 @@ export struct SettingsReorderToggleRow {
           })
         SymbolGlyph($r('sys.symbol.chevron_down'))
           .fontSize(16)
+          .maxFontScale(1.15)
           .fontColor([this.canMoveDown ? Tokens.dim : Tokens.line])
           .padding(6)
           .opacity(this.disabled ? 0.45 : 1.0)
@@ -593,6 +617,7 @@ export struct SettingsBannerCard {
     Row({ space: 10 }) {
       SymbolGlyph(this.icon)
         .fontSize(18)
+        .maxFontScale(1.15)
         .fontColor([this.warn ? Tokens.warn : Tokens.accent])
         .flexShrink(0)
 
@@ -616,6 +641,8 @@ export struct SettingsBannerCard {
       if (this.actionLabel !== '') {
         Text(this.actionLabel)
           .fontSize(11.5)
+          .maxFontScale(1.2)
+          .maxLines(1)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.accentInk)
           .padding({ left: 11, right: 11, top: 6, bottom: 6 })

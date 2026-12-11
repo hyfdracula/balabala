@@ -63,6 +63,7 @@ export struct DynamicTabPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink('playerRouteActive') @Watch('onDynVisibilityDepChange') playerRouteActive: boolean = false;
   @StorageLink('navStackDepth') @Watch('onDynVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
@@ -2310,6 +2311,8 @@ export struct DynamicTabPage {
                             Row() {
                               Text('直播')
                                 .fontSize(8)
+                                .maxFontScale(1.15)
+                                .maxLines(1)
                                 .fontWeight(FontWeight.Bold)
                                 .fontColor('#FFFFFF')
                                 .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -2388,7 +2391,7 @@ export struct DynamicTabPage {
                 .contentEndOffset(this.upBarEndOffsetVp())
                 .alignListItem(ListItemAlign.Center)
                 .width('100%')
-                .height(94)
+                .height(Math.round(94 + Math.max(0, Math.min(1.75, this.effectiveFontScale) - 1.0) * 20))
                 .onTouch((ev: TouchEvent) => {
                   this.markHorizBarTouch(ev);
                 })
@@ -2438,6 +2441,8 @@ export struct DynamicTabPage {
                               .border({ width: 2, color: Tokens.accent })
                             Text('直播')
                               .fontSize(8.5)
+                              .maxFontScale(1.15)
+                              .maxLines(1)
                               .fontWeight(FontWeight.Bold)
                               .fontColor('#FFFFFF')
                               .padding({ left: 5, right: 5, top: 1, bottom: 1 })

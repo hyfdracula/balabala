@@ -333,11 +333,15 @@ export struct WatchLaterPage {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({ text: this.keyword, placeholder: '搜索稍后再看标题或 UP 主...' })
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
+              .placeholderFont({ size: Tokens.fsFoot })
+              .maxFontScale(1.18)
+              .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
@@ -345,6 +349,7 @@ export struct WatchLaterPage {
             if (this.keyword !== '') {
               SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
                 .fontSize(15)
+                .maxFontScale(1.15)
                 .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .onClick(() => {
                   Haptics.tap();
@@ -1617,6 +1622,7 @@ export struct HistoryPage {
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
               .fontSize(15)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
             TextInput({
               text: this.draftKeyword,
@@ -1627,6 +1633,9 @@ export struct HistoryPage {
               .layoutWeight(1)
               .height(36)
               .fontSize(Tokens.fsFoot)
+              .placeholderFont({ size: Tokens.fsFoot })
+              .maxFontScale(1.18)
+              .padding({ left: 2, right: 2, top: 0, bottom: 0 })
               .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
               .backgroundColor(Color.Transparent)
@@ -2830,11 +2839,15 @@ export struct FavDetailPage {
         Row({ space: 8 }) {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(15)
+            .maxFontScale(1.15)
             .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
           TextInput({ text: this.keyword, placeholder: '夹内搜索...' })
             .layoutWeight(1)
             .height(36)
             .fontSize(Tokens.fsFoot)
+            .placeholderFont({ size: Tokens.fsFoot })
+            .maxFontScale(1.18)
+            .padding({ left: 2, right: 2, top: 0, bottom: 0 })
             .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
             .backgroundColor(Color.Transparent)
@@ -2843,6 +2856,7 @@ export struct FavDetailPage {
           if (this.keyword !== '') {
             SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
               .fontSize(15)
+              .maxFontScale(1.15)
               .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
               .onClick(() => {
                 Haptics.tap();
@@ -7244,6 +7258,8 @@ export struct PersonalHubPage {
         if ((c.partIndex ?? 0) > 0 && inGroup) {
           Text('P' + String(c.partIndex))
             .fontSize(9.5)
+            .maxFontScale(1.15)
+            .maxLines(1)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
             .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
@@ -7256,6 +7272,8 @@ export struct PersonalHubPage {
         if (c.durationSec > 0) {
           Text(Format.duration(c.durationSec))
             .fontSize(9.5)
+            .maxFontScale(1.15)
+            .maxLines(1)
             .fontColor('#FFFFFF')
             .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
             .borderRadius(4)
@@ -7848,6 +7866,8 @@ export struct PersonalHubPage {
 
                               Text(g.isSeason ? '合集' : '多P')
                                 .fontSize(9.5)
+                                .maxFontScale(1.15)
+                                .maxLines(1)
                                 .fontWeight(FontWeight.Bold)
                                 .fontColor(Tokens.accentInk)
                                 .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
@@ -7858,6 +7878,8 @@ export struct PersonalHubPage {
 
                               Text('共 ' + String(g.items.length) + ' P')
                                 .fontSize(9.5)
+                                .maxFontScale(1.15)
+                                .maxLines(1)
                                 .fontWeight(FontWeight.Bold)
                                 .fontColor('#FFFFFF')
                                 .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })

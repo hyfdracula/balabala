@@ -35,6 +35,7 @@ export struct VividSpinIcon {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph(this.symbol)
         .fontSize(this.glyphSize)
+        .maxFontScale(1.15)
         .fontColor([this.tintColor()])
         .opacity(Motion.isFlagship(this.motionMode) ? (this.entered ? 1 : 0) : 1)
         .animation(this.entered ? Motion.iconOpacityAnim(this.cardDelay, this.motionMode) : null)

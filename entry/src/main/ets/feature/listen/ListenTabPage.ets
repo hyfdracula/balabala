@@ -473,6 +473,7 @@ export struct ListenTabPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.headphones'))
               .fontSize(26)
+              .maxFontScale(1.15)
               .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
           }
           .width(56)
@@ -483,22 +484,33 @@ export struct ListenTabPage {
       }
       .width(56)
       .height(56)
+      .flexShrink(0)
 
       Column({ space: 4 }) {
         Row({ space: 6 }) {
           Text(this.audioActive ? (this.audioPlaying ? '正在聆听' : '上次续听') : 'BiliMusic 随身听')
             .fontSize(11)
+            .maxFontScale(1.15)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontWeight(FontWeight.Bold)
             .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
             .borderRadius(6)
             .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+            .constraintSize({ minWidth: 0 })
+            .flexShrink(1)
           if (this.audioActive) {
             Text(this.audioQualityLabel)
               .fontSize(10.5)
+              .maxFontScale(1.15)
+              .maxLines(1)
               .fontColor(Tokens.dim)
+              .flexShrink(0)
           }
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
         Text(this.audioActive && this.audioTitle !== ''
           ? this.audioTitle
           : '纯音频省流连播')
@@ -518,6 +530,7 @@ export struct ListenTabPage {
           .width('100%')
       }
       .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
 
       // 右侧快捷主操作按钮
@@ -525,12 +538,14 @@ export struct ListenTabPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
             .fontSize(19)
+            .maxFontScale(1.15)
             .fontColor([Tokens.accentInk])
         }
         .width(40)
         .height(40)
         .borderRadius(20)
         .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+        .flexShrink(0)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
         .onClick(() => {
           Haptics.tap();
@@ -539,11 +554,19 @@ export struct ListenTabPage {
       } else {
         Text('随机听')
           .fontSize(12.5)
+          .maxFontScale(1.18)
+          .maxLines(1)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.accentInk)
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .padding({
+            left: this.appliedWinWidthVp < 350 ? 11 : 14,
+            right: this.appliedWinWidthVp < 350 ? 11 : 14,
+            top: 9,
+            bottom: 9
+          })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+          .flexShrink(0)
           .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
           .onClick(() => {
             if (this.musicItems.length > 0) {
@@ -559,6 +582,7 @@ export struct ListenTabPage {
     .borderRadius(Tokens.rLg)
     .backgroundColor(this.accentRev >= 0 ? Tokens.accentTintCard : Tokens.accentTintCard)
     .border({ width: 0.8, color: this.accentRev >= 0 ? Tokens.accentTintBorder : Tokens.accentTintBorder })
+    .clip(true)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.985 })
     .onClick(() => {
       if (this.audioActive) {
@@ -595,6 +619,8 @@ export struct ListenTabPage {
         if (item.duration > 0) {
           Text(Format.duration(item.duration))
             .fontSize(10)
+            .maxFontScale(1.15)
+            .maxLines(1)
             .fontColor('#FFFFFF')
             .padding({ left: 5, right: 5, top: 1, bottom: 1 })
             .borderRadius(4)
@@ -604,6 +630,9 @@ export struct ListenTabPage {
       }
       .width(74)
       .height(54)
+      .borderRadius(10)
+      .clip(true)
+      .flexShrink(0)
 
       Column({ space: 4 }) {
         Text(item.title)
@@ -622,28 +651,33 @@ export struct ListenTabPage {
             .fontColor(Tokens.dim)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: 130 })
+            .constraintSize({ minWidth: 0 })
+            .flexShrink(1)
           if (item.viewCount > 0) {
             Text('· ' + Format.count(item.viewCount) + '播放')
               .fontSize(11)
               .fontColor(Tokens.dim2)
               .maxLines(1)
+              .flexShrink(0)
           }
         }
         .width('100%')
       }
       .layoutWeight(1)
+      .constraintSize({ minWidth: 0 })
       .alignItems(HorizontalAlign.Start)
 
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.plus'))
           .fontSize(16)
+          .maxFontScale(1.15)
           .fontColor([Tokens.dim])
       }
       .width(34)
       .height(34)
       .borderRadius(17)
       .backgroundColor(Tokens.surface2)
+      .flexShrink(0)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         this.openTrackMenu(AudioPlayerManager.fromVideoCard(item, sourceTag));
@@ -767,6 +801,8 @@ export struct ListenTabPage {
             ForEach(LISTEN_PARTITIONS, (p: ListenPartitionOpt) => {
               Text(p.label)
                 .fontSize(12.5)
+                .maxFontScale(1.18)
+                .maxLines(1)
                 .fontWeight(this.activeRid === p.rid ? FontWeight.Bold : FontWeight.Medium)
                 .fontColor(this.activeRid === p.rid ? Tokens.accentInk : Tokens.fg)
                 .padding({ left: 12, right: 12, top: 6, bottom: 6 })
@@ -787,18 +823,23 @@ export struct ListenTabPage {
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
         .layoutWeight(1)
+        .constraintSize({ minWidth: 0 })
 
         Row({ space: 4 }) {
           SymbolGlyph($r('sys.symbol.clock'))
             .fontSize(12)
+            .maxFontScale(1.15)
             .fontColor([this.audioSleepMode !== 0 ? Tokens.accent : Tokens.dim])
           Text(this.sleepPillText())
             .fontSize(11.5)
+            .maxFontScale(1.18)
+            .maxLines(1)
             .fontColor(this.audioSleepMode !== 0 ? Tokens.accent : Tokens.dim)
         }
         .padding({ left: 9, right: 9, top: 6, bottom: 6 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.audioSleepMode !== 0 ? Tokens.accentSoft : Tokens.surface2)
+        .flexShrink(0)
         .onClick(() => {
           this.openSleepSheet();
         })
@@ -811,19 +852,26 @@ export struct ListenTabPage {
           Text('共 ' + String(this.musicItems.length) + ' 首热门音频')
             .fontSize(12)
             .fontColor(Tokens.dim)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ minWidth: 0 })
             .layoutWeight(1)
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.play_fill'))
               .fontSize(12)
+              .maxFontScale(1.15)
               .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
             Text('全部连播')
               .fontSize(12)
+              .maxFontScale(1.18)
+              .maxLines(1)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
           }
           .padding({ left: 10, right: 11, top: 5, bottom: 5 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(this.accentRev >= 0 ? Tokens.accentSoft : Tokens.accentSoft)
+          .flexShrink(0)
           .onClick(() => {
             this.playCardList(this.musicItems, 0, '音乐榜', false);
           })
@@ -922,11 +970,13 @@ export struct ListenTabPage {
           .width('100%')
           .height(38)
           .fontSize(13)
+          .placeholderFont({ size: 13 })
+          .maxFontScale(1.18)
           .fontColor(Tokens.fg)
           .placeholderColor(Tokens.dim2)
           .backgroundColor(Tokens.surface2)
           .borderRadius(Tokens.rPill)
-          .padding({ left: 14, right: 14 })
+          .padding({ left: 14, right: 14, top: 0, bottom: 0 })
           .onChange((v: string) => { this.favFilterText = v; })
 
         if (this.favFolderLoading) {
@@ -1114,6 +1164,8 @@ export struct ListenTabPage {
                       }
                       Text(String(folder.mediaCount) + ' 首')
                         .fontSize(10.5)
+                        .maxFontScale(1.15)
+                        .maxLines(1)
                         .fontWeight(FontWeight.Medium)
                         .fontColor('#FFFFFF')
                         .padding({ left: 7, right: 7, top: 2, bottom: 2 })
@@ -1122,6 +1174,8 @@ export struct ListenTabPage {
                         .margin({ right: 6, bottom: 6 })
                     }
                     .width('100%')
+                    .borderRadius(12)
+                    .clip(true)
 
                     Text(folder.title)
                       .fontSize(13.5)
@@ -1153,24 +1207,31 @@ export struct ListenTabPage {
 
         // 本地自建歌单
         Column({ space: 10 }) {
-          Row() {
+          Row({ space: 8 }) {
             Text('本地自建歌单（' + String(this.localPlaylists.length) + '）')
               .fontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
               .layoutWeight(1)
             Row({ space: 4 }) {
               SymbolGlyph($r('sys.symbol.plus'))
                 .fontSize(13)
+                .maxFontScale(1.15)
                 .fontColor([Tokens.accent])
               Text('新建歌单')
                 .fontSize(12)
+                .maxFontScale(1.18)
+                .maxLines(1)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
             }
             .padding({ left: 10, right: 11, top: 5, bottom: 5 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(Tokens.accentSoft)
+            .flexShrink(0)
             .onClick(() => {
               this.openCreatePlaylistSheet();
             })
@@ -1322,28 +1383,34 @@ export struct ListenTabPage {
   queueAndSearchPane() {
     Column({ space: 12 }) {
       // 听单子视图切换胶囊：搜歌/播客 | 最近听过 | 稍后再看
-      Row({ space: 8 }) {
-        ForEach(['search', 'recent', 'watch_later'], (tabId: string) => {
-          Text(tabId === 'search' ? '搜歌 / 播客' : (tabId === 'recent' ? '最近听过' : '稍后再看'))
-            .fontSize(12.5)
-            .fontWeight(this.listenQueueSub === tabId ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.listenQueueSub === tabId ? Tokens.accentInk : Tokens.fg)
-            .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(this.listenQueueSub === tabId
-              ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-              : Tokens.surface2)
-            .onClick(() => {
-              Haptics.tick();
-              this.listenQueueSub = tabId;
-              if (tabId === 'recent') {
-                this.recentTracks = PrefsStore.loadRecentAudioTracks();
-              } else if (tabId === 'watch_later' && this.isLoggedIn && !this.wlLoadedOnce) {
-                void this.loadWatchLater();
-              }
-            })
-        }, (tabId: string) => 'qs_' + tabId)
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(['search', 'recent', 'watch_later'], (tabId: string) => {
+            Text(tabId === 'search' ? '搜歌 / 播客' : (tabId === 'recent' ? '最近听过' : '稍后再看'))
+              .fontSize(12.5)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontWeight(this.listenQueueSub === tabId ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.listenQueueSub === tabId ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.listenQueueSub === tabId
+                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                : Tokens.surface2)
+              .onClick(() => {
+                Haptics.tick();
+                this.listenQueueSub = tabId;
+                if (tabId === 'recent') {
+                  this.recentTracks = PrefsStore.loadRecentAudioTracks();
+                } else if (tabId === 'watch_later' && this.isLoggedIn && !this.wlLoadedOnce) {
+                  void this.loadWatchLater();
+                }
+              })
+          }, (tabId: string) => 'qs_' + tabId)
+        }
       }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
       .width('100%')
 
       if (this.listenQueueSub === 'search') {
@@ -1352,11 +1419,13 @@ export struct ListenTabPage {
             .layoutWeight(1)
             .height(42)
             .fontSize(13.5)
+            .placeholderFont({ size: 13.5 })
+            .maxFontScale(1.18)
             .fontColor(Tokens.fg)
             .placeholderColor(Tokens.dim2)
             .backgroundColor(Tokens.surface2)
             .borderRadius(Tokens.rPill)
-            .padding({ left: 14, right: 14 })
+            .padding({ left: 14, right: 14, top: 0, bottom: 0 })
             .enterKeyType(EnterKeyType.Search)
             .onChange((v: string) => { this.searchDraft = v; })
             .onSubmit(() => {
@@ -1364,11 +1433,14 @@ export struct ListenTabPage {
             })
           Text('搜索')
             .fontSize(13)
+            .maxFontScale(1.18)
+            .maxLines(1)
             .fontWeight(FontWeight.Bold)
             .fontColor(Tokens.accentInk)
             .padding({ left: 16, right: 16, top: 11, bottom: 11 })
             .borderRadius(Tokens.rPill)
             .backgroundColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+            .flexShrink(0)
             .onClick(() => {
               Haptics.tap();
               void this.executeMusicSearch();
@@ -1614,6 +1686,8 @@ export struct ListenTabPage {
                     .objectFit(ImageFit.Cover)
                   Text('LIVE')
                     .fontSize(9.5)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
                     .fontWeight(FontWeight.Bold)
                     .fontColor('#FFFFFF')
                     .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -1623,6 +1697,9 @@ export struct ListenTabPage {
                 }
                 .width(74)
                 .height(54)
+                .borderRadius(10)
+                .clip(true)
+                .flexShrink(0)
 
                 Column({ space: 4 }) {
                   Text(item.title)
@@ -1687,11 +1764,13 @@ export struct ListenTabPage {
           .width('100%')
           .height(42)
           .fontSize(Tokens.fsBody)
+          .placeholderFont({ size: Tokens.fsBody })
+          .maxFontScale(1.18)
           .fontColor(Tokens.fg)
           .placeholderColor(Tokens.dim2)
           .backgroundColor(Tokens.surface2)
           .borderRadius(Tokens.rMd)
-          .padding({ left: 12, right: 12 })
+          .padding({ left: 12, right: 12, top: 0, bottom: 0 })
           .onChange((v: string) => { this.newPlDraft = v; })
         Text('创建歌单')
           .fontSize(Tokens.fsBody)
@@ -1754,11 +1833,14 @@ export struct ListenTabPage {
         Row({ space: 8 }) {
           Text('下一首播放')
             .fontSize(13)
+            .maxFontScale(1.18)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accent)
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
-            .padding({ top: 10, bottom: 10 })
+            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
             .backgroundColor(Tokens.accentSoft)
             .onClick(() => {
@@ -1769,11 +1851,14 @@ export struct ListenTabPage {
             })
           Text('加入队列末尾')
             .fontSize(13)
+            .maxFontScale(1.18)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .textAlign(TextAlign.Center)
             .layoutWeight(1)
-            .padding({ top: 10, bottom: 10 })
+            .padding({ left: 6, right: 6, top: 10, bottom: 10 })
             .borderRadius(Tokens.rMd)
             .backgroundColor(Tokens.surface2)
             .onClick(() => {
@@ -1785,11 +1870,14 @@ export struct ListenTabPage {
           if (!this.menuTrack.isLive && this.menuTrack.bvid !== '') {
             Text('看原视频')
               .fontSize(13)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontWeight(FontWeight.Medium)
               .fontColor(Tokens.fg)
               .textAlign(TextAlign.Center)
               .layoutWeight(1)
-              .padding({ top: 10, bottom: 10 })
+              .padding({ left: 6, right: 6, top: 10, bottom: 10 })
               .borderRadius(Tokens.rMd)
               .backgroundColor(Tokens.surface2)
               .onClick(() => {

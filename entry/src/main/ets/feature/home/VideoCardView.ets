@@ -144,13 +144,13 @@ export class HomeLayoutCalc {
   ): CardRect {
     const safeIdx: number = index < 0 ? 0 : index;
     const width: number = feedWidthVp > 160 ? feedWidthVp : 340;
-    const fsMul: number = Number.isFinite(fontScale) && fontScale > 1.0 ? Math.min(1.65, fontScale) : 1.0;
+    const fsMul: number = Number.isFinite(fontScale) && fontScale > 1.0 ? Math.min(1.75, fontScale) : 1.0;
 
     if (layout === 'list') {
       const cols: number = resolveListColumns(winWidthVp);
       const gapX: number = 10;
       const gapY: number = 10;
-      const infoH: number = Math.round(92 * (1 + (fsMul - 1) * 0.72));
+      const infoH: number = Math.round(92 * (1 + (fsMul - 1) * 0.82));
       const cardH: number = infoH + 20;
       const cardW: number = cols > 1 ? (width - gapX * (cols - 1)) / cols : width;
       const col: number = safeIdx % cols;
@@ -194,7 +194,7 @@ export class HomeLayoutCalc {
     const cardW: number = (width - gapX * (cols - 1)) / cols;
     const coverH: number = Math.round(cardW / (isGrid3 ? 1.55 : 1.72));
     const baseInfoH: number = isGrid3 ? 62 : 78;
-    const infoH: number = Math.round(baseInfoH * (1 + (fsMul - 1) * 0.88));
+    const infoH: number = Math.round(baseInfoH * (1 + (fsMul - 1) * 0.94));
     const cardH: number = coverH + infoH;
     const col: number = safeIdx % cols;
     const row: number = Math.floor(safeIdx / cols);
@@ -1427,6 +1427,7 @@ export struct MorphVideoCard {
               if (this.isPortraitCard()) {
                 Text(this.portraitTagText())
                   .fontSize(this.layoutMode === 'grid3' ? 9 : 10)
+                  .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
                   .padding({
@@ -1654,6 +1655,7 @@ export struct VideoCardView {
   @StorageLink('storyAutoVertical') storyAutoVertical: boolean = true;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
 
   @State private menuOpen: boolean = false;
@@ -1771,14 +1773,24 @@ export struct VideoCardView {
     if (this.compactList) {
       return 108;
     }
-    return this.narrowList ? 124 : 148;
+    if (this.narrowList) {
+      return 124;
+    }
+    return this.winWidthVp < 350 ? 118 : 148;
   }
 
   private listCoverH(): number {
     if (this.compactList) {
       return 68;
     }
-    return this.narrowList ? 78 : 92;
+    if (this.narrowList) {
+      return 78;
+    }
+    return this.winWidthVp < 350 ? 74 : 92;
+  }
+
+  private isCompactListCoverOverlay(): boolean {
+    return this.columns === 1 && (this.compactList || this.narrowList || this.winWidthVp < 350);
   }
 
   private showCoverDanmaku(): boolean {
@@ -2253,21 +2265,26 @@ export struct VideoCardView {
           }
           Blank()
         } else {
-          Row({ space: this.largeCover ? 10 : 7 }) {
+          Row({ space: this.largeCover ? 10 : (this.isCompactListCoverOverlay() ? 4 : 7) }) {
             if (this.columns < 3 && this.item.viewCount > 0) {
-              Row({ space: 2.5 }) {
+              Row({ space: 2 }) {
                 SymbolGlyph($r('sys.symbol.play_circle'))
-                  .fontSize(11)
-                  .maxFontScale(1.15)
+                  .fontSize(this.isCompactListCoverOverlay() ? 10 : 11)
+                  .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
                   .fontColor(['#F2FFFFFF'])
+                  .flexShrink(0)
                 Text(Format.count(this.item.viewCount))
-                  .fontSize(10.5)
-                  .maxFontScale(1.15)
+                  .fontSize(this.isCompactListCoverOverlay() ? 9.5 : 10.5)
+                  .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
                   .fontColor('#F2FFFFFF')
                   .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ minWidth: 0 })
+                  .flexShrink(1)
               }
               .alignItems(VerticalAlign.Center)
-              .flexShrink(0)
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
             }
             if (this.showCoverDanmaku()) {
               Row({ space: 2.5 }) {
@@ -2286,17 +2303,18 @@ export struct VideoCardView {
             }
           }
           .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
           .margin({ right: 4 })
           .alignItems(VerticalAlign.Center)
           .clip(true)
         }
         if (!this.item.isLive && this.item.duration > 0) {
           Text(Format.duration(this.item.duration))
-            .fontSize(this.columns >= 3 ? 9.5 : 10.5)
-            .maxFontScale(1.15)
+            .fontSize((this.columns >= 3 || this.isCompactListCoverOverlay()) ? 9.5 : 10.5)
+            .maxFontScale(this.isCompactListCoverOverlay() ? 1.1 : 1.15)
             .fontColor('#FFFFFF')
             .maxLines(1)
-            .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+            .padding({ left: 4.5, right: 4.5, top: 1.5, bottom: 1.5 })
             .borderRadius(5)
             .backgroundColor('#80000000')
             .flexShrink(0)
@@ -2319,6 +2337,7 @@ export struct VideoCardView {
             !(this.isChargeCard() && (this.compactList || this.narrowList))) {
             Text(this.item.badgeText)
               .fontSize(9.5)
+              .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -2388,6 +2407,7 @@ export struct VideoCardView {
               if (this.isPortraitCard()) {
                 Text(this.portraitTagText(false))
                   .fontSize(10)
+                  .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
                   .padding({ left: 5, right: 5, top: 1, bottom: 1 })
@@ -2468,7 +2488,7 @@ export struct VideoCardView {
         .width(this.listCoverW())
         .flexShrink(0)
 
-        Column({ space: this.compactList ? 3 : 4 }) {
+        Column({ space: this.compactList ? 4 : 5 }) {
           Text(this.item.title)
             .fontSize(this.compactList ? 13 : (this.narrowList ? 13.5 : Tokens.fsBody))
             .fontWeight(FontWeight.Medium)
@@ -2478,82 +2498,90 @@ export struct VideoCardView {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
 
-          Blank()
+          Column({ space: this.compactList ? 2 : 3 }) {
+            Text(this.ownerDisplayName())
+              .fontSize(this.compactList ? 11 : (this.narrowList ? 11.5 : Tokens.fsCaption))
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
 
-          Text(this.ownerDisplayName())
-            .fontSize(this.compactList ? 11 : (this.narrowList ? 11.5 : Tokens.fsCaption))
-            .fontColor(Tokens.dim2)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
-
-          Row({ space: 5 }) {
-            if (this.item.isLive && this.item.liveStatus !== undefined) {
-              if (this.item.liveStatus === 1) {
-                Row({ space: 3 }) {
-                  Row()
-                    .width(5)
-                    .height(5)
-                    .borderRadius(2.5)
-                    .backgroundColor(Tokens.accent)
-                  Text('直播中')
-                    .fontSize(9.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(Tokens.accent)
-                }
-                .padding({ left: 5, right: 6, top: 1.5, bottom: 1.5 })
-                .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
-                .alignItems(VerticalAlign.Center)
-                .flexShrink(0)
-              } else {
-                Text(this.item.liveStatus === 2 ? '轮播中' : '未开播')
-                  .fontSize(9.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.item.liveStatus === 2 ? Tokens.warn : Tokens.dim2)
-                  .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+            Row({ space: 5 }) {
+              if (this.item.isLive && this.item.liveStatus !== undefined) {
+                if (this.item.liveStatus === 1) {
+                  Row({ space: 3 }) {
+                    Row()
+                      .width(5)
+                      .height(5)
+                      .borderRadius(2.5)
+                      .backgroundColor(Tokens.accent)
+                    Text('直播中')
+                      .fontSize(9.5)
+                      .maxFontScale(1.15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Tokens.accent)
+                  }
+                  .padding({ left: 5, right: 6, top: 1.5, bottom: 1.5 })
                   .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.surface2)
+                  .backgroundColor(Tokens.accentSoft)
+                  .alignItems(VerticalAlign.Center)
+                  .flexShrink(0)
+                } else {
+                  Text(this.item.liveStatus === 2 ? '轮播中' : '未开播')
+                    .fontSize(9.5)
+                    .maxFontScale(1.15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.item.liveStatus === 2 ? Tokens.warn : Tokens.dim2)
+                    .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .flexShrink(0)
+                }
+              }
+              if (this.hasAiTag()) {
+                AiCardBadge({
+                  label: AiContentLabel.cardAiText(this.item, this.compactList),
+                  suspected: this.isSuspectedAiCard(),
+                  compact: this.compactList
+                })
+              }
+              if (this.isPortraitCard()) {
+                Text(this.portraitTagText(this.compactList || this.narrowList))
+                  .fontSize(9.5)
+                  .maxFontScale(1.15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(4)
+                  .backgroundColor(Tokens.accentSoft)
                   .flexShrink(0)
               }
+              if (this.listMetaText() !== '') {
+                Text(this.listMetaText())
+                  .fontSize(this.compactList || this.narrowList ? 10.5 : 11)
+                  .fontColor(Tokens.dim2)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ minWidth: 0 })
+                  .layoutWeight(1)
+              } else {
+                Blank()
+              }
+              this.cardBottomMoreBtn(this.compactList)
             }
-            if (this.hasAiTag()) {
-              AiCardBadge({
-                label: AiContentLabel.cardAiText(this.item, this.compactList),
-                suspected: this.isSuspectedAiCard(),
-                compact: this.compactList
-              })
-            }
-            if (this.isPortraitCard()) {
-              Text(this.portraitTagText(this.compactList || this.narrowList))
-                .fontSize(9.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Tokens.accent)
-                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                .borderRadius(4)
-                .backgroundColor(Tokens.accentSoft)
-                .flexShrink(0)
-            }
-            if (this.listMetaText() !== '') {
-              Text(this.listMetaText())
-                .fontSize(this.compactList || this.narrowList ? 10.5 : 11)
-                .fontColor(Tokens.dim2)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-            } else {
-              Blank()
-            }
-            this.cardBottomMoreBtn(this.compactList)
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .alignItems(VerticalAlign.Center)
+          .alignItems(HorizontalAlign.Start)
         }
         .layoutWeight(1)
-        .height(this.listCoverH())
+        .constraintSize({ minWidth: 0, minHeight: this.listCoverH() })
+        .justifyContent(FlexAlign.SpaceBetween)
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
       .padding(this.compactList ? 8 : (this.narrowList ? 9 : 10))
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
@@ -2608,7 +2636,9 @@ export struct VideoCardView {
             .lineHeight(this.columns >= 3 ? 16.5 : 18.5)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
-            .height(this.columns >= 3 ? 33 : 37)
+            .constraintSize({
+              minHeight: Math.ceil((this.columns >= 3 ? 33 : 37) * Math.max(1.0, Math.min(1.75, this.effectiveFontScale)))
+            })
 
           Row({ space: 4 }) {
             if (this.hasAiTag()) {
@@ -2621,6 +2651,7 @@ export struct VideoCardView {
             if (this.isPortraitCard()) {
               Text(this.portraitTagText(true))
                 .fontSize(this.columns >= 3 ? 9 : 10)
+                .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
                 .padding({

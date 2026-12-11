@@ -116,12 +116,14 @@ export struct AudioMiniBar {
                   .backgroundColor('#B30B0D12')
                 SymbolGlyph($r('sys.symbol.music_fill'))
                   .fontSize(10)
+                  .maxFontScale(1.15)
                   .fontColor(['#FFFFFF'])
               }
             }
             .width(42)
             .height(42)
             .borderRadius(21)
+            .flexShrink(0)
             .border({
               width: 1.5,
               color: this.audioPlaying
@@ -133,6 +135,7 @@ export struct AudioMiniBar {
             Column({ space: 2 }) {
               Text(this.audioTitle !== '' ? this.audioTitle : '未命名音频')
                 .fontSize(13.5)
+                .maxFontScale(1.18)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.fg)
                 .maxLines(1)
@@ -140,12 +143,14 @@ export struct AudioMiniBar {
                 .width('100%')
               Text(this.subtitleText())
                 .fontSize(11)
+                .maxFontScale(1.15)
                 .fontColor(this.audioError !== '' ? Tokens.err : Tokens.dim)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
             }
             .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
             .alignItems(HorizontalAlign.Start)
 
             // 右侧播控按钮组（播放/暂停 · 下一首 · 关闭）
@@ -159,6 +164,7 @@ export struct AudioMiniBar {
                 } else {
                   SymbolGlyph(this.audioPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
                     .fontSize(17)
+                    .maxFontScale(1.15)
                     .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
                 }
               }
@@ -175,6 +181,7 @@ export struct AudioMiniBar {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.forward_end_fill'))
                   .fontSize(16)
+                  .maxFontScale(1.15)
                   .fontColor([Tokens.fg])
               }
               .width(32)
@@ -189,6 +196,7 @@ export struct AudioMiniBar {
               Stack({ alignContent: Alignment.Center }) {
                 SymbolGlyph($r('sys.symbol.xmark'))
                   .fontSize(13)
+                  .maxFontScale(1.15)
                   .fontColor([Tokens.dim])
               }
               .width(28)
@@ -201,6 +209,7 @@ export struct AudioMiniBar {
               })
             }
             .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
           }
           .width('100%')
           .height(56)

@@ -10,7 +10,7 @@ import {
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
 import { HeroTransition } from '../../common/HeroTransition';
-import { Mat } from '../../common/Mat';
+import { GLASS_STRENGTH_DEFAULT, Mat } from '../../common/Mat';
 import { SafeArea } from '../../common/SafeArea';
 import { SegmentOption, SlidingSegment } from '../../common/SlidingSegment';
 import { Toast } from '../../common/Toast';
@@ -78,9 +78,11 @@ export struct UpSpacePage {
   @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
+  @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('pureBlackDark') pureBlackDark: boolean = false;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
+  @StorageLink('upSpaceImmersive') @Watch('onSpaceImmersiveToggle') upSpaceImmersive: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
@@ -92,6 +94,8 @@ export struct UpSpacePage {
   @State private tabDragProgress: number = -1;
   @State private outerViewportH: number = 0;
   @State private profileCardH: number = 0;
+  @State private mainTabBarH: number = 47;
+  @State private mainTabsDocked: boolean = false;
   @State private profileScrollOpacity: number = 1;
 
   // 顶部搜索状态（移至右上角悬浮区）
@@ -196,6 +200,7 @@ export struct UpSpacePage {
   private autoLoadCooldownUntil: Record<string, number> = {};
   private searchInputCtrl: TextInputController = new TextInputController();
   private focusTimer: number = -1;
+  private lastOuterY: number = 0;
 
   aboutToAppear(): void {
     SafeArea.syncSystemBar(Tokens.isDark, Tokens.bg);
@@ -268,6 +273,9 @@ export struct UpSpacePage {
       return;
     }
     this.mainTab = id;
+    if (this.isSpaceImmersiveActive() && !this.mainTabsDocked) {
+      this.resetTabScroller(id);
+    }
     this.programmaticTargetIdx = idx;
     try {
       this.tabSwiperCtrl.changeIndex(idx, true);
@@ -281,6 +289,9 @@ export struct UpSpacePage {
     const changed: boolean = this.mainTab !== id;
     if (changed) {
       this.mainTab = id;
+      if (this.isSpaceImmersiveActive() && !this.mainTabsDocked) {
+        this.resetTabScroller(id);
+      }
       if (withHaptic) {
         Haptics.tick();
       }
@@ -1287,6 +1298,155 @@ export struct UpSpacePage {
     return Math.max(100, this.winWidthVp - pad * 2 - 40 - 10 - rightReserve);
   }
 
+  private isSpaceImmersiveActive(): boolean {
+    return this.upSpaceImmersive && this.hdsOn && this.materialQuality !== 'smooth';
+  }
+
+  private onSpaceImmersiveToggle(): void {
+    if (!this.isSpaceImmersiveActive()) {
+      this.mainTabsDocked = false;
+    } else {
+      this.syncDockedState(this.lastOuterY);
+    }
+  }
+
+  private effectiveProfileH(): number {
+    return this.profileCardH > 40 ? Math.round(this.profileCardH) : 160;
+  }
+
+  private resolvedMainTabBarH(): number {
+    return this.mainTabBarH > 28 ? Math.round(this.mainTabBarH) : 47;
+  }
+
+  private upSpaceTitleH(): number {
+    if (this.isSpaceImmersiveActive() && this.mainTabsDocked) {
+      return this.topInset + 108;
+    }
+    return FloatingBarSpec.titleH(this.topInset, false);
+  }
+
+  private fullViewportHeight(): number {
+    const baseH: number = this.outerViewportH > 200 ? this.outerViewportH : this.winHeightVp;
+    return Math.max(360, baseH);
+  }
+
+  private tabPaneContentTopPad(): number {
+    if (this.isSpaceImmersiveActive()) {
+      return FloatingBarSpec.contentTopPad(this.topInset, false) + this.resolvedMainTabBarH() + 2;
+    }
+    return 2;
+  }
+
+  private resetTabScroller(tabId: string): void {
+    try {
+      if (tabId === 'video') {
+        this.videoScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      } else if (tabId === 'dynamic') {
+        this.dynScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      } else if (tabId === 'article') {
+        this.articleScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      } else if (tabId === 'collection') {
+        this.collectionScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+      }
+    } catch (_e) {
+    }
+  }
+
+  private resetInactiveTabScrollers(): void {
+    for (let i = 0; i < UP_MAIN_TABS.length; i++) {
+      const id: string = UP_MAIN_TABS[i].id;
+      if (id !== this.mainTab) {
+        this.resetTabScroller(id);
+      }
+    }
+  }
+
+  private syncDockedState(y: number): void {
+    if (!this.isSpaceImmersiveActive()) {
+      if (this.mainTabsDocked) {
+        this.mainTabsDocked = false;
+      }
+      this.lastOuterY = y;
+      return;
+    }
+    const effP: number = this.effectiveProfileH();
+    const dockThreshold: number = Math.max(1, effP - 2);
+    const nextDocked: boolean = y >= dockThreshold;
+    if (nextDocked !== this.mainTabsDocked) {
+      this.mainTabsDocked = nextDocked;
+    }
+    const resetThreshold: number = Math.max(0, effP - 6);
+    if (y < resetThreshold && this.lastOuterY >= resetThreshold) {
+      this.resetInactiveTabScrollers();
+    }
+    this.lastOuterY = y;
+  }
+
+  private spacePillBg(selected: boolean, legacyBg: ResourceColor): ResourceColor {
+    if (selected) {
+      return this.accentRev >= 0 ? Tokens.accent : Tokens.accent;
+    }
+    if (this.isSpaceImmersiveActive()) {
+      return Mat.floatingBg(this.hdsOn, false, this.themeDark, this.materialQuality);
+    }
+    return legacyBg;
+  }
+
+  private spacePillEffect(selected: boolean): BackgroundEffectOptions | undefined {
+    if (!selected && this.isSpaceImmersiveActive()) {
+      return Mat.floatingEffect(this.hdsOn, false, false, this.themeDark, this.materialQuality, this.glassStrength);
+    }
+    return undefined;
+  }
+
+  private spacePillBorder(selected: boolean, legacyBorder: BorderOptions): BorderOptions {
+    if (selected) {
+      const none: BorderOptions = { width: 0, color: Color.Transparent };
+      return none;
+    }
+    if (this.isSpaceImmersiveActive()) {
+      return Mat.floatingBorder(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength);
+    }
+    return legacyBorder;
+  }
+
+  private spaceChipShadow(selected: boolean): ShadowOptions | undefined {
+    if (!this.isSpaceImmersiveActive()) {
+      return undefined;
+    }
+    if (selected) {
+      const glow: ShadowOptions = { radius: 10, color: Tokens.accentGlow, offsetX: 0, offsetY: 2 };
+      return glow;
+    }
+    const soft: ShadowOptions = {
+      radius: 14,
+      color: this.themeDark ? '#42000000' : '#161C2C4D',
+      offsetX: 0,
+      offsetY: 4
+    };
+    return soft;
+  }
+
+  private spacePillFg(selected: boolean, legacyFg: ResourceColor): ResourceColor {
+    if (selected) {
+      return Tokens.accentInk;
+    }
+    if (this.isSpaceImmersiveActive()) {
+      return Mat.floatingFg(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength);
+    }
+    return legacyFg;
+  }
+
+  private spacePillSubFg(selected: boolean, legacyFg: ResourceColor): ResourceColor {
+    if (selected) {
+      return Tokens.accentInk;
+    }
+    if (this.isSpaceImmersiveActive()) {
+      return Mat.floatingSubFg(this.hdsOn, false, this.themeDark, this.materialQuality, this.glassStrength);
+    }
+    return legacyFg;
+  }
+
   private stickyPaneHeight(): number {
     const baseH: number = this.outerViewportH > 200 ? this.outerViewportH : this.winHeightVp;
     const topPad: number = FloatingBarSpec.contentTopPad(this.topInset, false);
@@ -1369,211 +1529,239 @@ export struct UpSpacePage {
     .padding({ left: 20, right: 20, top: 8, bottom: 26 })
   }
 
-  /** 顶部完全悬浮顶栏：右侧空白区承载空间搜索入口，点击无缝展开悬浮搜索输入胶囊 */
+  /** 顶部完全悬浮顶栏：右侧空白区承载空间搜索入口，点击无缝展开悬浮搜索输入胶囊；开启主页光感且下滑吸顶时承载四项分类实时反射光感与羽化模糊 */
   @Builder
   pageTopBar() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.topBarGlassMask) {
+      if (this.isSpaceImmersiveActive() || this.topBarGlassMask) {
         TopGradientBlurBackdrop({
-          maskHeightVp: FloatingBarSpec.topMaskHeightVp(this.topInset, false),
+          maskHeightVp: this.upSpaceTitleH(),
           topInset: this.topInset,
           immersive: false
         })
           .zIndex(0)
       }
 
-      if (this.searchActive) {
-        Row({ space: 8 }) {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.chevron_left'),
-            label: '关闭搜索',
-            btnSize: 40,
-            iconSize: 20,
-            onTap: () => {
-              this.closeSearchBar();
-            }
-          })
-
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(15)
-              .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-              .flexShrink(0)
-            TextInput({
-              text: this.searchDraft,
-              placeholder: this.searchPlaceholder(),
-              controller: this.searchInputCtrl
+      Column({ space: 8 }) {
+        if (this.searchActive) {
+          Row({ space: 8 }) {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '关闭搜索',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.closeSearchBar();
+              }
             })
-              .id('up_space_search_input')
-              .layoutWeight(1)
-              .height(38)
-              .fontSize(Tokens.fsFoot)
-              .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .backgroundColor(Color.Transparent)
-              .enterKeyType(EnterKeyType.Search)
-              .onChange((v: string) => {
-                this.searchDraft = v;
-                if (v === '' && this.searchKeyword !== '') {
-                  this.applySearchKeyword('', false);
-                }
+
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(15)
+                .maxFontScale(1.15)
+                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                .flexShrink(0)
+              TextInput({
+                text: this.searchDraft,
+                placeholder: this.searchPlaceholder(),
+                controller: this.searchInputCtrl
               })
-              .onSubmit(() => {
+                .id('up_space_search_input')
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(Tokens.fsFoot)
+                .placeholderFont({ size: Tokens.fsFoot })
+                .maxFontScale(1.18)
+                .padding({ left: 2, right: 2, top: 0, bottom: 0 })
+                .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .placeholderColor(Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .backgroundColor(Color.Transparent)
+                .enterKeyType(EnterKeyType.Search)
+                .onChange((v: string) => {
+                  this.searchDraft = v;
+                  if (v === '' && this.searchKeyword !== '') {
+                    this.applySearchKeyword('', false);
+                  }
+                })
+                .onSubmit(() => {
+                  Haptics.tap();
+                  this.applySearchKeyword(this.searchDraft, true);
+                })
+              if (this.searchDraft !== '') {
+                SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                  .fontSize(15)
+                  .maxFontScale(1.15)
+                  .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  .accessibilityText('清空搜索')
+                  .onClick(() => {
+                    this.clearSearchKeyword();
+                  })
+              }
+            }
+            .layoutWeight(1)
+            .height(40)
+            .padding({ left: 12, right: 10 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .alignItems(VerticalAlign.Center)
+
+            Row() {
+              Text(this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim() ? '搜索' : '取消')
+                .fontSize(Tokens.fsFoot)
+                .maxFontScale(1.15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim()
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .maxLines(1)
+            }
+            .height(40)
+            .padding({ left: 13, right: 13 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              if (this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim()) {
                 Haptics.tap();
                 this.applySearchKeyword(this.searchDraft, true);
-              })
-            if (this.searchDraft !== '') {
-              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
-                .fontSize(15)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-                .accessibilityText('清空搜索')
-                .onClick(() => {
-                  this.clearSearchKeyword();
-                })
-            }
+              } else {
+                Haptics.soft();
+                this.closeSearchBar();
+              }
+            })
           }
-          .layoutWeight(1)
-          .height(40)
-          .padding({ left: 12, right: 10 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .width('100%')
+          .height(42)
+          .hitTestBehavior(HitTestMode.Transparent)
           .alignItems(VerticalAlign.Center)
+        } else {
+          Row({ space: 10 }) {
+            GlassSymbolButton({
+              symbol: $r('sys.symbol.chevron_left'),
+              label: '返回',
+              btnSize: 40,
+              iconSize: 20,
+              onTap: () => {
+                this.stack.pop();
+              }
+            })
 
-          Row() {
-            Text(this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim() ? '搜索' : '取消')
-              .fontSize(Tokens.fsFoot)
-              .maxFontScale(1.15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim()
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .maxLines(1)
-          }
-          .height(40)
-          .padding({ left: 13, right: 13 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .alignItems(VerticalAlign.Center)
-          .flexShrink(0)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .onClick(() => {
-            if (this.searchDraft.trim() !== '' && this.searchDraft.trim() !== this.searchKeyword.trim()) {
-              Haptics.tap();
-              this.applySearchKeyword(this.searchDraft, true);
-            } else {
-              Haptics.soft();
-              this.closeSearchBar();
-            }
-          })
-        }
-        .width('100%')
-        .padding({
-          left: resolvePagePad(this.winWidthVp),
-          right: resolvePagePad(this.winWidthVp),
-          top: FloatingBarSpec.titleTopPad(this.topInset),
-          bottom: 8
-        })
-        .backgroundColor(Color.Transparent)
-        .zIndex(1)
-        .hitTestBehavior(HitTestMode.Transparent)
-        .alignItems(VerticalAlign.Center)
-      } else {
-        Row({ space: 10 }) {
-          GlassSymbolButton({
-            symbol: $r('sys.symbol.chevron_left'),
-            label: '返回',
-            btnSize: 40,
-            iconSize: 20,
-            onTap: () => {
-              this.stack.pop();
-            }
-          })
+            FloatingTitlePill({
+              title: this.displayUpName(),
+              subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
+              maxWidthVp: this.titlePillMaxW()
+            })
 
-          FloatingTitlePill({
-            title: this.displayUpName(),
-            subtitle: this.info !== null ? ('粉丝 ' + Format.count(this.info.follower)) : '',
-            maxWidthVp: this.titlePillMaxW()
-          })
+            Blank()
+              .hitTestBehavior(HitTestMode.None)
 
-          Blank()
-            .hitTestBehavior(HitTestMode.None)
-
-          // 右上角空白处放置空间搜索胶囊
-          Row({ space: 5 }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(14.5)
-              .maxFontScale(1.15)
-              .fontColor([this.searchKeyword.trim() !== ''
-                ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
-              .flexShrink(0)
-
-            Text(this.searchKeyword.trim() !== ''
-              ? this.searchKeyword.trim()
-              : (this.winWidthVp >= 560 ? '搜索投稿/专栏/合集' : '搜索'))
-              .fontSize(Tokens.fsFoot)
-              .maxFontScale(1.15)
-              .fontWeight(this.searchKeyword.trim() !== '' ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.searchKeyword.trim() !== ''
-                ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality)
-                : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({
-                maxWidth: this.searchKeyword.trim() !== ''
-                  ? (this.winWidthVp >= 560 ? 150 : 80)
-                  : (this.winWidthVp >= 560 ? 140 : 40)
-              })
-
-            if (this.searchKeyword.trim() !== '') {
-              SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
-                .fontSize(14)
-                .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality)])
+            // 右上角空白处放置空间搜索胶囊
+            Row({ space: 5 }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                .fontSize(14.5)
+                .maxFontScale(1.15)
+                .fontColor([this.searchKeyword.trim() !== ''
+                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
+                  : Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                 .flexShrink(0)
-                .accessibilityText('清除搜索')
-                .onClick(() => {
-                  this.clearSearchKeyword();
+
+              Text(this.searchKeyword.trim() !== ''
+                ? this.searchKeyword.trim()
+                : (this.winWidthVp >= 560 ? '搜索投稿/专栏/合集' : '搜索'))
+                .fontSize(Tokens.fsFoot)
+                .maxFontScale(1.15)
+                .fontWeight(this.searchKeyword.trim() !== '' ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.searchKeyword.trim() !== ''
+                  ? Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)
+                  : Mat.floatingSubFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({
+                  maxWidth: this.searchKeyword.trim() !== ''
+                    ? (this.winWidthVp >= 560 ? 150 : 80)
+                    : (this.winWidthVp >= 560 ? 140 : 40)
                 })
+
+              if (this.searchKeyword.trim() !== '') {
+                SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
+                  .fontSize(14)
+                  .fontColor([Mat.floatingSubIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
+                  .flexShrink(0)
+                  .accessibilityText('清除搜索')
+                  .onClick(() => {
+                    this.clearSearchKeyword();
+                  })
+              }
             }
+            .height(40)
+            .padding({ left: 12, right: this.searchKeyword.trim() !== '' ? 10 : 13 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality, this.glassStrength))
+            .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
+            .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
+            .alignItems(VerticalAlign.Center)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .accessibilityText('搜索该 UP 主内容')
+            .onClick(() => {
+              this.openSearchBar();
+            })
           }
-          .height(40)
-          .padding({ left: 12, right: this.searchKeyword.trim() !== '' ? 10 : 13 })
-          .borderRadius(Tokens.rPill)
-          .backgroundColor(Mat.floatingBg(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .backgroundEffect(Mat.floatingEffect(this.hdsOn, true, false, this.themeDark, this.materialQuality))
-          .border(Mat.floatingBorder(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .shadow(Mat.floatingShadow(this.hdsOn, true, this.themeDark, this.materialQuality))
-          .systemMaterial(Mat.capsule(this.hdsOn, true, this.themeDark, this.materialQuality))
+          .width('100%')
+          .height(42)
+          .hitTestBehavior(HitTestMode.Transparent)
           .alignItems(VerticalAlign.Center)
-          .flexShrink(0)
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-          .accessibilityText('搜索该 UP 主内容')
-          .onClick(() => {
-            this.openSearchBar();
-          })
         }
-        .width('100%')
-        .padding({
-          left: resolvePagePad(this.winWidthVp),
-          right: resolvePagePad(this.winWidthVp),
-          top: FloatingBarSpec.titleTopPad(this.topInset),
-          bottom: 8
-        })
-        .backgroundColor(Color.Transparent)
-        .zIndex(1)
-        .hitTestBehavior(HitTestMode.Transparent)
-        .alignItems(VerticalAlign.Center)
+
+        // 下滑吸顶态：四项分类按钮移交至原生 NavDestination.title 作用域，激活 API 26 硬件实时反射光感
+        if (this.isSpaceImmersiveActive() && this.mainTabsDocked) {
+          Row() {
+            SlidingSegment({
+              options: UP_MAIN_TABS,
+              selected: this.mainTab,
+              dragProgress: this.tabDragProgress,
+              compact: true,
+              floatingGlass: true,
+              inMaterialScope: true,
+              equalWidth: this.winWidthVp < 540,
+              onSelect: (id: string) => {
+                this.selectMainTab(id);
+              }
+            })
+          }
+          .width('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .alignItems(VerticalAlign.Center)
+        }
       }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Start)
+      .alignItems(HorizontalAlign.Start)
+      .padding({
+        left: resolvePagePad(this.winWidthVp),
+        right: resolvePagePad(this.winWidthVp),
+        top: FloatingBarSpec.titleTopPad(this.topInset),
+        bottom: 8
+      })
+      .backgroundColor(Color.Transparent)
+      .zIndex(1)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
+    .height('100%')
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
@@ -1659,12 +1847,13 @@ export struct UpSpacePage {
               Text('全部视频')
                 .fontSize(12)
                 .fontWeight(this.videoCollectionFilter === null ? FontWeight.Bold : FontWeight.Normal)
-                .fontColor(this.videoCollectionFilter === null ? Tokens.accentInk : Tokens.dim)
+                .fontColor(this.spacePillFg(this.videoCollectionFilter === null, Tokens.dim))
                 .padding({ left: 11, right: 11, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.videoCollectionFilter === null
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Tokens.surface2)
+                .backgroundColor(this.spacePillBg(this.videoCollectionFilter === null, Tokens.surface2))
+                .backgroundEffect(this.spacePillEffect(this.videoCollectionFilter === null))
+                .border(this.spacePillBorder(this.videoCollectionFilter === null, { width: 0, color: Color.Transparent }))
+                .shadow(this.spaceChipShadow(this.videoCollectionFilter === null))
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1679,35 +1868,51 @@ export struct UpSpacePage {
                       this.videoCollectionFilter.id === col.id &&
                       this.videoCollectionFilter.kind === col.kind
                       ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(this.videoCollectionFilter !== null &&
-                      this.videoCollectionFilter.id === col.id &&
-                      this.videoCollectionFilter.kind === col.kind
-                      ? Tokens.accentInk : Tokens.fg)
+                    .fontColor(this.spacePillFg(
+                      this.videoCollectionFilter !== null &&
+                        this.videoCollectionFilter.id === col.id &&
+                        this.videoCollectionFilter.kind === col.kind,
+                      Tokens.fg
+                    ))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .constraintSize({ maxWidth: 148 })
                   if (col.total > 0) {
                     Text(String(col.total))
                       .fontSize(10.5)
-                      .fontColor(this.videoCollectionFilter !== null &&
-                        this.videoCollectionFilter.id === col.id &&
-                        this.videoCollectionFilter.kind === col.kind
-                        ? Tokens.accentInk : Tokens.dim2)
+                      .fontColor(this.spacePillSubFg(
+                        this.videoCollectionFilter !== null &&
+                          this.videoCollectionFilter.id === col.id &&
+                          this.videoCollectionFilter.kind === col.kind,
+                        Tokens.dim2
+                      ))
                       .opacity(0.85)
                   }
                 }
                 .padding({ left: 11, right: 11, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(this.videoCollectionFilter !== null &&
-                  this.videoCollectionFilter.id === col.id &&
-                  this.videoCollectionFilter.kind === col.kind
-                  ? (this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
-                  : Mat.cardBg(this.hdsOn))
-                .border(this.videoCollectionFilter !== null &&
-                  this.videoCollectionFilter.id === col.id &&
-                  this.videoCollectionFilter.kind === col.kind
-                  ? { width: 0, color: Color.Transparent }
-                  : Mat.cardBorder(this.hdsOn))
+                .backgroundColor(this.spacePillBg(
+                  this.videoCollectionFilter !== null &&
+                    this.videoCollectionFilter.id === col.id &&
+                    this.videoCollectionFilter.kind === col.kind,
+                  Mat.cardBg(this.hdsOn)
+                ))
+                .backgroundEffect(this.spacePillEffect(
+                  this.videoCollectionFilter !== null &&
+                    this.videoCollectionFilter.id === col.id &&
+                    this.videoCollectionFilter.kind === col.kind
+                ))
+                .border(this.spacePillBorder(
+                  this.videoCollectionFilter !== null &&
+                    this.videoCollectionFilter.id === col.id &&
+                    this.videoCollectionFilter.kind === col.kind,
+                  Mat.cardBorder(this.hdsOn)
+                ))
+                .shadow(this.spaceChipShadow(
+                  this.videoCollectionFilter !== null &&
+                    this.videoCollectionFilter.id === col.id &&
+                    this.videoCollectionFilter.kind === col.kind
+                ))
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1726,7 +1931,10 @@ export struct UpSpacePage {
                 }
                 .padding({ left: 10, right: 9, top: 6, bottom: 6 })
                 .borderRadius(Tokens.rPill)
-                .backgroundColor(Tokens.accentSoft)
+                .backgroundColor(this.spacePillBg(false, Tokens.accentSoft))
+                .backgroundEffect(this.spacePillEffect(false))
+                .border(this.spacePillBorder(false, { width: 0, color: Color.Transparent }))
+                .shadow(this.spaceChipShadow(false))
                 .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
@@ -1735,9 +1943,12 @@ export struct UpSpacePage {
                 })
               }
             }
+            .padding(this.isSpaceImmersiveActive() ? { top: 2, bottom: 6, left: 2, right: 2 } : 0)
           }
           .width('100%')
+          .margin(this.isSpaceImmersiveActive() ? { top: -2, bottom: -4 } : 0)
           .scrollable(ScrollDirection.Horizontal)
+          .align(Alignment.Start)
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
           .nestedScroll({
@@ -1749,20 +1960,30 @@ export struct UpSpacePage {
         // 排序与数量栏
         if (this.videoCollectionFilter === null) {
           Row({ space: 8 }) {
-            SlidingSegment({
-              options: UP_SORT_TABS,
-              selected: this.sortBy,
-              compact: true,
-              onSelect: (id: string) => {
-                this.sortBy = id;
-                void this.loadVideos(true);
-              }
-            })
-            Blank()
+            Row() {
+              SlidingSegment({
+                options: UP_SORT_TABS,
+                selected: this.sortBy,
+                compact: true,
+                scrollable: true,
+                sizePreset: this.winWidthVp < 360 ? 'compact' : '',
+                floatingGlass: this.isSpaceImmersiveActive(),
+                inMaterialScope: false,
+                onSelect: (id: string) => {
+                  this.sortBy = id;
+                  void this.loadVideos(true);
+                }
+              })
+            }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
             if (this.videosTotalCount > 0) {
               Text('共 ' + this.videosTotalCount + ' 稿')
                 .fontSize(11.5)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontColor(Tokens.dim2)
+                .flexShrink(0)
             }
           }
           .width('100%')
@@ -1835,32 +2056,46 @@ export struct UpSpacePage {
           }
         } else {
           // 已选中具体合集快捷筛选
-          Row({ space: 8 }) {
-            SlidingSegment({
-              options: UP_COLLECTION_ORDER_TABS,
-              selected: this.videoFilterOrder,
-              compact: true,
-              onSelect: (id: string) => {
-                if (this.videoFilterOrder !== id) {
-                  this.videoFilterOrder = id;
-                  void this.loadVideoFilterCollection(true);
+          Row({ space: 6 }) {
+            Row() {
+              SlidingSegment({
+                options: UP_COLLECTION_ORDER_TABS,
+                selected: this.videoFilterOrder,
+                compact: true,
+                scrollable: true,
+                sizePreset: this.winWidthVp < 360 ? 'compact' : '',
+                floatingGlass: this.isSpaceImmersiveActive(),
+                inMaterialScope: false,
+                onSelect: (id: string) => {
+                  if (this.videoFilterOrder !== id) {
+                    this.videoFilterOrder = id;
+                    void this.loadVideoFilterCollection(true);
+                  }
                 }
-              }
-            })
-            Blank()
+              })
+            }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
             if (this.filteredVideosByKeyword(this.videoFilterItems).length > 0) {
               Row({ space: 4 }) {
                 SymbolGlyph($r('sys.symbol.play_fill'))
                   .fontSize(11)
+                  .maxFontScale(1.12)
                   .fontColor([this.accentRev >= 0 ? Tokens.accent : Tokens.accent])
                 Text('连播')
                   .fontSize(11.5)
+                  .maxFontScale(1.15)
+                  .maxLines(1)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.accentRev >= 0 ? Tokens.accent : Tokens.accent)
               }
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.accentSoft)
+              .backgroundColor(this.spacePillBg(false, Tokens.accentSoft))
+              .backgroundEffect(this.spacePillEffect(false))
+              .border(this.spacePillBorder(false, { width: 0, color: Color.Transparent }))
+              .shadow(this.spaceChipShadow(false))
+              .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
                 const list: VideoCardItem[] = this.filteredVideosByKeyword(this.videoFilterItems);
@@ -1872,7 +2107,10 @@ export struct UpSpacePage {
             }
             Text('共 ' + (this.videoFilterTotal > 0 ? this.videoFilterTotal : this.videoCollectionFilter.total) + ' 集')
               .fontSize(11.5)
+              .maxFontScale(1.15)
+              .maxLines(1)
               .fontColor(Tokens.dim2)
+              .flexShrink(0)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -1952,7 +2190,7 @@ export struct UpSpacePage {
         Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
       .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
         const h: number = Number(newVal.height ?? 0);
         if (Number.isFinite(h) && h > 0) {
@@ -2384,7 +2622,7 @@ export struct UpSpacePage {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
       .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
         const h: number = Number(newVal.height ?? 0);
         if (Number.isFinite(h) && h > 0) {
@@ -2434,26 +2672,39 @@ export struct UpSpacePage {
         // 专栏排序与篇数栏
         if (this.articleSource !== 'opus') {
           Row({ space: 8 }) {
-            SlidingSegment({
-              options: UP_ARTICLE_SORT_TABS,
-              selected: this.articleSortBy,
-              compact: true,
-              onSelect: (id: string) => {
-                if (this.articleSortBy !== id) {
-                  this.articleSortBy = id;
-                  void this.loadArticles(true);
+            Row() {
+              SlidingSegment({
+                options: UP_ARTICLE_SORT_TABS,
+                selected: this.articleSortBy,
+                compact: true,
+                scrollable: true,
+                sizePreset: this.winWidthVp < 360 ? 'compact' : '',
+                floatingGlass: this.isSpaceImmersiveActive(),
+                inMaterialScope: false,
+                onSelect: (id: string) => {
+                  if (this.articleSortBy !== id) {
+                    this.articleSortBy = id;
+                    void this.loadArticles(true);
+                  }
                 }
-              }
-            })
-            Blank()
+              })
+            }
+            .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
             if (this.searchKeyword.trim() !== '') {
               Text('匹配 ' + this.filteredArticles().length + ' 篇')
                 .fontSize(11.5)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontColor(Tokens.dim2)
+                .flexShrink(0)
             } else if (this.articlesTotalCount > 0) {
               Text('共 ' + this.articlesTotalCount + ' 篇')
                 .fontSize(11.5)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontColor(Tokens.dim2)
+                .flexShrink(0)
             }
           }
           .width('100%')
@@ -2615,7 +2866,7 @@ export struct UpSpacePage {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
       .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
         const h: number = Number(newVal.height ?? 0);
         if (Number.isFinite(h) && h > 0) {
@@ -2765,15 +3016,18 @@ export struct UpSpacePage {
               Row({ space: 3 }) {
                 SymbolGlyph($r('sys.symbol.chevron_left'))
                   .fontSize(12)
-                  .fontColor([Tokens.fg])
+                  .fontColor([this.spacePillFg(false, Tokens.fg)])
                 Text('合集列表')
                   .fontSize(12)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(Tokens.fg)
+                  .fontColor(this.spacePillFg(false, Tokens.fg))
               }
               .padding({ left: 9, right: 11, top: 6, bottom: 6 })
               .borderRadius(Tokens.rPill)
-              .backgroundColor(Tokens.surface2)
+              .backgroundColor(this.spacePillBg(false, Tokens.surface2))
+              .backgroundEffect(this.spacePillEffect(false))
+              .border(this.spacePillBorder(false, { width: 0, color: Color.Transparent }))
+              .shadow(this.spaceChipShadow(false))
               .flexShrink(0)
               .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
               .onClick(() => {
@@ -2828,22 +3082,32 @@ export struct UpSpacePage {
             }
 
             Row({ space: 8 }) {
-              SlidingSegment({
-                options: UP_COLLECTION_ORDER_TABS,
-                selected: this.colDetailOrder,
-                compact: true,
-                onSelect: (id: string) => {
-                  if (this.colDetailOrder !== id) {
-                    this.colDetailOrder = id;
-                    void this.loadCollectionDetailVideos(true);
+              Row() {
+                SlidingSegment({
+                  options: UP_COLLECTION_ORDER_TABS,
+                  selected: this.colDetailOrder,
+                  compact: true,
+                  scrollable: true,
+                  sizePreset: this.winWidthVp < 360 ? 'compact' : '',
+                  floatingGlass: this.isSpaceImmersiveActive(),
+                  inMaterialScope: false,
+                  onSelect: (id: string) => {
+                    if (this.colDetailOrder !== id) {
+                      this.colDetailOrder = id;
+                      void this.loadCollectionDetailVideos(true);
+                    }
                   }
-                }
-              })
-              Blank()
+                })
+              }
+              .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
               Text((this.activeCollection.kind === 'series' ? '视频列表' : '投稿合集')
                 + ' · 共 ' + (this.colDetailTotal > 0 ? this.colDetailTotal : this.activeCollection.total) + ' 集')
                 .fontSize(11.5)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontColor(Tokens.dim2)
+                .flexShrink(0)
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -3032,7 +3296,7 @@ export struct UpSpacePage {
         Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
-      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: this.tabPaneContentTopPad() })
       .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
         const h: number = Number(newVal.height ?? 0);
         if (Number.isFinite(h) && h > 0) {
@@ -3074,224 +3338,365 @@ export struct UpSpacePage {
     })
   }
 
+  @Builder
+  profileCardBlock() {
+    // 资料卡片（随列表上滑平滑收起至悬浮顶栏下方，下方主分类条吸顶）
+    Column() {
+      Column({ space: 10 }) {
+        Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Image(this.upFaceUrl())
+              .width(56)
+              .height(56)
+              .borderRadius(28)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(Tokens.surface2)
+              .border({
+                width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
+                color: Tokens.accent
+              })
+            if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+              Text('直播中')
+                .fontSize(9)
+                .maxFontScale(1.12)
+                .maxLines(1)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accent)
+                .offset({ y: 4 })
+            }
+          }
+          .width(56)
+          .height(60)
+          .flexShrink(0)
+          .onClick(() => {
+            if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+              this.openUpLiveRoom();
+            }
+          })
+
+          Column({ space: 4 }) {
+            Row({ space: 6 }) {
+              Text(this.displayUpName())
+                .fontSize(Tokens.fsTitle)
+                .maxFontScale(1.28)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ minWidth: 0 })
+                .flexShrink(1)
+              if (this.info !== null && this.info.level > 0) {
+                Text('LV' + this.info.level)
+                  .fontSize(10)
+                  .maxFontScale(1.12)
+                  .maxLines(1)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#FFFFFF')
+                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(Tokens.levelBg)
+                  .flexShrink(0)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.info !== null) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Text('关注 ' + Format.count(this.info.following))
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.22)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .margin({ right: 10, top: 1 })
+                  .onClick(() => { this.openRelations('following'); })
+                Text('粉丝 ' + Format.count(this.info.follower))
+                  .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.22)
+                  .maxLines(1)
+                  .fontColor(Tokens.dim2)
+                  .margin({ top: 1 })
+                  .onClick(() => { this.openRelations('follower'); })
+              }
+              .width('100%')
+            }
+          }
+          .layoutWeight(1)
+          .constraintSize({ minWidth: 0 })
+          .alignItems(HorizontalAlign.Start)
+
+          Text(this.followed ? '已关注' : '+ 关注')
+            .fontSize(Tokens.fsFoot)
+            .maxFontScale(1.18)
+            .maxLines(1)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.followed ? Tokens.dim : Tokens.accentInk)
+            .padding({
+              left: this.winWidthVp < 350 ? 11 : 14,
+              right: this.winWidthVp < 350 ? 11 : 14,
+              top: 8,
+              bottom: 8
+            })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.followed ? Tokens.surface2 : Tokens.accent)
+            .flexShrink(0)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.toggleFollow();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // PiliNara 快捷管理行：本地备注 / 共享白名单 / 本地无限屏蔽
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.square_and_pencil'))
+              .fontSize(12)
+              .maxFontScale(1.15)
+              .fontColor([this.localRemark !== '' ? Tokens.accent : Tokens.dim])
+              .flexShrink(0)
+            Text(this.localRemark !== '' ? ('备注：' + this.localRemark) : '设备注')
+              .fontSize(11.5)
+              .maxFontScale(1.18)
+              .fontColor(this.localRemark !== '' ? Tokens.accent : Tokens.dim)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
+          }
+          .constraintSize({ maxWidth: '100%' })
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .margin({ right: 8, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.localRemark !== '' ? Tokens.accentSoft : Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tap();
+            this.openRemarkSheet();
+          })
+
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.star_fill'))
+              .fontSize(12)
+              .maxFontScale(1.15)
+              .fontColor([this.whitelisted ? Tokens.accent : Tokens.dim])
+            Text(this.whitelisted ? '已加白名单' : '白名单')
+              .fontSize(11.5)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontColor(this.whitelisted ? Tokens.accent : Tokens.dim)
+          }
+          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .margin({ right: 8, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.whitelisted ? Tokens.accentSoft : Tokens.surface2)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            this.toggleWhitelist();
+          })
+
+          Text(this.blocked ? '已屏蔽' : '屏蔽')
+            .fontSize(11.5)
+            .maxFontScale(1.18)
+            .maxLines(1)
+            .fontColor(this.blocked ? Tokens.err : Tokens.dim)
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .margin({ bottom: 4 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.toggleBlock();
+            })
+        }
+        .width('100%')
+
+        if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
+          Row({ space: 8 }) {
+            Row()
+              .width(7)
+              .height(7)
+              .borderRadius(3.5)
+              .backgroundColor(Tokens.accent)
+              .flexShrink(0)
+            Text('正在直播')
+              .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Tokens.accent)
+              .flexShrink(0)
+            Text((this.info.liveTitle !== undefined && this.info.liveTitle !== '') ? this.info.liveTitle : '点击进入直播间')
+              .fontSize(Tokens.fsCaption)
+              .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
+            Text('进入 >')
+              .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.18)
+              .maxLines(1)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+          .borderRadius(Tokens.rMd)
+          .backgroundColor(Tokens.accentSoft)
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+          .onClick(() => {
+            this.openUpLiveRoom();
+          })
+        }
+
+        if (this.info !== null && this.info.sign !== '') {
+          Text(this.info.sign)
+            .fontSize(Tokens.fsFoot)
+            .fontColor(Tokens.dim)
+            .lineHeight(19)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(Tokens.rCard)
+      .backgroundColor(Mat.cardBg(this.hdsOn))
+      .border(Mat.cardBorder(this.hdsOn))
+    }
+    .width('100%')
+    .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4, bottom: 10 })
+    .opacity(this.profileScrollOpacity)
+    .hitTestBehavior(this.profileScrollOpacity < 0.15 ? HitTestMode.None : HitTestMode.Default)
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      const h: number = Number(newVal.height);
+      if (Number.isFinite(h) && h > 40 && Math.abs(Math.round(h) - this.profileCardH) > 0.5) {
+        this.profileCardH = Math.round(h);
+        this.syncDockedState(this.lastOuterY);
+      }
+    })
+  }
+
+  @Builder
+  mainTabsSwiper() {
+    Swiper(this.tabSwiperCtrl) {
+      this.videoTabPane()
+      this.dynamicTabPane()
+      this.articleTabPane()
+      this.collectionTabPane()
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .index(this.tabSwiperInitIdx)
+    .loop(false)
+    .indicator(false)
+    .cachedCount(2)
+    .effectMode(EdgeEffect.Spring)
+    .duration(260)
+    .curve(Curve.FastOutSlowIn)
+    .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
+      if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
+        if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
+          const startX: number = event.fingerList[0].globalX;
+          if (startX < 24 || startX > (this.winWidthVp - 24)) {
+            return GestureJudgeResult.REJECT;
+          }
+        }
+        const panEvt: PanGestureEvent = event as PanGestureEvent;
+        const absX: number = Math.abs(panEvt.offsetX);
+        const absY: number = Math.abs(panEvt.offsetY);
+        if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
+          return GestureJudgeResult.REJECT;
+        }
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
+    .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
+      this.programmaticTargetIdx = -1;
+      this.gestureSwipeActive = true;
+      const off: number = extraInfo.currentOffset;
+      const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
+      const rawProg: number = index - (off / width);
+      const clampedProg: number = Math.max(0, Math.min(UP_MAIN_TABS.length - 1, rawProg));
+      if (Math.abs(clampedProg - this.lastTabDragProg) > 0.004) {
+        this.lastTabDragProg = clampedProg;
+        this.tabDragProgress = clampedProg;
+      }
+      if (off < -6 && (index + 1) < UP_MAIN_TABS.length) {
+        this.ensureTabLoaded(this.tabIdAt(index + 1));
+      } else if (off > 6 && (index - 1) >= 0) {
+        this.ensureTabLoaded(this.tabIdAt(index - 1));
+      }
+    })
+    .onAnimationStart((_fromIdx: number, targetIdx: number) => {
+      this.tabDragProgress = -1;
+      this.lastTabDragProg = -1;
+      if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
+        return;
+      }
+      this.commitTabIndex(targetIdx, this.gestureSwipeActive);
+    })
+    .onAnimationEnd((idx: number) => {
+      this.gestureSwipeActive = false;
+      this.tabDragProgress = -1;
+      this.lastTabDragProg = -1;
+      if (this.programmaticTargetIdx >= 0) {
+        if (idx !== this.programmaticTargetIdx) {
+          return;
+        }
+        this.programmaticTargetIdx = -1;
+      }
+      this.commitTabIndex(idx, false);
+    })
+    .onChange((idx: number) => {
+      if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
+        return;
+      }
+      if (idx === this.programmaticTargetIdx) {
+        this.programmaticTargetIdx = -1;
+      }
+      this.commitTabIndex(idx, false);
+    })
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Top }) {
         Scroll(this.outerScroller) {
-          Column() {
-            Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
-
-            // 资料卡片（随列表上滑平滑收起至悬浮顶栏下方，下方主分类条吸顶）
-            Column() {
-              Column({ space: 10 }) {
-                Row({ space: 12 }) {
-                  Stack({ alignContent: Alignment.Bottom }) {
-                    Image(this.upFaceUrl())
-                      .width(56)
-                      .height(56)
-                      .borderRadius(28)
-                      .objectFit(ImageFit.Cover)
-                      .backgroundColor(Tokens.surface2)
-                      .border({
-                        width: (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) ? 2.2 : 0,
-                        color: Tokens.accent
-                      })
-                    if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
-                      Text('直播中')
-                        .fontSize(9)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#FFFFFF')
-                        .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
-                        .borderRadius(Tokens.rPill)
-                        .backgroundColor(Tokens.accent)
-                        .offset({ y: 4 })
-                    }
-                  }
-                  .width(56)
-                  .height(60)
-                  .flexShrink(0)
-                  .onClick(() => {
-                    if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
-                      this.openUpLiveRoom();
-                    }
-                  })
-
-                  Column({ space: 4 }) {
-                    Row({ space: 6 }) {
-                      Text(this.displayUpName())
-                        .fontSize(Tokens.fsTitle)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(Tokens.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ minWidth: 0 })
-                        .flexShrink(1)
-                      if (this.info !== null && this.info.level > 0) {
-                        Text('LV' + this.info.level)
-                          .fontSize(10)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor('#FFFFFF')
-                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .borderRadius(Tokens.rPill)
-                          .backgroundColor(Tokens.levelBg)
-                          .flexShrink(0)
-                      }
-                    }
-                    .width('100%')
-                    .alignItems(VerticalAlign.Center)
-
-                    if (this.info !== null) {
-                      Row({ space: 10 }) {
-                        Text('关注 ' + Format.count(this.info.following))
-                          .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
-                          .onClick(() => { this.openRelations('following'); })
-                        Text('粉丝 ' + Format.count(this.info.follower))
-                          .fontSize(Tokens.fsCaption)
-                          .fontColor(Tokens.dim2)
-                          .onClick(() => { this.openRelations('follower'); })
-                      }
-                    }
-                  }
-                  .layoutWeight(1)
-                  .constraintSize({ minWidth: 0 })
-                  .alignItems(HorizontalAlign.Start)
-
-                  Text(this.followed ? '已关注' : '+ 关注')
-                    .fontSize(Tokens.fsFoot)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.followed ? Tokens.dim : Tokens.accentInk)
-                    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(this.followed ? Tokens.surface2 : Tokens.accent)
-                    .flexShrink(0)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      this.toggleFollow();
-                    })
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-
-                // PiliNara 快捷管理行：本地备注 / 共享白名单 / 本地无限屏蔽
-                Row({ space: 8 }) {
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil'))
-                      .fontSize(12)
-                      .fontColor([this.localRemark !== '' ? Tokens.accent : Tokens.dim])
-                      .flexShrink(0)
-                    Text(this.localRemark !== '' ? ('备注：' + this.localRemark) : '设备注')
-                      .fontSize(11.5)
-                      .fontColor(this.localRemark !== '' ? Tokens.accent : Tokens.dim)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .constraintSize({ minWidth: 0 })
-                      .flexShrink(1)
-                  }
-                  .constraintSize({ maxWidth: '52%' })
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.localRemark !== '' ? Tokens.accentSoft : Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    Haptics.tap();
-                    this.openRemarkSheet();
-                  })
-
-                  Row({ space: 4 }) {
-                    SymbolGlyph($r('sys.symbol.star_fill'))
-                      .fontSize(12)
-                      .fontColor([this.whitelisted ? Tokens.accent : Tokens.dim])
-                    Text(this.whitelisted ? '已加白名单' : '白名单')
-                      .fontSize(11.5)
-                      .fontColor(this.whitelisted ? Tokens.accent : Tokens.dim)
-                  }
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(this.whitelisted ? Tokens.accentSoft : Tokens.surface2)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                  .onClick(() => {
-                    this.toggleWhitelist();
-                  })
-
-                  Text(this.blocked ? '已屏蔽' : '屏蔽')
-                    .fontSize(11.5)
-                    .fontColor(this.blocked ? Tokens.err : Tokens.dim)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .borderRadius(Tokens.rPill)
-                    .backgroundColor(Tokens.surface2)
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
-                    .onClick(() => {
-                      this.toggleBlock();
-                    })
-                }
-                .width('100%')
-
-                if (this.info !== null && this.info.liveStatus === 1 && (this.info.liveRoomId ?? 0) > 0) {
-                  Row({ space: 8 }) {
-                    Row()
-                      .width(7)
-                      .height(7)
-                      .borderRadius(3.5)
-                      .backgroundColor(Tokens.accent)
-                    Text('正在直播')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Bold)
-                      .fontColor(Tokens.accent)
-                    Text((this.info.liveTitle !== undefined && this.info.liveTitle !== '') ? this.info.liveTitle : '点击进入直播间')
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.fg)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .layoutWeight(1)
-                    Text('进入 >')
-                      .fontSize(Tokens.fsCaption)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(Tokens.accent)
-                  }
-                  .width('100%')
-                  .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-                  .borderRadius(Tokens.rMd)
-                  .backgroundColor(Tokens.accentSoft)
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-                  .onClick(() => {
-                    this.openUpLiveRoom();
-                  })
-                }
-
-                if (this.info !== null && this.info.sign !== '') {
-                  Text(this.info.sign)
-                    .fontSize(Tokens.fsFoot)
-                    .fontColor(Tokens.dim)
-                    .lineHeight(19)
-                    .width('100%')
-                }
+          if (this.isSpaceImmersiveActive()) {
+            Stack({ alignContent: Alignment.Top }) {
+              // 底层：完整屏高四页签区（下滑吸顶后占满 y=0..H，列表内容无缝穿透四项分类栏与顶部羽化模糊）
+              Column() {
+                this.mainTabsSwiper()
               }
               .width('100%')
-              .padding(14)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-            }
-            .width('100%')
-            .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 4, bottom: 10 })
-            .opacity(this.profileScrollOpacity)
-            .hitTestBehavior(this.profileScrollOpacity < 0.15 ? HitTestMode.None : HitTestMode.Default)
-            .onAreaChange((_oldVal: Area, newVal: Area) => {
-              const h: number = Number(newVal.height);
-              if (Number.isFinite(h) && h > 40 && Math.abs(h - this.profileCardH) > 1) {
-                this.profileCardH = h;
-              }
-            })
+              .height(this.fullViewportHeight())
+              .margin({ top: this.effectiveProfileH() })
+              .zIndex(0)
 
-            // 吸顶分类栏 + 可左右滑动切换的四页签内容区
-            Column() {
+              // 中层：UP 主资料卡（静止位于顶栏正下方，上滑时在顶部羽化模糊下淡出收起）
+              Column() {
+                this.profileCardBlock()
+              }
+              .width('100%')
+              .margin({ top: FloatingBarSpec.contentTopPad(this.topInset, false) })
+              .hitTestBehavior(this.profileScrollOpacity < 0.15 ? HitTestMode.None : HitTestMode.Default)
+              .zIndex(1)
+
+              // 顶层：未吸顶态四项分类按钮（仅切换光感材质；下滑至顶栏下方瞬间移交至 NavDestination.title 原生实时反射光感）
               Row() {
                 SlidingSegment({
                   options: UP_MAIN_TABS,
                   selected: this.mainTab,
                   dragProgress: this.tabDragProgress,
                   compact: true,
+                  floatingGlass: true,
+                  inMaterialScope: false,
                   equalWidth: this.winWidthVp < 540,
                   onSelect: (id: string) => {
                     this.selectMainTab(id);
@@ -3299,92 +3704,52 @@ export struct UpSpacePage {
                 })
               }
               .width('100%')
-              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 10 })
+              .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 0, bottom: 10 })
+              .margin({ top: FloatingBarSpec.contentTopPad(this.topInset, false) + this.effectiveProfileH() })
               .alignItems(VerticalAlign.Center)
-
-              Swiper(this.tabSwiperCtrl) {
-                this.videoTabPane()
-                this.dynamicTabPane()
-                this.articleTabPane()
-                this.collectionTabPane()
-              }
-              .width('100%')
-              .layoutWeight(1)
-              .index(this.tabSwiperInitIdx)
-              .loop(false)
-              .indicator(false)
-              .cachedCount(2)
-              .effectMode(EdgeEffect.Spring)
-              .duration(260)
-              .curve(Curve.FastOutSlowIn)
-              .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer) => {
-                if (current.isBuiltIn() && current.getType() === GestureControl.GestureType.PAN_GESTURE) {
-                  if (event.fingerList !== undefined && event.fingerList.length > 0 && event.fingerList[0] !== undefined) {
-                    const startX: number = event.fingerList[0].globalX;
-                    if (startX < 24 || startX > (this.winWidthVp - 24)) {
-                      return GestureJudgeResult.REJECT;
-                    }
-                  }
-                  const panEvt: PanGestureEvent = event as PanGestureEvent;
-                  const absX: number = Math.abs(panEvt.offsetX);
-                  const absY: number = Math.abs(panEvt.offsetY);
-                  if ((absX > 0 || absY > 0) && absX < absY * 1.3) {
-                    return GestureJudgeResult.REJECT;
-                  }
+              .visibility(this.mainTabsDocked ? Visibility.Hidden : Visibility.Visible)
+              .hitTestBehavior(this.mainTabsDocked ? HitTestMode.None : HitTestMode.Transparent)
+              .zIndex(2)
+              .onAreaChange((_oldVal: Area, newVal: Area) => {
+                const h: number = Number(newVal.height);
+                if (Number.isFinite(h) && h > 28 && Math.abs(Math.round(h) - this.mainTabBarH) > 0.5) {
+                  this.mainTabBarH = Math.round(h);
                 }
-                return GestureJudgeResult.CONTINUE;
-              })
-              .onGestureSwipe((index: number, extraInfo: SwiperAnimationEvent) => {
-                this.programmaticTargetIdx = -1;
-                this.gestureSwipeActive = true;
-                const off: number = extraInfo.currentOffset;
-                const width: number = this.winWidthVp > 100 ? this.winWidthVp : 390;
-                const rawProg: number = index - (off / width);
-                const clampedProg: number = Math.max(0, Math.min(UP_MAIN_TABS.length - 1, rawProg));
-                if (Math.abs(clampedProg - this.lastTabDragProg) > 0.004) {
-                  this.lastTabDragProg = clampedProg;
-                  this.tabDragProgress = clampedProg;
-                }
-                if (off < -6 && (index + 1) < UP_MAIN_TABS.length) {
-                  this.ensureTabLoaded(this.tabIdAt(index + 1));
-                } else if (off > 6 && (index - 1) >= 0) {
-                  this.ensureTabLoaded(this.tabIdAt(index - 1));
-                }
-              })
-              .onAnimationStart((_fromIdx: number, targetIdx: number) => {
-                this.tabDragProgress = -1;
-                this.lastTabDragProg = -1;
-                if (this.programmaticTargetIdx >= 0 && targetIdx !== this.programmaticTargetIdx) {
-                  return;
-                }
-                this.commitTabIndex(targetIdx, this.gestureSwipeActive);
-              })
-              .onAnimationEnd((idx: number) => {
-                this.gestureSwipeActive = false;
-                this.tabDragProgress = -1;
-                this.lastTabDragProg = -1;
-                if (this.programmaticTargetIdx >= 0) {
-                  if (idx !== this.programmaticTargetIdx) {
-                    return;
-                  }
-                  this.programmaticTargetIdx = -1;
-                }
-                this.commitTabIndex(idx, false);
-              })
-              .onChange((idx: number) => {
-                if (this.programmaticTargetIdx >= 0 && idx !== this.programmaticTargetIdx) {
-                  return;
-                }
-                if (idx === this.programmaticTargetIdx) {
-                  this.programmaticTargetIdx = -1;
-                }
-                this.commitTabIndex(idx, false);
               })
             }
             .width('100%')
-            .height(this.stickyPaneHeight())
+            .height(this.effectiveProfileH() + this.fullViewportHeight())
+          } else {
+            Column() {
+              Blank().height(FloatingBarSpec.contentTopPad(this.topInset, false))
+
+              this.profileCardBlock()
+
+              // 吸顶分类栏 + 可左右滑动切换的四页签内容区
+              Column() {
+                Row() {
+                  SlidingSegment({
+                    options: UP_MAIN_TABS,
+                    selected: this.mainTab,
+                    dragProgress: this.tabDragProgress,
+                    compact: true,
+                    equalWidth: this.winWidthVp < 540,
+                    onSelect: (id: string) => {
+                      this.selectMainTab(id);
+                    }
+                  })
+                }
+                .width('100%')
+                .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2, bottom: 10 })
+                .alignItems(VerticalAlign.Center)
+
+                this.mainTabsSwiper()
+              }
+              .width('100%')
+              .height(this.stickyPaneHeight())
+            }
+            .width('100%')
           }
-          .width('100%')
         }
         .width('100%')
         .height('100%')
@@ -3401,11 +3766,13 @@ export struct UpSpacePage {
           if (Math.abs(nextOp - this.profileScrollOpacity) > 0.02) {
             this.profileScrollOpacity = nextOp;
           }
+          this.syncDockedState(y);
         })
         .onAreaChange((_oldVal: Area, newVal: Area) => {
           const h: number = Number(newVal.height);
           if (Number.isFinite(h) && h > 200 && Math.abs(h - this.outerViewportH) > 1) {
             this.outerViewportH = h;
+            this.syncDockedState(this.lastOuterY);
           }
         })
 
@@ -3421,7 +3788,7 @@ export struct UpSpacePage {
       .backgroundColor(Tokens.bg)
     }
     .title(
-      { builder: () => { this.pageTopBar(); }, height: FloatingBarSpec.titleH(this.topInset, false) },
+      { builder: () => { this.pageTopBar(); }, height: this.upSpaceTitleH() },
       FloatingBarSpec.titleOpts()
     )
     .hideBackButton(true)

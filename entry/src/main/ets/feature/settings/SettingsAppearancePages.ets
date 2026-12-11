@@ -144,6 +144,7 @@ export struct SettingsAppearancePage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
+  @StorageLink('winHeightVp') winHeightVp: number = 844;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -399,6 +400,8 @@ export struct SettingsAppearancePage {
               })
               Text(p.name)
                 .fontSize(11.5)
+                .maxFontScale(1.15)
+                .maxLines(1)
                 .fontWeight(this.cfg.accentId === p.id ? FontWeight.Bold : FontWeight.Normal)
                 .fontColor(this.cfg.accentId === p.id ? Tokens.accent : Tokens.dim)
             }
@@ -421,23 +424,29 @@ export struct SettingsAppearancePage {
     } else if (this.activeSheet === 'fontScale') {
       Scroll() {
         Column({ space: 14 }) {
-          Row() {
+          Row({ space: 6 }) {
             Text('字体大小')
               .fontSize(Tokens.fsSection)
+              .minFontSize(13)
+              .maxFontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
-              .maxFontScale(1.15)
-            Blank()
+              .maxFontScale(1.12)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
             if (this.cfg.fontScale !== FONT_SCALE_DEFAULT) {
               Text('恢复标准')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
-                .maxFontScale(1.15)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .maxFontScale(1.1)
+                .maxLines(1)
+                .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Tokens.accentSoft)
-                .margin({ right: 8 })
+                .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -448,10 +457,12 @@ export struct SettingsAppearancePage {
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.accent)
-              .maxFontScale(1.15)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .maxFontScale(1.1)
+              .maxLines(1)
+              .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.surface2)
+              .flexShrink(0)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -592,19 +603,22 @@ export struct SettingsAppearancePage {
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
               Blank()
               Text('100% 标准')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
               Blank()
               Text('150% 特大')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
             }
             .width('100%')
-            .padding({ left: 42, right: 42 })
+            .padding({ left: this.winWidthVp < 350 ? 6 : 36, right: this.winWidthVp < 350 ? 6 : 36 })
           }
           .width('100%')
 
@@ -636,32 +650,38 @@ export struct SettingsAppearancePage {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+        .padding({ left: 20, right: 20, top: 8, bottom: Math.max(26, this.bottomInset + 20) })
       }
       .width('100%')
-      .constraintSize({ maxHeight: 560 })
+      .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'uiScale') {
       Scroll() {
         Column({ space: 14 }) {
-          Row() {
+          Row({ space: 6 }) {
             Text('界面缩放')
               .fontSize(Tokens.fsSection)
+              .minFontSize(13)
+              .maxFontSize(Tokens.fsSection)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
-              .maxFontScale(1.15)
-            Blank()
+              .maxFontScale(1.12)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .layoutWeight(1)
             if (this.cfg.uiScale !== UI_SCALE_SYSTEM) {
-              Text('恢复跟随系统')
+              Text(this.winWidthVp < 360 ? '恢复默认' : '恢复跟随系统')
                 .fontSize(Tokens.fsCaption)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
-                .maxFontScale(1.15)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .maxFontScale(1.1)
+                .maxLines(1)
+                .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
                 .borderRadius(Tokens.rPill)
                 .backgroundColor(Tokens.accentSoft)
-                .margin({ right: 8 })
+                .flexShrink(0)
                 .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
                 .onClick(() => {
                   Haptics.tick();
@@ -672,10 +692,12 @@ export struct SettingsAppearancePage {
               .fontSize(Tokens.fsCaption)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.accent)
-              .maxFontScale(1.15)
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .maxFontScale(1.1)
+              .maxLines(1)
+              .padding({ left: this.winWidthVp < 350 ? 8 : 10, right: this.winWidthVp < 350 ? 8 : 10, top: 5, bottom: 5 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.surface2)
+              .flexShrink(0)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
@@ -828,19 +850,22 @@ export struct SettingsAppearancePage {
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
               Blank()
               Text('100% 标准')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
               Blank()
               Text('125% 放大')
                 .fontSize(11)
                 .fontColor(Tokens.dim2)
                 .maxFontScale(1.1)
+                .maxLines(1)
             }
             .width('100%')
-            .padding({ left: 42, right: 42 })
+            .padding({ left: this.winWidthVp < 350 ? 4 : 36, right: this.winWidthVp < 350 ? 4 : 36 })
           }
           .width('100%')
 
@@ -872,10 +897,10 @@ export struct SettingsAppearancePage {
           .width('100%')
         }
         .width('100%')
-        .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+        .padding({ left: 20, right: 20, top: 8, bottom: Math.max(26, this.bottomInset + 20) })
       }
       .width('100%')
-      .constraintSize({ maxHeight: 560 })
+      .constraintSize({ maxHeight: Math.max(260, Math.min(560, Math.round(this.winHeightVp * 0.72))) })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
     } else if (this.activeSheet === 'theme') {

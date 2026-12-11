@@ -46,6 +46,7 @@ export struct MineTabPage {
   @StorageLink('topInset') topInset: number = 40;
   @StorageLink('bottomInset') bottomInset: number = 20;
   @StorageLink('winWidthVp') @Watch('onWinWidthChange') winWidthVp: number = 390;
+  @StorageLink('effectiveFontScale') effectiveFontScale: number = 1.0;
   @StorageLink('navStackDepth') @Watch('onMineVisibilityDepChange') navStackDepth: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('themeDark') themeDark: boolean = false;
@@ -102,6 +103,10 @@ export struct MineTabPage {
 
   private isMineForegroundVisible(): boolean {
     return !this.playerRouteActive && this.navStackDepth === 0 && this.shellTab === 2;
+  }
+
+  private shouldStackBentoTile(): boolean {
+    return this.effectiveFontScale > 1.12 || this.appliedWinWidthVp < 360;
   }
 
   private onMineVisibilityDepChange(): void {
@@ -584,20 +589,27 @@ export struct MineTabPage {
   @Builder
   watchLaterModuleSection() {
     Column({ space: 8 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('稍后再看')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
-        Blank()
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
         Row({ space: 2 }) {
           Text(this.profile.isLogin && this.watchLaterCount > 0 ? ('全部 ' + this.watchLaterCount) : '全部')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .maxFontScale(1.25)
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(13)
             .fontColor([Tokens.dim2])
+            .maxFontScale(1.15)
         }
+        .flexShrink(0)
         .onClick(() => {
           Haptics.tap();
           this.stack.pushPathByName('watch_later', null);
@@ -664,11 +676,12 @@ export struct MineTabPage {
                   if (item.duration > 0) {
                     Text(Format.duration(item.duration))
                       .fontSize(10)
+                      .maxFontScale(1.15)
                       .fontColor('#FFFFFF')
                       .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                       .borderRadius(5)
                       .backgroundColor('#99000000')
-                      .position({ x: 112, y: 66 })
+                      .position({ right: 6, bottom: 8 })
                   }
 
                   if (item.progressSec > 0 && item.duration > 0) {
@@ -690,6 +703,8 @@ export struct MineTabPage {
                 }
                 .width(156)
                 .height(90)
+                .borderRadius(Tokens.rMd)
+                .clip(true)
 
                 Text(item.title)
                   .fontSize(Tokens.fsFoot)
@@ -795,30 +810,39 @@ export struct MineTabPage {
   @Builder
   favoritesModuleSection() {
     Column({ space: 8 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text('我的收藏')
           .fontSize(Tokens.fsSection)
           .fontWeight(FontWeight.Bold)
           .fontColor(Tokens.fg)
-        Blank()
-        Row({ space: 8 }) {
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ minWidth: 0 })
+          .layoutWeight(1)
+        Row({ space: 6 }) {
           Text('追番 · 影视')
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim)
+            .maxLines(1)
+            .maxFontScale(1.22)
             .onClick(() => {
               Haptics.tap();
               this.stack.pushPathByName('favorites_bangumi', null);
             })
           Text('|')
             .fontSize(11)
+            .maxFontScale(1.15)
             .fontColor(Tokens.line)
           Row({ space: 2 }) {
             Text('全部')
               .fontSize(Tokens.fsCaption)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .maxFontScale(1.22)
             SymbolGlyph($r('sys.symbol.chevron_right'))
               .fontSize(13)
               .fontColor([Tokens.dim2])
+              .maxFontScale(1.15)
           }
           .onClick(() => {
             Haptics.tap();
@@ -826,6 +850,7 @@ export struct MineTabPage {
           })
         }
         .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
       }
       .width('100%')
 
@@ -900,6 +925,7 @@ export struct MineTabPage {
 
                     Text(String(folder.mediaCount))
                       .fontSize(11)
+                      .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
@@ -909,6 +935,8 @@ export struct MineTabPage {
                   }
                   .width(156)
                   .height(92)
+                  .borderRadius(Tokens.rMd)
+                  .clip(true)
                 }
                 .alignItems(HorizontalAlign.Center)
 
@@ -995,6 +1023,7 @@ export struct MineTabPage {
                   if (item.isLive) {
                     Text('直播')
                       .fontSize(10)
+                      .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
                       .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
@@ -1009,6 +1038,7 @@ export struct MineTabPage {
                     if (item.duration > 0) {
                       Text(Format.duration(item.duration))
                         .fontSize(10)
+                        .maxFontScale(1.15)
                         .fontColor('#FFFFFF')
                         .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
                         .borderRadius(5)
@@ -1036,6 +1066,8 @@ export struct MineTabPage {
                 }
                 .width(156)
                 .height(90)
+                .borderRadius(Tokens.rMd)
+                .clip(true)
 
                 Text(item.title)
                   .fontSize(Tokens.fsFoot)
@@ -1184,6 +1216,7 @@ export struct MineTabPage {
                   if (item.badgeText !== '') {
                     Text(item.badgeText)
                       .fontSize(9.5)
+                      .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
                       .maxLines(1)
@@ -1197,6 +1230,8 @@ export struct MineTabPage {
                 }
                 .width(102)
                 .height(136)
+                .borderRadius(Tokens.rMd)
+                .clip(true)
 
                 Text(item.title)
                   .fontSize(Tokens.fsFoot)
@@ -1306,6 +1341,10 @@ export struct MineTabPage {
 
                   Text((item.qualityLabel !== '' ? (item.qualityLabel + ' · ') : '') + Format.bytes(item.sizeBytes))
                     .fontSize(10)
+                    .maxFontScale(1.15)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 146 })
                     .fontColor('#FFFFFF')
                     .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                     .borderRadius(5)
@@ -1314,6 +1353,8 @@ export struct MineTabPage {
                 }
                 .width(156)
                 .height(90)
+                .borderRadius(Tokens.rMd)
+                .clip(true)
 
                 Text(item.title)
                   .fontSize(Tokens.fsFoot)
@@ -1560,21 +1601,33 @@ export struct MineTabPage {
           Row({ space: 6 }) {
             Text(this.profile.uname)
               .fontSize(Tokens.fsTitle)
+              .maxFontScale(1.3)
               .fontWeight(FontWeight.Bold)
               .fontColor(Tokens.fg)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ minWidth: 0 })
+              .flexShrink(1)
             Text('LV' + this.profile.level)
               .fontSize(10.5)
+              .maxFontScale(1.12)
               .fontWeight(FontWeight.Bold)
               .fontColor('#FFFFFF')
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(Tokens.rPill)
               .backgroundColor(Tokens.levelBg)
+              .maxLines(1)
+              .flexShrink(0)
           }
+          .width('100%')
           Text('UID ' + this.profile.mid + ' · 硬币 ' + this.profile.coins)
             .fontSize(Tokens.fsCaption)
             .fontColor(Tokens.dim2)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
+        .constraintSize({ minWidth: 0 })
         .layoutWeight(1)
       }
       .width('100%')
@@ -1633,11 +1686,16 @@ export struct MineTabPage {
       Row({ space: 8 }) {
         Text('关注 ' + this.profile.following)
           .fontSize(Tokens.fsFoot)
+          .minFontSize(10)
+          .maxFontSize(Tokens.fsFoot)
+          .maxFontScale(1.2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.fg)
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .padding({ top: 9, bottom: 9 })
+          .padding({ left: 6, right: 6, top: 9, bottom: 9 })
           .borderRadius(Tokens.rMd)
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
@@ -1648,11 +1706,16 @@ export struct MineTabPage {
 
         Text('粉丝 ' + this.profile.follower)
           .fontSize(Tokens.fsFoot)
+          .minFontSize(10)
+          .maxFontSize(Tokens.fsFoot)
+          .maxFontScale(1.2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.fg)
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .padding({ top: 9, bottom: 9 })
+          .padding({ left: 6, right: 6, top: 9, bottom: 9 })
           .borderRadius(Tokens.rMd)
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
@@ -1663,11 +1726,16 @@ export struct MineTabPage {
 
         Text('切换账号')
           .fontSize(Tokens.fsFoot)
+          .minFontSize(10)
+          .maxFontSize(Tokens.fsFoot)
+          .maxFontScale(1.2)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.accent)
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .padding({ top: 9, bottom: 9 })
+          .padding({ left: 6, right: 6, top: 9, bottom: 9 })
           .borderRadius(Tokens.rMd)
           .backgroundColor(Tokens.accentSoft)
           .onClick(() => {
@@ -1680,11 +1748,14 @@ export struct MineTabPage {
       Row({ space: 10 }) {
         Text('进入个人空间')
           .fontSize(Tokens.fsBody)
+          .maxFontScale(1.22)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.accentInk)
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .padding({ top: 11, bottom: 11 })
+          .padding({ left: 8, right: 8, top: 11, bottom: 11 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.accent)
           .onClick(() => {
@@ -1694,11 +1765,14 @@ export struct MineTabPage {
 
         Text('退出登录')
           .fontSize(Tokens.fsBody)
+          .maxFontScale(1.22)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontWeight(FontWeight.Medium)
           .fontColor(Tokens.err)
           .textAlign(TextAlign.Center)
           .layoutWeight(0.75)
-          .padding({ top: 11, bottom: 11 })
+          .padding({ left: 8, right: 8, top: 11, bottom: 11 })
           .borderRadius(Tokens.rPill)
           .backgroundColor(Tokens.surface2)
           .onClick(() => {
@@ -1730,20 +1804,27 @@ export struct MineTabPage {
         Column({ space: 2 }) {
           Text('历史记录')
             .fontSize(Tokens.fsBody)
+            .maxFontScale(1.25)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 2 }) {
             Text(String(this.historyItems.length))
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
               .contentTransition(Motion.numTransitionIfPos(this.historyItems.length))
             Text('条')
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
           }
         }
         .alignItems(HorizontalAlign.Start)
+        .constraintSize({ minWidth: 0 })
         .layoutWeight(1)
       }
       .layoutWeight(1)
@@ -1752,6 +1833,7 @@ export struct MineTabPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1769,20 +1851,27 @@ export struct MineTabPage {
         Column({ space: 2 }) {
           Text('离线缓存')
             .fontSize(Tokens.fsBody)
+            .maxFontScale(1.25)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 2 }) {
             Text(String(this.offlineCount))
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
               .contentTransition(Motion.numTransitionIfPos(this.offlineCount))
             Text('个')
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
           }
         }
         .alignItems(HorizontalAlign.Start)
+        .constraintSize({ minWidth: 0 })
         .layoutWeight(1)
       }
       .layoutWeight(1)
@@ -1791,6 +1880,7 @@ export struct MineTabPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1808,20 +1898,27 @@ export struct MineTabPage {
         Column({ space: 2 }) {
           Text('AI 总结')
             .fontSize(Tokens.fsBody)
+            .maxFontScale(1.25)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 2 }) {
             Text(String(this.aiSummaryCount))
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
               .contentTransition(Motion.numTransitionIfPos(this.aiSummaryCount))
             Text('篇')
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
           }
         }
         .alignItems(HorizontalAlign.Start)
+        .constraintSize({ minWidth: 0 })
         .layoutWeight(1)
       }
       .layoutWeight(1)
@@ -1830,6 +1927,7 @@ export struct MineTabPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1847,20 +1945,27 @@ export struct MineTabPage {
         Column({ space: 2 }) {
           Text('视频笔记')
             .fontSize(Tokens.fsBody)
+            .maxFontScale(1.25)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 2 }) {
             Text(String(this.noteCount))
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
               .contentTransition(Motion.numTransitionIfPos(this.noteCount))
             Text('条')
               .fontSize(Tokens.fsCaption)
+              .maxFontScale(1.2)
               .fontColor(Tokens.dim2)
+              .maxLines(1)
           }
         }
         .alignItems(HorizontalAlign.Start)
+        .constraintSize({ minWidth: 0 })
         .layoutWeight(1)
       }
       .layoutWeight(1)
@@ -1869,11 +1974,66 @@ export struct MineTabPage {
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
         this.stack.pushPathByName('hub_notes', null);
       })
+    }
+  }
+
+  @Builder
+  bentoTileCompactContent(title: string, count: number, unit: string) {
+    if (this.shouldStackBentoTile()) {
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(Tokens.fsBody)
+          .minFontSize(11)
+          .maxFontSize(Tokens.fsBody)
+          .maxFontScale(1.25)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 2 }) {
+          Text(String(count))
+            .fontSize(Tokens.fsCaption)
+            .maxFontScale(1.2)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+            .contentTransition(Motion.numTransitionIfPos(count))
+          Text(unit)
+            .fontSize(Tokens.fsCaption)
+            .maxFontScale(1.2)
+            .fontColor(Tokens.dim2)
+            .maxLines(1)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .constraintSize({ minWidth: 0 })
+      .layoutWeight(1)
+    } else {
+      Text(title)
+        .fontSize(Tokens.fsBody)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Tokens.fg)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ minWidth: 0 })
+        .layoutWeight(1)
+      Row({ space: 2 }) {
+        Text(String(count))
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .maxLines(1)
+          .contentTransition(Motion.numTransitionIfPos(count))
+        Text(unit)
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .maxLines(1)
+      }
+      .flexShrink(0)
     }
   }
 
@@ -1888,27 +2048,17 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        Text('历史记录')
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        Blank()
-        Row({ space: 2 }) {
-          Text(String(this.historyItems.length))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(this.historyItems.length))
-          Text('条')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
+        this.bentoTileCompactContent('历史记录', this.historyItems.length, '条')
       }
       .layoutWeight(1)
-      .padding({ left: 13, right: 12, top: 15, bottom: 15 })
+      .padding(this.shouldStackBentoTile()
+        ? { left: 11, right: 10, top: 12, bottom: 12 }
+        : { left: 13, right: 12, top: 15, bottom: 15 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1923,27 +2073,17 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        Text('离线缓存')
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        Blank()
-        Row({ space: 2 }) {
-          Text(String(this.offlineCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(this.offlineCount))
-          Text('个')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
+        this.bentoTileCompactContent('离线缓存', this.offlineCount, '个')
       }
       .layoutWeight(1)
-      .padding({ left: 13, right: 12, top: 15, bottom: 15 })
+      .padding(this.shouldStackBentoTile()
+        ? { left: 11, right: 10, top: 12, bottom: 12 }
+        : { left: 13, right: 12, top: 15, bottom: 15 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1958,27 +2098,17 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        Text('AI 总结')
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        Blank()
-        Row({ space: 2 }) {
-          Text(String(this.aiSummaryCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(this.aiSummaryCount))
-          Text('篇')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
+        this.bentoTileCompactContent('AI 总结', this.aiSummaryCount, '篇')
       }
       .layoutWeight(1)
-      .padding({ left: 13, right: 12, top: 15, bottom: 15 })
+      .padding(this.shouldStackBentoTile()
+        ? { left: 11, right: 10, top: 12, bottom: 12 }
+        : { left: 13, right: 12, top: 15, bottom: 15 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -1993,27 +2123,17 @@ export struct MineTabPage {
           glyphSize: 25,
           slotSize: 27
         })
-        Text('视频笔记')
-          .fontSize(Tokens.fsBody)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Tokens.fg)
-        Blank()
-        Row({ space: 2 }) {
-          Text(String(this.noteCount))
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-            .contentTransition(Motion.numTransitionIfPos(this.noteCount))
-          Text('条')
-            .fontSize(Tokens.fsCaption)
-            .fontColor(Tokens.dim2)
-        }
+        this.bentoTileCompactContent('视频笔记', this.noteCount, '条')
       }
       .layoutWeight(1)
-      .padding({ left: 13, right: 12, top: 15, bottom: 15 })
+      .padding(this.shouldStackBentoTile()
+        ? { left: 11, right: 10, top: 12, bottom: 12 }
+        : { left: 13, right: 12, top: 15, bottom: 15 })
       .borderRadius(Tokens.rCard)
       .backgroundColor(Mat.cardBg(this.hdsOn))
       .border(Mat.cardBorder(this.hdsOn))
       .shadow(Mat.cardShadow(this.hdsOn))
+      .clip(true)
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
       .onClick(() => {
         Haptics.tap();
@@ -2052,52 +2172,70 @@ export struct MineTabPage {
               }
 
               Column({ space: 4 }) {
-                Row({ space: 6 }) {
+                Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                   Text(this.profile.isLogin ? this.profile.uname : '点击登录 B 站账号')
                     .fontSize(17)
+                    .maxFontScale(1.32)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(Tokens.fg)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '100%' })
+                    .margin({ right: 6, top: 1, bottom: 1 })
 
                   if (this.showVipBadge && this.profile.isLogin && this.profile.vipLabel !== '') {
                     Text(this.profile.vipLabel)
                       .fontSize(10)
+                      .maxFontScale(1.12)
                       .fontWeight(FontWeight.Medium)
                       .fontColor('#FFFFFF')
+                      .maxLines(1)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.gold)
+                      .margin({ right: 5, top: 1, bottom: 1 })
                   }
                   if (this.profile.isLogin && this.profile.level > 0) {
                     Text('LV' + this.profile.level)
                       .fontSize(10)
+                      .maxFontScale(1.12)
                       .fontWeight(FontWeight.Bold)
                       .fontColor('#FFFFFF')
+                      .maxLines(1)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .borderRadius(Tokens.rPill)
                       .backgroundColor(Tokens.levelBg)
+                      .margin({ top: 1, bottom: 1 })
                   }
                 }
-                .alignItems(VerticalAlign.Center)
+                .width('100%')
 
                 if (this.profile.isLogin) {
                   Text('关注 ' + this.profile.following + ' · 动态 ' + this.profile.dynamicCount + ' · 粉丝 ' + this.profile.follower)
                     .fontSize(Tokens.fsCaption)
+                    .maxFontScale(1.3)
                     .fontColor(Tokens.dim2)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
                 }
               }
               .alignItems(HorizontalAlign.Start)
+              .constraintSize({ minWidth: 0 })
               .layoutWeight(1)
 
               Row({ space: 2 }) {
                 Text(this.profile.isLogin ? '空间' : '登录')
                   .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.18)
+                  .maxLines(1)
                   .fontColor(Tokens.dim2)
                 SymbolGlyph($r('sys.symbol.chevron_right'))
                   .fontSize(13)
+                  .maxFontScale(1.15)
                   .fontColor([Tokens.dim2])
               }
+              .flexShrink(0)
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 12, bottom: 12 })
@@ -2105,6 +2243,7 @@ export struct MineTabPage {
             .backgroundColor(Mat.cardBg(this.hdsOn))
             .border(Mat.cardBorder(this.hdsOn))
             .shadow(Mat.cardShadow(this.hdsOn))
+            .clip(true)
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
             .onClick(() => {
               Haptics.tap();

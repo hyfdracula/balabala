@@ -250,9 +250,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_topbar_blur',
-    title: '顶部栏羽化模糊遮罩与搜索结果页沉浸效果',
+    title: '顶部栏羽化模糊遮罩、搜索结果页与主页光感',
     subtitle: '外观与显示 → 高级视觉与光感 → 顶栏与二级界面羽化模糊',
-    keywords: '顶部栏 顶栏 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 遮罩 搜索结果页 沉浸效果 搜索 二级界面 功耗',
+    keywords: '顶部栏 顶栏 羽化 羽化模糊 模糊 渐变模糊 渐变玻璃 玻璃遮罩 遮罩 搜索结果页 沉浸效果 搜索 二级界面 用户主页 账号主页 UP主主页 个人空间 实时反射 光感 功耗',
     group: '外观与显示',
     route: 'settings_advanced_visual',
     anchorId: 'blur',

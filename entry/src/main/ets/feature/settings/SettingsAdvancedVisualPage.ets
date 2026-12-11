@@ -71,6 +71,9 @@ export function countPowerVisualSwitches(cfg: AppSettings): number {
   if (cfg.searchResultImmersive) {
     n += 1;
   }
+  if (cfg.upSpaceImmersive) {
+    n += 1;
+  }
   if (cfg.playerControlsImmersive) {
     n += 1;
   }
@@ -304,6 +307,7 @@ export struct SettingsAdvancedVisualPage {
       c.topBarGlassMask = false;
       c.topBarGlassMaskMigratedV2 = true;
       c.searchResultImmersive = false;
+      c.upSpaceImmersive = false;
       c.playerControlsImmersive = false;
       c.playerPanelImmersive = false;
     });
@@ -756,7 +760,7 @@ export struct SettingsAdvancedVisualPage {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Tokens.fg)
                 Text('本页集中管理实时液态玻璃折射、顶部羽化模糊与高帧动效等影响功耗的视觉特性，当前已开 ' +
-                  countPowerVisualSwitches(this.cfg) + ' / 4 项可选进阶光感。')
+                  countPowerVisualSwitches(this.cfg) + ' / 5 项可选进阶光感。')
                   .fontSize(11.5)
                   .lineHeight(16.5)
                   .fontColor(Tokens.dim2)
@@ -898,6 +902,29 @@ export struct SettingsAdvancedVisualPage {
                 onChanged: (v: boolean) => {
                   this.save((c: AppSettings) => { c.searchResultImmersive = v; });
                   Toast.info(v ? '已开启搜索结果页沉浸效果（可能增加一定功耗）' : '已关闭搜索结果页沉浸效果');
+                }
+              })
+              SettingsDivider()
+              SettingsToggleRow({
+                icon: $r('sys.symbol.person_fill'),
+                title: '用户主页与账号主页光感效果',
+                subtitle: !this.dockGlowActive()
+                  ? '当前为经典实色皮肤，切回「沉浸光感」且非流畅档后生效（其强度与全局统一）'
+                  : '页内分类与筛选按钮应用光感材质，下滑吸顶时四项分类栏启用实时反射光感并叠加顶部羽化模糊，其强度与全局统一（默认关闭，开启增加渲染功耗）',
+                isOn: this.cfg.upSpaceImmersive,
+                entered: this.entered,
+                cardDelay: this.cardDelayOf('av_c_blur', 260),
+                onChanged: (v: boolean) => {
+                  this.save((c: AppSettings) => { c.upSpaceImmersive = v; });
+                  if (v) {
+                    if (!this.dockGlowActive()) {
+                      Toast.info('已开启主页光感效果（需切换沉浸光感皮肤生效）');
+                    } else {
+                      Toast.info('已开启主页光感效果（强度与全局统一）');
+                    }
+                  } else {
+                    Toast.ok('已关闭主页光感效果');
+                  }
                 }
               })
             }

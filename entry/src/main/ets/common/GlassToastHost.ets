@@ -12,6 +12,7 @@ export struct GlassToastHost {
   @StorageLink('glassToastKind') toastKind: string = 'info';
   @StorageLink('glassToastDur') toastDur: number = 1800;
   @StorageLink('bottomInset') bottomInset: number = 20;
+  @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('materialQuality') materialQuality: string = 'exquisite';
   @StorageLink('dockGlassStrength') glassStrength: number = GLASS_STRENGTH_DEFAULT;
@@ -74,17 +75,22 @@ export struct GlassToastHost {
         Row({ space: 8 }) {
           SymbolGlyph(this.glyphRes())
             .fontSize(17)
+            .maxFontScale(1.15)
             .fontColor([this.glyphColor()])
+            .flexShrink(0)
             .symbolEffect(Motion.bounceEffect(EffectDirection.UP), this.iconTick)
 
           Text(this.toastText)
             .fontSize(Tokens.fsBody)
+            .maxFontScale(1.22)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.fg)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ minWidth: 0 })
+            .flexShrink(1)
         }
-        .constraintSize({ maxWidth: 320 })
+        .constraintSize({ maxWidth: Math.max(220, Math.min(340, this.winWidthVp - 32)) })
         .padding({ left: 15, right: 17, top: 10, bottom: 10 })
         .borderRadius(Tokens.rPill)
         .backgroundColor(this.hdsOn ? Color.Transparent : Tokens.surface)

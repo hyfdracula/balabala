@@ -39,6 +39,8 @@ export struct PlayerCommentSortBarView {
       Row({ space: this.isCompactSplit ? 4 : 6 }) {
         Text('按热度')
           .fontSize(this.isCompactSplit ? 11 : 11.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(this.commentSortMode === 3 ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.commentSortMode === 3 ? Tokens.accent : Tokens.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
@@ -53,6 +55,8 @@ export struct PlayerCommentSortBarView {
           })
         Text('按时间')
           .fontSize(this.isCompactSplit ? 11 : 11.5)
+          .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(this.commentSortMode === 2 ? FontWeight.Bold : FontWeight.Normal)
           .fontColor(this.commentSortMode === 2 ? Tokens.accent : Tokens.dim2)
           .padding({ left: this.isCompactSplit ? 8 : 10, right: this.isCompactSplit ? 8 : 10, top: 4, bottom: 4 })
@@ -77,10 +81,12 @@ export struct PlayerCommentSortBarView {
             Row({ space: 3 }) {
               SymbolGlyph(this.videoCollapsed ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
                 .fontSize(this.isCompactSplit ? 11.5 : 12)
+                .maxFontScale(1.15)
                 .fontColor([(this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim])
               if (!this.isCompactSplit) {
                 Text(this.videoCollapsed ? '展开视频' : '收起视频')
                   .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
+                  .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor((this.videoCollapsed || this.isShortPanel) ? Tokens.accent : Tokens.dim)
                   .maxLines(1)
@@ -109,10 +115,12 @@ export struct PlayerCommentSortBarView {
             Row({ space: 3 }) {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(this.isCompactSplit ? 11.5 : 12)
+                .maxFontScale(1.15)
                 .fontColor([Tokens.accent])
               if (!this.isCompactSplit) {
                 Text('记笔记')
                   .fontSize((this.isCompactHeight || this.isShortPanel) ? 11 : 11.5)
+                  .maxFontScale(1.15)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Tokens.accent)
                   .maxLines(1)
@@ -140,9 +148,11 @@ export struct PlayerCommentSortBarView {
             Row({ space: 3 }) {
               SymbolGlyph($r('sys.symbol.square_and_pencil'))
                 .fontSize(11.5)
+                .maxFontScale(1.15)
                 .fontColor([Tokens.accent])
               Text('写评论')
                 .fontSize(11)
+                .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Tokens.accent)
                 .maxLines(1)

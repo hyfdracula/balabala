@@ -1547,6 +1547,8 @@ struct HomeFeedCanvas {
                     if (b.badge !== '') {
                       Text(b.badge)
                         .fontSize(10)
+                        .maxFontScale(1.15)
+                        .maxLines(1)
                         .fontWeight(FontWeight.Medium)
                         .fontColor('#FFFFFF')
                         .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -1554,18 +1556,23 @@ struct HomeFeedCanvas {
                         .backgroundColor(Tokens.accent)
                         .position({ right: 5, top: 5 })
                     }
-                    Row() {
+                    Row({ space: 4 }) {
                       Text(b.indexShow !== '' ? b.indexShow : b.desc)
                         .fontSize(10)
+                        .maxFontScale(1.15)
                         .fontColor('#F2FFFFFF')
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ minWidth: 0 })
                         .layoutWeight(1)
                       if (b.score !== '') {
                         Text(b.score)
                           .fontSize(11)
+                          .maxFontScale(1.15)
+                          .maxLines(1)
                           .fontWeight(FontWeight.Bold)
                           .fontColor('#FFB830')
+                          .flexShrink(0)
                       }
                     }
                     .width('100%')
@@ -1650,11 +1657,14 @@ struct HomeFeedCanvas {
                           if (isPortraitVideoCard(hero)) {
                             Text(this.storyAutoVertical ? '竖屏·Story' : '竖屏')
                               .fontSize(10)
+                              .maxFontScale(1.15)
+                              .maxLines(1)
                               .fontWeight(FontWeight.Medium)
                               .fontColor('#FFFFFF')
                               .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
                               .borderRadius(4)
                               .backgroundColor('#CCFB7299')
+                              .flexShrink(0)
                           }
                           Text(
                             hero.ownerName
@@ -1662,9 +1672,11 @@ struct HomeFeedCanvas {
                               + (!hero.isLive && hero.danmakuCount > 0 ? (' · ' + Format.count(hero.danmakuCount) + '弹幕') : '')
                           )
                             .fontSize(11.5)
+                            .maxFontScale(1.22)
                             .fontColor('#D9FFFFFF')
                             .maxLines(1)
                             .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .constraintSize({ minWidth: 0 })
                             .layoutWeight(1)
                           VideoCoverMoreButton({
                             item: hero,

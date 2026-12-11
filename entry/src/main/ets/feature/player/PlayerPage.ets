@@ -14174,6 +14174,7 @@ export struct PlayerPage {
         .flexShrink(0)
       Text(this.onlineTotal.trim() + '人在看')
         .fontSize(this.isWideFullscreenBar() ? 13 : (this.isFullscreen ? 12 : 10.5))
+        .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
         .maxLines(1)
@@ -14204,6 +14205,7 @@ export struct PlayerPage {
     Row({ space: 0 }) {
       Text(this.danmakuOn ? '弹' : '弹关')
         .fontSize(this.ctrlBotPillFont())
+        .maxFontScale(1.15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.danmakuOn
           ? Tokens.accent
@@ -14234,6 +14236,7 @@ export struct PlayerPage {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.gearshape'))
           .fontSize(this.ctrlTopGearIcon())
+          .maxFontScale(1.15)
           .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
       }
       .width(this.isWideFullscreenBar() ? 32 : 26)
@@ -14252,10 +14255,12 @@ export struct PlayerPage {
       Row({ space: 5 }) {
         SymbolGlyph($r('sys.symbol.message'))
           .fontSize(this.ctrlBotPillIcon())
+          .maxFontScale(1.15)
           .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
         if (this.stageW >= 540) {
           Text('发弹幕')
             .fontSize(this.ctrlBotPillFont())
+            .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
             .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
             .maxLines(1)
@@ -14295,6 +14300,7 @@ export struct PlayerPage {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph($r('sys.symbol.play_fill'))
         .fontSize(30)
+        .maxFontScale(1.15)
         .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#F2FFFFFF')])
     }
     .width(62)
@@ -14332,6 +14338,7 @@ export struct PlayerPage {
     Stack({ alignContent: Alignment.Center }) {
       SymbolGlyph(this.screenLocked ? $r('sys.symbol.lock_fill') : $r('sys.symbol.lock_open'))
         .fontSize(22)
+        .maxFontScale(1.15)
         .fontColor([this.screenLocked
           ? Tokens.accent
           : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
@@ -14372,6 +14379,7 @@ export struct PlayerPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(this.ctrlTopBackIcon())
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
         }
         .id('player_back_btn')
@@ -14394,6 +14402,7 @@ export struct PlayerPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.house'))
               .fontSize(16)
+              .maxFontScale(1.15)
               .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
           }
           .id('player_back_home_btn')
@@ -14418,6 +14427,7 @@ export struct PlayerPage {
             ? this.resolvedLiveRoomTitle()
             : (this.detail !== null ? this.detail.title : this.param.title))
             .fontSize(this.ctrlTopTitleFont())
+            .maxFontScale(1.18)
             .fontWeight(this.isFullscreen ? FontWeight.Bold : FontWeight.Medium)
             .fontColor('#FFFFFF')
             .maxLines(1)
@@ -14436,11 +14446,13 @@ export struct PlayerPage {
               } else {
                 SymbolGlyph($r('sys.symbol.person_fill'))
                   .fontSize(13)
+                  .maxFontScale(1.15)
                   .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
                   .flexShrink(0)
               }
               Text(PrefsStore.formatUpName(this.resolvedLiveAnchorMid(), this.resolvedLiveAnchorName()))
                 .fontSize(this.ctrlTopPillFont())
+                .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
                 .maxLines(1)
@@ -14448,6 +14460,7 @@ export struct PlayerPage {
                 .constraintSize({ minWidth: 0, maxWidth: this.isWideFullscreenBar() ? 140 : 96 })
               SymbolGlyph($r('sys.symbol.chevron_right'))
                 .fontSize(11)
+                .maxFontScale(1.15)
                 .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#CCFFFFFF')])
                 .flexShrink(0)
             }
@@ -14480,6 +14493,7 @@ export struct PlayerPage {
         if (!this.isCleanControlBar() && this.showWideFullscreenPills() && this.param.isLive !== true && this.danmakus.length > 0) {
           Text(Format.count(this.danmakus.length) + ' 弹幕')
             .fontSize(13)
+            .maxFontScale(1.15)
             .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
             .maxLines(1)
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
@@ -14499,6 +14513,7 @@ export struct PlayerPage {
         if (this.param.isLive !== true && this.isPortraitVideo() && !this.isFullscreen) {
           Text('竖屏刷')
             .fontSize(11)
+            .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
             .fontColor(Tokens.accent)
             .maxLines(1)
@@ -14520,6 +14535,7 @@ export struct PlayerPage {
           Row({ space: 0 }) {
             Text(this.danmakuOn ? '弹' : '弹关')
               .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.danmakuOn
                 ? Tokens.accent
@@ -14548,6 +14564,7 @@ export struct PlayerPage {
             Stack({ alignContent: Alignment.Center }) {
               SymbolGlyph($r('sys.symbol.gearshape'))
                 .fontSize(this.ctrlTopGearIcon())
+                .maxFontScale(1.15)
                 .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
             }
             .width(this.ctrlTopGearSize())
@@ -14572,6 +14589,7 @@ export struct PlayerPage {
           if (!this.isCleanTitleBarMode()) {
             Text(this.liveQualityBadgeText())
               .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
               .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
               .maxLines(1)
@@ -14592,6 +14610,7 @@ export struct PlayerPage {
           if (this.isVrVideo || this.vrModeActive) {
             Text('360°')
               .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
               .fontWeight(this.vrModeActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
               .fontColor(this.vrModeActive
                 ? '#FFFFFF'
@@ -14615,6 +14634,7 @@ export struct PlayerPage {
           if (!this.isCleanTitleBarMode()) {
             Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
               .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
               .fontWeight(this.isHdrActive ? FontWeight.Bold : (this.isFullscreen ? FontWeight.Medium : FontWeight.Normal))
               .fontColor(this.isHdrActive
                 ? '#FFD666'
@@ -14640,6 +14660,7 @@ export struct PlayerPage {
 
             Text(formatSpeedBadgeText(this.playbackSpeed))
               .fontSize(this.ctrlTopPillFont())
+              .maxFontScale(1.15)
               .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
               .maxLines(1)
@@ -14664,6 +14685,7 @@ export struct PlayerPage {
             if (this.showWideFullscreenPills() && !this.vrModeActive) {
               Text(this.aspectLabel())
                 .fontSize(this.ctrlTopPillFont())
+                .maxFontScale(1.15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
                 .maxLines(1)
@@ -14687,6 +14709,7 @@ export struct PlayerPage {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.TV_tv'))
               .fontSize(this.isWideFullscreenBar() ? 20 : (this.isFullscreen ? 17 : (this.stageW < 360 ? 14 : 15)))
+              .maxFontScale(1.15)
               .fontColor([this.castState.protocol !== 'none'
                 ? Tokens.accent
                 : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
@@ -14711,6 +14734,7 @@ export struct PlayerPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
             .fontSize(this.isWideFullscreenBar() ? 21 : (this.isFullscreen ? 18 : (this.stageW < 360 ? 15 : 16)))
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
         }
         .id('player_more_btn')
@@ -14927,10 +14951,12 @@ export struct PlayerPage {
     Row({ space: 6 }) {
       SymbolGlyph($r('sys.symbol.message'))
         .fontSize(this.ctrlBotPillIcon())
+        .maxFontScale(1.15)
         .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
       if (this.stageW >= 520) {
         Text('发弹幕')
           .fontSize(this.ctrlBotPillFont())
+          .maxFontScale(1.15)
           .fontWeight(FontWeight.Medium)
           .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
           .maxLines(1)
@@ -14969,6 +14995,7 @@ export struct PlayerPage {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
           .fontSize(this.ctrlBotPlayIcon())
+          .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
       }
       .width(this.ctrlBotPlaySize())
@@ -14984,6 +15011,7 @@ export struct PlayerPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.backward_end_fill'))
             .fontSize(this.ctrlBotEpIcon())
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
             .opacity(this.hasPrevPartOrEp() ? 1 : 0.36)
         }
@@ -15004,6 +15032,7 @@ export struct PlayerPage {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.forward_end_fill'))
             .fontSize(this.ctrlBotEpIcon())
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
             .opacity(this.hasNextPartOrEp() ? 1 : 0.36)
         }
@@ -15034,9 +15063,11 @@ export struct PlayerPage {
         Row({ space: this.isFullscreen ? 5 : 4 }) {
           SymbolGlyph($r('sys.symbol.rectangle_stack'))
             .fontSize(this.ctrlBotPillIcon())
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
           Text(this.episodePickerBadgeText())
             .fontSize(this.ctrlBotPillFont())
+            .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
             .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
             .maxLines(1)
@@ -15060,6 +15091,7 @@ export struct PlayerPage {
           Text(this.audioOnlyMode ? '音频' : qualityBadgeText(this.currentQuality))
             .id('player_fs_quality_btn')
             .fontSize(this.ctrlBotPillFont())
+            .maxFontScale(1.15)
             .fontWeight(this.isHdrActive || this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.isHdrActive
               ? '#FFD666'
@@ -15098,6 +15130,7 @@ export struct PlayerPage {
         Text(formatSpeedBadgeText(this.playbackSpeed))
           .id('player_fs_speed_btn')
           .fontSize(this.ctrlBotPillFont())
+          .maxFontScale(1.15)
           .fontWeight(Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed' ? FontWeight.Bold : FontWeight.Medium)
           .fontColor((Math.abs(this.playbackSpeed - 1.0) > 0.01 || this.fsFloatingPanel === 'speed')
             ? Tokens.accent
@@ -15134,6 +15167,7 @@ export struct PlayerPage {
           Text('字幕')
             .id('player_fs_subtitle_btn')
             .fontSize(this.ctrlBotPillFont())
+            .maxFontScale(1.15)
             .fontWeight((this.subtitleOn && this.subtitleTracks.length > 0) || this.fsFloatingPanel === 'subtitle'
               ? FontWeight.Bold
               : FontWeight.Medium)
@@ -15180,6 +15214,7 @@ export struct PlayerPage {
           ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
           : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
           .fontSize(this.ctrlBotFsIcon())
+          .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
       }
       .id('player_fs_toggle_btn')
@@ -15217,6 +15252,7 @@ export struct PlayerPage {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
           .fontSize(this.ctrlBotPlayIcon())
+          .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
       }
       .width(this.ctrlBotPlaySize())
@@ -15230,6 +15266,7 @@ export struct PlayerPage {
 
       Text('直播中')
         .fontSize(this.isFullscreen ? 14 : 11.5)
+        .maxFontScale(1.15)
         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
         .fontColor('#FFFFFF')
         .maxLines(1)
@@ -15240,6 +15277,7 @@ export struct PlayerPage {
 
       Text('刷新')
         .fontSize(this.isFullscreen ? 14 : 11)
+        .maxFontScale(1.15)
         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
         .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
         .maxLines(1)
@@ -15266,9 +15304,11 @@ export struct PlayerPage {
         Row({ space: 6 }) {
           SymbolGlyph($r('sys.symbol.message'))
             .fontSize(this.ctrlBotPillIcon())
+            .maxFontScale(1.15)
             .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF')])
           Text('发弹幕')
             .fontSize(this.ctrlBotPillFont())
+            .maxFontScale(1.15)
             .fontWeight(FontWeight.Medium)
             .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#E6FFFFFF'))
             .maxLines(1)
@@ -15292,6 +15332,7 @@ export struct PlayerPage {
       if (this.isCleanTitleBarMode()) {
         Text(this.liveQualityBadgeText())
           .fontSize(this.ctrlBotPillFont())
+          .maxFontScale(1.15)
           .fontWeight(this.fsFloatingPanel === 'quality' ? FontWeight.Bold : FontWeight.Medium)
           .fontColor(this.fsFloatingPanel === 'quality'
             ? Tokens.accent
@@ -15324,6 +15365,7 @@ export struct PlayerPage {
           ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
           : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
           .fontSize(this.ctrlBotFsIcon())
+          .maxFontScale(1.15)
           .fontColor(['#FFFFFF'])
       }
       .id('player_fs_toggle_btn_live')
@@ -15360,9 +15402,12 @@ export struct PlayerPage {
     Row({ space: 5 }) {
       SymbolGlyph($r('sys.symbol.arrow_clockwise'))
         .fontSize(12)
+        .maxFontScale(1.15)
         .fontColor([Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
       Text(formatVideoScale(this.videoScale) + ' · 还原')
         .fontSize(11.5)
+        .maxFontScale(1.15)
+        .maxLines(1)
         .fontWeight(FontWeight.Medium)
         .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
     }
@@ -15405,6 +15450,7 @@ export struct PlayerPage {
           ? (this.longPressUnlockArmed ? $r('sys.symbol.lock_open') : $r('sys.symbol.lock_fill'))
           : $r('sys.symbol.forward_end_fill'))
           .fontSize(14)
+          .maxFontScale(1.15)
           .fontColor([this.longPressUnlockArmed || this.longPressLockArmed
             ? Tokens.accent
             : Mat.videoCtrlIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF')])
@@ -15416,6 +15462,8 @@ export struct PlayerPage {
             ? ('松手锁定 ' + this.playbackSpeed + 'x')
             : (this.playbackSpeed + 'x')))
           .fontSize(Tokens.fsCaption)
+          .maxFontScale(1.15)
+          .maxLines(1)
           .fontWeight(FontWeight.Medium)
           .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
       }
@@ -15424,6 +15472,8 @@ export struct PlayerPage {
           ForEach(LONG_SLIDE_SPEEDS, (sp: number) => {
             Text(sp + 'x')
               .fontSize(10.5)
+              .maxFontScale(1.15)
+              .maxLines(1)
               .fontWeight(this.playbackSpeed === sp ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.playbackSpeed === sp
                 ? Tokens.accent
@@ -16194,12 +16244,14 @@ export struct PlayerPage {
                   .backgroundColor(Tokens.accent)
                 Text('简介')
                   .fontSize(Tokens.fsCaption)
+                  .maxFontScale(1.15)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                   .maxLines(1)
                 if (PrefsStore.settings().showRelatedVideos && this.related.length > 0 && !this.isCompactDualLeft()) {
                   Text('· 推荐')
                     .fontSize(11)
+                    .maxFontScale(1.15)
                     .fontColor(Tokens.dim2)
                     .maxLines(1)
                 }
@@ -16243,6 +16295,7 @@ export struct PlayerPage {
                 })
               }
               .layoutWeight(1)
+              .constraintSize({ minWidth: 0 })
               .hitTestBehavior(HitTestMode.Transparent)
 
               Row({ space: 6 }) {
@@ -16252,6 +16305,7 @@ export struct PlayerPage {
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                       .fontSize(17)
+                      .maxFontScale(1.15)
                       .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   }
                 }
@@ -16272,10 +16326,12 @@ export struct PlayerPage {
                 Row({ space: 4 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
+                    .maxFontScale(1.15)
                     .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   if (this.showDualRightDanmakuLabel()) {
                     Text('发弹幕')
                       .fontSize(Tokens.fsCaption)
+                      .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                       .maxLines(1)
@@ -16327,6 +16383,7 @@ export struct PlayerPage {
               })
             }
             .layoutWeight(1)
+            .constraintSize({ minWidth: 0 })
             .hitTestBehavior(HitTestMode.Transparent)
 
             if (this.param.isLive !== true) {
@@ -16337,6 +16394,7 @@ export struct PlayerPage {
                   } else {
                     SymbolGlyph($r('sys.symbol.arrow_down_circle'))
                       .fontSize(17)
+                      .maxFontScale(1.15)
                       .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   }
                 }
@@ -16357,10 +16415,12 @@ export struct PlayerPage {
                 Row({ space: 4 }) {
                   SymbolGlyph($r('sys.symbol.message'))
                     .fontSize(14)
+                    .maxFontScale(1.15)
                     .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                   if (!this.shouldCollapseSinglePanelDanmakuLabel()) {
                     Text('发弹幕')
                       .fontSize(Tokens.fsCaption)
+                      .maxFontScale(1.15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                       .maxLines(1)
@@ -16426,12 +16486,14 @@ export struct PlayerPage {
                     Row({ space: 4 }) {
                       SymbolGlyph(this.isVideoCollapsedActive() ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_up'))
                         .fontSize(13)
+                        .maxFontScale(1.15)
                         .fontColor([this.isVideoCollapsedActive()
                           ? Tokens.accent
                           : Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
                         Text(this.isVideoCollapsedActive() ? '展开视频' : '收起视频')
                           .fontSize(Tokens.fsCaption)
+                          .maxFontScale(1.15)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(this.isVideoCollapsedActive()
                             ? Tokens.accent
@@ -16464,10 +16526,12 @@ export struct PlayerPage {
                     Row({ space: 4 }) {
                       SymbolGlyph($r('sys.symbol.square_and_pencil'))
                         .fontSize(13.5)
+                        .maxFontScale(1.15)
                         .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       if (!(this.isBottomDualColumnPanel() ? this.isCompactDualRight() : this.isCompactSplitPanel())) {
                         Text('记笔记')
                           .fontSize(Tokens.fsCaption)
+                          .maxFontScale(1.15)
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                           .maxLines(1)
@@ -16497,9 +16561,11 @@ export struct PlayerPage {
                     Row({ space: 3 }) {
                       SymbolGlyph($r('sys.symbol.square_and_pencil'))
                         .fontSize(12)
+                        .maxFontScale(1.15)
                         .fontColor([Mat.floatingIcon(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength)])
                       Text('写评论')
                         .fontSize(11.5)
+                        .maxFontScale(1.15)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                         .maxLines(1)
@@ -16560,6 +16626,7 @@ export struct PlayerPage {
                 Row() {
                   Text('重新总结')
                     .fontSize(Tokens.fsCaption)
+                    .maxFontScale(1.15)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Mat.floatingFg(this.hdsOn, true, this.themeDark, this.materialQuality, this.glassStrength))
                     .maxLines(1)
@@ -19114,6 +19181,7 @@ export struct PlayerPage {
                     Row({ space: this.isFullscreen ? 10 : 8 }) {
                       Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
                         .fontSize(this.ctrlBotTimeFont())
+                        .maxFontScale(1.15)
                         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
@@ -19176,6 +19244,7 @@ export struct PlayerPage {
 
                       Text(Format.durationMs(this.durationMs))
                         .fontSize(this.ctrlBotTimeFont())
+                        .maxFontScale(1.15)
                         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#CCFFFFFF')
                         .maxLines(1)
@@ -19252,6 +19321,7 @@ export struct PlayerPage {
                     Stack({ alignContent: Alignment.Center }) {
                       SymbolGlyph(this.isPlaying ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
                         .fontSize(this.ctrlBotPlayIcon())
+                        .maxFontScale(1.15)
                         .fontColor(['#FFFFFF'])
                     }
                     .width(this.ctrlBotPlaySize())
@@ -19299,6 +19369,7 @@ export struct PlayerPage {
                     if (!this.hidePlayerProgressBar) {
                       Text(Format.durationMs(this.isDraggingSlider ? this.dragPreviewMs : this.currentMs))
                         .fontSize(this.ctrlBotTimeFont())
+                        .maxFontScale(1.15)
                         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#FFFFFF')
                         .maxLines(1)
@@ -19362,6 +19433,7 @@ export struct PlayerPage {
 
                       Text(Format.durationMs(this.durationMs))
                         .fontSize(this.ctrlBotTimeFont())
+                        .maxFontScale(1.15)
                         .fontWeight(this.isFullscreen ? FontWeight.Medium : FontWeight.Normal)
                         .fontColor('#CCFFFFFF')
                         .maxLines(1)
@@ -19375,6 +19447,7 @@ export struct PlayerPage {
                         ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
                         : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
                         .fontSize(this.ctrlBotFsIcon())
+                        .maxFontScale(1.15)
                         .fontColor(['#FFFFFF'])
                     }
                     .id('player_fs_toggle_btn_classic')
