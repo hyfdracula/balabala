@@ -320,6 +320,7 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultExpandDesc: boolean; // 默认展开视频简介
   showRelatedVideos: boolean; // 视频页显示相关推荐
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
+  fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏显示系统时间，默认关闭保持现有界面）
   showOnlineWatching: boolean; // 显示同时在看人数
   extendControlsDuration: boolean; // 延长播放控件显示时间（12s）
   defaultPlaybackSpeed: number; // 0.5 | 0.75 | 1.0 | 1.25 | 1.5 | 2.0
@@ -625,6 +626,7 @@ export function defaultAppSettings(): AppSettings {
     defaultExpandDesc: false,
     showRelatedVideos: true,
     showFullscreenLockBtn: true,
+    fullscreenClockMode: 'off',
     showOnlineWatching: true,
     extendControlsDuration: false,
     defaultPlaybackSpeed: 1.0,
@@ -1600,6 +1602,10 @@ export class PrefsStore {
         out.defaultExpandDesc = mergeBool('defaultExpandDesc', def.defaultExpandDesc);
         out.showRelatedVideos = mergeBool('showRelatedVideos', def.showRelatedVideos);
         out.showFullscreenLockBtn = mergeBool('showFullscreenLockBtn', def.showFullscreenLockBtn);
+        const rawFsClockMode: string = mergeStr('fullscreenClockMode', def.fullscreenClockMode);
+        out.fullscreenClockMode = (rawFsClockMode === 'controls_only' || rawFsClockMode === 'always')
+          ? rawFsClockMode
+          : 'off';
         out.showOnlineWatching = mergeBool('showOnlineWatching', def.showOnlineWatching);
         out.extendControlsDuration = mergeBool('extendControlsDuration', def.extendControlsDuration);
         out.defaultPlaybackSpeed = mergeNum('defaultPlaybackSpeed', def.defaultPlaybackSpeed);
@@ -2186,6 +2192,9 @@ export class PrefsStore {
     if (next.speedLockUnlockMode !== 'slide_up' && next.speedLockUnlockMode !== 'slide_down') {
       next.speedLockUnlockMode = 'long_press';
     }
+    if (next.fullscreenClockMode !== 'controls_only' && next.fullscreenClockMode !== 'always') {
+      next.fullscreenClockMode = 'off';
+    }
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.sponsorBlockServer = normalizeSponsorServer(next.sponsorBlockServer);
     next.sponsorUserId = next.sponsorUserId.trim();
@@ -2276,6 +2285,10 @@ export class PrefsStore {
     AppStorage.setOrCreate('hidePlayerProgressBar', cfg.hidePlayerProgressBar);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
+    AppStorage.setOrCreate(
+      'fullscreenClockMode',
+      (cfg.fullscreenClockMode === 'controls_only' || cfg.fullscreenClockMode === 'always') ? cfg.fullscreenClockMode : 'off'
+    );
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);

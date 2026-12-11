@@ -147,6 +147,7 @@ import {
   formatVideoScale,
   loopModeLabel,
   MAX_VIDEO_HISTORY_DEPTH,
+  normalizeFullscreenClockMode,
   pickNextIndex,
   PlayerHistoryEntry,
   resolveAutoRotateMode,
@@ -233,6 +234,7 @@ export struct PlayerPage {
   @StorageLink('screenCornerBL') screenCornerBL: number = SafeArea.getBottomCornerRadiusVp(true);
   @StorageLink('screenCornerBR') screenCornerBR: number = SafeArea.getBottomCornerRadiusVp(false);
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
+  @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -397,7 +399,8 @@ export struct PlayerPage {
   private lastFoldState: string = 'folded';
   private pendingFoldModeReconcile: boolean = false;
   private foldTransitionSuppressUntil: number = 0;
-  @State private screenLocked: boolean = false;
+  @State @Watch('onScreenLockedChange') private screenLocked: boolean = false;
+  @State private fsSystemTimeText: string = '';
   @State @Watch('onKeepScreenOnDepChange') private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
   @State private autoRotateMode: string = 'system'; // 'off' | 'system' | 'gravity'
@@ -851,6 +854,7 @@ export struct PlayerPage {
   private resumeOnNavReturn: boolean = false;
   private reopenSubSheetOnReturn: boolean = false;
   private reopenSubSheetTimer: number = -1;
+  private fsClockTimer: number = -1;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
@@ -1733,6 +1737,7 @@ export struct PlayerPage {
     this.panelWinW = this.winWidthVp > 100 ? this.winWidthVp : 390;
     this.panelWinH = this.winHeightVp > 100 ? this.winHeightVp : 844;
     this.syncPlayerBottomFabState(true);
+    this.syncFsClockTimer(true);
 
     // 兼容仅传 aid（如 App 端推荐卡片）场景，自动换算为 BV 号，杜绝首页视频黑屏不播
     this.currentBvid = this.param.bvid !== ''
@@ -2116,6 +2121,7 @@ export struct PlayerPage {
     }
     this.clearHideTimer();
     this.clearSleepTimer();
+    this.clearFsClockTimer();
     this.clearPendingSecondaryLoads();
     this.videoHistoryStack = [];
     this.videoHistoryDepth = 0;
@@ -5066,6 +5072,109 @@ export struct PlayerPage {
     }
   }
 
+  private normalizeFsClockMode(): string {
+    return normalizeFullscreenClockMode(this.fullscreenClockMode);
+  }
+
+  private formatNowClockText(): string {
+    const d: Date = new Date();
+    const hh: number = d.getHours();
+    const mm: number = d.getMinutes();
+    return (hh < 10 ? ('0' + hh) : String(hh)) + ':' + (mm < 10 ? ('0' + mm) : String(mm));
+  }
+
+  private shouldShowFsClockInTopBar(): boolean {
+    return this.isFullscreen && this.normalizeFsClockMode() !== 'off';
+  }
+
+  private showFsClockInlineInTopBar(): boolean {
+    return this.shouldShowFsClockInTopBar() && (this.isCleanTitleBarMode() || this.isWideFullscreenBar());
+  }
+
+  private showFsClockInSecondRow(): boolean {
+    return this.shouldShowFsClockInTopBar() && !this.showFsClockInlineInTopBar() && this.pickedDanmaku === null;
+  }
+
+  private shouldShowFsClockFloating(): boolean {
+    return this.isFullscreen &&
+      this.normalizeFsClockMode() === 'always' &&
+      (!this.controlsVisible || this.screenLocked) &&
+      !this.isVideoCollapsedActive() &&
+      this.pickedDanmaku === null &&
+      !this.heroActive &&
+      !this.heroPopFrozen;
+  }
+
+  private clearFsClockTimer(): void {
+    if (this.fsClockTimer >= 0) {
+      clearTimeout(this.fsClockTimer);
+      this.fsClockTimer = -1;
+    }
+  }
+
+  private shouldRunFsClockTimer(): boolean {
+    const mode: string = this.normalizeFsClockMode();
+    if (mode === 'off' || !this.isFullscreen || this.pageDisposed || !this.pageActive || this.appBackgrounded) {
+      return false;
+    }
+    if (mode === 'always') {
+      return true;
+    }
+    return this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive();
+  }
+
+  private syncFsClockTimer(refreshNow: boolean): void {
+    const mode: string = this.normalizeFsClockMode();
+    if (mode === 'off' || !this.isFullscreen) {
+      this.clearFsClockTimer();
+      return;
+    }
+    if (refreshNow || this.fsSystemTimeText === '') {
+      const nextText: string = this.formatNowClockText();
+      if (this.fsSystemTimeText !== nextText) {
+        this.fsSystemTimeText = nextText;
+      }
+    }
+    if (!this.shouldRunFsClockTimer()) {
+      this.clearFsClockTimer();
+      return;
+    }
+    this.clearFsClockTimer();
+    const nowMs: number = Date.now();
+    const delayMs: number = Math.max(120, 60000 - (nowMs % 60000) + 50);
+    this.fsClockTimer = setTimeout(() => {
+      this.fsClockTimer = -1;
+      this.syncFsClockTimer(true);
+    }, delayMs);
+  }
+
+  private onFullscreenClockModeChange(): void {
+    this.syncFsClockTimer(true);
+  }
+
+  private onScreenLockedChange(): void {
+    this.syncFsClockTimer(this.screenLocked && this.normalizeFsClockMode() === 'always');
+  }
+
+  private setFullscreenClockMode(mode: string): void {
+    const normalized: string = normalizeFullscreenClockMode(mode);
+    if (normalized === this.normalizeFsClockMode()) {
+      return;
+    }
+    Haptics.tick();
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.fullscreenClockMode = normalized;
+    PrefsStore.saveSettings(cfg);
+    this.syncFsClockTimer(true);
+    if (normalized === 'always') {
+      Toast.ok('已开启全屏常驻显示系统时间');
+    } else if (normalized === 'controls_only') {
+      Toast.ok('已开启全屏控制栏显示系统时间');
+    } else {
+      Toast.ok('已关闭全屏系统时间显示');
+    }
+  }
+
   private clearSleepTimer(): void {
     if (this.sleepInterval >= 0) {
       clearInterval(this.sleepInterval);
@@ -5229,6 +5338,7 @@ export struct PlayerPage {
   private onFullscreenStateChange(): void {
     this.syncKeepScreenOnState(false);
     this.syncPlayerBottomFabState(false);
+    this.syncFsClockTimer(true);
   }
 
   private syncPanelViewportIfVisible(): void {
@@ -5315,6 +5425,7 @@ export struct PlayerPage {
     this.syncKeepScreenOnState(true);
     this.syncGravitySensorWatch();
     this.syncAutoSystemPiP();
+    this.syncFsClockTimer(true);
   }
 
   private syncAiCommentGuardFromPrefs(): void {
@@ -7376,6 +7487,7 @@ export struct PlayerPage {
     } else {
       this.clearHideTimer();
     }
+    this.syncFsClockTimer(this.controlsVisible);
   }
 
   private ensureAutoHideArmedIfNeeded(): void {
@@ -13961,6 +14073,7 @@ export struct PlayerPage {
       autoRotateLargeScreenFs: this.autoRotateLargeScreenFs,
       autoRotateReturnComments: this.autoRotateReturnComments,
       progressBarMode: this.currentProgressBarMode(),
+      fullscreenClockMode: this.normalizeFsClockMode(),
       playLoopMode: this.playLoopMode,
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
@@ -14108,6 +14221,9 @@ export struct PlayerPage {
       onSetProgressBarMode: (pm: string) => {
         this.setProgressBarMode(pm);
       },
+      onSetFullscreenClockMode: (cm: string) => {
+        this.setFullscreenClockMode(cm);
+      },
       onSetLoopMode: (lm: string) => {
         this.setLoopMode(lm);
       },
@@ -14152,7 +14268,8 @@ export struct PlayerPage {
     const padTop: number = this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 10 : 4);
     const padBot: number = this.isFullscreen ? 14 : 10;
     const row1H: number = Math.max(this.ctrlTopBackSize(), this.ctrlTopActionSize()) + 4;
-    const hasOnlineRow: boolean = this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null;
+    const hasOnlineRow: boolean = (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) ||
+      this.showFsClockInSecondRow();
     const onlineRowH: number = hasOnlineRow ? ((this.isFullscreen ? 6 : 4) + (this.isWideFullscreenBar() ? 30 : 24)) : 0;
     const hasVrRow: boolean = this.vrModeActive && !this.audioOnlyMode;
     const vrRowH: number = hasVrRow ? ((this.isFullscreen ? 6 : 4) + (this.isFullscreen ? 36 : 30)) : 0;
@@ -14161,6 +14278,65 @@ export struct PlayerPage {
 
   private playerBottomRow2HostHeight(): number {
     return Math.max(this.ctrlBotPlaySize(), this.ctrlBotFsSize()) + 12;
+  }
+
+  @Builder
+  fsClockTopBarPill(inScope: boolean = false) {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.clock'))
+        .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+        .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#D9FFFFFF')])
+        .flexShrink(0)
+      Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText())
+        .fontSize(this.ctrlTopPillFont())
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+        .maxLines(1)
+    }
+    .id('player_fs_clock_topbar')
+    .accessibilityText('当前系统时间 ' + (this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText()))
+    .padding({
+      left: this.isWideFullscreenBar() ? 10 : 8,
+      right: this.isWideFullscreenBar() ? 10 : 8,
+      top: this.ctrlTopPillPadV(),
+      bottom: this.ctrlTopPillPadV()
+    })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#55000000'))
+    .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .border(Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+    .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), false, inScope, this.themeDark, this.materialQuality))
+    .alignItems(VerticalAlign.Center)
+    .flexShrink(0)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  fsClockFloatingBadge() {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.clock'))
+        .fontSize(this.isWideFullscreenBar() ? 12 : 11)
+        .fontColor(['#D9FFFFFF'])
+        .flexShrink(0)
+      Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText())
+        .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#F2FFFFFF')
+        .maxLines(1)
+    }
+    .id('player_fs_clock_floating')
+    .accessibilityText('当前系统时间 ' + (this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText()))
+    .padding({
+      left: this.isWideFullscreenBar() ? 9 : 7.5,
+      right: this.isWideFullscreenBar() ? 9 : 7.5,
+      top: this.isWideFullscreenBar() ? 4 : 3,
+      bottom: this.isWideFullscreenBar() ? 4 : 3
+    })
+    .borderRadius(Tokens.rPill)
+    .backgroundColor('#59000000')
+    .border({ width: 0.5, color: '#24FFFFFF' })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -14730,6 +14906,11 @@ export struct PlayerPage {
           })
         }
 
+        // 全屏系统时间胶囊（默认关闭；开启后在顶栏「更多」左侧显示，窄屏经典顶栏自动回落至第二行避免挤压）
+        if (this.showFsClockInlineInTopBar()) {
+          this.fsClockTopBarPill(inScope)
+        }
+
         // 播放器「更多工具箱」
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
@@ -14757,10 +14938,20 @@ export struct PlayerPage {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) {
-        Row() {
-          this.onlineWatchingPill(false, inScope)
+      if ((this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) ||
+        this.showFsClockInSecondRow()) {
+        Row({ space: 6 }) {
+          if (this.shouldShowOnlineWatching() && !this.showOnlinePillInlineInTopBar() && this.pickedDanmaku === null) {
+            this.onlineWatchingPill(false, inScope)
+          }
+          if (this.showFsClockInSecondRow()) {
+            Blank()
+            this.fsClockTopBarPill(inScope)
+          }
         }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
         .padding({
           left: this.isCleanTitleBarMode()
             ? (this.ctrlTopBackSize() + (this.shouldShowHomeButton() ? 38 : 0) + (this.isWideFullscreenBar() ? 10 : 6))
@@ -19079,6 +19270,21 @@ export struct PlayerPage {
             .hitTestBehavior(HitTestMode.None)
           }
 
+          // 全屏常驻系统时间微胶囊（仅「全屏常驻」模式在隐藏控条或锁屏态于右上角安全区轻透显示，穿透全部手势）
+          if (this.shouldShowFsClockFloating()) {
+            Row() {
+              Blank()
+              this.fsClockFloatingBadge()
+            }
+            .width('100%')
+            .padding({
+              top: this.topOverlaySafePad() + (this.isLandscapeFullscreen() ? 10 : 6),
+              right: this.isLandscapeFullscreen() ? 22 : 12
+            })
+            .position({ x: 0, y: 0 })
+            .hitTestBehavior(HitTestMode.None)
+          }
+
           // 顶部与底部播放控制条（锁屏或评论收起为顶栏时隐藏以免误触）
           if (this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive()) {
             Column() {
@@ -20360,6 +20566,7 @@ export struct PlayerPage {
         this.deferredPostPushShownSync = true;
         this.registerPlayerShortcuts();
         this.ensureAutoHideArmedIfNeeded();
+        this.syncFsClockTimer(true);
         return;
       }
       this.initialOnShownCompleted = true;
@@ -20490,6 +20697,7 @@ export struct PlayerPage {
         }
       }
       this.ensureAutoHideArmedIfNeeded();
+      this.syncFsClockTimer(true);
     })
     .onHidden((reason?: VisibilityChangeReason) => {
       if (reason !== VisibilityChangeReason.CONTENT_COVER) {
@@ -20511,6 +20719,7 @@ export struct PlayerPage {
       if (isAppBackground) {
         // 应用退至后台或息屏：区分「后台播放/听视频模式」与「站内路由跳转」，禁止误调用 silenceAndPauseNow
         this.appBackgrounded = true;
+        this.clearFsClockTimer();
         SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
         SafeArea.stopGravityRotationWatch(this.playerOrientToken);
         if (this.vrModeActive) {
@@ -20527,6 +20736,7 @@ export struct PlayerPage {
         return;
       }
       this.pageActive = false;
+      this.clearFsClockTimer();
       this.clearReopenSubSheetTimer();
       SafeArea.leaveKeepScreenOn(this.keepScreenOnToken);
       SafeArea.stopGravityRotationWatch(this.playerOrientToken);

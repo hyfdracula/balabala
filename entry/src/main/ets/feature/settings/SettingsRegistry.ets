@@ -317,6 +317,17 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_fullscreen_clock',
+    title: '全屏显示系统时间（关闭 / 仅控条显示 / 全屏常驻）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '系统时间 时间 时钟 全屏时间 全屏显示时间 全屏时钟 看时间 状态栏 顶栏 常驻 右上角时间',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',

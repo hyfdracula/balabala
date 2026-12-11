@@ -214,6 +214,12 @@ const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
   { id: 'hidden', label: '完全隐藏播放进度条', desc: '观看与唤出控制栏时均隐藏播放进度条与进度时间（全屏画面更纯净，仍支持横滑调进度）' }
 ];
 
+const FULLSCREEN_CLOCK_MODE_OPTS: PickOption[] = [
+  { id: 'off', label: '关闭（默认）', desc: '保持现有全屏界面，不额外显示系统时间' },
+  { id: 'controls_only', label: '仅唤出控制栏时显示', desc: '全屏轻点唤出顶部控制栏时，在右上角显示当前系统时间（HH:mm）' },
+  { id: 'always', label: '全屏常驻显示', desc: '唤出控制栏时融入顶栏，隐藏控制栏或锁屏时在右上角安全区轻透常驻显示' }
+];
+
 function optLabel(opts: PickOption[], id: string): string {
   for (let i = 0; i < opts.length; i++) {
     if (opts[i].id === id) {
@@ -339,6 +345,24 @@ export struct SettingsPlayerPage {
       return '仅控条显示';
     }
     return '常显底部细条';
+  }
+
+  private fullscreenClockModeId(): string {
+    if (this.cfg.fullscreenClockMode === 'controls_only' || this.cfg.fullscreenClockMode === 'always') {
+      return this.cfg.fullscreenClockMode;
+    }
+    return 'off';
+  }
+
+  private fullscreenClockModeValueText(): string {
+    const mode: string = this.fullscreenClockModeId();
+    if (mode === 'always') {
+      return '全屏常驻';
+    }
+    if (mode === 'controls_only') {
+      return '仅控条显示';
+    }
+    return '关闭';
   }
 
   private storyImmersiveTriggerSummary(): string {
@@ -856,6 +880,17 @@ export struct SettingsPlayerPage {
           this.sheetOpen = false;
         }
       })
+    } else if (this.sheetKind === 'fullscreenClockMode') {
+      OptionSheetContent({
+        title: '全屏显示系统时间',
+        options: FULLSCREEN_CLOCK_MODE_OPTS,
+        selectedId: this.fullscreenClockModeId(),
+        onPick: (id: string) => {
+          const nextMode: string = (id === 'controls_only' || id === 'always') ? id : 'off';
+          this.save((c: AppSettings) => { c.fullscreenClockMode = nextMode; });
+          this.sheetOpen = false;
+        }
+      })
     } else if (this.sheetKind === 'wifiAudio') {
       OptionSheetContent({
         title: 'Wi-Fi 默认音质',
@@ -1354,6 +1389,14 @@ export struct SettingsPlayerPage {
                   showArrow: false,
                   onTap: () => { this.openSheet('progressBarMode'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '全屏显示系统时间',
+                  subtitle: '可选全屏唤出控制栏时显示，或全屏常驻显示当前系统时间（默认关闭）',
+                  valueText: this.fullscreenClockModeValueText(),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('fullscreenClockMode'); }
+                })
               }
             }
             .width('100%')
@@ -1430,6 +1473,14 @@ export struct SettingsPlayerPage {
                   isOn: this.cfg.fullscreenRightLock,
                   disabled: !this.cfg.showFullscreenLockBtn,
                   onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.fullscreenRightLock = v; }); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '全屏显示系统时间',
+                  subtitle: '可选仅唤出控制栏时在顶栏显示，或全屏常驻右上角显示系统时间（默认关闭保持原界面）',
+                  valueText: this.fullscreenClockModeValueText(),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({

@@ -16,6 +16,7 @@ export const ASPECT_MODES: string[] = ['fit', 'fill', 'stretch', '16:9', '4:3', 
 export const LOOP_MODES: string[] = ['pause', 'single', 'list', 'reverse', 'random'];
 export const AUTO_ROTATE_MODES: string[] = ['off', 'system', 'gravity'];
 export const PROGRESS_BAR_MODES: string[] = ['always', 'controls_only', 'hidden'];
+export const FULLSCREEN_CLOCK_MODES: string[] = ['off', 'controls_only', 'always'];
 export const SLEEP_MINUTES: number[] = [0, -1, 15, 30, 60, 120];
 export const VIDEO_SCALE_MIN: number = 0.25;
 export const VIDEO_SCALE_MAX: number = 4.0;
@@ -420,4 +421,21 @@ export function progressBarModeLabel(mode: string): string {
     return '仅控条显示';
   }
   return '常显底条';
+}
+
+export function normalizeFullscreenClockMode(mode: string): string {
+  if (mode === 'controls_only' || mode === 'always') {
+    return mode;
+  }
+  return 'off';
+}
+
+export function fullscreenClockModeLabel(mode: string): string {
+  if (mode === 'controls_only') {
+    return '仅控条显示';
+  }
+  if (mode === 'always') {
+    return '全屏常驻';
+  }
+  return '关闭';
 }

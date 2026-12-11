@@ -11,6 +11,7 @@ import {
 import {
   ASPECT_MODES,
   AUTO_ROTATE_MODES,
+  FULLSCREEN_CLOCK_MODES,
   LOOP_MODES,
   PROGRESS_BAR_MODES,
   SLEEP_MINUTES,
@@ -19,6 +20,7 @@ import {
   aspectLabelOf,
   autoRotateModeLabel,
   formatVideoScale,
+  fullscreenClockModeLabel,
   loopModeLabel,
   progressBarModeLabel,
   sleepLabelOf
@@ -61,6 +63,7 @@ export struct PlayerMoreOptionsSheetView {
   @Prop autoRotateLargeScreenFs: boolean = false;
   @Prop autoRotateReturnComments: boolean = false;
   @Prop progressBarMode: string = 'always';
+  @Prop fullscreenClockMode: string = 'off';
   @Prop playLoopMode: string = 'next';
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
@@ -102,6 +105,7 @@ export struct PlayerMoreOptionsSheetView {
   onToggleAutoRotateReturnComments: () => void = () => {};
   onToggleHideProgressBar: () => void = () => {};
   onSetProgressBarMode: (pm: string) => void = () => {};
+  onSetFullscreenClockMode: (cm: string) => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
@@ -648,6 +652,35 @@ export struct PlayerMoreOptionsSheetView {
           }.width('100%')
         }.width('100%')
       }
+
+      // 4.6 全屏系统时间（关闭 / 仅控条显示 / 全屏常驻）
+      Column({ space: 8 }) {
+        Row() {
+          Text('全屏系统时间').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Blank()
+          Text(this.fullscreenClockMode === 'always'
+            ? '隐控与锁屏时右上角常驻'
+            : (this.fullscreenClockMode === 'controls_only' ? '全屏唤出控制栏时显示' : '默认关闭，保持原界面'))
+            .fontSize(11)
+            .fontColor(this.fullscreenClockMode !== 'off' ? Tokens.accent : Tokens.dim)
+        }.width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          ForEach(FULLSCREEN_CLOCK_MODES, (cm: string) => {
+            Text(fullscreenClockModeLabel(cm))
+              .fontSize(Tokens.fsCaption)
+              .fontWeight(this.fullscreenClockMode === cm ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.fullscreenClockMode === cm ? Tokens.accentInk : Tokens.fg)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.fullscreenClockMode === cm ? Tokens.accent : Tokens.surface2)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onSetFullscreenClockMode(cm);
+              })
+          }, (cm: string) => 'fcm_' + cm + '_' + (this.fullscreenClockMode === cm ? '1' : '0'))
+        }.width('100%')
+      }.width('100%')
 
       // 5. 播放循环模式
       Column({ space: 8 }) {
