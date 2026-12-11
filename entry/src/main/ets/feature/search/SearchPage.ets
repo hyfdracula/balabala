@@ -80,6 +80,8 @@ export struct SearchPage {
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
   @StorageLink('winWidthVp') winWidthVp: number = 390;
   @StorageLink('winHeightVp') winHeightVp: number = 844;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
 
   @State private query: string = '';
   @State private activeTab: string = 'video';
@@ -1104,6 +1106,161 @@ export struct SearchPage {
     .width('100%')
   }
 
+  private searchListBottomPad(): number {
+    return (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 92) : (this.bottomInset + 20);
+  }
+
+  private shouldShowFeaturedBangumis(): boolean {
+    return this.bangumis.length > 0 &&
+      this.videoOrder === 'totalrank' &&
+      this.videoDuration === 0 &&
+      !this.isWordFilterActive();
+  }
+
+  private featuredBangumiItems(): BangumiCardItem[] {
+    if (!this.shouldShowFeaturedBangumis()) {
+      return [];
+    }
+    return this.bangumis.length > 2 ? this.bangumis.slice(0, 2) : this.bangumis;
+  }
+
+  @Builder
+  bangumiCardItemView(b: BangumiCardItem, featured: boolean) {
+    Row({ space: 12 }) {
+      Image(b.cover)
+        .id((featured ? 'hl_sbgm_top_' : 'hl_sbgm_') + b.seasonId)
+        .width(featured ? 74 : 78)
+        .height(featured ? 98 : 104)
+        .borderRadius(Tokens.rMd)
+        .objectFit(ImageFit.Cover)
+        .backgroundColor(Tokens.surface2)
+        .flexShrink(0)
+      Column({ space: 5 }) {
+        Row({ space: 6 }) {
+          if (b.badge !== '') {
+            Text(b.badge)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(featured ? Tokens.accentInk : Tokens.accent)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(4)
+              .backgroundColor(featured ? Tokens.accent : Tokens.accentSoft)
+              .flexShrink(0)
+          }
+          Text(b.title)
+            .fontSize(Tokens.fsSub)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+            .maxLines(featured ? 1 : 2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Row({ space: 6 }) {
+          if (b.score !== '') {
+            Text(b.score + ' 分')
+              .fontSize(11)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#F59E0B')
+          }
+          if (b.indexShow !== '') {
+            Text(b.indexShow)
+              .fontSize(11)
+              .fontColor(Tokens.dim2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (b.desc !== '') {
+          Text(b.desc)
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+
+        if (featured) {
+          Row({ space: 6 }) {
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.play_fill'))
+                .fontSize(11)
+                .fontColor([Tokens.accentInk])
+              Text('立即观看')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Tokens.accentInk)
+            }
+            .padding({ left: 10, right: 11, top: 4.5, bottom: 4.5 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accent)
+          }
+          .margin({ top: 2 })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(Tokens.rCard)
+    .backgroundColor(featured ? Tokens.accentTintCard : Mat.cardBg(this.hdsOn))
+    .border(featured ? { width: 1, color: Tokens.accentTintBorder } : Mat.cardBorder(this.hdsOn))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+    .onClick(() => {
+      this.openBangumi(b, (featured ? 'hl_sbgm_top_' : 'hl_sbgm_') + b.seasonId);
+    })
+  }
+
+  @Builder
+  featuredBangumiHeader() {
+    if (this.shouldShowFeaturedBangumis()) {
+      Column({ space: 8 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.film'))
+            .fontSize(13)
+            .fontColor([Tokens.accent])
+          Text('相关番剧与影视')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          if (this.bangumis.length > 2) {
+            Row({ space: 2 }) {
+              Text('全部 ' + String(this.bangumis.length) + ' 部')
+                .fontSize(11.5)
+                .fontColor(Tokens.accent)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(11.5)
+                .fontColor([Tokens.accent])
+            }
+            .padding({ left: 8, right: 6, top: 3, bottom: 3 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .onClick(() => {
+              Haptics.tick();
+              this.activeTab = 'bangumi';
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        ForEach(this.featuredBangumiItems(), (b: BangumiCardItem) => {
+          this.bangumiCardItemView(b, true)
+        }, (b: BangumiCardItem) => 'fbgm_' + String(b.seasonId))
+      }
+      .width('100%')
+      .padding({ bottom: 10 })
+    }
+  }
+
   @Builder
   searchResultBody(immersive: boolean) {
     if (this.loading && this.videos.length === 0 && this.ups.length === 0 && this.bangumis.length === 0) {
@@ -1116,7 +1273,7 @@ export struct SearchPage {
       .padding({ top: immersive ? this.immersiveTopOffset() : 0 })
       .justifyContent(FlexAlign.Center)
     } else if (this.activeTab === 'video') {
-      if (this.filteredResultVideos().length === 0) {
+      if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedBangumis()) {
         Column() {
           EmptyStateView({
             symbol: $r('sys.symbol.magnifyingglass'),
@@ -1131,7 +1288,11 @@ export struct SearchPage {
         .justifyContent(FlexAlign.Center)
       } else {
         List({ space: 10 }) {
-          ListItemGroup({ space: 10, footer: () => { this.videoLoadMoreFooter(); } }) {
+          ListItemGroup({
+            space: 10,
+            header: () => { this.featuredBangumiHeader(); },
+            footer: () => { this.videoLoadMoreFooter(); }
+          }) {
             ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
               ListItem() {
                 VideoCardView({
@@ -1157,6 +1318,11 @@ export struct SearchPage {
         .height(immersive ? '100%' : undefined)
         .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
         .scrollBar(BarState.Off)
+        .onReachEnd(() => {
+          if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
+            void this.doSearch(this.query, false);
+          }
+        })
       }
     } else if (this.activeTab === 'bangumi') {
       if (this.bangumis.length === 0) {
@@ -1172,62 +1338,7 @@ export struct SearchPage {
         List({ space: 10 }) {
           ForEach(this.bangumis, (b: BangumiCardItem) => {
             ListItem() {
-              Row({ space: 12 }) {
-                Image(b.cover)
-                  .id('hl_sbgm_' + b.seasonId)
-                  .width(78)
-                  .height(104)
-                  .borderRadius(Tokens.rMd)
-                  .objectFit(ImageFit.Cover)
-                  .backgroundColor(Tokens.surface2)
-                Column({ space: 5 }) {
-                  Text(b.title)
-                    .fontSize(Tokens.fsSub)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Tokens.fg)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Row({ space: 6 }) {
-                    if (b.badge !== '') {
-                      Text(b.badge)
-                        .fontSize(10.5)
-                        .fontColor(Tokens.accent)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                        .borderRadius(4)
-                        .backgroundColor(Tokens.accentSoft)
-                    }
-                    if (b.score !== '') {
-                      Text(b.score + ' 分')
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor('#F59E0B')
-                    }
-                    if (b.indexShow !== '') {
-                      Text(b.indexShow)
-                        .fontSize(11)
-                        .fontColor(Tokens.dim2)
-                    }
-                  }
-                  if (b.desc !== '') {
-                    Text(b.desc)
-                      .fontSize(Tokens.fsCaption)
-                      .fontColor(Tokens.dim)
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .padding(12)
-              .borderRadius(Tokens.rCard)
-              .backgroundColor(Mat.cardBg(this.hdsOn))
-              .border(Mat.cardBorder(this.hdsOn))
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-              .onClick(() => {
-                this.openBangumi(b, 'hl_sbgm_' + b.seasonId);
-              })
+              this.bangumiCardItemView(b, false)
             }
           }, (b: BangumiCardItem) => String(b.seasonId))
         }
@@ -1236,7 +1347,7 @@ export struct SearchPage {
         .layoutWeight(immersive ? 0 : 1)
         .width('100%')
         .height(immersive ? '100%' : undefined)
-        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.bottomInset + 20 })
+        .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), bottom: this.searchListBottomPad() })
         .scrollBar(BarState.Off)
       }
     } else if (this.activeTab === 'live') {
@@ -1347,22 +1458,30 @@ export struct SearchPage {
 
   @Builder
   videoLoadMoreFooter() {
-    Row() {
-      Text(this.loading ? '加载中...' : '加载更多')
-        .fontSize(Tokens.fsCaption)
-        .fontColor(Tokens.dim2)
-        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-        .borderRadius(Tokens.rPill)
-        .backgroundColor(Tokens.surface2)
-        .onClick(() => {
-          if (!this.loading) {
-            void this.doSearch(this.query, false);
-          }
-        })
+    Row({ space: 6 }) {
+      if (this.loading) {
+        LoadingProgress().width(16).height(16).color(Tokens.accent)
+        Text('正在加载更多...')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      } else if (this.videos.length > 0) {
+        Text('上拉自动加载 · 点击立即加载')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(Tokens.surface2)
+          .onClick(() => {
+            if (!this.loading) {
+              void this.doSearch(this.query, false);
+            }
+          })
+      }
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
-    .padding({ top: 10, bottom: this.bottomInset + 20 })
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 10, bottom: this.searchListBottomPad() })
   }
 
   private isWordFilterActive(): boolean {
@@ -2090,7 +2209,7 @@ export struct SearchPage {
             .padding({ top: this.resultTopPad() })
             .justifyContent(FlexAlign.Center)
           } else if (this.activeTab === 'video') {
-            if (this.filteredResultVideos().length === 0) {
+            if (this.filteredResultVideos().length === 0 && !this.shouldShowFeaturedBangumis()) {
               Column() {
                 Blank().height(this.resultTopPad())
                 EmptyStateView({
@@ -2103,7 +2222,11 @@ export struct SearchPage {
               .layoutWeight(1)
             } else {
               List({ space: 10 }) {
-                ListItemGroup({ space: 10, footer: () => { this.videoLoadMoreFooter(); } }) {
+                ListItemGroup({
+                  space: 10,
+                  header: () => { this.featuredBangumiHeader(); },
+                  footer: () => { this.videoLoadMoreFooter(); }
+                }) {
                   ForEach(this.filteredResultVideos(), (item: VideoCardItem) => {
                     ListItem() {
                       VideoCardView({
@@ -2135,6 +2258,11 @@ export struct SearchPage {
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
               .scrollBar(BarState.Off)
+              .onReachEnd(() => {
+                if (!this.loading && this.videos.length > 0 && !this.isWordFilterActive()) {
+                  void this.doSearch(this.query, false);
+                }
+              })
             }
           } else if (this.activeTab === 'bangumi') {
             if (this.bangumis.length === 0) {
@@ -2148,68 +2276,13 @@ export struct SearchPage {
               List({ space: 10 }) {
                 ForEach(this.bangumis, (b: BangumiCardItem) => {
                   ListItem() {
-                    Row({ space: 12 }) {
-                      Image(b.cover)
-                        .id('hl_sbgm_' + b.seasonId)
-                        .width(78)
-                        .height(104)
-                        .borderRadius(Tokens.rMd)
-                        .objectFit(ImageFit.Cover)
-                        .backgroundColor(Tokens.surface2)
-                      Column({ space: 5 }) {
-                        Text(b.title)
-                          .fontSize(Tokens.fsSub)
-                          .fontWeight(FontWeight.Bold)
-                          .fontColor(Tokens.fg)
-                          .maxLines(2)
-                          .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        Row({ space: 6 }) {
-                          if (b.badge !== '') {
-                            Text(b.badge)
-                              .fontSize(10.5)
-                              .fontColor(Tokens.accent)
-                              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                              .borderRadius(4)
-                              .backgroundColor(Tokens.accentSoft)
-                          }
-                          if (b.score !== '') {
-                            Text(b.score + ' 分')
-                              .fontSize(11)
-                              .fontWeight(FontWeight.Bold)
-                              .fontColor('#F59E0B')
-                          }
-                          if (b.indexShow !== '') {
-                            Text(b.indexShow)
-                              .fontSize(11)
-                              .fontColor(Tokens.dim2)
-                          }
-                        }
-                        if (b.desc !== '') {
-                          Text(b.desc)
-                            .fontSize(Tokens.fsCaption)
-                            .fontColor(Tokens.dim)
-                            .maxLines(2)
-                            .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        }
-                      }
-                      .layoutWeight(1)
-                      .alignItems(HorizontalAlign.Start)
-                    }
-                    .width('100%')
-                    .padding(12)
-                    .borderRadius(Tokens.rCard)
-                    .backgroundColor(Mat.cardBg(this.hdsOn))
-                    .border(Mat.cardBorder(this.hdsOn))
-                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                    .onClick(() => {
-                      this.openBangumi(b, 'hl_sbgm_' + b.seasonId);
-                    })
+                    this.bangumiCardItemView(b, false)
                   }
                 }, (b: BangumiCardItem) => String(b.seasonId))
               }
               .lanes(resolveListColumns(this.winWidthVp), 10)
               .contentStartOffset(this.resultTopPad())
-              .contentEndOffset(this.bottomInset + 20)
+              .contentEndOffset(this.searchListBottomPad())
               .layoutWeight(1)
               .width('100%')
               .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })

@@ -1,4 +1,5 @@
 import { taskpool, util } from '@kit.ArkTS';
+import { DiagLog } from '../../common/DiagLog';
 import { DanmakuItem, VideoHighEnergy } from '../../common/Types';
 import { BILI_API_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
 
@@ -152,7 +153,7 @@ export function decodeDanmakuSegmentSync(buffer: ArrayBuffer): DanmakuItem[] {
         const hexRaw: string = (colorNum & 0xffffff).toString(16);
         const padHex: string = '#' + '000000'.substring(hexRaw.length) + hexRaw;
         out.push({
-          id: idStr !== '' ? idStr : ('dm_' + (++seq)),
+          id: idStr !== '' ? idStr : ('dm_' + String(progressMs) + '_' + String(++seq)),
           progressMs: progressMs,
           mode: mode,
           fontSize: fontSize > 0 ? fontSize : 25,
@@ -187,6 +188,26 @@ export interface DanmakuSendResult {
   dmidStr: string;
 }
 
+export interface DanmakuSegmentResult {
+  ok: boolean;
+  items: DanmakuItem[];
+  statusCode: number;
+}
+
+function isLikelyJsonErrorPayload(buffer: ArrayBuffer): boolean {
+  const bytes: Uint8Array = new Uint8Array(buffer);
+  let i: number = 0;
+  while (i < bytes.length && i < 16) {
+    const b: number = bytes[i];
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
+      i++;
+      continue;
+    }
+    return b === 0x7b; // '{'（正常 DmSegMobileReply 线协议首字段为 field 1 wire 2 = 0x0a，不会以 JSON 左花括号开头）
+  }
+  return false;
+}
+
 export class BiliDanmakuApi {
   /** 判断是否为 B 站真实数值型弹幕 ID（排除本地占位 self_/dm_ 与直播弹幕） */
   static isRealDanmakuId(id: string): boolean {
@@ -194,24 +215,98 @@ export class BiliDanmakuApi {
     return clean.length >= 6 && /^\d+$/.test(clean);
   }
 
-  /** 拉取指定分片（每片 6 分钟，segmentIndex 从 1 开始）并在 TaskPool 后台线程完成解码 */
-  static async fetchSegment(cid: number, segmentIndex: number): Promise<DanmakuItem[]> {
-    if (cid <= 0 || segmentIndex <= 0) {
-      return [];
-    }
-    const url: string = BILI_API_BASE + '/x/v2/dm/web/seg.so?type=1&oid=' +
-      String(cid) + '&segment_index=' + String(segmentIndex);
-    const res: HttpBytesResult = await BiliHttp.getBytes(url);
-    if (!res.ok || res.data === null || res.data.byteLength === 0) {
+  private static async decodeSegmentBuffer(buffer: ArrayBuffer): Promise<DanmakuItem[]> {
+    if (buffer.byteLength === 0) {
       return [];
     }
     try {
-      const task: taskpool.Task = new taskpool.Task(decodeDanmakuSegmentSync, res.data);
+      const taskBuf: ArrayBuffer = buffer.slice(0);
+      const task: taskpool.Task = new taskpool.Task(decodeDanmakuSegmentSync, taskBuf);
       const parsed = await taskpool.execute(task) as DanmakuItem[];
       return Array.isArray(parsed) ? parsed : [];
     } catch (_e) {
-      return decodeDanmakuSegmentSync(res.data);
+      return decodeDanmakuSegmentSync(buffer);
     }
+  }
+
+  /**
+   * 拉取指定弹幕分片（每片 6 分钟，segmentIndex 从 1 开始）并返回明确成功/失败状态：
+   * - 优先走 WBI 签名 `/x/v2/dm/wbi/web/seg.so`（带 `buvid3` 与 `pid`），防风控返回 JSON `-352` 或 412；
+   * - 区分 B 站 304（该分片确无弹幕，记为成功空列表）与网络/风控失败（返回 `ok: false` 允许后续自动重试）；
+   * - WBI 路径异常或返回 JSON 风控响应时自动回退 `/x/v2/dm/web/seg.so` 重试一次。
+   */
+  static async fetchSegmentResult(cid: number, segmentIndex: number, aid: number = 0): Promise<DanmakuSegmentResult> {
+    if (cid <= 0 || segmentIndex <= 0) {
+      return { ok: false, items: [], statusCode: 0 };
+    }
+    await BiliHttp.ensureBuvid();
+
+    const baseParams: Record<string, string> = {
+      'type': '1',
+      'oid': String(cid),
+      'segment_index': String(segmentIndex),
+      'web_location': '1315873'
+    };
+    if (aid > 0) {
+      baseParams['pid'] = String(Math.floor(aid));
+    }
+
+    let lastStatus: number = 0;
+    let wbiJsonBlocked: boolean = false;
+    try {
+      const signed: Record<string, string> = await BiliHttp.signWbiParams(baseParams);
+      const wbiUrl: string = BILI_API_BASE + '/x/v2/dm/wbi/web/seg.so?' + BiliHttp.buildQuery(signed);
+      const res: HttpBytesResult = await BiliHttp.getBytes(wbiUrl);
+      lastStatus = res.statusCode;
+      if (res.statusCode === 304) {
+        return { ok: true, items: [], statusCode: 304 };
+      }
+      if (res.ok && res.data !== null) {
+        if (res.data.byteLength === 0) {
+          return { ok: true, items: [], statusCode: res.statusCode };
+        }
+        if (!isLikelyJsonErrorPayload(res.data)) {
+          const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(res.data);
+          return { ok: true, items: items, statusCode: res.statusCode };
+        }
+        wbiJsonBlocked = true;
+      }
+    } catch (_we) {
+    }
+
+    if (wbiJsonBlocked) {
+      try {
+        await BiliHttp.getWbiMixinKey(true);
+      } catch (_ke) {
+      }
+    }
+
+    const legacyUrl: string = BILI_API_BASE + '/x/v2/dm/web/seg.so?type=1&oid=' +
+      String(cid) + (aid > 0 ? ('&pid=' + String(Math.floor(aid))) : '') +
+      '&segment_index=' + String(segmentIndex);
+    const fallbackRes: HttpBytesResult = await BiliHttp.getBytes(legacyUrl);
+    lastStatus = fallbackRes.statusCode > 0 ? fallbackRes.statusCode : lastStatus;
+    if (fallbackRes.statusCode === 304) {
+      return { ok: true, items: [], statusCode: 304 };
+    }
+    if (fallbackRes.ok && fallbackRes.data !== null) {
+      if (fallbackRes.data.byteLength === 0) {
+        return { ok: true, items: [], statusCode: fallbackRes.statusCode };
+      }
+      if (!isLikelyJsonErrorPayload(fallbackRes.data)) {
+        const items: DanmakuItem[] = await BiliDanmakuApi.decodeSegmentBuffer(fallbackRes.data);
+        return { ok: true, items: items, statusCode: fallbackRes.statusCode };
+      }
+    }
+
+    DiagLog.record('DM', 'seg_fail cid=' + String(cid) + ' seg=' + String(segmentIndex) + ' http=' + String(lastStatus));
+    return { ok: false, items: [], statusCode: lastStatus };
+  }
+
+  /** 拉取指定分片（每片 6 分钟，segmentIndex 从 1 开始）并在 TaskPool 后台线程完成解码 */
+  static async fetchSegment(cid: number, segmentIndex: number, aid: number = 0): Promise<DanmakuItem[]> {
+    const res: DanmakuSegmentResult = await BiliDanmakuApi.fetchSegmentResult(cid, segmentIndex, aid);
+    return res.items;
   }
 
   /** 批量查询弹幕点赞数与当前登录用户是否已点赞（/x/v2/dm/thumbup/stats） */

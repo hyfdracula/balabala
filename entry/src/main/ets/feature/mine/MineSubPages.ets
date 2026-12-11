@@ -73,12 +73,15 @@ import { PrefsStore } from '../../core/storage/PrefsStore';
 import { VideoCardView } from '../home/VideoCardView';
 
 function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: VideoCardItem[], index?: number): void {
-  if (!item.isLive && item.bvid !== '') {
+  const isBangumiCard: boolean = item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
+  if (isBangumiCard) {
+    PlayPreloadCache.warmBangumi(item.seasonId ?? 0, item.epId ?? 0, false);
+  } else if (!item.isLive && item.bvid !== '') {
     PlayPreloadCache.warmVideo(item.bvid, item.cid);
   }
   let resumeStartMs: number | undefined = undefined;
   if (!item.isLive && item.badgeText !== '已看完') {
-    const localSec: number = item.bvid !== '' ? PrefsStore.loadProgressSec(item.bvid) : 0;
+    const localSec: number = item.bvid !== '' ? PrefsStore.loadProgressSec(item.bvid, item.cid) : 0;
     const bestSec: number = item.progressSec > 0 ? item.progressSec : localSec;
     if (bestSec > 0) {
       const nearEnd: boolean = item.duration > 0 && bestSec >= (item.duration - 5);
@@ -100,8 +103,11 @@ function pushVideoFromCard(stack: NavPathStack, item: VideoCardItem, playlist?: 
     startMs: resumeStartMs,
     isLive: item.isLive,
     roomId: item.roomId,
-    playlist: playlist,
-    playlistIndex: index,
+    isBangumi: isBangumiCard ? true : undefined,
+    seasonId: isBangumiCard && (item.seasonId ?? 0) > 0 ? item.seasonId : undefined,
+    epId: isBangumiCard && (item.epId ?? 0) > 0 ? item.epId : undefined,
+    playlist: isBangumiCard ? undefined : playlist,
+    playlistIndex: isBangumiCard ? undefined : index,
     videoWidth: item.width,
     videoHeight: item.height,
     argueMsg: item.argueMsg,
@@ -514,6 +520,8 @@ export struct HistoryPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
 
   @State private allItems: VideoCardItem[] = [];
   @State private archiveItems: VideoCardItem[] = [];
@@ -724,7 +732,16 @@ export struct HistoryPage {
     if (it.isLive) {
       return 'live_' + String(it.roomId > 0 ? it.roomId : it.aid);
     }
-    return 'v_' + (it.bvid !== '' ? it.bvid : String(it.aid));
+    if (it.isBangumi === true && (it.seasonId ?? 0) > 0) {
+      return 'pgc_' + String(it.seasonId);
+    }
+    if (it.bvid !== '') {
+      return 'v_' + it.bvid;
+    }
+    if (it.isBangumi === true && (it.epId ?? 0) > 0) {
+      return 'ep_' + String(it.epId);
+    }
+    return 'v_' + String(it.aid);
   }
 
   private localHistoryForTab(tab: string): VideoCardItem[] {
@@ -1111,6 +1128,9 @@ export struct HistoryPage {
             isChargeOnly: cur.isChargeOnly,
             historyBusiness: cur.historyBusiness,
             liveStatus: cur.liveStatus,
+            isBangumi: cur.isBangumi,
+            seasonId: cur.seasonId,
+            epId: cur.epId,
             argueMsg: cur.argueMsg,
             argueLink: cur.argueLink,
             isAigc: cur.isAigc
@@ -1160,10 +1180,12 @@ export struct HistoryPage {
     this.archiveItems = this.archiveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.liveItems = this.liveItems.filter((v: VideoCardItem) => this.historyKeyOf(v) !== targetKey);
     this.syncSearchRowVisible();
-    const oid: number = item.isLive ? (item.roomId > 0 ? item.roomId : item.aid) : item.aid;
     const biz: string = item.historyBusiness !== undefined && item.historyBusiness !== ''
       ? item.historyBusiness
-      : (item.isLive ? 'live' : 'archive');
+      : (item.isLive ? 'live' : (item.isBangumi === true ? 'pgc' : 'archive'));
+    const oid: number = item.isLive
+      ? (item.roomId > 0 ? item.roomId : item.aid)
+      : (biz === 'pgc' && (item.seasonId ?? 0) > 0 ? (item.seasonId ?? item.aid) : item.aid);
     if (BiliHttp.hasLoginCookie() && oid > 0) {
       void BiliUserApi.deleteHistoryItem(oid, biz);
     }
@@ -1324,7 +1346,7 @@ export struct HistoryPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 10, bottom: this.bottomInset + 20 })
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
   }
 
   @Builder
@@ -2303,6 +2325,8 @@ export struct FavDetailPage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('topBarGlassMask') topBarGlassMask: boolean = false;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
 
   @State private folderTitle: string = '';
   @State private items: VideoCardItem[] = [];
@@ -2647,7 +2671,7 @@ export struct FavDetailPage {
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 10, bottom: this.bottomInset + 20 })
+    .padding({ top: 10, bottom: (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 20) })
   }
 
   private sweepOn(): boolean {

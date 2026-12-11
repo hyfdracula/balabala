@@ -40,7 +40,7 @@ import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUserApi, FavFoldersResult, UpSpaceInfo } from '../../core/api/BiliUserApi';
 import { BiliVideoApi, CommentFetchMeta, DealFavoriteResult } from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
-import { BiliDanmakuApi } from '../../core/danmaku/DanmakuProto';
+import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
 import {
   DANMAKU_SEND_COLORS,
   DanmakuQuickPanel,
@@ -394,6 +394,9 @@ export struct StoryPage {
   @State private dmSendMode: number = 1;
   @State private heartBursts: StoryHeartBurst[] = [];
   private dmHitBridge: DanmakuHitBridge = new DanmakuHitBridge();
+  private loadedDmSegments: Set<number> = new Set<number>();
+  private loadingDmSegments: Set<number> = new Set<number>();
+  private dmSegFailAt: Map<number, number> = new Map<number, number>();
 
   // Story 评论抽屉（支持无限分页、热度/时间切换、点赞、楼中楼全部回复及方屏/阔屏铺满展开）& 底部弹幕输入抽屉
   @State private commentSheetOpen: boolean = false;
@@ -1376,6 +1379,9 @@ export struct StoryPage {
         slot.currentMs = ms;
         if (this.activeSlotId === itemId) {
           this.dmHitBridge.setTimeMs(ms);
+          if (this.storyDanmakuOn && this.currentCid > 0) {
+            this.ensureStoryDanmakuForMs(ms, this.sessionSeq);
+          }
           // 旋转或一镜到底转场窗口内暂停 10Hz @State currentMs 刷新，避免与系统旋转动画抢占主线程；落定后自动补齐
           if (this.heroActive || this.windowRotating || SafeArea.isRotationInProgress()) {
             return;
@@ -1513,6 +1519,9 @@ export struct StoryPage {
           this.currentMs = targetMs;
           this.dmHitBridge.setTimeMs(targetMs);
           this.danmakuSeekRev += 1;
+          if (this.storyDanmakuOn && this.currentCid > 0) {
+            this.ensureStoryDanmakuForMs(targetMs, this.sessionSeq);
+          }
         }
       },
       onPlayNext: () => {
@@ -2491,6 +2500,9 @@ export struct StoryPage {
     this.danmakus = [];
     this.dmHitBridge.setItems([]);
     this.dmHitBridge.setTimeMs(0);
+    this.loadedDmSegments.clear();
+    this.loadingDmSegments.clear();
+    this.dmSegFailAt.clear();
     this.danmakuSeekRev += 1;
     this.isSeeking = false;
     this.isPanSeeking = false;
@@ -3071,8 +3083,8 @@ export struct StoryPage {
     cfg.storyDanmakuOn = on;
     PrefsStore.saveSettings(cfg);
     Toast.info(on ? '已开启竖屏弹幕' : '已关闭竖屏弹幕');
-    if (on && this.currentCid > 0 && this.danmakus.length === 0) {
-      void this.loadDanmakuFor(this.currentCid, this.sessionSeq);
+    if (on && this.currentCid > 0) {
+      this.ensureStoryDanmakuForMs(Math.max(0, this.currentMs), this.sessionSeq);
     }
   }
 
@@ -3081,17 +3093,100 @@ export struct StoryPage {
     this.setStoryDanmakuEnabled(!this.storyDanmakuOn);
   }
 
+  private mergeStoryDanmakus(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {
+    if (incoming.length === 0) {
+      return existing;
+    }
+    const seen: Set<string> = new Set<string>();
+    const merged: DanmakuItem[] = [];
+    for (let i = 0; i < existing.length; i++) {
+      const it: DanmakuItem = existing[i];
+      if (it.id !== '') {
+        seen.add(it.id);
+      }
+      merged.push(it);
+    }
+    for (let i = 0; i < incoming.length; i++) {
+      const it: DanmakuItem = incoming[i];
+      if (it.id !== '' && seen.has(it.id)) {
+        continue;
+      }
+      if (it.id !== '') {
+        seen.add(it.id);
+      }
+      merged.push(it);
+    }
+    merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+    return merged;
+  }
+
+  private ensureStoryDanmakuForMs(ms: number, seq: number): void {
+    if (!this.storyDanmakuOn || this.currentCid <= 0 || !this.pageActive || seq !== this.sessionSeq) {
+      return;
+    }
+    const safeMs: number = Math.max(0, Number.isFinite(ms) ? ms : 0);
+    const curSeg: number = Math.floor(safeMs / 360000) + 1;
+    if (!this.loadedDmSegments.has(curSeg) && !this.loadingDmSegments.has(curSeg)) {
+      void this.loadDanmakuSegment(this.currentCid, curSeg, seq);
+    }
+    const offsetInSegMs: number = safeMs % 360000;
+    const nextSegStartMs: number = curSeg * 360000;
+    if (offsetInSegMs >= 270000 && (this.durationMs <= 0 || nextSegStartMs < this.durationMs)) {
+      const nextSeg: number = curSeg + 1;
+      if (!this.loadedDmSegments.has(nextSeg) && !this.loadingDmSegments.has(nextSeg)) {
+        void this.loadDanmakuSegment(this.currentCid, nextSeg, seq);
+      }
+    }
+  }
+
+  private async loadDanmakuSegment(cid: number, segIdx: number, seq: number): Promise<void> {
+    if (cid <= 0 || segIdx <= 0 || seq !== this.sessionSeq || cid !== this.currentCid || !this.pageActive) {
+      return;
+    }
+    if (this.loadedDmSegments.has(segIdx) || this.loadingDmSegments.has(segIdx)) {
+      return;
+    }
+    const lastFailAt: number | undefined = this.dmSegFailAt.get(segIdx);
+    if (lastFailAt !== undefined && (Date.now() - lastFailAt) < 4000) {
+      return;
+    }
+    this.loadingDmSegments.add(segIdx);
+    const curItem: VideoCardItem | null = this.currentItem();
+    const aidVal: number = curItem !== null ? curItem.aid : 0;
+    let res: DanmakuSegmentResult = { ok: false, items: [], statusCode: 0 };
+    try {
+      res = await BiliDanmakuApi.fetchSegmentResult(cid, segIdx, aidVal);
+    } finally {
+      if (seq === this.sessionSeq && cid === this.currentCid) {
+        this.loadingDmSegments.delete(segIdx);
+      }
+    }
+    if (seq !== this.sessionSeq || cid !== this.currentCid || !this.pageActive) {
+      return;
+    }
+    if (!res.ok) {
+      this.dmSegFailAt.set(segIdx, Date.now());
+      return;
+    }
+    this.dmSegFailAt.delete(segIdx);
+    this.loadedDmSegments.add(segIdx);
+    if (res.items.length > 0) {
+      const wasEmpty: boolean = this.danmakus.length === 0;
+      const merged: DanmakuItem[] = this.mergeStoryDanmakus(this.danmakus, res.items);
+      this.danmakus = merged;
+      this.dmHitBridge.setItems(merged);
+      if (wasEmpty) {
+        this.danmakuSeekRev += 1;
+      }
+    }
+  }
+
   private async loadDanmakuFor(cid: number, seq: number): Promise<void> {
     if (cid <= 0) {
       return;
     }
-    const list: DanmakuItem[] = await BiliDanmakuApi.fetchSegment(cid, 1);
-    if (seq !== this.sessionSeq || !this.pageActive) {
-      return;
-    }
-    this.danmakus = list;
-    this.dmHitBridge.setItems(list);
-    this.danmakuSeekRev += 1;
+    const startSeg: number = Math.max(1, Math.floor(Math.max(0, this.currentMs) / 360000) + 1);
+    await this.loadDanmakuSegment(cid, startSeg, seq);
   }
 
   private clearSpeedLockPillHideTimer(): void {
@@ -7396,6 +7491,9 @@ export struct StoryPage {
                             this.currentMs = this.seekPreviewMs;
                             this.dmHitBridge.setTimeMs(this.seekPreviewMs);
                             this.danmakuSeekRev += 1;
+                            if (this.storyDanmakuOn && this.currentCid > 0) {
+                              this.ensureStoryDanmakuForMs(this.seekPreviewMs, this.sessionSeq);
+                            }
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (ctrl !== null) {
                               ctrl.seekTo(this.seekPreviewMs);
@@ -7802,6 +7900,9 @@ export struct StoryPage {
                             this.currentMs = val;
                             this.dmHitBridge.setTimeMs(val);
                             this.danmakuSeekRev += 1;
+                            if (this.storyDanmakuOn && this.currentCid > 0) {
+                              this.ensureStoryDanmakuForMs(val, this.sessionSeq);
+                            }
                             const ctrl: AvPlayerController | null = this.activeCtrl();
                             if (ctrl !== null) {
                               ctrl.seekTo(val);

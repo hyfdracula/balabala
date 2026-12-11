@@ -1753,25 +1753,46 @@ export class BiliUserApi {
           continue;
         }
         const bvid: string = hist !== null ? asStr(hist['bvid']) : '';
-        if (bvid === '') {
+        const uriStr: string = asStr(obj['uri']);
+        const histEpIdRaw: number = hist !== null ? asNum(hist['epid']) : 0;
+        const epUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ep|\/pgc\/season\/ep\/)(\d+)/i);
+        const ssUriMatch: RegExpMatchArray | null = uriStr.match(/(?:\/bangumi\/play\/ss|\/pgc\/season\/)(\d+)/i);
+        const parsedEpId: number = histEpIdRaw > 0
+          ? Math.floor(histEpIdRaw)
+          : (epUriMatch !== null && epUriMatch.length > 1 ? Math.floor(Number(epUriMatch[1])) : 0);
+        const kidNum: number = asNum(obj['kid']);
+        const parsedSeasonId: number = ssUriMatch !== null && ssUriMatch.length > 1
+          ? Math.floor(Number(ssUriMatch[1]))
+          : (itemBiz === 'pgc' ? (kidNum > 0 ? Math.floor(kidNum) : (oid > 0 ? Math.floor(oid) : 0)) : 0);
+        const isPgcItem: boolean = itemBiz === 'pgc' || parsedEpId > 0 || parsedSeasonId > 0;
+        if (bvid === '' && !(isPgcItem && (parsedEpId > 0 || parsedSeasonId > 0))) {
           continue;
         }
         const prog: number = asNum(obj['progress']);
         const dur: number = asNum(obj['duration']);
+        const badgeRaw: string = asStr(obj['badge']);
+        const showTitle: string = asStr(obj['show_title']);
+        const rawTitle: string = asStr(obj['title']);
+        const displayTitle: string = (isPgcItem && showTitle !== '' && rawTitle !== '' && rawTitle.indexOf(showTitle) < 0)
+          ? (rawTitle + ' ' + showTitle)
+          : (rawTitle !== '' ? rawTitle : showTitle);
         const histRawCharge: boolean = ChargeContentLabel.detectFromRaw(obj) ||
-          ChargeContentLabel.isChargeBadgeText(asStr(obj['badge']));
-        if (histRawCharge) {
+          ChargeContentLabel.isChargeBadgeText(badgeRaw);
+        if (histRawCharge && bvid !== '') {
           ChargeContentLabel.rememberVideoCharge(bvid, true);
         }
-        const histIsCharge: boolean = histRawCharge || ChargeContentLabel.getCachedVideoCharge(bvid);
+        const histIsCharge: boolean = histRawCharge || (bvid !== '' && ChargeContentLabel.getCachedVideoCharge(bvid));
+        const itemIdKey: string = bvid !== ''
+          ? bvid
+          : (parsedEpId > 0 ? ('ep' + String(parsedEpId)) : ('ss' + String(parsedSeasonId)));
         out.push({
-          id: 'his_' + bvid + '_' + viewAtSec + '_' + i,
+          id: 'his_' + itemIdKey + '_' + viewAtSec + '_' + i,
           bvid: bvid,
           aid: oid,
           cid: hist !== null ? asNum(hist['cid']) : 0,
-          title: asStr(obj['title']),
+          title: displayTitle,
           cover: Format.imgUrl(coverRaw, 480),
-          ownerName: asStr(obj['author_name']),
+          ownerName: asStr(obj['author_name']) !== '' ? asStr(obj['author_name']) : (isPgcItem ? (badgeRaw !== '' ? badgeRaw : '番剧') : ''),
           ownerMid: asNum(obj['author_mid']),
           ownerFace: Format.imgUrl(asStr(obj['author_face']), 100),
           viewCount: 0,
@@ -1779,13 +1800,16 @@ export class BiliUserApi {
           likeCount: 0,
           duration: dur,
           pubdate: viewAtSec,
-          tname: asStr(obj['tag_name']),
-          badgeText: prog < 0 ? '已看完' : '',
+          tname: asStr(obj['tag_name']) !== '' ? asStr(obj['tag_name']) : (isPgcItem ? badgeRaw : ''),
+          badgeText: prog < 0 ? '已看完' : (isPgcItem ? badgeRaw : ''),
           isLive: false,
           roomId: 0,
           progressSec: prog < 0 ? dur : prog,
           isChargeOnly: histIsCharge ? true : undefined,
-          historyBusiness: itemBiz !== '' ? itemBiz : 'archive'
+          historyBusiness: itemBiz !== '' ? itemBiz : (isPgcItem ? 'pgc' : 'archive'),
+          isBangumi: isPgcItem ? true : undefined,
+          seasonId: parsedSeasonId > 0 ? parsedSeasonId : undefined,
+          epId: parsedEpId > 0 ? parsedEpId : undefined
         });
       }
     }

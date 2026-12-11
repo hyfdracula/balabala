@@ -720,6 +720,8 @@ export struct DanmakuOverlay {
       this.recentCounts.clear();
       this.spawnedIds.clear();
       this.cursorIdx = this.findStartIndex(curMs);
+    } else if (curMs < this.lastVideoMs - 500) {
+      this.cursorIdx = this.findStartIndex(curMs);
     }
     this.lastVideoMs = curMs;
 
@@ -975,7 +977,7 @@ export struct DanmakuOverlay {
           continue;
         }
       } else {
-        if (clockMs - a.spawnedAtMs > a.durationMs) {
+        if (Math.abs(clockMs - a.spawnedAtMs) > a.durationMs) {
           continue;
         }
       }

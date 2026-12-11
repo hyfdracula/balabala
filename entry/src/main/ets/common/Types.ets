@@ -121,6 +121,9 @@ export interface VideoCardItem {
   isChargeOnly?: boolean;
   historyBusiness?: string;
   liveStatus?: number;
+  isBangumi?: boolean;
+  seasonId?: number;
+  epId?: number;
   tid?: number;
   trackId?: string;
   is360?: boolean;
@@ -396,6 +399,8 @@ export interface VideoDetailModel {
   seasonEpisodes?: VideoSeasonEpisode[];
   tags?: string[];
   isBangumi?: boolean;
+  epId?: number;
+  redirectUrl?: string;
   staffMids?: number[];
   is360?: boolean;
   argueMsg?: string;

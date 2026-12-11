@@ -90,6 +90,7 @@ import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOver
 import {
   BiliDanmakuApi,
   DanmakuLikeStat,
+  DanmakuSegmentResult,
   DanmakuSendResult,
   DanmakuThumbupResult
 } from '../../core/danmaku/DanmakuProto';
@@ -641,6 +642,7 @@ export struct PlayerPage {
   private subListScroller: Scroller = new Scroller();
   @State private episodeSheetOpen: boolean = false;
   @State private episodeSheetKind: string = 'auto'; // 'auto' | 'parts' | 'season'
+  @State private episodeSortDesc: boolean = false;
   @State private danmakuLineHeight: number = 1.28;
   private commentPage: number = 1;
   private subPage: number = 1;
@@ -757,6 +759,8 @@ export struct PlayerPage {
   private preMuteVolRatio: number = 0.6;
   private isKeyboardMuted: boolean = false;
   private loadedDmSegments: Set<number> = new Set<number>();
+  private loadingDmSegments: Set<number> = new Set<number>();
+  private dmSegFailAt: Map<number, number> = new Map<number, number>();
   private speedBeforeBoost: number = 1.0;
   private gestureStartMs: number = 0;
   private seekPanStartOffsetX: number = 0;
@@ -1624,6 +1628,7 @@ export struct PlayerPage {
     this.secondarySubOpacity = cfg.secondarySubOpacity;
     this.subtitleSpacing = cfg.subtitleSpacing;
     this.playLoopMode = cfg.playLoopMode;
+    this.episodeSortDesc = PrefsStore.loadBangumiEpisodeSortDesc();
     this.autoRotateMode = resolveAutoRotateMode(cfg);
     this.autoRotateLargeScreenFs = cfg.autoRotateLargeScreenFullscreen;
     this.autoRotateReturnComments = cfg.autoRotateReturnComments;
@@ -2772,8 +2777,7 @@ export struct PlayerPage {
     this.pendingDanmakuSegAfterTransition = null;
     this.pendingDanmakuCidAfterTransition = 0;
     if (deferredDm !== null && deferredDm.length > 0 && deferredDmCid === this.currentCid) {
-      const merged: DanmakuItem[] = this.danmakus.concat(deferredDm);
-      merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+      const merged: DanmakuItem[] = this.mergeDanmakuItems(this.danmakus, deferredDm);
       this.danmakus = merged;
       this.dmHitBridge.setItems(merged);
       this.tryBuildLocalHighEnergy();
@@ -4237,10 +4241,7 @@ export struct PlayerPage {
     Haptics.toggle(this.danmakuOn);
     this.saveDanmakuPrefs();
     if (this.danmakuOn && this.currentCid > 0) {
-      const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
-      if (!this.loadedDmSegments.has(curSeg)) {
-        void this.loadDanmakuSegment(this.currentCid, curSeg);
-      }
+      this.ensureDanmakuForMs(this.currentMs, true);
     }
     Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
   }
@@ -4477,10 +4478,7 @@ export struct PlayerPage {
     Haptics.toggle(this.danmakuOn);
     this.saveDanmakuPrefs();
     if (this.danmakuOn && this.currentCid > 0) {
-      const curSeg: number = Math.floor(this.currentMs / 360000) + 1;
-      if (!this.loadedDmSegments.has(curSeg)) {
-        void this.loadDanmakuSegment(this.currentCid, curSeg);
-      }
+      this.ensureDanmakuForMs(this.currentMs, true);
     }
     Toast.info(this.danmakuOn ? '已开启弹幕' : '已关闭弹幕');
     this.scheduleAutoHideControls();
@@ -6265,6 +6263,9 @@ export struct PlayerPage {
     this.currentMs = clamped;
     this.dmHitBridge.setTimeMs(clamped);
     this.danmakuSeekRev += 1;
+    if (this.danmakuOn && this.currentCid > 0) {
+      this.ensureDanmakuForMs(clamped, true);
+    }
   }
 
   private handleExternalRelativeSeek(signedDeltaMs: number): void {
@@ -6983,9 +6984,13 @@ export struct PlayerPage {
     const neededSegs: number = Math.max(1, Math.ceil(durSec / 360));
     if (this.loadedDmSegments.size < neededSegs) {
       if (neededSegs <= 5 && this.currentCid > 0 && !this.pageDisposed) {
+        // 串行逐片补拉（每次拉完自动回调下一片），避免同时并发 5 片触发 B 站风控导致后半段分片失败
         for (let s = 1; s <= neededSegs; s++) {
           if (!this.loadedDmSegments.has(s)) {
-            void this.loadDanmakuSegment(this.currentCid, s);
+            if (!this.loadingDmSegments.has(s)) {
+              void this.loadDanmakuSegment(this.currentCid, s);
+            }
+            break;
           }
         }
       }
@@ -7642,6 +7647,8 @@ export struct PlayerPage {
     this.danmakus = [];
     this.dmHitBridge.setItems([]);
     this.loadedDmSegments.clear();
+    this.loadingDmSegments.clear();
+    this.dmSegFailAt.clear();
     this.resetDanmakuLikeCache();
     this.resetSubtitleAndAiContext();
     this.viewPoints = [];
@@ -7696,6 +7703,34 @@ export struct PlayerPage {
       activeEpId = detail.seasonEpisodes[0].epId ?? 0;
     }
     this.currentEpId = activeEpId;
+    if (!PrefsStore.settings().incognitoMode && ((detail.seasonId ?? 0) > 0 || activeEpId > 0 || detail.bvid !== '')) {
+      PrefsStore.pushLocalHistory({
+        id: 'lh_bgm_' + String(detail.seasonId ?? activeEpId) + '_' + String(activeEpId),
+        bvid: detail.bvid,
+        aid: detail.aid,
+        cid: detail.cid,
+        title: detail.title,
+        cover: detail.cover,
+        ownerName: detail.ownerName,
+        ownerMid: detail.ownerMid,
+        ownerFace: detail.ownerFace,
+        viewCount: detail.viewCount,
+        danmakuCount: detail.danmakuCount,
+        likeCount: detail.likeCount,
+        duration: detail.duration,
+        pubdate: Math.floor(Date.now() / 1000),
+        tname: detail.tname,
+        badgeText: detail.tname !== '' ? detail.tname : '番剧',
+        isLive: false,
+        roomId: 0,
+        progressSec: detail.bvid !== '' ? PrefsStore.loadProgressSec(detail.bvid, detail.cid) : 0,
+        historyBusiness: 'pgc',
+        isBangumi: true,
+        seasonId: detail.seasonId,
+        epId: activeEpId > 0 ? activeEpId : undefined
+      });
+      AppStorage.setOrCreate('mineAssetsTick', Date.now());
+    }
 
     if (adoptingLive) {
       this.switchingVideoSession = false;
@@ -7765,7 +7800,9 @@ export struct PlayerPage {
         return;
       }
       if (detail !== null && detail.cid > 0) {
-        void this.loadDanmakuSegment(detail.cid, 1);
+        if (this.danmakuOn) {
+          this.ensureDanmakuForMs(Math.max(0, this.currentMs), true);
+        }
         if (detail.bvid !== '') {
           void this.loadAuxiliaryMeta(detail.bvid, detail.cid, detail.aid);
           this.loadSponsorSegments(detail.bvid, detail.cid, sessionSeq, false);
@@ -8512,6 +8549,8 @@ export struct PlayerPage {
     this.danmakus = [];
     this.dmHitBridge.setItems([]);
     this.loadedDmSegments.clear();
+    this.loadingDmSegments.clear();
+    this.dmSegFailAt.clear();
     this.resetDanmakuLikeCache();
     this.sponsorSegments = [];
     this.activeSponsorSeg = null;
@@ -8985,6 +9024,26 @@ export struct PlayerPage {
       return;
     }
     this.detail = detail;
+    if (detail.isBangumi === true) {
+      let resolvedEp: number = detail.epId !== undefined && detail.epId > 0 ? detail.epId : 0;
+      if (resolvedEp <= 0 && detail.seasonEpisodes !== undefined) {
+        for (let i = 0; i < detail.seasonEpisodes.length; i++) {
+          const se: VideoSeasonEpisode = detail.seasonEpisodes[i];
+          if ((se.cid > 0 && se.cid === this.currentCid) || (se.bvid !== '' && se.bvid === this.currentBvid)) {
+            resolvedEp = se.epId ?? 0;
+            break;
+          }
+        }
+      }
+      if (resolvedEp > 0 && resolvedEp !== this.currentEpId) {
+        this.currentEpId = resolvedEp;
+      }
+      this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), true);
+      if (this.playError !== '' && ((detail.seasonId ?? 0) > 0 || this.currentEpId > 0)) {
+        void this.loadBangumiSession(detail.seasonId ?? 0, this.currentEpId, detail.aid, true);
+        return;
+      }
+    }
     if (detail.isBangumi === true || detail.ownerMid <= 0) {
       this.clearOwnerCardStats();
     } else {
@@ -9032,10 +9091,14 @@ export struct PlayerPage {
         duration: detail.duration,
         pubdate: detail.pubdate,
         tname: detail.tname,
-        badgeText: '',
+        badgeText: detail.isBangumi === true ? (detail.tname !== '' ? detail.tname : '番剧') : '',
         isLive: false,
         roomId: 0,
-        progressSec: PrefsStore.loadProgressSec(detail.bvid),
+        progressSec: PrefsStore.loadProgressSec(detail.bvid, this.currentCid),
+        historyBusiness: detail.isBangumi === true ? 'pgc' : 'archive',
+        isBangumi: detail.isBangumi === true ? true : undefined,
+        seasonId: detail.isBangumi === true && (detail.seasonId ?? 0) > 0 ? detail.seasonId : undefined,
+        epId: detail.isBangumi === true && this.currentEpId > 0 ? this.currentEpId : undefined,
         argueMsg: detail.argueMsg,
         argueLink: detail.argueLink,
         isAigc: detail.isAigc
@@ -9053,6 +9116,9 @@ export struct PlayerPage {
       }
       if (this.currentCid > 0 && this.videoShot === null) {
         this.requestVideoShotMeta(detail.bvid, this.currentCid, this.videoSessionSeq);
+      }
+      if (this.danmakuOn && this.currentCid > 0) {
+        this.ensureDanmakuForMs(Math.max(0, this.currentMs), true);
       }
     }
   }
@@ -9126,7 +9192,12 @@ export struct PlayerPage {
     }
     if (this.danmakuOn || cfg.danmakuHighEnergyMode === 'gaussian' ||
       (cfg.danmakuHighEnergyMode === 'auto' && cfg.danmakuGaussianCurve)) {
-      void this.loadDanmakuSegment(activeCid, 1);
+      const startSeg: number = Math.max(1, Math.floor(Math.max(0, this.currentMs) / 360000) + 1);
+      void this.loadDanmakuSegment(activeCid, startSeg);
+      if (startSeg > 1 && (cfg.danmakuHighEnergyMode === 'gaussian' ||
+        (cfg.danmakuHighEnergyMode === 'auto' && cfg.danmakuGaussianCurve))) {
+        void this.loadDanmakuSegment(activeCid, 1);
+      }
     }
     this.loadSponsorSegments(bvid, activeCid, sessionSeq, false);
   }
@@ -9376,28 +9447,119 @@ export struct PlayerPage {
     }
   }
 
-  private async loadDanmakuSegment(cid: number, segIdx: number): Promise<void> {
-    if (cid <= 0 || this.loadedDmSegments.has(segIdx)) {
+  private mergeDanmakuItems(existing: DanmakuItem[], incoming: DanmakuItem[]): DanmakuItem[] {
+    if (incoming.length === 0) {
+      return existing;
+    }
+    if (existing.length === 0) {
+      const copy: DanmakuItem[] = incoming.slice();
+      copy.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+      return copy;
+    }
+    const seen: Set<string> = new Set<string>();
+    const merged: DanmakuItem[] = [];
+    for (let i = 0; i < existing.length; i++) {
+      const it: DanmakuItem = existing[i];
+      if (it.id !== '') {
+        seen.add(it.id);
+      }
+      merged.push(it);
+    }
+    for (let i = 0; i < incoming.length; i++) {
+      const it: DanmakuItem = incoming[i];
+      if (it.id !== '' && seen.has(it.id)) {
+        continue;
+      }
+      if (it.id !== '') {
+        seen.add(it.id);
+      }
+      merged.push(it);
+    }
+    merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+    return merged;
+  }
+
+  private ensureDanmakuForMs(ms: number, preloadNext: boolean = true): void {
+    if (this.param.isLive === true || this.currentCid <= 0 || this.pageDisposed) {
       return;
     }
+    if (!this.isFullscreenTransitionBusy() &&
+      this.pendingDanmakuSegAfterTransition !== null &&
+      this.pendingDanmakuCidAfterTransition === this.currentCid) {
+      const deferred: DanmakuItem[] = this.pendingDanmakuSegAfterTransition;
+      this.pendingDanmakuSegAfterTransition = null;
+      this.pendingDanmakuCidAfterTransition = 0;
+      if (deferred.length > 0) {
+        const merged: DanmakuItem[] = this.mergeDanmakuItems(this.danmakus, deferred);
+        this.danmakus = merged;
+        this.dmHitBridge.setItems(merged);
+        this.tryBuildLocalHighEnergy();
+      }
+    }
+    const safeMs: number = Math.max(0, Number.isFinite(ms) ? ms : 0);
+    const curSeg: number = Math.floor(safeMs / 360000) + 1;
+    if (!this.loadedDmSegments.has(curSeg) && !this.loadingDmSegments.has(curSeg)) {
+      void this.loadDanmakuSegment(this.currentCid, curSeg);
+    }
+    if (preloadNext) {
+      const offsetInSegMs: number = safeMs % 360000;
+      const nextSegStartMs: number = curSeg * 360000;
+      const hasNextSeg: boolean = this.durationMs <= 0 || nextSegStartMs < this.durationMs;
+      if (offsetInSegMs >= 270000 && hasNextSeg) {
+        const nextSeg: number = curSeg + 1;
+        if (!this.loadedDmSegments.has(nextSeg) && !this.loadingDmSegments.has(nextSeg)) {
+          void this.loadDanmakuSegment(this.currentCid, nextSeg);
+        }
+      }
+    }
+  }
+
+  private async loadDanmakuSegment(cid: number, segIdx: number): Promise<void> {
+    if (cid <= 0 || segIdx <= 0 || cid !== this.currentCid || this.pageDisposed) {
+      return;
+    }
+    if (this.loadedDmSegments.has(segIdx) || this.loadingDmSegments.has(segIdx)) {
+      return;
+    }
+    const lastFailAt: number | undefined = this.dmSegFailAt.get(segIdx);
+    if (lastFailAt !== undefined && (Date.now() - lastFailAt) < 4000) {
+      return;
+    }
+    this.loadingDmSegments.add(segIdx);
+    let res: DanmakuSegmentResult = { ok: false, items: [], statusCode: 0 };
+    try {
+      res = await BiliDanmakuApi.fetchSegmentResult(cid, segIdx, this.currentAid);
+    } finally {
+      if (cid === this.currentCid) {
+        this.loadingDmSegments.delete(segIdx);
+      }
+    }
+    if (this.pageDisposed || cid !== this.currentCid) {
+      return;
+    }
+    if (!res.ok) {
+      // 网络异常/风控失败绝不写入 loadedDmSegments，保留短暂退避后由进度心跳或手动跳转自动补拉重试
+      this.dmSegFailAt.set(segIdx, Date.now());
+      return;
+    }
+    this.dmSegFailAt.delete(segIdx);
     this.loadedDmSegments.add(segIdx);
-    const segList: DanmakuItem[] = await BiliDanmakuApi.fetchSegment(cid, segIdx);
-    if (segList.length > 0 && cid === this.currentCid) {
+    const segList: DanmakuItem[] = res.items;
+    if (segList.length > 0) {
       if (this.isFullscreenTransitionBusy()) {
         if (this.pendingDanmakuCidAfterTransition === cid && this.pendingDanmakuSegAfterTransition !== null) {
-          this.pendingDanmakuSegAfterTransition = this.pendingDanmakuSegAfterTransition.concat(segList);
+          this.pendingDanmakuSegAfterTransition = this.mergeDanmakuItems(this.pendingDanmakuSegAfterTransition, segList);
         } else {
           this.pendingDanmakuCidAfterTransition = cid;
           this.pendingDanmakuSegAfterTransition = segList;
         }
         return;
       }
-      const merged: DanmakuItem[] = this.danmakus.concat(segList);
-      merged.sort((a: DanmakuItem, b: DanmakuItem) => a.progressMs - b.progressMs);
+      const merged: DanmakuItem[] = this.mergeDanmakuItems(this.danmakus, segList);
       this.danmakus = merged;
       this.dmHitBridge.setItems(merged);
-      this.tryBuildLocalHighEnergy();
     }
+    this.tryBuildLocalHighEnergy();
   }
 
   private onProgressTick(ms: number): void {
@@ -9406,12 +9568,9 @@ export struct PlayerPage {
     if (this.viewPoints.length > 0 && !this.isDraggingSlider) {
       this.syncActiveChapterIndex(ms);
     }
-    // 动态预加载下一段 6 分钟弹幕分片（仅开启弹幕时拉取，避免关闭弹幕时白白消耗主线程解析 protobuf）
+    // 动态拉取当前 6 分钟弹幕分片并提前 90 秒预加载下一分片（仅开启弹幕时拉取，避免关闭弹幕时白白消耗主线程解析 protobuf）
     if (this.danmakuOn && this.currentCid > 0) {
-      const segIdx: number = Math.floor(sec / 360) + 1;
-      if (!this.loadedDmSegments.has(segIdx)) {
-        void this.loadDanmakuSegment(this.currentCid, segIdx);
-      }
+      this.ensureDanmakuForMs(ms, true);
     }
 
     // 每 12 秒保存一次断点进度并上报云端心跳（无痕模式下静默跳过）
@@ -9529,6 +9688,9 @@ export struct PlayerPage {
     this.dmHitBridge.setTimeMs(clamped);
     this.syncActiveChapterIndex(clamped);
     this.danmakuSeekRev += 1;
+    if (this.danmakuOn && this.currentCid > 0) {
+      this.ensureDanmakuForMs(clamped, true);
+    }
     if (this.avCtrl !== null) {
       this.avCtrl.seekTo(clamped);
     }
@@ -13138,6 +13300,13 @@ export struct PlayerPage {
     return ep.bvid !== '' && ep.bvid === this.currentBvid;
   }
 
+  private toggleEpisodeSortOrder(): void {
+    this.episodeSortDesc = !this.episodeSortDesc;
+    PrefsStore.saveBangumiEpisodeSortDesc(this.episodeSortDesc);
+    Haptics.tick();
+    Toast.info(this.episodeSortDesc ? '选集已切换为倒序' : '选集已切换为正序');
+  }
+
   private seasonEpisodesHaveCover(): boolean {
     if (this.detail === null || this.detail.seasonEpisodes === undefined) {
       return false;
@@ -13256,6 +13425,7 @@ export struct PlayerPage {
       pages: this.detail !== null ? this.detail.pages : [],
       seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
       viewPoints: this.viewPoints,
+      episodeSortDesc: this.episodeSortDesc,
       chapterRangeLabelFn: (vp: VideoViewPoint, idx: number): string => this.chapterRangeLabel(vp, idx),
       isCurrentSeasonEpFn: (ep: VideoSeasonEpisode): boolean => this.isCurrentSeasonEpisode(ep),
       onClose: () => {
@@ -13274,6 +13444,9 @@ export struct PlayerPage {
       onSelectSeasonEp: (ep: VideoSeasonEpisode) => {
         this.episodeSheetOpen = false;
         this.switchSeasonEpisode(ep);
+      },
+      onToggleEpisodeSort: () => {
+        this.toggleEpisodeSortOrder();
       }
     })
   }
@@ -16559,6 +16732,7 @@ export struct PlayerPage {
       seasonEpisodes: this.detail !== null && this.detail.seasonEpisodes !== undefined ? this.detail.seasonEpisodes : [],
       currentSeasonEpIdx: this.currentSeasonEpisodeIndex(),
       seasonHasCover: this.seasonEpisodesHaveCover(),
+      episodeSortDesc: this.episodeSortDesc,
       videoTags: this.videoTags,
       related: this.related,
       relatedCols: isDual ? 1 : this.relatedGridCols(),
@@ -16653,6 +16827,9 @@ export struct PlayerPage {
       },
       onSwitchSeasonEpisode: (ep: VideoSeasonEpisode) => {
         this.switchSeasonEpisode(ep);
+      },
+      onToggleEpisodeSort: () => {
+        this.toggleEpisodeSortOrder();
       },
       onOpenTagSearch: (tag: string) => {
         HeroTransition.clearPendingSearchSource();

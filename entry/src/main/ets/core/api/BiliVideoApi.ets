@@ -801,6 +801,48 @@ export class BiliVideoApi {
       AiContentLabel.rememberVideoNotice(detailBvid, noticeInfo.msg, noticeInfo.link);
     }
 
+    const redirectUrl: string = asStr(d['redirect_url']);
+    let redirectEpId: number = 0;
+    let redirectSeasonId: number = 0;
+    if (redirectUrl !== '') {
+      const epM: RegExpMatchArray | null = redirectUrl.match(/(?:\/bangumi\/play\/ep|\/pgc\/season\/ep\/)(\d+)/i);
+      if (epM !== null && epM.length > 1) {
+        const v: number = Math.floor(Number(epM[1]));
+        if (Number.isFinite(v) && v > 0) {
+          redirectEpId = v;
+        }
+      }
+      const ssM: RegExpMatchArray | null = redirectUrl.match(/(?:\/bangumi\/play\/ss|\/pgc\/season\/)(\d+)/i);
+      if (ssM !== null && ssM.length > 1) {
+        const v: number = Math.floor(Number(ssM[1]));
+        if (Number.isFinite(v) && v > 0) {
+          redirectSeasonId = v;
+        }
+      }
+    }
+    const rawSeasonIdNum: number = asNum(d['season_id']);
+    if (redirectSeasonId <= 0 && rawSeasonIdNum > 0 && redirectUrl.toLowerCase().indexOf('bangumi') >= 0) {
+      redirectSeasonId = Math.floor(rawSeasonIdNum);
+    }
+
+    let isBangumiVideo: boolean = false;
+    let resolvedEpId: number = redirectEpId;
+    let finalSeasonId: number = seasonId;
+    let finalSeasonTitle: string = seasonTitle;
+    let finalSeasonEps: VideoSeasonEpisode[] = seasonEps;
+    if (redirectEpId > 0 || redirectSeasonId > 0) {
+      const bgmDetail: VideoDetailModel | null = await BiliVideoApi.fetchBangumiDetail(redirectSeasonId, redirectEpId);
+      if (bgmDetail !== null && bgmDetail.seasonEpisodes !== undefined && bgmDetail.seasonEpisodes.length > 0) {
+        isBangumiVideo = true;
+        finalSeasonId = bgmDetail.seasonId ?? redirectSeasonId;
+        finalSeasonTitle = bgmDetail.seasonTitle ?? '';
+        finalSeasonEps = bgmDetail.seasonEpisodes;
+        if (resolvedEpId <= 0 && bgmDetail.epId !== undefined && bgmDetail.epId > 0) {
+          resolvedEpId = bgmDetail.epId;
+        }
+      }
+    }
+
     return {
       bvid: detailBvid,
       aid: asNum(d['aid']),
@@ -825,9 +867,12 @@ export class BiliVideoApi {
       width: dimW,
       height: dimH,
       rotate: dimRotate,
-      seasonId: seasonId,
-      seasonTitle: seasonTitle,
-      seasonEpisodes: seasonEps,
+      seasonId: finalSeasonId,
+      seasonTitle: finalSeasonTitle,
+      seasonEpisodes: finalSeasonEps,
+      isBangumi: isBangumiVideo ? true : undefined,
+      epId: resolvedEpId > 0 ? resolvedEpId : undefined,
+      redirectUrl: redirectUrl !== '' ? redirectUrl : undefined,
       staffMids: staffMids,
       is360: is360Video,
       argueMsg: noticeInfo.msg !== '' ? noticeInfo.msg : undefined,
@@ -3981,7 +4026,8 @@ export class BiliVideoApi {
       seasonId: sid,
       seasonTitle: sTitle,
       seasonEpisodes: eps,
-      isBangumi: true
+      isBangumi: true,
+      epId: curEp !== null && curEp.epId !== undefined && curEp.epId > 0 ? curEp.epId : (epId > 0 ? epId : undefined)
     };
   }
 

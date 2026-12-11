@@ -3134,6 +3134,16 @@ export class PrefsStore {
     }
   }
 
+  // ===================== 番剧 / 合集选集排序偏好 =====================
+
+  static loadBangumiEpisodeSortDesc(): boolean {
+    return PrefsStore.getBool('episode_sort_desc', false);
+  }
+
+  static saveBangumiEpisodeSortDesc(desc: boolean): void {
+    PrefsStore.putBool('episode_sort_desc', desc);
+  }
+
   // ===================== 本地观看历史兜底（游客模式也有继续观看） =====================
 
   static loadLocalHistory(): VideoCardItem[] {
@@ -3143,6 +3153,18 @@ export class PrefsStore {
   private static sameHistoryIdentity(a: VideoCardItem, b: VideoCardItem): boolean {
     if (a.isLive || b.isLive) {
       return a.isLive === b.isLive && a.roomId > 0 && a.roomId === b.roomId;
+    }
+    if (a.isBangumi === true && b.isBangumi === true) {
+      const aSid: number = a.seasonId ?? 0;
+      const bSid: number = b.seasonId ?? 0;
+      if (aSid > 0 && bSid > 0) {
+        return aSid === bSid;
+      }
+      const aEp: number = a.epId ?? 0;
+      const bEp: number = b.epId ?? 0;
+      if (aEp > 0 && bEp > 0) {
+        return aEp === bEp;
+      }
     }
     return a.bvid !== '' && a.bvid === b.bvid;
   }
@@ -3154,7 +3176,8 @@ export class PrefsStore {
     if (item.isLive && item.roomId <= 0) {
       return;
     }
-    if (!item.isLive && item.bvid === '') {
+    const hasBangumiId: boolean = item.isBangumi === true && ((item.seasonId ?? 0) > 0 || (item.epId ?? 0) > 0);
+    if (!item.isLive && item.bvid === '' && !hasBangumiId) {
       return;
     }
     const list: VideoCardItem[] = PrefsStore.getLocalHistoryCache();

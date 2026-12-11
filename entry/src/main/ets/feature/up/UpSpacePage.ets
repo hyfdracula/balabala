@@ -84,6 +84,8 @@ export struct UpSpacePage {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('upRemarkRev') upRemarkRev: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink('audioActive') audioActive: boolean = false;
+  @StorageLink('audioPlayerSheetOpen') audioPlayerSheetOpen: boolean = false;
 
   @State private info: UpSpaceInfo | null = null;
   @State private mainTab: string = 'video';
@@ -115,6 +117,7 @@ export struct UpSpacePage {
   // 动态页状态
   @State private dynamics: DynamicFeedItem[] = [];
   @State private dynLoading: boolean = false;
+  @State private dynLoadingMore: boolean = false;
   @State private dynHasMore: boolean = false;
 
   // 专栏页状态
@@ -181,6 +184,16 @@ export struct UpSpacePage {
   private dynScroller: Scroller = new Scroller();
   private articleScroller: Scroller = new Scroller();
   private collectionScroller: Scroller = new Scroller();
+  private videoViewH: number = 0;
+  private videoContentH: number = 0;
+  private dynViewH: number = 0;
+  private dynContentH: number = 0;
+  private articleViewH: number = 0;
+  private articleContentH: number = 0;
+  private collectionViewH: number = 0;
+  private collectionContentH: number = 0;
+  private lastAutoLoadMs: Record<string, number> = {};
+  private autoLoadCooldownUntil: Record<string, number> = {};
   private searchInputCtrl: TextInputController = new TextInputController();
   private focusTimer: number = -1;
 
@@ -312,10 +325,101 @@ export struct UpSpacePage {
     this.loading = false;
   }
 
+  private tabBottomSafeHeight(): number {
+    return (this.audioActive && !this.audioPlayerSheetOpen) ? (this.bottomInset + 96) : (this.bottomInset + 28);
+  }
+
+  private maybeAutoLoadTab(tab: string): void {
+    const now: number = Date.now();
+    if (now < (this.autoLoadCooldownUntil[tab] ?? 0)) {
+      return;
+    }
+    if ((now - (this.lastAutoLoadMs[tab] ?? 0)) < 900) {
+      return;
+    }
+    if (tab === 'video') {
+      if (this.videoCollectionFilter === null) {
+        if (!this.loading && !this.videosLoadingMore && this.videosHasMore && this.videos.length > 0) {
+          this.lastAutoLoadMs[tab] = now;
+          void this.loadVideos(false);
+        }
+      } else {
+        if (!this.videoFilterLoading && !this.videoFilterLoadingMore && this.videoFilterHasMore && this.videoFilterItems.length > 0) {
+          this.lastAutoLoadMs[tab] = now;
+          void this.loadVideoFilterCollection(false);
+        }
+      }
+      return;
+    }
+    if (tab === 'dynamic') {
+      if (!this.dynLoading && !this.dynLoadingMore && this.dynHasMore && this.dynamics.length > 0) {
+        this.lastAutoLoadMs[tab] = now;
+        void this.loadDynamics(false);
+      }
+      return;
+    }
+    if (tab === 'article') {
+      if (!this.articlesLoading && !this.articlesLoadingMore && this.articlesHasMore && this.articles.length > 0) {
+        this.lastAutoLoadMs[tab] = now;
+        void this.loadArticles(false);
+      }
+      return;
+    }
+    if (tab === 'collection') {
+      if (this.activeCollection !== null) {
+        if (!this.colDetailLoading && !this.colDetailLoadingMore && this.colDetailHasMore && this.colDetailVideos.length > 0) {
+          this.lastAutoLoadMs[tab] = now;
+          void this.loadCollectionDetailVideos(false);
+        }
+      } else if (!this.collectionsLoading && !this.collectionsLoadingMore && this.collectionsHasMore && this.collections.length > 0) {
+        this.lastAutoLoadMs[tab] = now;
+        void this.loadCollections(false);
+      }
+    }
+  }
+
+  private checkScrollAutoLoad(
+    tab: string,
+    scroller: Scroller,
+    viewH: number,
+    contentH: number,
+    pullingUp: boolean = false
+  ): void {
+    let atEnd: boolean = false;
+    try {
+      atEnd = scroller.isAtEnd();
+    } catch (_e) {
+    }
+    if (atEnd) {
+      this.maybeAutoLoadTab(tab);
+      return;
+    }
+    if (viewH <= 0 || contentH <= 0) {
+      return;
+    }
+    if (contentH <= viewH + 80) {
+      if (pullingUp) {
+        this.maybeAutoLoadTab(tab);
+      }
+      return;
+    }
+    const off = scroller.currentOffset();
+    const y: number = (off !== undefined && off !== null && Number.isFinite(off.yOffset)) ? off.yOffset : 0;
+    if ((y > 4 || pullingUp) && (contentH - viewH - y) <= 300) {
+      this.maybeAutoLoadTab(tab);
+    }
+  }
+
   private async loadDynamics(reset: boolean): Promise<void> {
+    if (!reset && (this.dynLoading || this.dynLoadingMore || !this.dynHasMore)) {
+      return;
+    }
     if (reset) {
       this.dynOffset = '';
       this.dynLoading = true;
+      this.dynLoadingMore = false;
+    } else {
+      this.dynLoadingMore = true;
     }
     const upName: string = this.rawUpName();
     const upFace: string = this.upFaceUrl();
@@ -335,9 +439,16 @@ export struct UpSpacePage {
       for (let i = 0; i < page.items.length; i++) {
         merged.push(page.items[i]);
       }
+      if (page.items.length === 0 && page.hasMore) {
+        this.autoLoadCooldownUntil['dynamic'] = Date.now() + 3000;
+      }
       this.dynamics = merged;
     }
     this.dynLoading = false;
+    this.dynLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['dynamic'] = Date.now();
+    }
   }
 
   private async loadArticles(reset: boolean): Promise<void> {
@@ -370,6 +481,7 @@ export struct UpSpacePage {
         this.articles = [];
         this.articlesHasMore = false;
       } else {
+        this.autoLoadCooldownUntil['article'] = Date.now() + 3000;
         Toast.err('加载更多专栏失败，请重试');
       }
       this.articlesLoading = false;
@@ -413,6 +525,9 @@ export struct UpSpacePage {
     }
     this.articlesLoading = false;
     this.articlesLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['article'] = Date.now();
+    }
   }
 
   private async loadCollections(reset: boolean): Promise<void> {
@@ -441,6 +556,7 @@ export struct UpSpacePage {
         this.collections = [];
         this.collectionsHasMore = false;
       } else {
+        this.autoLoadCooldownUntil['collection'] = Date.now() + 3000;
         Toast.err('加载更多合集失败，请重试');
       }
       this.collectionsLoading = false;
@@ -482,6 +598,9 @@ export struct UpSpacePage {
     }
     this.collectionsLoading = false;
     this.collectionsLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['collection'] = Date.now();
+    }
   }
 
   private selectVideoCollectionFilter(col: UpCollectionItem | null): void {
@@ -543,6 +662,7 @@ export struct UpSpacePage {
         this.videoFilterItems = [];
         this.videoFilterHasMore = false;
       } else {
+        this.autoLoadCooldownUntil['video'] = Date.now() + 3000;
         Toast.err('加载更多合集视频失败，请重试');
       }
       this.videoFilterLoading = false;
@@ -581,6 +701,9 @@ export struct UpSpacePage {
     }
     this.videoFilterLoading = false;
     this.videoFilterLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['video'] = Date.now();
+    }
   }
 
   private openCollectionDetail(col: UpCollectionItem): void {
@@ -630,6 +753,7 @@ export struct UpSpacePage {
         this.colDetailVideos = [];
         this.colDetailHasMore = false;
       } else {
+        this.autoLoadCooldownUntil['collection'] = Date.now() + 3000;
         Toast.err('加载更多视频失败，请重试');
       }
       this.colDetailLoading = false;
@@ -668,6 +792,9 @@ export struct UpSpacePage {
     }
     this.colDetailLoading = false;
     this.colDetailLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['collection'] = Date.now();
+    }
   }
 
   private videoCols(): number {
@@ -981,6 +1108,7 @@ export struct UpSpacePage {
         this.videos = [];
         this.videosHasMore = false;
       } else {
+        this.autoLoadCooldownUntil['video'] = Date.now() + 3000;
         Toast.err('加载更多投稿失败，请重试');
       }
       this.loading = false;
@@ -1023,6 +1151,9 @@ export struct UpSpacePage {
     }
     this.loading = false;
     this.videosLoadingMore = false;
+    if (!reset) {
+      this.lastAutoLoadMs['video'] = Date.now();
+    }
   }
 
   private toggleFollow(): void {
@@ -1446,26 +1577,46 @@ export struct UpSpacePage {
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
-  /** 复用的视频网格/单列渲染（供全部视频、合集快捷筛选与合集详情共用） */
+  private resolveVideoList(mode: string): VideoCardItem[] {
+    if (mode === 'filter') {
+      return this.filteredVideosByKeyword(this.videoFilterItems);
+    }
+    if (mode === 'colDetail') {
+      return this.filteredVideosByKeyword(this.colDetailVideos);
+    }
+    return this.videos;
+  }
+
+  private resolveVideoKeyPrefix(mode: string): string {
+    if (mode === 'filter') {
+      return 'vf_' + (this.videoCollectionFilter !== null ? String(this.videoCollectionFilter.id) : '0');
+    }
+    if (mode === 'colDetail') {
+      return 'cd_' + (this.activeCollection !== null ? String(this.activeCollection.id) : '0');
+    }
+    return 'upv';
+  }
+
+  /** 复用的视频网格/单列渲染（直接读取响应式列表状态，避免 @Builder 值传递导致分页追加不刷新） */
   @Builder
-  videoListContent(list: VideoCardItem[], keyPrefix: string, attachPlaylist: boolean) {
+  videoListContent(mode: string, attachPlaylist: boolean) {
     if (this.videoCols() <= 1) {
-      ForEach(list, (item: VideoCardItem, idx: number) => {
+      ForEach(this.resolveVideoList(mode), (item: VideoCardItem, idx: number) => {
         VideoCardView({
           item: item,
           columns: 1,
           entered: true,
           onOpen: (v: VideoCardItem) => {
             if (attachPlaylist) {
-              this.openVideoItem(v, list, idx);
+              this.openVideoItem(v, this.resolveVideoList(mode), idx);
             } else {
               this.openVideoItem(v);
             }
           }
         })
-      }, (item: VideoCardItem) => keyPrefix + '_' + item.id)
+      }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
     } else {
-      ForEach(this.chunkVideoRows(list), (rowItems: VideoCardItem[], rIdx: number) => {
+      ForEach(this.chunkVideoRows(this.resolveVideoList(mode)), (rowItems: VideoCardItem[], rIdx: number) => {
         Row({ space: 10 }) {
           ForEach(rowItems, (item: VideoCardItem, cIdx: number) => {
             Column() {
@@ -1477,7 +1628,7 @@ export struct UpSpacePage {
                 onOpen: (v: VideoCardItem) => {
                   if (attachPlaylist) {
                     const flatIdx: number = rIdx * this.videoCols() + cIdx;
-                    this.openVideoItem(v, list, flatIdx);
+                    this.openVideoItem(v, this.resolveVideoList(mode), flatIdx);
                   } else {
                     this.openVideoItem(v);
                   }
@@ -1485,14 +1636,14 @@ export struct UpSpacePage {
               })
             }
             .layoutWeight(1)
-          }, (item: VideoCardItem) => keyPrefix + '_' + item.id)
+          }, (item: VideoCardItem) => this.resolveVideoKeyPrefix(mode) + '_' + item.bvid + '_' + item.id)
           if (rowItems.length < this.videoCols()) {
             Blank().layoutWeight(this.videoCols() - rowItems.length)
           }
         }
         .width('100%')
         .alignItems(VerticalAlign.Top)
-      }, (rowItems: VideoCardItem[], rIdx: number) => keyPrefix + '_r_' + rIdx + '_' + (rowItems.length > 0 ? rowItems[0].id : 'e') + '_' + rowItems.length + '_' + this.videoCols())
+      }, (rowItems: VideoCardItem[], rIdx: number) => this.resolveVideoKeyPrefix(mode) + '_r_' + rIdx + '_' + (rowItems.length > 0 ? rowItems[0].id : 'e') + '_' + rowItems.length + '_' + this.videoCols())
     }
   }
 
@@ -1635,7 +1786,7 @@ export struct UpSpacePage {
             })
           } else {
             Column({ space: 10 }) {
-              this.videoListContent(this.videos, 'upv', false)
+              this.videoListContent('all', false)
 
               if (this.videosLoadingMore) {
                 Row({ space: 6 }) {
@@ -1650,7 +1801,7 @@ export struct UpSpacePage {
                 .padding({ top: 8, bottom: 4 })
               } else if (this.videosHasMore) {
                 Row() {
-                  Text('加载更多投稿')
+                  Text('上拉自动加载更多投稿')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1664,6 +1815,11 @@ export struct UpSpacePage {
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 6 })
+                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                  if (isExpanding && currentRatio >= 0.05) {
+                    this.maybeAutoLoadTab('video');
+                  }
+                })
               } else if (this.videos.length > 0) {
                 Row() {
                   Text('已加载全部投稿')
@@ -1745,11 +1901,7 @@ export struct UpSpacePage {
             })
           } else {
             Column({ space: 10 }) {
-              this.videoListContent(
-                this.filteredVideosByKeyword(this.videoFilterItems),
-                'vf_' + this.videoCollectionFilter.id,
-                true
-              )
+              this.videoListContent('filter', true)
 
               if (this.videoFilterLoadingMore) {
                 Row({ space: 6 }) {
@@ -1763,7 +1915,7 @@ export struct UpSpacePage {
                 .padding({ top: 8, bottom: 4 })
               } else if (this.videoFilterHasMore) {
                 Row() {
-                  Text('加载更多合集视频')
+                  Text('上拉自动加载更多视频')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -1777,6 +1929,11 @@ export struct UpSpacePage {
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 6 })
+                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                  if (isExpanding && currentRatio >= 0.05) {
+                    this.maybeAutoLoadTab('video');
+                  }
+                })
               } else {
                 Row() {
                   Text('已加载该合集全部视频')
@@ -1792,10 +1949,16 @@ export struct UpSpacePage {
           }
         }
 
-        Blank().height(this.bottomInset + 28)
+        Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
       .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+        const h: number = Number(newVal.height ?? 0);
+        if (Number.isFinite(h) && h > 0) {
+          this.videoContentH = h;
+        }
+      })
     }
     .width('100%')
     .height('100%')
@@ -1805,6 +1968,29 @@ export struct UpSpacePage {
     .nestedScroll({
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
+    })
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      const h: number = Number(newVal.height ?? 0);
+      if (Number.isFinite(h) && h > 0) {
+        this.videoViewH = h;
+      }
+    })
+    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+      if (offset > 4) {
+        this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, true);
+      }
+      return { offsetRemain: offset };
+    })
+    .onDidScroll(() => {
+      this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, false);
+    })
+    .onScrollStop(() => {
+      this.checkScrollAutoLoad('video', this.videoScroller, this.videoViewH, this.videoContentH, false);
+    })
+    .onScrollEdge((side: Edge) => {
+      if (side === Edge.Bottom || side === Edge.End) {
+        this.maybeAutoLoadTab('video');
+      }
     })
   }
 
@@ -2157,9 +2343,19 @@ export struct UpSpacePage {
               })
             }, (d: DynamicFeedItem) => d.id)
 
-            if (this.dynHasMore) {
+            if (this.dynLoadingMore) {
+              Row({ space: 6 }) {
+                LoadingProgress().width(16).height(16).color(Tokens.accent)
+                Text('正在加载更多...')
+                  .fontSize(Tokens.fsCaption)
+                  .fontColor(Tokens.dim2)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 8, bottom: 4 })
+            } else if (this.dynHasMore) {
               Row() {
-                Text('加载更多动态')
+                Text('上拉自动加载更多动态')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2173,17 +2369,28 @@ export struct UpSpacePage {
               .width('100%')
               .justifyContent(FlexAlign.Center)
               .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('dynamic');
+                }
+              })
             }
           }
           .width('100%')
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
         }
 
-        Blank().height(this.bottomInset + 28)
+        Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+        const h: number = Number(newVal.height ?? 0);
+        if (Number.isFinite(h) && h > 0) {
+          this.dynContentH = h;
+        }
+      })
     }
     .width('100%')
     .height('100%')
@@ -2193,6 +2400,29 @@ export struct UpSpacePage {
     .nestedScroll({
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
+    })
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      const h: number = Number(newVal.height ?? 0);
+      if (Number.isFinite(h) && h > 0) {
+        this.dynViewH = h;
+      }
+    })
+    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+      if (offset > 4) {
+        this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, true);
+      }
+      return { offsetRemain: offset };
+    })
+    .onDidScroll(() => {
+      this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, false);
+    })
+    .onScrollStop(() => {
+      this.checkScrollAutoLoad('dynamic', this.dynScroller, this.dynViewH, this.dynContentH, false);
+    })
+    .onScrollEdge((side: Edge) => {
+      if (side === Edge.Bottom || side === Edge.End) {
+        this.maybeAutoLoadTab('dynamic');
+      }
     })
   }
 
@@ -2347,7 +2577,7 @@ export struct UpSpacePage {
               .padding({ top: 8, bottom: 4 })
             } else if (this.articlesHasMore) {
               Row() {
-                Text('加载更多专栏')
+                Text('上拉自动加载更多专栏')
                   .fontSize(Tokens.fsCaption)
                   .fontColor(Tokens.dim2)
                   .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2361,6 +2591,11 @@ export struct UpSpacePage {
               .width('100%')
               .justifyContent(FlexAlign.Center)
               .padding({ top: 6 })
+              .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                if (isExpanding && currentRatio >= 0.05) {
+                  this.maybeAutoLoadTab('article');
+                }
+              })
             } else if (this.articles.length > 0) {
               Row() {
                 Text('已加载全部专栏')
@@ -2376,11 +2611,17 @@ export struct UpSpacePage {
           .constraintSize(resolveReadingMaxWidth(this.winWidthVp) > 0 ? { maxWidth: resolveReadingMaxWidth(this.winWidthVp) } : {})
         }
 
-        Blank().height(this.bottomInset + 28)
+        Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
       .alignItems(HorizontalAlign.Center)
       .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+        const h: number = Number(newVal.height ?? 0);
+        if (Number.isFinite(h) && h > 0) {
+          this.articleContentH = h;
+        }
+      })
     }
     .width('100%')
     .height('100%')
@@ -2390,6 +2631,29 @@ export struct UpSpacePage {
     .nestedScroll({
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
+    })
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      const h: number = Number(newVal.height ?? 0);
+      if (Number.isFinite(h) && h > 0) {
+        this.articleViewH = h;
+      }
+    })
+    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+      if (offset > 4) {
+        this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, true);
+      }
+      return { offsetRemain: offset };
+    })
+    .onDidScroll(() => {
+      this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, false);
+    })
+    .onScrollStop(() => {
+      this.checkScrollAutoLoad('article', this.articleScroller, this.articleViewH, this.articleContentH, false);
+    })
+    .onScrollEdge((side: Edge) => {
+      if (side === Edge.Bottom || side === Edge.End) {
+        this.maybeAutoLoadTab('article');
+      }
     })
   }
 
@@ -2614,11 +2878,7 @@ export struct UpSpacePage {
             })
           } else {
             Column({ space: 10 }) {
-              this.videoListContent(
-                this.filteredVideosByKeyword(this.colDetailVideos),
-                'cd_' + this.activeCollection.id,
-                true
-              )
+              this.videoListContent('colDetail', true)
 
               if (this.colDetailLoadingMore) {
                 Row({ space: 6 }) {
@@ -2632,7 +2892,7 @@ export struct UpSpacePage {
                 .padding({ top: 8, bottom: 4 })
               } else if (this.colDetailHasMore) {
                 Row() {
-                  Text('加载更多视频')
+                  Text('上拉自动加载更多视频')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2646,6 +2906,11 @@ export struct UpSpacePage {
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 6 })
+                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                  if (isExpanding && currentRatio >= 0.05) {
+                    this.maybeAutoLoadTab('collection');
+                  }
+                })
               } else {
                 Row() {
                   Text('已加载该合集全部视频')
@@ -2730,7 +2995,7 @@ export struct UpSpacePage {
                 .padding({ top: 8, bottom: 4 })
               } else if (this.collectionsHasMore) {
                 Row() {
-                  Text('加载更多合集')
+                  Text('上拉自动加载更多合集')
                     .fontSize(Tokens.fsCaption)
                     .fontColor(Tokens.dim2)
                     .padding({ left: 16, right: 16, top: 8, bottom: 8 })
@@ -2744,6 +3009,11 @@ export struct UpSpacePage {
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 6 })
+                .onVisibleAreaChange([0.05, 0.5], (isExpanding: boolean, currentRatio: number) => {
+                  if (isExpanding && currentRatio >= 0.05) {
+                    this.maybeAutoLoadTab('collection');
+                  }
+                })
               } else if (this.collections.length > 0) {
                 Row() {
                   Text('已加载全部合集')
@@ -2759,10 +3029,16 @@ export struct UpSpacePage {
           }
         }
 
-        Blank().height(this.bottomInset + 28)
+        Blank().height(this.tabBottomSafeHeight())
       }
       .width('100%')
       .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp), top: 2 })
+      .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+        const h: number = Number(newVal.height ?? 0);
+        if (Number.isFinite(h) && h > 0) {
+          this.collectionContentH = h;
+        }
+      })
     }
     .width('100%')
     .height('100%')
@@ -2772,6 +3048,29 @@ export struct UpSpacePage {
     .nestedScroll({
       scrollForward: NestedScrollMode.PARENT_FIRST,
       scrollBackward: NestedScrollMode.SELF_FIRST
+    })
+    .onSizeChange((_oldVal: SizeOptions, newVal: SizeOptions) => {
+      const h: number = Number(newVal.height ?? 0);
+      if (Number.isFinite(h) && h > 0) {
+        this.collectionViewH = h;
+      }
+    })
+    .onScrollFrameBegin((offset: number, _state: ScrollState): OnScrollFrameBeginHandlerResult => {
+      if (offset > 4) {
+        this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, true);
+      }
+      return { offsetRemain: offset };
+    })
+    .onDidScroll(() => {
+      this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, false);
+    })
+    .onScrollStop(() => {
+      this.checkScrollAutoLoad('collection', this.collectionScroller, this.collectionViewH, this.collectionContentH, false);
+    })
+    .onScrollEdge((side: Edge) => {
+      if (side === Edge.Bottom || side === Edge.End) {
+        this.maybeAutoLoadTab('collection');
+      }
     })
   }
 

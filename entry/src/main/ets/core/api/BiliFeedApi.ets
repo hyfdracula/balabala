@@ -2280,6 +2280,9 @@ export class BiliFeedApi {
           'search_type': 'media_bangumi', 'keyword': kw, 'page': '1', 'page_size': '12'
         }),
         BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
+          'search_type': 'media_ft', 'keyword': kw, 'page': '1', 'page_size': '12'
+        }),
+        BiliHttp.getWbiJson(BILI_API_BASE + '/x/web-interface/wbi/search/type', {
           'search_type': 'live_room', 'keyword': kw, 'page': '1', 'page_size': '12'
         })
       ]);
@@ -2310,37 +2313,70 @@ export class BiliFeedApi {
         }
       }
 
-      const bRes: HttpJsonResult = extraRes[1];
-      if (bRes.ok && bRes.raw !== null) {
-        const bData: Record<string, Object> | null = asObj(bRes.raw['data']);
-        const bList = bData !== null ? bData['result'] : undefined;
-        if (Array.isArray(bList)) {
-          for (let i = 0; i < bList.length; i++) {
-            const bo: Record<string, Object> | null = asObj(bList[i] as Object);
-            if (bo === null) {
-              continue;
-            }
-            const sid: number = asNum(bo['season_id']);
-            if (sid <= 0) {
-              continue;
-            }
-            const mediaScore: Record<string, Object> | null = asObj(bo['media_score']);
-            bangumis.push({
-              seasonId: sid,
-              epId: 0,
-              title: Format.stripHtml(asStr(bo['title'])),
-              cover: Format.imgUrl(asStr(bo['cover']), 480),
-              badge: asStr(bo['season_type_name']),
-              indexShow: asStr(bo['index_show']),
-              score: mediaScore !== null && asNum(mediaScore['score']) > 0 ? String(asNum(mediaScore['score'])) : '',
-              desc: Format.stripHtml(asStr(bo['desc'])),
-              seasonTypeName: asStr(bo['season_type_name'])
-            });
-          }
+      const seenSeasonIds: Set<number> = new Set<number>();
+      const parseMediaResult = (mRes: HttpJsonResult, fallbackBadge: string): void => {
+        if (!mRes.ok || mRes.raw === null) {
+          return;
         }
+        const mData: Record<string, Object> | null = asObj(mRes.raw['data']);
+        const mList = mData !== null ? mData['result'] : undefined;
+        if (!Array.isArray(mList)) {
+          return;
+        }
+        for (let i = 0; i < mList.length; i++) {
+          const bo: Record<string, Object> | null = asObj(mList[i] as Object);
+          if (bo === null) {
+            continue;
+          }
+          const sid: number = asNum(bo['season_id']);
+          if (sid <= 0 || seenSeasonIds.has(sid)) {
+            continue;
+          }
+          seenSeasonIds.add(sid);
+          const mediaScore: Record<string, Object> | null = asObj(bo['media_score']);
+          let firstEpId: number = 0;
+          const rawEps = bo['eps'];
+          if (Array.isArray(rawEps) && rawEps.length > 0) {
+            const ep0: Record<string, Object> | null = asObj(rawEps[0] as Object);
+            if (ep0 !== null) {
+              firstEpId = asNum(ep0['id']);
+            }
+          }
+          const typeName: string = asStr(bo['season_type_name']) !== '' ? asStr(bo['season_type_name']) : fallbackBadge;
+          bangumis.push({
+            seasonId: sid,
+            epId: firstEpId,
+            title: Format.stripHtml(asStr(bo['title'])),
+            cover: Format.imgUrl(asStr(bo['cover']), 480),
+            badge: typeName,
+            indexShow: asStr(bo['index_show']),
+            score: mediaScore !== null && asNum(mediaScore['score']) > 0 ? String(asNum(mediaScore['score'])) : '',
+            desc: Format.stripHtml(asStr(bo['desc'])),
+            seasonTypeName: typeName
+          });
+        }
+      };
+      parseMediaResult(extraRes[1], '番剧');
+      parseMediaResult(extraRes[2], '影视');
+      if (bangumis.length > 1) {
+        const kwLow: string = kw.toLowerCase();
+        const matchRank = (title: string): number => {
+          const tl: string = title.trim().toLowerCase();
+          if (tl === kwLow) {
+            return 0;
+          }
+          if (tl.startsWith(kwLow)) {
+            return 1;
+          }
+          if (tl.indexOf(kwLow) >= 0) {
+            return 2;
+          }
+          return 3;
+        };
+        bangumis.sort((a: BangumiCardItem, b: BangumiCardItem) => matchRank(a.title) - matchRank(b.title));
       }
 
-      const lRes: HttpJsonResult = extraRes[2];
+      const lRes: HttpJsonResult = extraRes[3];
       if (lRes.ok && lRes.raw !== null) {
         const lData: Record<string, Object> | null = asObj(lRes.raw['data']);
         const lList = lData !== null ? lData['result'] : undefined;
