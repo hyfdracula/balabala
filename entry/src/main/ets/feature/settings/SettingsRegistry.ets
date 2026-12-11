@@ -318,9 +318,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_player_fullscreen_clock',
-    title: '全屏显示系统时间（关闭 / 仅控条显示 / 全屏常驻）',
+    title: '全屏显示时间与状态（时间 / 电量 / 网络自由组合）',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
-    keywords: '系统时间 时间 时钟 全屏时间 全屏显示时间 全屏时钟 看时间 状态栏 顶栏 常驻 右上角时间',
+    keywords: '系统时间 时间 时钟 电量 电池 电池电量 网络 网络状态 WiFi 5G 4G 信号 全屏时间 全屏状态 全屏显示时间 全屏时钟 看时间 看电量 状态栏 顶栏 常驻 右上角时间',
     group: '播放与手势',
     route: 'settings_player',
     anchorId: 'screen_panel',

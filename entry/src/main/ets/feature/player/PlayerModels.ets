@@ -1,3 +1,4 @@
+import { batteryInfo } from '@kit.BasicServicesKit';
 import { SegmentOption } from '../../common/SlidingSegment';
 import { Tokens } from '../../common/Tokens';
 import {
@@ -8,7 +9,14 @@ import {
   VideoHighEnergy
 } from '../../common/Types';
 import { bvToAv } from '../../core/net/Md5';
+import { CompactNetworkKind } from '../../core/net/NetUtil';
 import { AppSettings } from '../../core/storage/PrefsStore';
+
+export interface CompactBatteryStatus {
+  available: boolean;
+  soc: number;
+  charging: boolean;
+}
 
 export const SPEED_LIST: number[] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 export const LONG_SLIDE_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0, 3.0];
@@ -438,4 +446,110 @@ export function fullscreenClockModeLabel(mode: string): string {
     return '全屏常驻';
   }
   return '关闭';
+}
+
+export function formatNowClockText(): string {
+  const d: Date = new Date();
+  const hh: number = d.getHours();
+  const mm: number = d.getMinutes();
+  return (hh < 10 ? ('0' + hh) : String(hh)) + ':' + (mm < 10 ? ('0' + mm) : String(mm));
+}
+
+export function fullscreenStatusItemsSummary(showTime: boolean, showBattery: boolean, showNetwork: boolean): string {
+  const parts: string[] = [];
+  if (showTime) {
+    parts.push('时间');
+  }
+  if (showBattery) {
+    parts.push('电量');
+  }
+  if (showNetwork) {
+    parts.push('网络');
+  }
+  if (parts.length === 0) {
+    return '时间';
+  }
+  return parts.join('+');
+}
+
+export function readCompactBatteryStatus(): CompactBatteryStatus {
+  if (!canIUse('SystemCapability.PowerManager.BatteryManager.Core')) {
+    return { available: false, soc: -1, charging: false };
+  }
+  try {
+    const rawSoc: number = Number(batteryInfo.batterySOC);
+    const present: boolean = batteryInfo.isBatteryPresent;
+    const validSoc: boolean = Number.isFinite(rawSoc) && rawSoc >= 0 && rawSoc <= 100 && (present || rawSoc > 0);
+    if (!validSoc) {
+      return { available: false, soc: -1, charging: false };
+    }
+    const status: batteryInfo.BatteryChargeState = batteryInfo.chargingStatus;
+    const charging: boolean = status === batteryInfo.BatteryChargeState.ENABLE;
+    return {
+      available: true,
+      soc: Math.round(rawSoc),
+      charging: charging
+    };
+  } catch (_e) {
+    return { available: false, soc: -1, charging: false };
+  }
+}
+
+export function batterySymbolOf(available: boolean, soc: number, charging: boolean): Resource {
+  if (!available) {
+    return $r('sys.symbol.battery');
+  }
+  if (charging) {
+    return $r('sys.symbol.battery_bolt');
+  }
+  if (soc >= 95) {
+    return $r('sys.symbol.battery_100percent');
+  }
+  if (soc >= 85) {
+    return $r('sys.symbol.battery_90percent');
+  }
+  if (soc >= 75) {
+    return $r('sys.symbol.battery_80percent');
+  }
+  if (soc >= 65) {
+    return $r('sys.symbol.battery_70percent');
+  }
+  if (soc >= 55) {
+    return $r('sys.symbol.battery_60percent');
+  }
+  if (soc >= 45) {
+    return $r('sys.symbol.battery_50percent');
+  }
+  if (soc >= 35) {
+    return $r('sys.symbol.battery_40percent');
+  }
+  if (soc >= 25) {
+    return $r('sys.symbol.battery_30percent');
+  }
+  if (soc >= 15) {
+    return $r('sys.symbol.battery_20percent');
+  }
+  if (soc >= 8) {
+    return $r('sys.symbol.battery_10percent');
+  }
+  return $r('sys.symbol.battery_5percent');
+}
+
+export function networkSymbolOf(kind: CompactNetworkKind): Resource {
+  if (kind === 'wifi') {
+    return $r('sys.symbol.wifi');
+  }
+  if (kind === 'cellular') {
+    return $r('sys.symbol.signal');
+  }
+  if (kind === 'ethernet') {
+    return $r('sys.symbol.link');
+  }
+  if (kind === 'vpn') {
+    return $r('sys.symbol.vpn_key');
+  }
+  if (kind === 'none') {
+    return $r('sys.symbol.wifi_slash');
+  }
+  return $r('sys.symbol.wifi');
 }

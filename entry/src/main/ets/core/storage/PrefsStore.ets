@@ -343,7 +343,10 @@ export interface AppSettings extends DockCustomSnapshot {
   defaultExpandDesc: boolean; // 默认展开视频简介
   showRelatedVideos: boolean; // 视频页显示相关推荐
   showFullscreenLockBtn: boolean; // 全屏显示锁屏按钮
-  fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏显示系统时间，默认关闭保持现有界面）
+  fullscreenClockMode: string; // 'off' | 'controls_only' | 'always'（全屏状态信息显示时机，默认关闭保持现有界面）
+  fullscreenClockShowTime: boolean; // 全屏状态信息：显示系统时间（默认 true）
+  fullscreenClockShowBattery: boolean; // 全屏状态信息：显示电池电量（默认 false）
+  fullscreenClockShowNetwork: boolean; // 全屏状态信息：显示网络状态（默认 false）
   showOnlineWatching: boolean; // 显示同时在看人数
   extendControlsDuration: boolean; // 延长播放控件显示时间（12s）
   defaultPlaybackSpeed: number; // 0.5 | 0.75 | 1.0 | 1.25 | 1.5 | 2.0
@@ -655,6 +658,9 @@ export function defaultAppSettings(): AppSettings {
     showRelatedVideos: true,
     showFullscreenLockBtn: true,
     fullscreenClockMode: 'off',
+    fullscreenClockShowTime: true,
+    fullscreenClockShowBattery: false,
+    fullscreenClockShowNetwork: false,
     showOnlineWatching: true,
     extendControlsDuration: false,
     defaultPlaybackSpeed: 1.0,
@@ -1643,6 +1649,12 @@ export class PrefsStore {
         out.fullscreenClockMode = (rawFsClockMode === 'controls_only' || rawFsClockMode === 'always')
           ? rawFsClockMode
           : 'off';
+        out.fullscreenClockShowTime = mergeBool('fullscreenClockShowTime', def.fullscreenClockShowTime);
+        out.fullscreenClockShowBattery = mergeBool('fullscreenClockShowBattery', def.fullscreenClockShowBattery);
+        out.fullscreenClockShowNetwork = mergeBool('fullscreenClockShowNetwork', def.fullscreenClockShowNetwork);
+        if (!out.fullscreenClockShowTime && !out.fullscreenClockShowBattery && !out.fullscreenClockShowNetwork) {
+          out.fullscreenClockShowTime = true;
+        }
         out.showOnlineWatching = mergeBool('showOnlineWatching', def.showOnlineWatching);
         out.extendControlsDuration = mergeBool('extendControlsDuration', def.extendControlsDuration);
         out.defaultPlaybackSpeed = mergeNum('defaultPlaybackSpeed', def.defaultPlaybackSpeed);
@@ -2293,6 +2305,9 @@ export class PrefsStore {
     if (next.fullscreenClockMode !== 'controls_only' && next.fullscreenClockMode !== 'always') {
       next.fullscreenClockMode = 'off';
     }
+    if (!next.fullscreenClockShowTime && !next.fullscreenClockShowBattery && !next.fullscreenClockShowNetwork) {
+      next.fullscreenClockShowTime = true;
+    }
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.topBarMaskStyle = normalizeTopBarMaskStyle(next.topBarMaskStyle);
     next.topBarGlassMask = next.topBarMaskStyle !== 'none';
@@ -2399,6 +2414,12 @@ export class PrefsStore {
       'fullscreenClockMode',
       (cfg.fullscreenClockMode === 'controls_only' || cfg.fullscreenClockMode === 'always') ? cfg.fullscreenClockMode : 'off'
     );
+    const fsShowTime: boolean = (!cfg.fullscreenClockShowTime && !cfg.fullscreenClockShowBattery && !cfg.fullscreenClockShowNetwork)
+      ? true
+      : cfg.fullscreenClockShowTime;
+    AppStorage.setOrCreate('fullscreenClockShowTime', fsShowTime);
+    AppStorage.setOrCreate('fullscreenClockShowBattery', cfg.fullscreenClockShowBattery);
+    AppStorage.setOrCreate('fullscreenClockShowNetwork', cfg.fullscreenClockShowNetwork);
     AppStorage.setOrCreate('hideSearchDiscover', cfg.hideSearchDiscover);
     AppStorage.setOrCreate('hideSearchHot', cfg.hideSearchHot);
     AppStorage.setOrCreate('autoStoryForPortraitVideo', cfg.storyAutoVertical);

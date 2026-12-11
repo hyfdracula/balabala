@@ -1,7 +1,9 @@
 import { audio, AVVolumePanel } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
+import { BusinessError, commonEventManager } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
+import { connection } from '@kit.NetworkKit';
 import { Adaptive, BREAKPOINT_SM_END, isCompactHeight, isCompactWidth, isSquareOrWideScreen, resolveListColumns } from '../../common/Adaptive';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { ParsedBiliLink } from '../../common/BiliLinkParser';
@@ -103,7 +105,7 @@ import { HomeFilterEngine, matchAnyPattern } from '../../core/filter/HomeFilterE
 import { LiveWsClient } from '../../core/live/LiveWsClient';
 import { BiliHttp, StreamDownloadResult } from '../../core/net/BiliHttp';
 import { avToBv, bvToAv } from '../../core/net/Md5';
-import { NetUtil } from '../../core/net/NetUtil';
+import { CompactNetworkKind, CompactNetworkStatus, NetUtil } from '../../core/net/NetUtil';
 import { AudioPlayerManager } from '../../core/player/AudioPlayerManager';
 import { AvPlayerController, computeVideoRenderBox, PlayerCallbacks, VideoRenderBox } from '../../core/player/AvPlayerController';
 import { LocalMpdServer } from '../../core/player/DashMpdBuilder';
@@ -137,19 +139,25 @@ import {
   ASPECT_MODES,
   aspectLabelOf,
   autoRotateModeLabel,
+  batterySymbolOf,
   buildPlayerPanelTabs,
   buildStubDetailForCard,
   buildStubDetailForHistory,
   COMMENT_SORT_TABS,
+  CompactBatteryStatus,
   EMPTY_COMMENT_ITEM,
   findCueTextAtSec,
+  formatNowClockText,
   formatSubStamp,
   formatVideoScale,
+  fullscreenStatusItemsSummary,
   loopModeLabel,
   MAX_VIDEO_HISTORY_DEPTH,
+  networkSymbolOf,
   normalizeFullscreenClockMode,
   pickNextIndex,
   PlayerHistoryEntry,
+  readCompactBatteryStatus,
   resolveAutoRotateMode,
   sampleHighEnergyBars,
   SLEEP_MINUTES,
@@ -236,6 +244,9 @@ export struct PlayerPage {
   @StorageLink('screenCornerBR') screenCornerBR: number = SafeArea.getBottomCornerRadiusVp(false);
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
+  @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
+  @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
+  @StorageLink('fullscreenClockShowNetwork') @Watch('onFullscreenClockModeChange') fullscreenClockShowNetwork: boolean = PrefsStore.settings().fullscreenClockShowNetwork;
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('darkCoverDim') darkCoverDim: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
@@ -402,6 +413,11 @@ export struct PlayerPage {
   private foldTransitionSuppressUntil: number = 0;
   @State @Watch('onScreenLockedChange') private screenLocked: boolean = false;
   @State private fsSystemTimeText: string = '';
+  @State private fsBatteryAvailable: boolean = false;
+  @State private fsBatterySoc: number = -1;
+  @State private fsBatteryCharging: boolean = false;
+  @State private fsNetworkKind: CompactNetworkKind = 'none';
+  @State private fsNetworkLabel: string = '';
   @State @Watch('onKeepScreenOnDepChange') private audioOnlyMode: boolean = false;
   @State private playLoopMode: string = 'list'; // 'pause' | 'single' | 'list' | 'reverse'
   @State private autoRotateMode: string = 'system'; // 'off' | 'system' | 'gravity'
@@ -856,6 +872,9 @@ export struct PlayerPage {
   private reopenSubSheetOnReturn: boolean = false;
   private reopenSubSheetTimer: number = -1;
   private fsClockTimer: number = -1;
+  private fsBatterySubscriber: commonEventManager.CommonEventSubscriber | null = null;
+  private fsNetConn: connection.NetConnection | null = null;
+  private fsNetRecheckTimer: number = -1;
   private ownStackIndex: number = -1;
   private pageDisposed: boolean = false;
   private enteringPip: boolean = false;
@@ -5084,11 +5103,180 @@ export struct PlayerPage {
     return normalizeFullscreenClockMode(this.fullscreenClockMode);
   }
 
-  private formatNowClockText(): string {
-    const d: Date = new Date();
-    const hh: number = d.getHours();
-    const mm: number = d.getMinutes();
-    return (hh < 10 ? ('0' + hh) : String(hh)) + ':' + (mm < 10 ? ('0' + mm) : String(mm));
+  private isFsStatusTimeEnabled(): boolean {
+    if (!this.fullscreenClockShowTime && !this.fullscreenClockShowBattery && !this.fullscreenClockShowNetwork) {
+      return true;
+    }
+    return this.fullscreenClockShowTime;
+  }
+
+  private isFsStatusBatteryEnabled(): boolean {
+    return this.fullscreenClockShowBattery;
+  }
+
+  private isFsStatusNetworkEnabled(): boolean {
+    return this.fullscreenClockShowNetwork;
+  }
+
+  private activeFsStatusItemCount(): number {
+    let count: number = 0;
+    if (this.isFsStatusTimeEnabled()) {
+      count += 1;
+    }
+    if (this.isFsStatusNetworkEnabled()) {
+      count += 1;
+    }
+    if (this.isFsStatusBatteryEnabled()) {
+      count += 1;
+    }
+    return count;
+  }
+
+  private fsStatusAccessibilityText(): string {
+    const parts: string[] = [];
+    if (this.isFsStatusTimeEnabled()) {
+      parts.push('系统时间 ' + (this.fsSystemTimeText !== '' ? this.fsSystemTimeText : formatNowClockText()));
+    }
+    if (this.isFsStatusNetworkEnabled()) {
+      parts.push('网络 ' + (this.fsNetworkLabel !== '' ? this.fsNetworkLabel : '未知'));
+    }
+    if (this.isFsStatusBatteryEnabled()) {
+      const batText: string = this.fsBatteryAvailable
+        ? (this.fsBatterySoc + '%' + (this.fsBatteryCharging ? ' 充电中' : ''))
+        : '电量未知';
+      parts.push('电量 ' + batText);
+    }
+    return parts.join('，');
+  }
+
+  private refreshFsBatterySnapshot(): void {
+    const bat: CompactBatteryStatus = readCompactBatteryStatus();
+    if (this.fsBatteryAvailable !== bat.available) {
+      this.fsBatteryAvailable = bat.available;
+    }
+    if (this.fsBatterySoc !== bat.soc) {
+      this.fsBatterySoc = bat.soc;
+    }
+    if (this.fsBatteryCharging !== bat.charging) {
+      this.fsBatteryCharging = bat.charging;
+    }
+  }
+
+  private refreshFsNetworkSnapshot(): void {
+    const net: CompactNetworkStatus = NetUtil.getCompactNetworkStatus();
+    if (this.fsNetworkKind !== net.kind) {
+      this.fsNetworkKind = net.kind;
+    }
+    if (this.fsNetworkLabel !== net.label) {
+      this.fsNetworkLabel = net.label;
+    }
+  }
+
+  private scheduleFsNetRecheck(): void {
+    if (this.fsNetRecheckTimer >= 0) {
+      clearTimeout(this.fsNetRecheckTimer);
+    }
+    this.fsNetRecheckTimer = setTimeout(() => {
+      this.fsNetRecheckTimer = -1;
+      if (!this.pageDisposed && this.fsNetConn !== null) {
+        this.refreshFsNetworkSnapshot();
+      }
+    }, 300);
+  }
+
+  private clearFsBatteryWatcher(): void {
+    if (this.fsBatterySubscriber !== null) {
+      const sub: commonEventManager.CommonEventSubscriber = this.fsBatterySubscriber;
+      this.fsBatterySubscriber = null;
+      try {
+        commonEventManager.unsubscribe(sub, () => {});
+      } catch (_e) {
+      }
+    }
+  }
+
+  private ensureFsBatteryWatcher(): void {
+    if (this.fsBatterySubscriber !== null) {
+      return;
+    }
+    if (!canIUse('SystemCapability.PowerManager.BatteryManager.Core')) {
+      return;
+    }
+    try {
+      const subInfo: commonEventManager.CommonEventSubscribeInfo = {
+        events: [
+          commonEventManager.Support.COMMON_EVENT_BATTERY_CHANGED,
+          commonEventManager.Support.COMMON_EVENT_POWER_CONNECTED,
+          commonEventManager.Support.COMMON_EVENT_POWER_DISCONNECTED
+        ]
+      };
+      const sub: commonEventManager.CommonEventSubscriber = commonEventManager.createSubscriberSync(subInfo);
+      this.fsBatterySubscriber = sub;
+      commonEventManager.subscribe(sub, (_err: BusinessError, _data: commonEventManager.CommonEventData) => {
+        if (this.pageDisposed || this.fsBatterySubscriber !== sub) {
+          return;
+        }
+        this.refreshFsBatterySnapshot();
+      });
+    } catch (_e) {
+      this.fsBatterySubscriber = null;
+    }
+  }
+
+  private clearFsNetworkWatcher(): void {
+    if (this.fsNetRecheckTimer >= 0) {
+      clearTimeout(this.fsNetRecheckTimer);
+      this.fsNetRecheckTimer = -1;
+    }
+    if (this.fsNetConn !== null) {
+      const conn: connection.NetConnection = this.fsNetConn;
+      this.fsNetConn = null;
+      try {
+        conn.unregister(() => {});
+      } catch (_e) {
+      }
+    }
+  }
+
+  private ensureFsNetworkWatcher(): void {
+    if (this.fsNetConn !== null) {
+      return;
+    }
+    try {
+      const conn: connection.NetConnection = connection.createNetConnection();
+      this.fsNetConn = conn;
+      const onNetChanged = (): void => {
+        if (this.pageDisposed || this.fsNetConn !== conn) {
+          return;
+        }
+        this.refreshFsNetworkSnapshot();
+      };
+      conn.on('netAvailable', (_h: connection.NetHandle) => {
+        onNetChanged();
+      });
+      conn.on('netCapabilitiesChange', (_info: connection.NetCapabilityInfo) => {
+        onNetChanged();
+      });
+      conn.on('netLost', (_h: connection.NetHandle) => {
+        onNetChanged();
+        this.scheduleFsNetRecheck();
+      });
+      conn.on('netUnavailable', () => {
+        onNetChanged();
+      });
+      conn.register((_err: BusinessError) => {
+        if (this.pageDisposed || this.fsNetConn !== conn) {
+          try {
+            conn.unregister(() => {});
+          } catch (_ue) {
+          }
+          return;
+        }
+        this.refreshFsNetworkSnapshot();
+      });
+    } catch (_e) {
+      this.fsNetConn = null;
+    }
   }
 
   private shouldShowFsClockInTopBar(): boolean {
@@ -5096,7 +5284,20 @@ export struct PlayerPage {
   }
 
   private showFsClockInlineInTopBar(): boolean {
-    return this.shouldShowFsClockInTopBar() && (this.isCleanTitleBarMode() || this.isWideFullscreenBar());
+    if (!this.shouldShowFsClockInTopBar()) {
+      return false;
+    }
+    const itemCount: number = this.activeFsStatusItemCount();
+    if (this.isCleanTitleBarMode()) {
+      return itemCount <= 1 || this.stageW >= 520;
+    }
+    if (itemCount <= 1) {
+      return this.isWideFullscreenBar();
+    }
+    if (itemCount === 2) {
+      return this.stageW >= 780;
+    }
+    return this.stageW >= 920;
   }
 
   private showFsClockInSecondRow(): boolean {
@@ -5113,11 +5314,17 @@ export struct PlayerPage {
       !this.heroPopFrozen;
   }
 
-  private clearFsClockTimer(): void {
+  private clearFsTimeTickOnly(): void {
     if (this.fsClockTimer >= 0) {
       clearTimeout(this.fsClockTimer);
       this.fsClockTimer = -1;
     }
+  }
+
+  private clearFsClockTimer(): void {
+    this.clearFsTimeTickOnly();
+    this.clearFsBatteryWatcher();
+    this.clearFsNetworkWatcher();
   }
 
   private shouldRunFsClockTimer(): boolean {
@@ -5137,23 +5344,44 @@ export struct PlayerPage {
       this.clearFsClockTimer();
       return;
     }
-    if (refreshNow || this.fsSystemTimeText === '') {
-      const nextText: string = this.formatNowClockText();
+    const wantTime: boolean = this.isFsStatusTimeEnabled();
+    const wantBattery: boolean = this.isFsStatusBatteryEnabled();
+    const wantNetwork: boolean = this.isFsStatusNetworkEnabled();
+    if (wantTime && (refreshNow || this.fsSystemTimeText === '')) {
+      const nextText: string = formatNowClockText();
       if (this.fsSystemTimeText !== nextText) {
         this.fsSystemTimeText = nextText;
       }
+    }
+    if (wantBattery && (refreshNow || (!this.fsBatteryAvailable && this.fsBatterySoc < 0))) {
+      this.refreshFsBatterySnapshot();
+    }
+    if (wantNetwork && (refreshNow || this.fsNetworkLabel === '')) {
+      this.refreshFsNetworkSnapshot();
     }
     if (!this.shouldRunFsClockTimer()) {
       this.clearFsClockTimer();
       return;
     }
-    this.clearFsClockTimer();
-    const nowMs: number = Date.now();
-    const delayMs: number = Math.max(120, 60000 - (nowMs % 60000) + 50);
-    this.fsClockTimer = setTimeout(() => {
-      this.fsClockTimer = -1;
-      this.syncFsClockTimer(true);
-    }, delayMs);
+    if (wantBattery) {
+      this.ensureFsBatteryWatcher();
+    } else {
+      this.clearFsBatteryWatcher();
+    }
+    if (wantNetwork) {
+      this.ensureFsNetworkWatcher();
+    } else {
+      this.clearFsNetworkWatcher();
+    }
+    this.clearFsTimeTickOnly();
+    if (wantTime) {
+      const nowMs: number = Date.now();
+      const delayMs: number = Math.max(120, 60000 - (nowMs % 60000) + 50);
+      this.fsClockTimer = setTimeout(() => {
+        this.fsClockTimer = -1;
+        this.syncFsClockTimer(true);
+      }, delayMs);
+    }
   }
 
   private onFullscreenClockModeChange(): void {
@@ -5174,13 +5402,47 @@ export struct PlayerPage {
     cfg.fullscreenClockMode = normalized;
     PrefsStore.saveSettings(cfg);
     this.syncFsClockTimer(true);
+    const itemsDesc: string = fullscreenStatusItemsSummary(
+      this.isFsStatusTimeEnabled(),
+      this.isFsStatusBatteryEnabled(),
+      this.isFsStatusNetworkEnabled()
+    );
     if (normalized === 'always') {
-      Toast.ok('已开启全屏常驻显示系统时间');
+      Toast.ok('已开启全屏常驻显示（' + itemsDesc + '）');
     } else if (normalized === 'controls_only') {
-      Toast.ok('已开启全屏控制栏显示系统时间');
+      Toast.ok('已开启全屏控条显示（' + itemsDesc + '）');
     } else {
-      Toast.ok('已关闭全屏系统时间显示');
+      Toast.ok('已关闭全屏状态信息显示');
     }
+  }
+
+  private toggleFullscreenStatusItem(item: 'time' | 'battery' | 'network'): void {
+    const curTime: boolean = this.isFsStatusTimeEnabled();
+    const curBat: boolean = this.isFsStatusBatteryEnabled();
+    const curNet: boolean = this.isFsStatusNetworkEnabled();
+    let nextTime: boolean = curTime;
+    let nextBat: boolean = curBat;
+    let nextNet: boolean = curNet;
+    if (item === 'time') {
+      nextTime = !curTime;
+    } else if (item === 'battery') {
+      nextBat = !curBat;
+    } else {
+      nextNet = !curNet;
+    }
+    if (!nextTime && !nextBat && !nextNet) {
+      Haptics.tick();
+      Toast.info('至少保留一项显示内容，如需隐藏请选择「关闭」');
+      return;
+    }
+    Haptics.tick();
+    const cfg: AppSettings = PrefsStore.settings();
+    cfg.fullscreenClockShowTime = nextTime;
+    cfg.fullscreenClockShowBattery = nextBat;
+    cfg.fullscreenClockShowNetwork = nextNet;
+    PrefsStore.saveSettings(cfg);
+    this.syncFsClockTimer(true);
+    Toast.ok('已更新全屏显示：' + fullscreenStatusItemsSummary(nextTime, nextBat, nextNet));
   }
 
   private clearSleepTimer(): void {
@@ -14082,6 +14344,9 @@ export struct PlayerPage {
       autoRotateReturnComments: this.autoRotateReturnComments,
       progressBarMode: this.currentProgressBarMode(),
       fullscreenClockMode: this.normalizeFsClockMode(),
+      fullscreenClockShowTime: this.isFsStatusTimeEnabled(),
+      fullscreenClockShowBattery: this.isFsStatusBatteryEnabled(),
+      fullscreenClockShowNetwork: this.isFsStatusNetworkEnabled(),
       playLoopMode: this.playLoopMode,
       sleepRemainSec: this.sleepRemainSec,
       sleepModeMin: this.sleepModeMin,
@@ -14232,6 +14497,9 @@ export struct PlayerPage {
       onSetFullscreenClockMode: (cm: string) => {
         this.setFullscreenClockMode(cm);
       },
+      onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => {
+        this.toggleFullscreenStatusItem(item);
+      },
       onSetLoopMode: (lm: string) => {
         this.setLoopMode(lm);
       },
@@ -14290,22 +14558,84 @@ export struct PlayerPage {
 
   @Builder
   fsClockTopBarPill(inScope: boolean = false) {
-    Row({ space: 4 }) {
-      SymbolGlyph($r('sys.symbol.clock'))
-        .fontSize(this.isWideFullscreenBar() ? 13 : 12)
-        .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#D9FFFFFF')])
+    Row({ space: this.isWideFullscreenBar() ? 6 : 5 }) {
+      if (this.isFsStatusTimeEnabled()) {
+        Row({ space: 3.5 }) {
+          SymbolGlyph($r('sys.symbol.clock'))
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontColor([Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#D9FFFFFF')])
+            .flexShrink(0)
+          Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : formatNowClockText())
+            .fontSize(this.activeFsStatusItemCount() > 1 ? (this.isWideFullscreenBar() ? 13 : 12) : this.ctrlTopPillFont())
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
         .flexShrink(0)
-      Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText())
-        .fontSize(this.ctrlTopPillFont())
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
-        .maxLines(1)
+      }
+
+      if (this.isFsStatusTimeEnabled() && (this.isFsStatusNetworkEnabled() || this.isFsStatusBatteryEnabled())) {
+        Row()
+          .width(1)
+          .height(this.isWideFullscreenBar() ? 11 : 9.5)
+          .borderRadius(0.5)
+          .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .flexShrink(0)
+      }
+
+      if (this.isFsStatusNetworkEnabled()) {
+        Row({ space: 3 }) {
+          SymbolGlyph(networkSymbolOf(this.fsNetworkKind))
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontColor([this.fsNetworkKind === 'none'
+              ? '#FBBF24'
+              : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#D9FFFFFF')])
+            .flexShrink(0)
+          Text(this.fsNetworkLabel !== '' ? this.fsNetworkLabel : '网络')
+            .fontSize(this.activeFsStatusItemCount() > 1 ? (this.isWideFullscreenBar() ? 13 : 12) : this.ctrlTopPillFont())
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+      }
+
+      if (this.isFsStatusNetworkEnabled() && this.isFsStatusBatteryEnabled()) {
+        Row()
+          .width(1)
+          .height(this.isWideFullscreenBar() ? 11 : 9.5)
+          .borderRadius(0.5)
+          .backgroundColor(Mat.videoCtrlDivider(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
+          .flexShrink(0)
+      }
+
+      if (this.isFsStatusBatteryEnabled()) {
+        Row({ space: 3 }) {
+          SymbolGlyph(batterySymbolOf(this.fsBatteryAvailable, this.fsBatterySoc, this.fsBatteryCharging))
+            .fontSize(this.isWideFullscreenBar() ? 14 : 13)
+            .fontColor([this.fsBatteryCharging
+              ? '#34D399'
+              : ((this.fsBatteryAvailable && this.fsBatterySoc <= 20)
+                ? '#FF6B6B'
+                : Mat.videoCtrlSubIcon(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#D9FFFFFF'))])
+            .flexShrink(0)
+          Text(this.fsBatteryAvailable ? (this.fsBatterySoc + '%') : '--%')
+            .fontSize(this.activeFsStatusItemCount() > 1 ? (this.isWideFullscreenBar() ? 13 : 12) : this.ctrlTopPillFont())
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Mat.videoCtrlFg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#FFFFFF'))
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+      }
     }
     .id('player_fs_clock_topbar')
-    .accessibilityText('当前系统时间 ' + (this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText()))
+    .accessibilityText(this.fsStatusAccessibilityText())
     .padding({
-      left: this.isWideFullscreenBar() ? 10 : 8,
-      right: this.isWideFullscreenBar() ? 10 : 8,
+      left: this.isWideFullscreenBar() ? 10 : 8.5,
+      right: this.isWideFullscreenBar() ? 10 : 8.5,
       top: this.ctrlTopPillPadV(),
       bottom: this.ctrlTopPillPadV()
     })
@@ -14322,22 +14652,80 @@ export struct PlayerPage {
 
   @Builder
   fsClockFloatingBadge() {
-    Row({ space: 4 }) {
-      SymbolGlyph($r('sys.symbol.clock'))
-        .fontSize(this.isWideFullscreenBar() ? 12 : 11)
-        .fontColor(['#D9FFFFFF'])
+    Row({ space: this.isWideFullscreenBar() ? 5.5 : 4.5 }) {
+      if (this.isFsStatusTimeEnabled()) {
+        Row({ space: 3 }) {
+          SymbolGlyph($r('sys.symbol.clock'))
+            .fontSize(this.isWideFullscreenBar() ? 12 : 11)
+            .fontColor(['#D9FFFFFF'])
+            .flexShrink(0)
+          Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : formatNowClockText())
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
         .flexShrink(0)
-      Text(this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText())
-        .fontSize(this.isWideFullscreenBar() ? 13 : 12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor('#F2FFFFFF')
-        .maxLines(1)
+      }
+
+      if (this.isFsStatusTimeEnabled() && (this.isFsStatusNetworkEnabled() || this.isFsStatusBatteryEnabled())) {
+        Row()
+          .width(1)
+          .height(this.isWideFullscreenBar() ? 10 : 8.5)
+          .borderRadius(0.5)
+          .backgroundColor('#38FFFFFF')
+          .flexShrink(0)
+      }
+
+      if (this.isFsStatusNetworkEnabled()) {
+        Row({ space: 3 }) {
+          SymbolGlyph(networkSymbolOf(this.fsNetworkKind))
+            .fontSize(this.isWideFullscreenBar() ? 12 : 11)
+            .fontColor([this.fsNetworkKind === 'none' ? '#FBBF24' : '#D9FFFFFF'])
+            .flexShrink(0)
+          Text(this.fsNetworkLabel !== '' ? this.fsNetworkLabel : '网络')
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+      }
+
+      if (this.isFsStatusNetworkEnabled() && this.isFsStatusBatteryEnabled()) {
+        Row()
+          .width(1)
+          .height(this.isWideFullscreenBar() ? 10 : 8.5)
+          .borderRadius(0.5)
+          .backgroundColor('#38FFFFFF')
+          .flexShrink(0)
+      }
+
+      if (this.isFsStatusBatteryEnabled()) {
+        Row({ space: 3 }) {
+          SymbolGlyph(batterySymbolOf(this.fsBatteryAvailable, this.fsBatterySoc, this.fsBatteryCharging))
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontColor([this.fsBatteryCharging
+              ? '#34D399'
+              : ((this.fsBatteryAvailable && this.fsBatterySoc <= 20) ? '#FF6B6B' : '#D9FFFFFF')])
+            .flexShrink(0)
+          Text(this.fsBatteryAvailable ? (this.fsBatterySoc + '%') : '--%')
+            .fontSize(this.isWideFullscreenBar() ? 13 : 12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F2FFFFFF')
+            .maxLines(1)
+        }
+        .alignItems(VerticalAlign.Center)
+        .flexShrink(0)
+      }
     }
     .id('player_fs_clock_floating')
-    .accessibilityText('当前系统时间 ' + (this.fsSystemTimeText !== '' ? this.fsSystemTimeText : this.formatNowClockText()))
+    .accessibilityText(this.fsStatusAccessibilityText())
     .padding({
-      left: this.isWideFullscreenBar() ? 9 : 7.5,
-      right: this.isWideFullscreenBar() ? 9 : 7.5,
+      left: this.isWideFullscreenBar() ? 9.5 : 8,
+      right: this.isWideFullscreenBar() ? 9.5 : 8,
       top: this.isWideFullscreenBar() ? 4 : 3,
       bottom: this.isWideFullscreenBar() ? 4 : 3
     })

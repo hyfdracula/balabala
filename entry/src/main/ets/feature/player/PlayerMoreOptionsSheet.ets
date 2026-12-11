@@ -21,6 +21,7 @@ import {
   autoRotateModeLabel,
   formatVideoScale,
   fullscreenClockModeLabel,
+  fullscreenStatusItemsSummary,
   loopModeLabel,
   progressBarModeLabel,
   sleepLabelOf
@@ -64,6 +65,9 @@ export struct PlayerMoreOptionsSheetView {
   @Prop autoRotateReturnComments: boolean = false;
   @Prop progressBarMode: string = 'always';
   @Prop fullscreenClockMode: string = 'off';
+  @Prop fullscreenClockShowTime: boolean = true;
+  @Prop fullscreenClockShowBattery: boolean = false;
+  @Prop fullscreenClockShowNetwork: boolean = false;
   @Prop playLoopMode: string = 'next';
   @Prop sleepRemainSec: number = 0;
   @Prop sleepModeMin: number = 0;
@@ -106,6 +110,7 @@ export struct PlayerMoreOptionsSheetView {
   onToggleHideProgressBar: () => void = () => {};
   onSetProgressBarMode: (pm: string) => void = () => {};
   onSetFullscreenClockMode: (cm: string) => void = () => {};
+  onToggleFullscreenStatusItem: (item: 'time' | 'battery' | 'network') => void = () => {};
   onSetLoopMode: (lm: string) => void = () => {};
   onSelectSleepPreset: (sm: number) => void = () => {};
   onToggleSleepCustomEditor: () => void = () => {};
@@ -653,14 +658,24 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }
 
-      // 4.6 全屏系统时间（关闭 / 仅控条显示 / 全屏常驻）
+      // 4.6 全屏状态信息（关闭 / 仅控条显示 / 全屏常驻 + 时间/电量/网络自由组合）
       Column({ space: 8 }) {
         Row() {
-          Text('全屏系统时间').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Text('全屏状态信息').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
           Blank()
           Text(this.fullscreenClockMode === 'always'
-            ? '隐控与锁屏时右上角常驻'
-            : (this.fullscreenClockMode === 'controls_only' ? '全屏唤出控制栏时显示' : '默认关闭，保持原界面'))
+            ? ('常驻 · ' + fullscreenStatusItemsSummary(
+              this.fullscreenClockShowTime,
+              this.fullscreenClockShowBattery,
+              this.fullscreenClockShowNetwork
+            ))
+            : (this.fullscreenClockMode === 'controls_only'
+              ? ('仅控条 · ' + fullscreenStatusItemsSummary(
+                this.fullscreenClockShowTime,
+                this.fullscreenClockShowBattery,
+                this.fullscreenClockShowNetwork
+              ))
+              : '默认关闭，保持原界面'))
             .fontSize(11)
             .fontColor(this.fullscreenClockMode !== 'off' ? Tokens.accent : Tokens.dim)
         }.width('100%')
@@ -680,6 +695,79 @@ export struct PlayerMoreOptionsSheetView {
               })
           }, (cm: string) => 'fcm_' + cm + '_' + (this.fullscreenClockMode === cm ? '1' : '0'))
         }.width('100%')
+
+        if (this.fullscreenClockMode !== 'off') {
+          Column({ space: 6 }) {
+            Row() {
+              Text('显示内容（可自由组合）')
+                .fontSize(11.5)
+                .fontColor(Tokens.dim)
+              Blank()
+              Text('至少保留一项')
+                .fontSize(10.5)
+                .fontColor(Tokens.dim2)
+            }.width('100%')
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.clock'))
+                  .fontSize(13)
+                  .fontColor([this.fullscreenClockShowTime ? Tokens.accentInk : Tokens.dim])
+                Text('系统时间')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.fullscreenClockShowTime ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.fullscreenClockShowTime ? Tokens.accentInk : Tokens.fg)
+              }
+              .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.fullscreenClockShowTime ? Tokens.accent : Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleFullscreenStatusItem('time');
+              })
+
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.battery_80percent'))
+                  .fontSize(14)
+                  .fontColor([this.fullscreenClockShowBattery ? Tokens.accentInk : Tokens.dim])
+                Text('电池电量')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.fullscreenClockShowBattery ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.fullscreenClockShowBattery ? Tokens.accentInk : Tokens.fg)
+              }
+              .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.fullscreenClockShowBattery ? Tokens.accent : Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleFullscreenStatusItem('battery');
+              })
+
+              Row({ space: 5 }) {
+                SymbolGlyph($r('sys.symbol.wifi'))
+                  .fontSize(13)
+                  .fontColor([this.fullscreenClockShowNetwork ? Tokens.accentInk : Tokens.dim])
+                Text('网络状态')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(this.fullscreenClockShowNetwork ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.fullscreenClockShowNetwork ? Tokens.accentInk : Tokens.fg)
+              }
+              .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+              .margin({ right: 8, bottom: 6 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(this.fullscreenClockShowNetwork ? Tokens.accent : Tokens.surface2)
+              .alignItems(VerticalAlign.Center)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onToggleFullscreenStatusItem('network');
+              })
+            }.width('100%')
+          }.width('100%')
+        }
       }.width('100%')
 
       // 5. 播放循环模式

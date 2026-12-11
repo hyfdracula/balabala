@@ -6,9 +6,25 @@ import { Motion } from '../../common/Motion';
 import { SafeArea } from '../../common/SafeArea';
 import { Toast } from '../../common/Toast';
 import { Tokens } from '../../common/Tokens';
-import { CDN_PRESET_NODES, CdnNodeSpec, CdnSpeedResult, NetUtil, OperatorWallInfo } from '../../core/net/NetUtil';
+import {
+  CDN_PRESET_NODES,
+  CdnNodeSpec,
+  CdnSpeedResult,
+  CompactNetworkKind,
+  CompactNetworkStatus,
+  NetUtil,
+  OperatorWallInfo
+} from '../../core/net/NetUtil';
 import { AvPlayerController } from '../../core/player/AvPlayerController';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
+import {
+  batterySymbolOf,
+  CompactBatteryStatus,
+  formatNowClockText,
+  fullscreenStatusItemsSummary,
+  networkSymbolOf,
+  readCompactBatteryStatus
+} from '../player/PlayerModels';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -215,9 +231,9 @@ const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
 ];
 
 const FULLSCREEN_CLOCK_MODE_OPTS: PickOption[] = [
-  { id: 'off', label: '关闭（默认）', desc: '保持现有全屏界面，不额外显示系统时间' },
-  { id: 'controls_only', label: '仅唤出控制栏时显示', desc: '全屏轻点唤出顶部控制栏时，在右上角显示当前系统时间（HH:mm）' },
-  { id: 'always', label: '全屏常驻显示', desc: '唤出控制栏时融入顶栏，隐藏控制栏或锁屏时在右上角安全区轻透常驻显示' }
+  { id: 'off', label: '关闭（默认）', desc: '保持现有全屏界面，不额外显示状态信息' },
+  { id: 'controls_only', label: '仅唤出控制栏时显示', desc: '全屏轻点唤出顶部控制栏时，在右上角显示已选状态信息' },
+  { id: 'always', label: '全屏常驻显示', desc: '唤出控制栏时融入顶栏，隐藏控制栏或锁屏时在右上角安全区轻透常驻' }
 ];
 
 function optLabel(opts: PickOption[], id: string): string {
@@ -273,6 +289,12 @@ export struct SettingsPlayerPage {
   @State private opWallInfo: OperatorWallInfo | null = null;
   @State private opWallLoading: boolean = false;
   @State private highlightAnchor: string = '';
+  @State private fsPreviewTime: string = formatNowClockText();
+  @State private fsPreviewBatAvailable: boolean = false;
+  @State private fsPreviewBatSoc: number = 100;
+  @State private fsPreviewBatCharging: boolean = false;
+  @State private fsPreviewNetKind: CompactNetworkKind = 'wifi';
+  @State private fsPreviewNetLabel: string = 'Wi-Fi';
 
   private scroller: Scroller = new Scroller();
   private opWallSeq: number = 0;
@@ -354,15 +376,63 @@ export struct SettingsPlayerPage {
     return 'off';
   }
 
+  private fsStatusShowTime(): boolean {
+    if (!this.cfg.fullscreenClockShowTime && !this.cfg.fullscreenClockShowBattery && !this.cfg.fullscreenClockShowNetwork) {
+      return true;
+    }
+    return this.cfg.fullscreenClockShowTime;
+  }
+
   private fullscreenClockModeValueText(): string {
     const mode: string = this.fullscreenClockModeId();
-    if (mode === 'always') {
-      return '全屏常驻';
+    if (mode === 'off') {
+      return '关闭';
     }
-    if (mode === 'controls_only') {
-      return '仅控条显示';
+    const showTime: boolean = this.fsStatusShowTime();
+    const showBat: boolean = this.cfg.fullscreenClockShowBattery;
+    const showNet: boolean = this.cfg.fullscreenClockShowNetwork;
+    const items: string = (showTime && showBat && showNet)
+      ? '全部3项'
+      : fullscreenStatusItemsSummary(showTime, showBat, showNet);
+    return (mode === 'always' ? '常驻 · ' : '仅控条 · ') + items;
+  }
+
+  private refreshFsStatusPreview(): void {
+    this.fsPreviewTime = formatNowClockText();
+    const bat: CompactBatteryStatus = readCompactBatteryStatus();
+    this.fsPreviewBatAvailable = bat.available;
+    this.fsPreviewBatSoc = bat.soc;
+    this.fsPreviewBatCharging = bat.charging;
+    const net: CompactNetworkStatus = NetUtil.getCompactNetworkStatus();
+    this.fsPreviewNetKind = net.kind;
+    this.fsPreviewNetLabel = net.label;
+  }
+
+  private toggleFsStatusItem(item: 'time' | 'battery' | 'network'): void {
+    const curTime: boolean = this.fsStatusShowTime();
+    const curBat: boolean = this.cfg.fullscreenClockShowBattery;
+    const curNet: boolean = this.cfg.fullscreenClockShowNetwork;
+    let nextTime: boolean = curTime;
+    let nextBat: boolean = curBat;
+    let nextNet: boolean = curNet;
+    if (item === 'time') {
+      nextTime = !curTime;
+    } else if (item === 'battery') {
+      nextBat = !curBat;
+    } else {
+      nextNet = !curNet;
     }
-    return '关闭';
+    if (!nextTime && !nextBat && !nextNet) {
+      Haptics.tick();
+      Toast.info('至少保留一项显示内容，如需隐藏请选择「关闭」');
+      return;
+    }
+    Haptics.tick();
+    this.save((c: AppSettings) => {
+      c.fullscreenClockShowTime = nextTime;
+      c.fullscreenClockShowBattery = nextBat;
+      c.fullscreenClockShowNetwork = nextNet;
+    });
   }
 
   private storyImmersiveTriggerSummary(): string {
@@ -536,6 +606,9 @@ export struct SettingsPlayerPage {
   }
 
   private openSheet(k: string): void {
+    if (k === 'fullscreenClockMode') {
+      this.refreshFsStatusPreview();
+    }
     this.sheetKind = k;
     this.sheetOpen = true;
   }
@@ -881,16 +954,306 @@ export struct SettingsPlayerPage {
         }
       })
     } else if (this.sheetKind === 'fullscreenClockMode') {
-      OptionSheetContent({
-        title: '全屏显示系统时间',
-        options: FULLSCREEN_CLOCK_MODE_OPTS,
-        selectedId: this.fullscreenClockModeId(),
-        onPick: (id: string) => {
-          const nextMode: string = (id === 'controls_only' || id === 'always') ? id : 'off';
-          this.save((c: AppSettings) => { c.fullscreenClockMode = nextMode; });
-          this.sheetOpen = false;
+      Column({ space: 12 }) {
+        Row() {
+          Text('全屏显示时间与状态')
+            .fontSize(Tokens.fsSection)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Tokens.fg)
+          Blank()
+          Text('完成')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Tokens.accent)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(Tokens.accentSoft)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+            .onClick(() => {
+              Haptics.tick();
+              this.sheetOpen = false;
+            })
         }
-      })
+        .width('100%')
+
+        Scroll() {
+          Column({ space: 12 }) {
+            // 实时效果预览条（模拟深色全屏视频右上角状态胶囊）
+            Row({ space: 8 }) {
+              Text('全屏预览')
+                .fontSize(11.5)
+                .fontColor('#B3FFFFFF')
+              Blank()
+              if (this.fullscreenClockModeId() === 'off') {
+                Text('已关闭（保持原全屏界面）')
+                  .fontSize(12)
+                  .fontColor('#8CFFFFFF')
+              } else {
+                Row({ space: 5 }) {
+                  if (this.fsStatusShowTime()) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph($r('sys.symbol.clock'))
+                        .fontSize(11.5)
+                        .fontColor(['#D9FFFFFF'])
+                      Text(this.fsPreviewTime)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#F2FFFFFF')
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
+                  if (this.fsStatusShowTime() && (this.cfg.fullscreenClockShowNetwork || this.cfg.fullscreenClockShowBattery)) {
+                    Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
+                  }
+                  if (this.cfg.fullscreenClockShowNetwork) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph(networkSymbolOf(this.fsPreviewNetKind))
+                        .fontSize(11.5)
+                        .fontColor([this.fsPreviewNetKind === 'none' ? '#FBBF24' : '#D9FFFFFF'])
+                      Text(this.fsPreviewNetLabel)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#F2FFFFFF')
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
+                  if (this.cfg.fullscreenClockShowNetwork && this.cfg.fullscreenClockShowBattery) {
+                    Row().width(1).height(9.5).borderRadius(0.5).backgroundColor('#40FFFFFF')
+                  }
+                  if (this.cfg.fullscreenClockShowBattery) {
+                    Row({ space: 3 }) {
+                      SymbolGlyph(batterySymbolOf(this.fsPreviewBatAvailable, this.fsPreviewBatSoc, this.fsPreviewBatCharging))
+                        .fontSize(12.5)
+                        .fontColor([this.fsPreviewBatCharging
+                          ? '#34D399'
+                          : ((this.fsPreviewBatAvailable && this.fsPreviewBatSoc <= 20) ? '#FF6B6B' : '#D9FFFFFF')])
+                      Text(this.fsPreviewBatAvailable ? (this.fsPreviewBatSoc + '%') : '--%')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#F2FFFFFF')
+                    }
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor('#66000000')
+                .border({ width: 0.5, color: '#2EFFFFFF' })
+                .alignItems(VerticalAlign.Center)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(Tokens.rMd)
+            .backgroundColor('#181B22')
+            .alignItems(VerticalAlign.Center)
+
+            // 一、显示时机（单选）
+            Column({ space: 8 }) {
+              Text('显示时机')
+                .fontSize(Tokens.fsCaption)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Tokens.dim)
+                .width('100%')
+                .padding({ left: 2 })
+
+              ForEach(FULLSCREEN_CLOCK_MODE_OPTS, (opt: PickOption) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(opt.label)
+                      .fontSize(Tokens.fsBody)
+                      .fontWeight(this.fullscreenClockModeId() === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.fullscreenClockModeId() === opt.id ? Tokens.accent : Tokens.fg)
+                    if (opt.desc !== undefined && opt.desc !== '') {
+                      Text(opt.desc)
+                        .fontSize(11.5)
+                        .fontColor(Tokens.dim2)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+
+                  if (this.fullscreenClockModeId() === opt.id) {
+                    SymbolGlyph($r('sys.symbol.checkmark'))
+                      .fontSize(17)
+                      .fontColor([Tokens.accent])
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.fullscreenClockModeId() === opt.id ? Tokens.accentSoft : Tokens.surface2)
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                .onClick(() => {
+                  Haptics.tick();
+                  const nextMode: string = (opt.id === 'controls_only' || opt.id === 'always') ? opt.id : 'off';
+                  this.save((c: AppSettings) => { c.fullscreenClockMode = nextMode; });
+                })
+              }, (opt: PickOption) => 'fscm_' + opt.id + '_' + (this.fullscreenClockModeId() === opt.id ? '1' : '0'))
+            }
+            .width('100%')
+
+            // 二、显示内容（三项可自由组合多选）
+            Column({ space: 8 }) {
+              Row() {
+                Text('显示内容（可自由组合）')
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.dim)
+                Blank()
+                Text(fullscreenStatusItemsSummary(
+                  this.fsStatusShowTime(),
+                  this.cfg.fullscreenClockShowBattery,
+                  this.cfg.fullscreenClockShowNetwork
+                ))
+                  .fontSize(11.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Tokens.accent)
+              }
+              .width('100%')
+              .padding({ left: 2, right: 2 })
+
+              Row({ space: 8 }) {
+                // 1. 系统时间
+                Column({ space: 6 }) {
+                  Row() {
+                    SymbolGlyph($r('sys.symbol.clock'))
+                      .fontSize(16)
+                      .fontColor([this.fsStatusShowTime() ? Tokens.accent : Tokens.dim])
+                    Blank()
+                    SymbolGlyph(this.fsStatusShowTime()
+                      ? $r('sys.symbol.checkmark_circle_fill')
+                      : $r('sys.symbol.circle'))
+                      .fontSize(15)
+                      .fontColor([this.fsStatusShowTime() ? Tokens.accent : Tokens.dim2])
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('系统时间')
+                    .fontSize(13)
+                    .fontWeight(this.fsStatusShowTime() ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.fsStatusShowTime() ? Tokens.accent : Tokens.fg)
+                    .width('100%')
+                  Text(this.fsPreviewTime)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .id('fs_status_item_time')
+                .layoutWeight(1)
+                .padding({ left: 11, right: 11, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.fsStatusShowTime() ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: this.fsStatusShowTime() ? 1.2 : 0.5,
+                  color: this.fsStatusShowTime() ? Tokens.accent : Tokens.lineSoft
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  this.toggleFsStatusItem('time');
+                })
+
+                // 2. 电池电量
+                Column({ space: 6 }) {
+                  Row() {
+                    SymbolGlyph(batterySymbolOf(this.fsPreviewBatAvailable, this.fsPreviewBatSoc, this.fsPreviewBatCharging))
+                      .fontSize(17)
+                      .fontColor([this.cfg.fullscreenClockShowBattery ? Tokens.accent : Tokens.dim])
+                    Blank()
+                    SymbolGlyph(this.cfg.fullscreenClockShowBattery
+                      ? $r('sys.symbol.checkmark_circle_fill')
+                      : $r('sys.symbol.circle'))
+                      .fontSize(15)
+                      .fontColor([this.cfg.fullscreenClockShowBattery ? Tokens.accent : Tokens.dim2])
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('电池电量')
+                    .fontSize(13)
+                    .fontWeight(this.cfg.fullscreenClockShowBattery ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.cfg.fullscreenClockShowBattery ? Tokens.accent : Tokens.fg)
+                    .width('100%')
+                  Text(this.fsPreviewBatAvailable
+                    ? (this.fsPreviewBatSoc + '%' + (this.fsPreviewBatCharging ? ' 充电' : ''))
+                    : '电量百分比')
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .id('fs_status_item_battery')
+                .layoutWeight(1)
+                .padding({ left: 11, right: 11, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.cfg.fullscreenClockShowBattery ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: this.cfg.fullscreenClockShowBattery ? 1.2 : 0.5,
+                  color: this.cfg.fullscreenClockShowBattery ? Tokens.accent : Tokens.lineSoft
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  this.toggleFsStatusItem('battery');
+                })
+
+                // 3. 网络状态
+                Column({ space: 6 }) {
+                  Row() {
+                    SymbolGlyph(networkSymbolOf(this.fsPreviewNetKind))
+                      .fontSize(16)
+                      .fontColor([this.cfg.fullscreenClockShowNetwork ? Tokens.accent : Tokens.dim])
+                    Blank()
+                    SymbolGlyph(this.cfg.fullscreenClockShowNetwork
+                      ? $r('sys.symbol.checkmark_circle_fill')
+                      : $r('sys.symbol.circle'))
+                      .fontSize(15)
+                      .fontColor([this.cfg.fullscreenClockShowNetwork ? Tokens.accent : Tokens.dim2])
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('网络状态')
+                    .fontSize(13)
+                    .fontWeight(this.cfg.fullscreenClockShowNetwork ? FontWeight.Bold : FontWeight.Medium)
+                    .fontColor(this.cfg.fullscreenClockShowNetwork ? Tokens.accent : Tokens.fg)
+                    .width('100%')
+                  Text(this.fsPreviewNetLabel)
+                    .fontSize(11)
+                    .fontColor(Tokens.dim2)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .id('fs_status_item_network')
+                .layoutWeight(1)
+                .padding({ left: 11, right: 11, top: 10, bottom: 10 })
+                .borderRadius(Tokens.rMd)
+                .backgroundColor(this.cfg.fullscreenClockShowNetwork ? Tokens.accentSoft : Tokens.surface2)
+                .border({
+                  width: this.cfg.fullscreenClockShowNetwork ? 1.2 : 0.5,
+                  color: this.cfg.fullscreenClockShowNetwork ? Tokens.accent : Tokens.lineSoft
+                })
+                .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                .onClick(() => {
+                  this.toggleFsStatusItem('network');
+                })
+              }
+              .width('100%')
+              .opacity(this.fullscreenClockModeId() === 'off' ? 0.72 : 1)
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 540 })
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
     } else if (this.sheetKind === 'wifiAudio') {
       OptionSheetContent({
         title: 'Wi-Fi 默认音质',
@@ -1391,8 +1754,8 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
-                  title: '全屏显示系统时间',
-                  subtitle: '可选全屏唤出控制栏时显示，或全屏常驻显示当前系统时间（默认关闭）',
+                  title: '全屏显示时间与状态',
+                  subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
@@ -1476,8 +1839,8 @@ export struct SettingsPlayerPage {
                 })
                 SettingsDivider()
                 SettingsLinkRow({
-                  title: '全屏显示系统时间',
-                  subtitle: '可选仅唤出控制栏时在顶栏显示，或全屏常驻右上角显示系统时间（默认关闭保持原界面）',
+                  title: '全屏显示时间与状态',
+                  subtitle: '可选仅唤出控制栏或全屏常驻，自由组合系统时间、电量与网络状态（默认关闭保持原界面）',
                   valueText: this.fullscreenClockModeValueText(),
                   showArrow: false,
                   onTap: () => { this.openSheet('fullscreenClockMode'); }

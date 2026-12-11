@@ -1,8 +1,17 @@
 import { connection } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
+import { data, radio } from '@kit.TelephonyKit';
 import { AppCtx } from '../../common/AppCtx';
 import { PrefsStore } from '../storage/PrefsStore';
+
+export type CompactNetworkKind = 'wifi' | 'cellular' | 'ethernet' | 'vpn' | 'bluetooth' | 'other' | 'none';
+
+export interface CompactNetworkStatus {
+  kind: CompactNetworkKind;
+  label: string;
+  connected: boolean;
+}
 
 export interface CdnNodeSpec {
   id: string;
@@ -499,6 +508,118 @@ export class NetUtil {
       return '其他网络';
     } catch (_e) {
       return '未知网络';
+    }
+  }
+
+  /** 解析蜂窝移动网络制式简称（5G / 4G / 3G / 2G，识别失败或无蜂窝能力时回退「移动数据」） */
+  private static resolveCellularGenerationLabel(): string {
+    if (!canIUse('SystemCapability.Telephony.CoreService')) {
+      return '移动数据';
+    }
+    let slotId: number = 0;
+    try {
+      if (canIUse('SystemCapability.Telephony.CellularData')) {
+        const defSlot: number = data.getDefaultCellularDataSlotIdSync();
+        if (defSlot >= 0) {
+          slotId = defSlot;
+        }
+      }
+    } catch (_se) {
+    }
+    let fallbackSigLabel: string = '';
+    try {
+      const sigs: Array<radio.SignalInformation> = radio.getSignalInformationSync(slotId);
+      for (let i = 0; i < sigs.length; i++) {
+        const st: radio.NetworkType = sigs[i].signalType;
+        if (st === radio.NetworkType.NETWORK_TYPE_NR) {
+          return '5G';
+        }
+        if (st === radio.NetworkType.NETWORK_TYPE_LTE) {
+          fallbackSigLabel = '4G';
+        } else if ((st === radio.NetworkType.NETWORK_TYPE_WCDMA || st === radio.NetworkType.NETWORK_TYPE_TDSCDMA) &&
+          fallbackSigLabel === '') {
+          fallbackSigLabel = '3G';
+        } else if ((st === radio.NetworkType.NETWORK_TYPE_GSM || st === radio.NetworkType.NETWORK_TYPE_CDMA) &&
+          fallbackSigLabel === '') {
+          fallbackSigLabel = '2G';
+        }
+      }
+    } catch (_sge) {
+    }
+    try {
+      const tech: radio.NetworkRadioTech = radio.getRadioTechSync(slotId);
+      const rat: radio.RadioTechnology = tech.psRadioTech !== radio.RadioTechnology.RADIO_TECHNOLOGY_UNKNOWN
+        ? tech.psRadioTech
+        : tech.csRadioTech;
+      if (rat === radio.RadioTechnology.RADIO_TECHNOLOGY_NR) {
+        return '5G';
+      }
+      if (rat === radio.RadioTechnology.RADIO_TECHNOLOGY_LTE ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_LTE_CA) {
+        return '4G';
+      }
+      if (rat === radio.RadioTechnology.RADIO_TECHNOLOGY_WCDMA ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_HSPA ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_HSPAP ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_TD_SCDMA ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_EVDO ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_EHRPD) {
+        return '3G';
+      }
+      if (rat === radio.RadioTechnology.RADIO_TECHNOLOGY_GSM ||
+        rat === radio.RadioTechnology.RADIO_TECHNOLOGY_1XRTT) {
+        return '2G';
+      }
+    } catch (_te) {
+    }
+    return fallbackSigLabel !== '' ? fallbackSigLabel : '移动数据';
+  }
+
+  /** 全屏状态胶囊用的精简网络状态（Wi-Fi / 5G / 4G / 移动数据 / 有线 / VPN / 无网络） */
+  static getCompactNetworkStatus(): CompactNetworkStatus {
+    try {
+      const net: connection.NetHandle = connection.getDefaultNetSync();
+      if (net.netId === 0) {
+        return { kind: 'none', label: '无网络', connected: false };
+      }
+      const cap: connection.NetCapabilities = connection.getNetCapabilitiesSync(net);
+      const types: connection.NetBearType[] = cap.bearerTypes;
+      let hasWifi: boolean = false;
+      let hasEth: boolean = false;
+      let hasCell: boolean = false;
+      let hasBt: boolean = false;
+      let hasVpn: boolean = false;
+      for (let i = 0; i < types.length; i++) {
+        if (types[i] === connection.NetBearType.BEARER_WIFI) {
+          hasWifi = true;
+        } else if (types[i] === connection.NetBearType.BEARER_ETHERNET) {
+          hasEth = true;
+        } else if (types[i] === connection.NetBearType.BEARER_CELLULAR) {
+          hasCell = true;
+        } else if (types[i] === connection.NetBearType.BEARER_BLUETOOTH) {
+          hasBt = true;
+        } else if (types[i] === connection.NetBearType.BEARER_VPN) {
+          hasVpn = true;
+        }
+      }
+      if (hasWifi) {
+        return { kind: 'wifi', label: 'Wi-Fi', connected: true };
+      }
+      if (hasEth) {
+        return { kind: 'ethernet', label: '有线', connected: true };
+      }
+      if (hasCell) {
+        return { kind: 'cellular', label: NetUtil.resolveCellularGenerationLabel(), connected: true };
+      }
+      if (hasBt) {
+        return { kind: 'bluetooth', label: '蓝牙网', connected: true };
+      }
+      if (hasVpn) {
+        return { kind: 'vpn', label: 'VPN', connected: true };
+      }
+      return { kind: 'other', label: '已联网', connected: true };
+    } catch (_e) {
+      return { kind: 'none', label: '无网络', connected: false };
     }
   }
 
