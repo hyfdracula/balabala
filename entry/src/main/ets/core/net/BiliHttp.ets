@@ -544,7 +544,7 @@ export class BiliHttp {
     if (res.headers !== undefined) {
       const sc: Object | undefined = res.headers['set-cookie'];
       if (typeof sc === 'string') {
-        const lines: string[] = sc.split(/\r?\n/);
+        const lines: string[] = BiliHttp.splitSetCookieHeader(sc);
         for (let i = 0; i < lines.length; i++) {
           dirty = BiliHttp.parseSetCookieLine(lines[i], allowAuthWrite) || dirty;
         }
@@ -552,7 +552,10 @@ export class BiliHttp {
         const arr: string[] = sc as string[];
         for (let i = 0; i < arr.length; i++) {
           if (typeof arr[i] === 'string') {
-            dirty = BiliHttp.parseSetCookieLine(arr[i], allowAuthWrite) || dirty;
+            const lines: string[] = BiliHttp.splitSetCookieHeader(arr[i]);
+            for (let j = 0; j < lines.length; j++) {
+              dirty = BiliHttp.parseSetCookieLine(lines[j], allowAuthWrite) || dirty;
+            }
           }
         }
       }
@@ -560,6 +563,26 @@ export class BiliHttp {
     if (dirty) {
       PrefsStore.saveCookiesMap(BiliHttp.cookies);
     }
+  }
+
+  /** 兼容多条 Set-Cookie 按换行或逗号拼接（避开 Expires=Wed, 21 Oct ... 中的日期逗号） */
+  private static splitSetCookieHeader(raw: string): string[] {
+    const out: string[] = [];
+    const byLine: string[] = raw.split(/\r?\n/);
+    for (let i = 0; i < byLine.length; i++) {
+      const line: string = byLine[i].trim();
+      if (line === '') {
+        continue;
+      }
+      const parts: string[] = line.split(/,\s*(?=[A-Za-z0-9_.-]+=)/);
+      for (let j = 0; j < parts.length; j++) {
+        const p: string = parts[j].trim();
+        if (p !== '') {
+          out.push(p);
+        }
+      }
+    }
+    return out;
   }
 
   private static parseSetCookieLine(line: string, allowAuthWrite: boolean): boolean {

@@ -27,17 +27,39 @@ import {
 } from '../../common/Types';
 
 import { BILI_API_BASE, BILI_LIVE_BASE, BiliHttp, HttpBytesResult, HttpJsonResult } from '../net/BiliHttp';
-import { bvToAv } from '../net/Md5';
+import { bvToAv, md5Hex } from '../net/Md5';
 import { NetUtil } from '../net/NetUtil';
 import { AiCommentGuard } from '../filter/AiCommentGuard';
 import { CommentFilterOutcome, HomeFilterEngine } from '../filter/HomeFilterEngine';
 import { PrefsStore } from '../storage/PrefsStore';
+import { BiliAuthApi } from './BiliAuthApi';
 import { BiliEmoteApi } from './BiliEmoteApi';
+
+const VIDEO_APP_KEY: string = '1d8b6e7d45233436';
+const VIDEO_APP_SEC: string = '560c52ccd288fed045859ed18bffd973';
+const VIDEO_APP_UA: string =
+  'Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2';
 
 export interface DealFavoriteResult {
   ok: boolean;
   code: number;
   message: string;
+}
+
+export interface VideoRelationState {
+  like: boolean;
+  coin: number;
+  favorite: boolean;
+  dislike: boolean;
+}
+
+export interface VideoActionResult {
+  ok: boolean;
+  code: number;
+  message: string;
+  liked?: boolean;
+  alreadySynced?: boolean;
+  usedFallback?: string;
 }
 
 export interface PlayerV2Meta {
@@ -1690,39 +1712,363 @@ export class BiliVideoApi {
     return HomeFilterEngine.filterVideosForScope(out, 'related');
   }
 
-  static async likeVideo(bvid: string, like: boolean): Promise<boolean> {
-    const csrf: string = BiliHttp.csrfToken();
-    if (csrf === '') {
-      return false;
+  private static buildWebVideoHeaders(bvid: string): Record<string, string> {
+    const cleanBv: string = bvid.trim();
+    return {
+      'origin': 'https://www.bilibili.com',
+      'referer': cleanBv !== '' ? ('https://www.bilibili.com/video/' + cleanBv + '/') : 'https://www.bilibili.com/'
+    };
+  }
+
+  private static resolveVideoAid(bvid: string, aid: number = 0): number {
+    const cleanAid: number = Math.floor(aid);
+    if (Number.isFinite(cleanAid) && cleanAid > 0) {
+      return cleanAid;
     }
-    const res: HttpJsonResult = await BiliHttp.postFormJson(
-      BILI_API_BASE + '/x/web-interface/archive/like',
-      { 'bvid': bvid, 'like': like ? '1' : '2', 'csrf': csrf }
+    const cleanBv: string = bvid.trim();
+    if (cleanBv !== '') {
+      const av: number = bvToAv(cleanBv);
+      if (Number.isFinite(av) && av > 0) {
+        return Math.floor(av);
+      }
+    }
+    return 0;
+  }
+
+  private static signAppVideoParams(params: Record<string, string>): Record<string, string> {
+    const out: Record<string, string> = {};
+    const ks: string[] = Object.keys(params);
+    for (let i = 0; i < ks.length; i++) {
+      out[ks[i]] = params[ks[i]];
+    }
+    out['appkey'] = VIDEO_APP_KEY;
+    out['build'] = '8430300';
+    out['device'] = 'android';
+    out['mobi_app'] = 'android';
+    out['platform'] = 'android';
+    out['ts'] = String(Math.floor(Date.now() / 1000));
+    const sorted: string[] = Object.keys(out).sort();
+    const parts: string[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const k: string = sorted[i];
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(out[k]));
+    }
+    out['sign'] = md5Hex(parts.join('&') + VIDEO_APP_SEC);
+    return out;
+  }
+
+  private static buildAppVideoHeaders(accessKey: string, mid: number): Record<string, string> {
+    const headers: Record<string, string> = {
+      '__no_cookie__': '1',
+      'user-agent': VIDEO_APP_UA,
+      'buvid': BiliHttp.appBuvid(),
+      'env': 'prod',
+      'app-key': 'android64',
+      'x-bili-aurora-zone': 'sh001'
+    };
+    if (accessKey !== '' && mid > 0) {
+      headers['x-bili-mid'] = String(Math.floor(mid));
+      const eid: string = BiliHttp.auroraEid(mid);
+      if (eid !== '') {
+        headers['x-bili-aurora-eid'] = eid;
+      }
+    }
+    return headers;
+  }
+
+  private static delayActionMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+
+  private static isTransientActionFailure(res: HttpJsonResult): boolean {
+    return res.statusCode === 0 || res.statusCode >= 500;
+  }
+
+  private static mapActionErrorMessage(res: HttpJsonResult | null, actionLabel: string): string {
+    if (res === null) {
+      return actionLabel + '失败，请稍后重试';
+    }
+    if (res.code === -101) {
+      return '登录状态已过期，请重新登录';
+    }
+    if (res.code === -111) {
+      return '登录校验失效，请重新登录';
+    }
+    if (res.code === -352 || res.code === -412 || res.statusCode === 412) {
+      return actionLabel + '触发风控校验，请稍后重试';
+    }
+    if (res.code === -509) {
+      return '操作太频繁，请稍后再试';
+    }
+    if (res.code === 10003) {
+      return '当前稿件不存在或暂不可操作';
+    }
+    if (res.code === 34005) {
+      return '该视频已投满硬币';
+    }
+    if (res.code === -104) {
+      return '硬币余额不足';
+    }
+    if (res.code === 34004) {
+      return '投币间隔太短，请稍后再试';
+    }
+    if (res.code === 65006) {
+      return '你已赞过该视频';
+    }
+    if (res.code === 65004) {
+      return '尚未点赞该视频';
+    }
+    if (res.statusCode === 0) {
+      return '网络异常，请检查网络后重试';
+    }
+    return res.message !== '' ? res.message : (actionLabel + '失败，请稍后重试');
+  }
+
+  /** 查询当前登录账号对指定视频的赞/币/藏/踩实时关系态，避免本地初始 false 与服务端脱节撞 65006 */
+  static async fetchVideoRelation(bvid: string, aid: number = 0): Promise<VideoRelationState | null> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return null;
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = BiliVideoApi.resolveVideoAid(cleanBv, aid);
+    if (cleanBv === '' && cleanAid <= 0) {
+      return null;
+    }
+    await BiliHttp.ensureBuvid();
+    const params: Record<string, string> = cleanBv !== '' ? { 'bvid': cleanBv } : { 'aid': String(cleanAid) };
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/x/web-interface/archive/relation',
+      params,
+      BiliVideoApi.buildWebVideoHeaders(cleanBv)
     );
+    if (!res.ok || res.raw === null) {
+      return null;
+    }
+    const data: Record<string, Object> | null = asObj(res.raw['data']);
+    if (data === null) {
+      return null;
+    }
+    return {
+      like: data['like'] === true || asNum(data['like']) === 1,
+      coin: Math.max(0, Math.floor(asNum(data['coin']))),
+      favorite: data['favorite'] === true || asNum(data['favorite']) === 1,
+      dislike: data['dislike'] === true || asNum(data['dislike']) === 1
+    };
+  }
+
+  /** App 端视频点赞兜底（/x/v2/view/like：like=0 为点赞、like=1 为取消赞），仅在 Web 触发风控或缺少 csrf 时自动启用 */
+  private static async tryAppLikeVideo(aid: number, like: boolean): Promise<HttpJsonResult | null> {
+    if (aid <= 0 || !BiliHttp.hasLoginCookie()) {
+      return null;
+    }
+    const accessKey: string = await BiliAuthApi.ensureAppAccessKey();
+    if (accessKey === '') {
+      return null;
+    }
+    const mid: number = await BiliAuthApi.resolveLoggedInMid();
+    const form: Record<string, string> = BiliVideoApi.signAppVideoParams({
+      'access_key': accessKey,
+      'aid': String(aid),
+      'like': like ? '0' : '1',
+      'dislike': '0'
+    });
+    const res: HttpJsonResult = await BiliHttp.postFormJson(
+      'https://app.bilibili.com/x/v2/view/like',
+      form,
+      undefined,
+      BiliVideoApi.buildAppVideoHeaders(accessKey, mid)
+    );
+    if (res.code === -101 || res.code === -2) {
+      BiliAuthApi.invalidateAppAccessKey('view_like_' + String(res.code));
+    }
+    return res;
+  }
+
+  /** 视频点赞 / 取消点赞（Web 优先 + 反风控头 + 65006/65004 幂等自愈 + Web 风控/缺 csrf 自动回退 App 端） */
+  static async likeVideoDetailed(bvid: string, like: boolean, aid: number = 0): Promise<VideoActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号后再点赞' };
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = BiliVideoApi.resolveVideoAid(cleanBv, aid);
+    if (cleanBv === '' && cleanAid <= 0) {
+      return { ok: false, code: -400, message: '未能解析视频 ID，暂无法点赞' };
+    }
+    await BiliHttp.ensureBuvid();
+    const csrf: string = BiliHttp.csrfToken();
+    const webHeaders: Record<string, string> = BiliVideoApi.buildWebVideoHeaders(cleanBv);
+
+    let webRes: HttpJsonResult | null = null;
+    if (csrf !== '') {
+      const form: Record<string, string> = {
+        'like': like ? '1' : '2',
+        'csrf': csrf
+      };
+      if (cleanBv !== '') {
+        form['bvid'] = cleanBv;
+      } else {
+        form['aid'] = String(cleanAid);
+      }
+      webRes = await BiliHttp.postFormJson(
+        BILI_API_BASE + '/x/web-interface/archive/like',
+        form,
+        undefined,
+        webHeaders
+      );
+      if (!webRes.ok && BiliVideoApi.isTransientActionFailure(webRes)) {
+        await BiliVideoApi.delayActionMs(250);
+        await BiliHttp.ensureBuvid();
+        webRes = await BiliHttp.postFormJson(
+          BILI_API_BASE + '/x/web-interface/archive/like',
+          form,
+          undefined,
+          webHeaders
+        );
+      }
+      if (webRes.ok) {
+        return { ok: true, code: 0, message: '', liked: like, alreadySynced: false };
+      }
+      if ((webRes.code === 65006 && like) || (webRes.code === 65004 && !like)) {
+        DiagLog.record('LIKE', 'web_idempotent aid=' + String(cleanAid) + ' like=' + (like ? '1' : '0') + ' code=' + String(webRes.code));
+        return { ok: true, code: webRes.code, message: '', liked: like, alreadySynced: true };
+      }
+    }
+
+    const shouldTryApp: boolean = cleanAid > 0 && (
+      csrf === '' ||
+      webRes === null ||
+      webRes.code === -352 ||
+      webRes.code === -412 ||
+      webRes.statusCode === 412 ||
+      webRes.code === -111
+    );
+    let appRes: HttpJsonResult | null = null;
+    if (shouldTryApp) {
+      appRes = await BiliVideoApi.tryAppLikeVideo(cleanAid, like);
+      if (appRes !== null) {
+        if (appRes.ok) {
+          DiagLog.record('LIKE', 'app_fallback_ok aid=' + String(cleanAid) + ' like=' + (like ? '1' : '0') +
+            ' webCode=' + String(webRes !== null ? webRes.code : -111));
+          return { ok: true, code: 0, message: '', liked: like, alreadySynced: false, usedFallback: 'app' };
+        }
+        if ((appRes.code === 65006 && like) || (appRes.code === 65004 && !like)) {
+          DiagLog.record('LIKE', 'app_fallback_idempotent aid=' + String(cleanAid) + ' like=' + (like ? '1' : '0') +
+            ' code=' + String(appRes.code));
+          return { ok: true, code: appRes.code, message: '', liked: like, alreadySynced: true, usedFallback: 'app' };
+        }
+        DiagLog.record('LIKE', 'app_fallback_fail aid=' + String(cleanAid) + ' http=' + String(appRes.statusCode) +
+          ' code=' + String(appRes.code));
+      }
+    }
+
+    if (csrf === '' && appRes === null) {
+      DiagLog.record('LIKE', 'like_fail_no_csrf aid=' + String(cleanAid));
+      return { ok: false, code: -111, message: '登录校验缺失，请重新登录' };
+    }
+    const finalRes: HttpJsonResult | null = webRes !== null ? webRes : appRes;
+    const errMsg: string = BiliVideoApi.mapActionErrorMessage(finalRes, '点赞');
+    DiagLog.record('LIKE', 'like_fail aid=' + String(cleanAid) + ' like=' + (like ? '1' : '0') +
+      ' http=' + String(finalRes !== null ? finalRes.statusCode : 0) +
+      ' code=' + String(finalRes !== null ? finalRes.code : -1) + ' msg=' + errMsg);
+    return {
+      ok: false,
+      code: finalRes !== null ? finalRes.code : -1,
+      message: errMsg
+    };
+  }
+
+  static async likeVideo(bvid: string, like: boolean, aid: number = 0): Promise<boolean> {
+    const res: VideoActionResult = await BiliVideoApi.likeVideoDetailed(bvid, like, aid);
     return res.ok;
   }
 
-  static async coinVideo(bvid: string, multiply: number = 1): Promise<boolean> {
+  /** 视频投币（补齐 buvid3/Origin/Referer 并透出精准分码提示） */
+  static async coinVideoDetailed(bvid: string, multiply: number = 1, aid: number = 0): Promise<VideoActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号后再投币' };
+    }
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '') {
-      return false;
+      return { ok: false, code: -111, message: '登录校验失效，请重新登录' };
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = BiliVideoApi.resolveVideoAid(cleanBv, aid);
+    if (cleanBv === '' && cleanAid <= 0) {
+      return { ok: false, code: -400, message: '未能解析视频 ID，暂无法投币' };
+    }
+    await BiliHttp.ensureBuvid();
+    const form: Record<string, string> = {
+      'multiply': String(multiply),
+      'select_like': '1',
+      'csrf': csrf
+    };
+    if (cleanBv !== '') {
+      form['bvid'] = cleanBv;
+    } else {
+      form['aid'] = String(cleanAid);
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/web-interface/coin/add',
-      { 'bvid': bvid, 'multiply': String(multiply), 'select_like': '1', 'csrf': csrf }
+      form,
+      undefined,
+      BiliVideoApi.buildWebVideoHeaders(cleanBv)
     );
+    if (res.ok) {
+      return { ok: true, code: 0, message: '' };
+    }
+    const errMsg: string = BiliVideoApi.mapActionErrorMessage(res, '投币');
+    DiagLog.record('COIN', 'coin_fail aid=' + String(cleanAid) + ' http=' + String(res.statusCode) +
+      ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, message: errMsg };
+  }
+
+  static async coinVideo(bvid: string, multiply: number = 1, aid: number = 0): Promise<boolean> {
+    const res: VideoActionResult = await BiliVideoApi.coinVideoDetailed(bvid, multiply, aid);
     return res.ok;
   }
 
-  static async tripleVideo(bvid: string): Promise<boolean> {
+  /** 视频一键三连（补齐 buvid3/Origin/Referer 并透出精准分码提示） */
+  static async tripleVideoDetailed(bvid: string, aid: number = 0): Promise<VideoActionResult> {
+    if (!BiliHttp.hasLoginCookie()) {
+      return { ok: false, code: -101, message: '请先登录 B 站账号后再一键三连' };
+    }
     const csrf: string = BiliHttp.csrfToken();
     if (csrf === '') {
-      return false;
+      return { ok: false, code: -111, message: '登录校验失效，请重新登录' };
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = BiliVideoApi.resolveVideoAid(cleanBv, aid);
+    if (cleanBv === '' && cleanAid <= 0) {
+      return { ok: false, code: -400, message: '未能解析视频 ID，暂无法三连' };
+    }
+    await BiliHttp.ensureBuvid();
+    const form: Record<string, string> = { 'csrf': csrf };
+    if (cleanBv !== '') {
+      form['bvid'] = cleanBv;
+    } else {
+      form['aid'] = String(cleanAid);
     }
     const res: HttpJsonResult = await BiliHttp.postFormJson(
       BILI_API_BASE + '/x/web-interface/archive/like/triple',
-      { 'bvid': bvid, 'csrf': csrf }
+      form,
+      undefined,
+      BiliVideoApi.buildWebVideoHeaders(cleanBv)
     );
+    if (res.ok) {
+      return { ok: true, code: 0, message: '' };
+    }
+    const errMsg: string = BiliVideoApi.mapActionErrorMessage(res, '三连');
+    DiagLog.record('TRIPLE', 'triple_fail aid=' + String(cleanAid) + ' http=' + String(res.statusCode) +
+      ' code=' + String(res.code) + ' msg=' + errMsg);
+    return { ok: false, code: res.code, message: errMsg };
+  }
+
+  static async tripleVideo(bvid: string, aid: number = 0): Promise<boolean> {
+    const res: VideoActionResult = await BiliVideoApi.tripleVideoDetailed(bvid, aid);
     return res.ok;
   }
 

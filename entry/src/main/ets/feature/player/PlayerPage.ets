@@ -108,7 +108,9 @@ import {
   PlayerV2Meta,
   qualityBadgeText,
   qualityLabelOf,
-  resolveCommentDialogId
+  resolveCommentDialogId,
+  VideoActionResult,
+  VideoRelationState
 } from '../../core/api/BiliVideoApi';
 import {
   SponsorBlockApi,
@@ -282,6 +284,7 @@ export struct PlayerPage {
   @StorageLink('aiCommentAvatarScan') aiCommentAvatarScan: boolean = PrefsStore.settings().aiCommentAvatarScan;
   @StorageLink('dafeiyuStatsTick') dafeiyuStatsTick: number = 0;
   @StorageLink('chargeVideoRev') chargeVideoRev: number = 0;
+  @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   // 播放状态
   @State private currentBvid: string = '';
@@ -627,6 +630,13 @@ export struct PlayerPage {
   @State private liked: boolean = false;
   @State private coined: boolean = false;
   @State private faved: boolean = false;
+  private likePending: boolean = false;
+  private likeReqSeq: number = 0;
+  private coinPending: boolean = false;
+  private coinReqSeq: number = 0;
+  private triplePending: boolean = false;
+  private tripleReqSeq: number = 0;
+  private relationSyncSeq: number = 0;
   @State private likeCount: number = 0;
   @State private shareCount: number = 0;
   @State private shareSheetOpen: boolean = false;
@@ -6736,6 +6746,9 @@ export struct PlayerPage {
     this.liked = false;
     this.coined = false;
     this.faved = false;
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
     void this.loadVideoSession(ep.bvid, ep.cid, ep.aid, true, forceAutoPlay);
   }
 
@@ -8109,7 +8122,54 @@ export struct PlayerPage {
     }
   }
 
+  private onAuthRefresh(): void {
+    if (this.pageDisposed || this.param.isLive === true) {
+      return;
+    }
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
+    if (!BiliHttp.hasLoginCookie()) {
+      this.liked = false;
+      this.coined = false;
+      this.faved = false;
+      return;
+    }
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    this.syncVideoRelation(this.currentBvid, targetAid, this.videoSessionSeq);
+  }
+
+  private syncVideoRelation(bvid: string, aid: number, sessionSeq: number): void {
+    if (this.pageDisposed || this.param.isLive === true || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const cleanBv: string = bvid.trim();
+    const cleanAid: number = aid > 0 ? Math.floor(aid) : 0;
+    if (cleanBv === '' && cleanAid <= 0) {
+      return;
+    }
+    const reqSeq: number = ++this.relationSyncSeq;
+    void BiliVideoApi.fetchVideoRelation(cleanBv, cleanAid).then((rel: VideoRelationState | null) => {
+      if (rel === null || this.pageDisposed || reqSeq !== this.relationSyncSeq || sessionSeq !== this.videoSessionSeq) {
+        return;
+      }
+      if (cleanBv !== '' && cleanBv !== this.currentBvid) {
+        return;
+      }
+      if (!this.likePending && !this.triplePending) {
+        this.liked = rel.like;
+      }
+      if (!this.coinPending && !this.triplePending) {
+        this.coined = rel.coin > 0;
+      }
+      if (!this.favSubmitting && !this.triplePending) {
+        this.faved = rel.favorite;
+      }
+    });
+  }
+
   private async loadAuxiliaryMeta(bvid: string, cid: number, aid: number = 0): Promise<void> {
+    this.syncVideoRelation(bvid, aid, this.videoSessionSeq);
     if (this.detail !== null && this.detail.isBangumi !== true && this.detail.ownerMid > 0) {
       this.requestOwnerCardStats(this.detail.ownerMid);
     } else if (this.detail === null && this.param.isBangumi !== true && this.param.ownerMid > 0) {
@@ -10052,6 +10112,9 @@ export struct PlayerPage {
     this.liked = false;
     this.coined = false;
     this.faved = false;
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.detail = buildStubDetailForHistory(entry);
     this.likeCount = entry.detailSnapshot !== null ? entry.detailSnapshot.likeCount : entry.likeCount;
@@ -10136,6 +10199,9 @@ export struct PlayerPage {
     this.liked = false;
     this.coined = false;
     this.faved = false;
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
     this.bangumiFollowed = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentBvid = '';
@@ -10332,6 +10398,9 @@ export struct PlayerPage {
     this.liked = false;
     this.coined = false;
     this.faved = false;
+    this.likePending = false;
+    this.coinPending = false;
+    this.triplePending = false;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentEpId = 0;
     this.detail = buildStubDetailForCard(item, targetBvid);
@@ -12432,19 +12501,44 @@ export struct PlayerPage {
       Toast.info('登录后即可点赞互动');
       return;
     }
+    if (this.likePending || this.triplePending) {
+      return;
+    }
+    const targetBvid: string = this.currentBvid;
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    if (targetBvid === '' && targetAid <= 0) {
+      Toast.err('未能解析视频 ID，暂无法点赞');
+      return;
+    }
+    const sessionSeq: number = this.videoSessionSeq;
     const next: boolean = !this.liked;
+    this.likePending = true;
+    const reqSeq: number = ++this.likeReqSeq;
     if (next && PrefsStore.settings().likeHaptics) {
       Haptics.confirm();
     }
-    void BiliVideoApi.likeVideo(this.currentBvid, next).then((ok: boolean) => {
-      if (ok) {
-        this.liked = next;
-        this.likeCount = Math.max(0, this.likeCount + (next ? 1 : -1));
-        if (next) {
+    void BiliVideoApi.likeVideoDetailed(targetBvid, next, targetAid).then((res: VideoActionResult) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+        return;
+      }
+      if (res.ok) {
+        const finalLiked: boolean = res.liked !== undefined ? res.liked : next;
+        const prevLiked: boolean = this.liked;
+        this.liked = finalLiked;
+        if (res.alreadySynced !== true && finalLiked !== prevLiked) {
+          this.likeCount = Math.max(0, this.likeCount + (finalLiked ? 1 : -1));
+        }
+        if (res.alreadySynced === true) {
+          Toast.info(finalLiked ? '你已赞过该视频' : '已取消点赞');
+        } else if (finalLiked) {
           Toast.ok('点赞成功');
         }
       } else {
-        Toast.err('点赞失败');
+        Toast.err(res.message !== '' ? res.message : '点赞失败，请稍后重试');
+      }
+    }).finally(() => {
+      if (reqSeq === this.likeReqSeq) {
+        this.likePending = false;
       }
     });
   }
@@ -12454,15 +12548,30 @@ export struct PlayerPage {
       Toast.info('登录后即可投币');
       return;
     }
+    if (this.coinPending || this.triplePending) {
+      return;
+    }
+    const targetBvid: string = this.currentBvid;
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    const sessionSeq: number = this.videoSessionSeq;
+    this.coinPending = true;
+    const reqSeq: number = ++this.coinReqSeq;
     Haptics.confirm();
-    void BiliVideoApi.coinVideo(this.currentBvid, 1).then((ok: boolean) => {
-      if (ok) {
+    void BiliVideoApi.coinVideoDetailed(targetBvid, 1, targetAid).then((res: VideoActionResult) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+        return;
+      }
+      if (res.ok) {
         this.coined = true;
         this.liked = true;
         Haptics.success();
         Toast.ok('投币 +1 成功');
       } else {
-        Toast.err('投币失败（可能已投满）');
+        Toast.err(res.message !== '' ? res.message : '投币失败（可能已投满）');
+      }
+    }).finally(() => {
+      if (reqSeq === this.coinReqSeq) {
+        this.coinPending = false;
       }
     });
   }
@@ -12472,16 +12581,35 @@ export struct PlayerPage {
       Toast.info('登录后即可一键三连');
       return;
     }
+    if (this.triplePending) {
+      return;
+    }
+    const targetBvid: string = this.currentBvid;
+    const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
+    const sessionSeq: number = this.videoSessionSeq;
+    this.triplePending = true;
+    const reqSeq: number = ++this.tripleReqSeq;
     Haptics.confirm();
-    void BiliVideoApi.tripleVideo(this.currentBvid).then((ok: boolean) => {
-      if (ok) {
+    void BiliVideoApi.tripleVideoDetailed(targetBvid, targetAid).then((res: VideoActionResult) => {
+      if (this.pageDisposed || sessionSeq !== this.videoSessionSeq || targetBvid !== this.currentBvid) {
+        return;
+      }
+      if (res.ok) {
+        const wasLiked: boolean = this.liked;
         this.liked = true;
         this.coined = true;
         this.faved = true;
+        if (!wasLiked) {
+          this.likeCount = Math.max(0, this.likeCount + 1);
+        }
         Haptics.success();
         Toast.ok('一键三连成功！');
       } else {
-        Toast.err('三连失败，请稍后再试');
+        Toast.err(res.message !== '' ? res.message : '三连失败，请稍后再试');
+      }
+    }).finally(() => {
+      if (reqSeq === this.tripleReqSeq) {
+        this.triplePending = false;
       }
     });
   }

@@ -51,7 +51,13 @@ import {
 } from '../../common/Types';
 import { BiliFeedApi, FeedResult } from '../../core/api/BiliFeedApi';
 import { BiliUserApi, FavFoldersResult, UpSpaceInfo } from '../../core/api/BiliUserApi';
-import { BiliVideoApi, CommentFetchMeta, DealFavoriteResult } from '../../core/api/BiliVideoApi';
+import {
+  BiliVideoApi,
+  CommentFetchMeta,
+  DealFavoriteResult,
+  VideoActionResult,
+  VideoRelationState
+} from '../../core/api/BiliVideoApi';
 import { DanmakuHitBridge, DanmakuOverlay } from '../../core/danmaku/DanmakuOverlay';
 import { BiliDanmakuApi, DanmakuSegmentResult } from '../../core/danmaku/DanmakuProto';
 import {
@@ -121,6 +127,7 @@ export struct StoryPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
+  @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private items: VideoCardItem[] = [];
   @State private currentIndex: number = 0;
@@ -135,6 +142,8 @@ export struct StoryPage {
   @State private seekPreviewMs: number = 0;
   @State private likedIds: string[] = [];
   @State private favedIds: string[] = [];
+  private likePendingKeys: Set<string> = new Set<string>();
+  private relationFetchedKeys: Set<string> = new Set<string>();
   @State private favSheetOpen: boolean = false;
   @State private favFolders: FavFolderItem[] = [];
   @State private favSelectedIds: number[] = [];
@@ -2254,6 +2263,7 @@ export struct StoryPage {
     this.currentIndex = idx;
     this.activeSlotId = targetItem.id;
     this.ensureSlideMeta(targetItem);
+    this.syncSlideRelation(targetItem);
     this.syncCommentsForSlideSwitch(targetItem);
     this.clearSingleTapTimer();
     this.resetTwoFingerImmersiveState();
@@ -3908,9 +3918,63 @@ export struct StoryPage {
     this.expandedCommentIds = next;
   }
 
+  private onAuthRefresh(): void {
+    this.likePendingKeys.clear();
+    this.relationFetchedKeys.clear();
+    if (!BiliHttp.hasLoginCookie()) {
+      this.likedIds = [];
+      this.favedIds = [];
+      return;
+    }
+    const cur: VideoCardItem | null = this.currentItem();
+    if (cur !== null) {
+      this.syncSlideRelation(cur);
+    }
+  }
+
+  private syncSlideRelation(item: VideoCardItem): void {
+    if (!this.pageActive || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const key: string = item.bvid !== '' ? item.bvid : String(item.aid);
+    const bvid: string = this.resolveItemBvid(item);
+    if ((bvid === '' && item.aid <= 0) || key === '' || key === '0') {
+      return;
+    }
+    if (this.relationFetchedKeys.has(key)) {
+      return;
+    }
+    this.relationFetchedKeys.add(key);
+    void BiliVideoApi.fetchVideoRelation(bvid, item.aid).then((rel: VideoRelationState | null) => {
+      if (rel === null) {
+        this.relationFetchedKeys.delete(key);
+        return;
+      }
+      if (!this.pageActive) {
+        return;
+      }
+      if (!this.likePendingKeys.has(key)) {
+        if (rel.like && this.likedIds.indexOf(key) < 0) {
+          this.likedIds = this.likedIds.concat([key]);
+        } else if (!rel.like && this.likedIds.indexOf(key) >= 0) {
+          this.likedIds = this.likedIds.filter((k: string) => k !== key);
+        }
+      }
+      if (rel.favorite && this.favedIds.indexOf(key) < 0) {
+        this.favedIds = this.favedIds.concat([key]);
+      } else if (!rel.favorite && this.favedIds.indexOf(key) >= 0) {
+        this.favedIds = this.favedIds.filter((k: string) => k !== key);
+      }
+    });
+  }
+
   private toggleLikeCurrent(forceLike: boolean = false): void {
     const it: VideoCardItem | null = this.currentItem();
-    if (it === null || it.bvid === '') {
+    if (it === null) {
+      return;
+    }
+    const bvid: string = this.resolveItemBvid(it);
+    if (bvid === '' && it.aid <= 0) {
       return;
     }
     if (!BiliHttp.hasLoginCookie()) {
@@ -3923,19 +3987,33 @@ export struct StoryPage {
       Haptics.confirm();
       return;
     }
+    const key: string = it.bvid !== '' ? it.bvid : String(it.aid);
+    if (this.likePendingKeys.has(key)) {
+      return;
+    }
+    this.likePendingKeys.add(key);
     if (next && PrefsStore.settings().likeHaptics) {
       Haptics.confirm();
     }
-    const key: string = it.bvid !== '' ? it.bvid : String(it.aid);
-    void BiliVideoApi.likeVideo(it.bvid, next).then((ok: boolean) => {
-      if (ok) {
-        if (next) {
-          this.likedIds = this.likedIds.concat([key]);
-          Toast.ok('点赞成功');
+    void BiliVideoApi.likeVideoDetailed(bvid, next, it.aid).then((res: VideoActionResult) => {
+      if (!this.pageActive) {
+        return;
+      }
+      if (res.ok) {
+        const finalLiked: boolean = res.liked !== undefined ? res.liked : next;
+        if (finalLiked) {
+          if (this.likedIds.indexOf(key) < 0) {
+            this.likedIds = this.likedIds.concat([key]);
+          }
+          Toast.ok(res.alreadySynced === true ? '你已赞过该视频' : '点赞成功');
         } else {
           this.likedIds = this.likedIds.filter((k: string) => k !== key);
         }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '点赞失败，请稍后重试');
       }
+    }).finally(() => {
+      this.likePendingKeys.delete(key);
     });
   }
 

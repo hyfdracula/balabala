@@ -18,7 +18,7 @@ import {
   VideoStreamTrack,
   VideoViewPoint
 } from '../../common/Types';
-import { BiliVideoApi, qualityLabelOf } from '../../core/api/BiliVideoApi';
+import { BiliVideoApi, qualityLabelOf, VideoActionResult, VideoRelationState } from '../../core/api/BiliVideoApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 import { AudioPlayerManager, audioQualityShortLabel } from '../../core/player/AudioPlayerManager';
 import { PrefsStore } from '../../core/storage/PrefsStore';
@@ -60,7 +60,7 @@ export struct AudioPlayerPage {
   @StorageLink('audioPlaying') audioPlaying: boolean = false;
   @StorageLink('audioBuffering') audioBuffering: boolean = false;
   @StorageLink('audioError') audioError: string = '';
-  @StorageLink('audioTrackKey') audioTrackKey: string = '';
+  @StorageLink('audioTrackKey') @Watch('onAudioTrackKeyChange') audioTrackKey: string = '';
   @StorageLink('audioTitle') audioTitle: string = '';
   @StorageLink('audioArtist') audioArtist: string = '';
   @StorageLink('audioCover') audioCover: string = '';
@@ -85,6 +85,7 @@ export struct AudioPlayerPage {
   @StorageLink('themeDark') themeDark: boolean = false;
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('motionMode') motionMode: string = MOTION_VIVID;
+  @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
   @State private phoneTab: string = 'disc';
   @State private splitTab: string = 'queue';
@@ -100,6 +101,11 @@ export struct AudioPlayerPage {
   @State private seasonTitle: string = '';
   @State private audioTracks: VideoStreamTrack[] = [];
   @State private liked: boolean = false;
+  private pageDisposed: boolean = false;
+  private lastRelationTrackKey: string = '';
+  private relationReqSeq: number = 0;
+  private likePending: boolean = false;
+  private likeReqSeq: number = 0;
 
   @State private sheetKind: string = ''; // '' | 'queue' | 'quality' | 'speed' | 'sleep' | 'playlist'
   @State private sheetOpen: boolean = false;
@@ -143,8 +149,54 @@ export struct AudioPlayerPage {
   }
 
   aboutToAppear(): void {
+    this.pageDisposed = false;
     this.syncManagerData();
     this.localPlaylists = PrefsStore.loadLocalAudioPlaylists();
+  }
+
+  aboutToDisappear(): void {
+    this.pageDisposed = true;
+  }
+
+  private onAudioTrackKeyChange(): void {
+    this.syncTrackLikeRelation(false);
+  }
+
+  private onAuthRefresh(): void {
+    this.syncTrackLikeRelation(true);
+  }
+
+  private resolveTrackRelationKey(cur: AudioTrackItem | null): string {
+    if (cur === null || cur.isLive === true) {
+      return '';
+    }
+    if (cur.bvid !== '') {
+      return cur.bvid;
+    }
+    return cur.aid > 0 ? String(cur.aid) : '';
+  }
+
+  private syncTrackLikeRelation(force: boolean = false): void {
+    const cur: AudioTrackItem | null = AudioPlayerManager.shared().getCurrentTrack();
+    const trackKey: string = this.resolveTrackRelationKey(cur);
+    if (!force && trackKey === this.lastRelationTrackKey) {
+      return;
+    }
+    this.lastRelationTrackKey = trackKey;
+    this.liked = false;
+    this.likePending = false;
+    if (cur === null || trackKey === '' || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const reqSeq: number = ++this.relationReqSeq;
+    void BiliVideoApi.fetchVideoRelation(cur.bvid, cur.aid).then((rel: VideoRelationState | null) => {
+      if (rel === null || this.pageDisposed || reqSeq !== this.relationReqSeq || trackKey !== this.lastRelationTrackKey) {
+        return;
+      }
+      if (!this.likePending) {
+        this.liked = rel.like;
+      }
+    });
   }
 
   private syncManagerData(): void {
@@ -158,6 +210,7 @@ export struct AudioPlayerPage {
     this.seasonTitle = mgr.getCurrentSeasonTitle();
     this.audioTracks = mgr.getAvailableAudioTracks();
     this.updateActiveLyricIndex();
+    this.syncTrackLikeRelation(false);
   }
 
   private onPosMsUpdate(): void {
@@ -272,7 +325,8 @@ export struct AudioPlayerPage {
 
   private async handleLikeCurrent(): Promise<void> {
     const cur: AudioTrackItem | null = AudioPlayerManager.shared().getCurrentTrack();
-    if (cur === null || cur.isLive === true || cur.bvid === '') {
+    const targetKey: string = this.resolveTrackRelationKey(cur);
+    if (cur === null || cur.isLive === true || targetKey === '') {
       Toast.info('当前条目暂不支持点赞');
       return;
     }
@@ -280,14 +334,33 @@ export struct AudioPlayerPage {
       Toast.info('请先登录 B 站账号后再点赞');
       return;
     }
+    if (this.likePending) {
+      return;
+    }
     Haptics.tap();
     const next: boolean = !this.liked;
-    const ok: boolean = await BiliVideoApi.likeVideo(cur.bvid, next);
-    if (ok) {
-      this.liked = next;
-      Toast.ok(next ? '已点赞该稿件' : '已取消点赞');
-    } else {
-      Toast.err('点赞操作失败，请稍后重试');
+    this.likePending = true;
+    const reqSeq: number = ++this.likeReqSeq;
+    try {
+      const res: VideoActionResult = await BiliVideoApi.likeVideoDetailed(cur.bvid, next, cur.aid);
+      if (this.pageDisposed || targetKey !== this.lastRelationTrackKey) {
+        return;
+      }
+      if (res.ok) {
+        const finalLiked: boolean = res.liked !== undefined ? res.liked : next;
+        this.liked = finalLiked;
+        if (res.alreadySynced === true) {
+          Toast.info(finalLiked ? '你已赞过该稿件' : '已取消点赞');
+        } else {
+          Toast.ok(finalLiked ? '已点赞该稿件' : '已取消点赞');
+        }
+      } else {
+        Toast.err(res.message !== '' ? res.message : '点赞操作失败，请稍后重试');
+      }
+    } finally {
+      if (reqSeq === this.likeReqSeq) {
+        this.likePending = false;
+      }
     }
   }
 

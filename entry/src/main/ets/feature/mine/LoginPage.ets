@@ -687,12 +687,27 @@ export struct LoginPage {
   }
 
   private submitCookie(): void {
+    if (!BiliHttp.hasValidSessionInRawString(this.cookieInput)) {
+      Toast.err('未识别到 SESSDATA');
+      return;
+    }
+    // 粘贴新凭据前先清理旧登录态字段，防止残留旧 bili_jct 导致写接口报 -111
+    BiliAuthApi.clearSessionAppKeyCache();
+    BiliHttp.clearAuthCookies(false);
     const ok: boolean = BiliHttp.importRawCookieString(this.cookieInput);
     if (!ok) {
       Toast.err('未识别到 SESSDATA');
       return;
     }
-    void this.completeLoginSuccess();
+    const missingCsrf: boolean = BiliHttp.csrfToken() === '';
+    if (missingCsrf) {
+      DiagLog.record('AUTH', 'cookie_import missing_bili_jct');
+    }
+    void this.completeLoginSuccess().then(() => {
+      if (missingCsrf) {
+        Toast.info('Cookie 缺少 bili_jct，点赞/投币等互动建议补全后重登');
+      }
+    });
   }
 
   @Builder

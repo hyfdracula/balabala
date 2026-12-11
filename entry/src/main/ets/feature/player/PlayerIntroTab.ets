@@ -168,6 +168,7 @@ export struct PlayerIntroTabView {
   @StorageLink('accentRev') accentRev: number = 0;
   @StorageLink('hdsOn') hdsOn: boolean = true;
   @StorageLink('showAiContentLabel') showAiContentLabel: boolean = true;
+  private lastLikeLongPressAt: number = 0;
   private lastFavLongPressAt: number = 0;
 
   private relatedSource: RelatedRowDataSource = new RelatedRowDataSource('intro_rel_');
@@ -457,16 +458,22 @@ export struct PlayerIntroTabView {
             .gesture(
               LongPressGesture({ repeat: false, duration: 350 })
                 .onAction(() => {
+                  this.lastLikeLongPressAt = Date.now();
                   this.onStartTripleCharge();
                 })
                 .onActionEnd(() => {
+                  this.lastLikeLongPressAt = Date.now();
                   this.onStopTripleCharge();
                 })
                 .onActionCancel(() => {
+                  this.lastLikeLongPressAt = Date.now();
                   this.onStopTripleCharge();
                 })
             )
             .onClick(() => {
+              if (this.tripleCharging || Date.now() - this.lastLikeLongPressAt < 450) {
+                return;
+              }
               this.onLike();
             })
 

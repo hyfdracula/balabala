@@ -523,17 +523,17 @@ export class BiliAuthApi {
     }
     const code: number = Number(data['code'] ?? -1);
     if (code === 0) {
-      // 同时从回调 URL 兜底解析 SESSDATA / bili_jct / DedeUserID，防止某些环境下 Set-Cookie 缺失
-      // 若本次响应 Set-Cookie 已写入新 SESSDATA，仅补全缺失字段，严禁覆盖原编码
+      // 同时从回调 URL 兜底解析 SESSDATA / bili_jct / DedeUserID，防止某些环境下 Set-Cookie 缺失或仅刷新了部分字段：
+      // SESSDATA 若刚由 Set-Cookie 刷新则保留原编码不覆盖；其余 auth 字段（尤其 bili_jct）始终允许同步最新值，杜绝新 SESSDATA 配旧 bili_jct 触发 -111
       const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
       const jumpUrl: string = String(data['url'] ?? '');
-      BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess);
+      BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess, true);
       const refreshTok: string = String(data['refresh_token'] ?? '').trim();
       if (refreshTok !== '') {
         PrefsStore.saveRefreshToken(refreshTok);
       }
       BiliAuthApi.clearSessionAppKeyCache();
-      DiagLog.record('AUTH', 'web_qr_login ok mid=' + String(BiliHttp.cookieMid()));
+      DiagLog.record('AUTH', 'web_qr_login ok mid=' + String(BiliHttp.cookieMid()) + ' csrf=' + (BiliHttp.csrfToken() !== '' ? '1' : '0'));
       BiliAuthApi.triggerBackgroundAppAccessKey();
       return { status: 'success', message: '登录成功' };
     }
@@ -640,7 +640,7 @@ export class BiliAuthApi {
         const jumpUrl: string = String(data['url'] ?? '');
         if (jumpUrl !== '') {
           const capturedFreshSess: boolean = BiliHttp.hasLoginCookie() && BiliHttp.getCookie('SESSDATA') !== prevSess;
-          BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess);
+          BiliAuthApi.extractCookiesFromUrl(jumpUrl, !capturedFreshSess, true);
         }
         const refreshTok: string = String(data['refresh_token'] ?? '').trim();
         if (refreshTok !== '') {
@@ -666,7 +666,11 @@ export class BiliAuthApi {
     };
   }
 
-  private static extractCookiesFromUrl(url: string, overwriteExisting: boolean = false): void {
+  private static extractCookiesFromUrl(
+    url: string,
+    overwriteSess: boolean = false,
+    overwriteOtherAuth: boolean = true
+  ): void {
     const qIdx: number = url.indexOf('?');
     if (qIdx < 0) {
       return;
@@ -674,7 +678,10 @@ export class BiliAuthApi {
     const query: string = url.substring(qIdx + 1);
     const pairs: string[] = query.split('&');
     const keep: string[] = ['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid'];
-    const batch: Record<string, string> = {};
+    const sessBatch: Record<string, string> = {};
+    const otherBatch: Record<string, string> = {};
+    let hasSess: boolean = false;
+    let hasOther: boolean = false;
     for (let i = 0; i < pairs.length; i++) {
       const eq: number = pairs[i].indexOf('=');
       if (eq > 0) {
@@ -686,11 +693,22 @@ export class BiliAuthApi {
         } catch (_de) {
         }
         if (keep.indexOf(k) >= 0 && v !== '') {
-          batch[k] = k === 'SESSDATA' ? v.replace(/,/g, '%2C') : v;
+          if (k === 'SESSDATA') {
+            sessBatch[k] = v.replace(/,/g, '%2C');
+            hasSess = true;
+          } else {
+            otherBatch[k] = v;
+            hasOther = true;
+          }
         }
       }
     }
-    BiliHttp.setCookiePairs(batch, overwriteExisting);
+    if (hasSess) {
+      BiliHttp.setCookiePairs(sessBatch, overwriteSess);
+    }
+    if (hasOther) {
+      BiliHttp.setCookiePairs(otherBatch, overwriteOtherAuth);
+    }
   }
 
   private static isTransientNavFailure(res: HttpJsonResult): boolean {
