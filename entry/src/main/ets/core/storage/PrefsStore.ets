@@ -432,6 +432,7 @@ export interface AppSettings extends DockCustomSnapshot {
   hidePlayerProgressBar: boolean; // 隐藏播放进度条（含底部常驻细进度线与控制栏进度条，仍支持横滑调进度）
   portraitFsProgressPos: string; // 'bottom' | 'safe'（竖屏全屏隐藏控条时细进度线位置：贴紧最底边 / 避让底部安全区）
   playerControlBarStyle: string; // 'clean' | 'classic'（播放页控制栏样式：简洁顶栏 / 经典顶栏原样式）
+  playerSubtitleBtnMode: string; // 'all' | 'fullscreen' | 'has_sub' | 'off'（播放控件自定义显示 AI 字幕按钮）
   longPressBoostOn: boolean;
   longPressSpeed: number; // 1.5 | 2.0 | 3.0
   longPressDelayMs: number; // 300 | 350 | 450 | 500 | 800
@@ -597,6 +598,17 @@ export interface AppSettings extends DockCustomSnapshot {
   secondarySubFontSize: number;
   secondarySubOpacity: number;
   subtitleSpacing: number;
+  subtitleBottomOffsetFs: number; // 横屏 / 全屏字幕距底位置百分比（2–45，默认 9）
+  subtitleBottomOffset: number; // 半屏 / 小窗字幕距底位置百分比（2–35，默认 6）
+  subtitleHorizontalAlign: string; // 'left' | 'center' | 'right'
+  subtitleMaxWidthPct: number; // 字幕最大行宽百分比（50–96，默认 86）
+  subtitleFontWeight: string; // 'normal' | 'medium' | 'bold'
+  subtitleTextColor: string; // 主字幕文字颜色（默认 '#FFFFFF'）
+  subtitleStrokeStyle: string; // 'none' | 'shadow' | 'outline'
+  subtitleBgOpacity: number; // 底框背景透明度（0–0.95，默认 0.60）
+  subtitleBgColor: string; // 底框背景颜色（默认 '#000000'）
+  subtitleBgRadius: number; // 底框圆角 vp（0–18，默认 6）
+  subtitleOpacity: number; // 字幕整体不透明度（0.4–1.0，默认 1.0）
   playLoopMode: string; // 'pause' | 'single' | 'list' | 'reverse' | 'random'
   incognitoMode: boolean; // 无痕模式：播放视频不上报历史记录与心跳
   guestRcmdMode: boolean; // 游客推荐模式：首页推荐视为未登录拉取
@@ -747,6 +759,7 @@ export function defaultAppSettings(): AppSettings {
     hidePlayerProgressBar: false,
     portraitFsProgressPos: 'bottom',
     playerControlBarStyle: 'clean',
+    playerSubtitleBtnMode: 'fullscreen',
     longPressBoostOn: true,
     longPressSpeed: 2.0,
     longPressDelayMs: 500,
@@ -901,6 +914,17 @@ export function defaultAppSettings(): AppSettings {
     secondarySubFontSize: 12,
     secondarySubOpacity: 0.85,
     subtitleSpacing: 4,
+    subtitleBottomOffsetFs: 9,
+    subtitleBottomOffset: 6,
+    subtitleHorizontalAlign: 'center',
+    subtitleMaxWidthPct: 86,
+    subtitleFontWeight: 'medium',
+    subtitleTextColor: '#FFFFFF',
+    subtitleStrokeStyle: 'shadow',
+    subtitleBgOpacity: 0.6,
+    subtitleBgColor: '#000000',
+    subtitleBgRadius: 6,
+    subtitleOpacity: 1.0,
     playLoopMode: 'list',
     incognitoMode: false,
     guestRcmdMode: false,
@@ -1405,6 +1429,10 @@ export class PrefsStore {
         out.portraitFsProgressPos = rawPortraitFsProgPos === 'safe' ? 'safe' : 'bottom';
         const rawCtrlBarStyle: string = mergeStr('playerControlBarStyle', def.playerControlBarStyle);
         out.playerControlBarStyle = rawCtrlBarStyle === 'classic' ? 'classic' : 'clean';
+        const rawSubBtnMode: string = mergeStr('playerSubtitleBtnMode', def.playerSubtitleBtnMode);
+        out.playerSubtitleBtnMode = (rawSubBtnMode === 'all' || rawSubBtnMode === 'has_sub' || rawSubBtnMode === 'off')
+          ? rawSubBtnMode
+          : 'fullscreen';
         out.longPressBoostOn = mergeBool('longPressBoostOn', def.longPressBoostOn);
         out.longPressSpeed = mergeNum('longPressSpeed', def.longPressSpeed);
         out.longPressDelayMs = mergeNum('longPressDelayMs', def.longPressDelayMs);
@@ -1851,10 +1879,26 @@ export class PrefsStore {
 
         out.subtitleOn = mergeBool('subtitleOn', def.subtitleOn);
         out.subtitlePref = mergeStr('subtitlePref', def.subtitlePref);
-        out.subtitleFontSize = mergeNum('subtitleFontSize', def.subtitleFontSize);
-        out.secondarySubFontSize = mergeNum('secondarySubFontSize', def.secondarySubFontSize);
-        out.secondarySubOpacity = mergeNum('secondarySubOpacity', def.secondarySubOpacity);
-        out.subtitleSpacing = mergeNum('subtitleSpacing', def.subtitleSpacing);
+        out.subtitleFontSize = Math.max(11, Math.min(30, Math.round(mergeNum('subtitleFontSize', def.subtitleFontSize))));
+        out.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(mergeNum('secondarySubFontSize', def.secondarySubFontSize))));
+        out.secondarySubOpacity = Math.max(0.3, Math.min(1.0, mergeNum('secondarySubOpacity', def.secondarySubOpacity)));
+        out.subtitleSpacing = Math.max(0, Math.min(16, Math.round(mergeNum('subtitleSpacing', def.subtitleSpacing))));
+        out.subtitleBottomOffsetFs = Math.max(2, Math.min(45, Math.round(mergeNum('subtitleBottomOffsetFs', def.subtitleBottomOffsetFs))));
+        out.subtitleBottomOffset = Math.max(2, Math.min(35, Math.round(mergeNum('subtitleBottomOffset', def.subtitleBottomOffset))));
+        const rawSubAlign: string = mergeStr('subtitleHorizontalAlign', def.subtitleHorizontalAlign);
+        out.subtitleHorizontalAlign = (rawSubAlign === 'left' || rawSubAlign === 'right') ? rawSubAlign : 'center';
+        out.subtitleMaxWidthPct = Math.max(50, Math.min(96, Math.round(mergeNum('subtitleMaxWidthPct', def.subtitleMaxWidthPct))));
+        const rawSubWeight: string = mergeStr('subtitleFontWeight', def.subtitleFontWeight);
+        out.subtitleFontWeight = (rawSubWeight === 'normal' || rawSubWeight === 'bold') ? rawSubWeight : 'medium';
+        const rawSubTextColor: string = mergeStr('subtitleTextColor', def.subtitleTextColor).trim();
+        out.subtitleTextColor = /^#[0-9a-fA-F]{6}$/.test(rawSubTextColor) ? rawSubTextColor.toUpperCase() : def.subtitleTextColor;
+        const rawSubStroke: string = mergeStr('subtitleStrokeStyle', def.subtitleStrokeStyle);
+        out.subtitleStrokeStyle = (rawSubStroke === 'none' || rawSubStroke === 'outline') ? rawSubStroke : 'shadow';
+        out.subtitleBgOpacity = Math.max(0, Math.min(0.95, mergeNum('subtitleBgOpacity', def.subtitleBgOpacity)));
+        const rawSubBgColor: string = mergeStr('subtitleBgColor', def.subtitleBgColor).trim();
+        out.subtitleBgColor = /^#[0-9a-fA-F]{6}$/.test(rawSubBgColor) ? rawSubBgColor.toUpperCase() : def.subtitleBgColor;
+        out.subtitleBgRadius = Math.max(0, Math.min(18, Math.round(mergeNum('subtitleBgRadius', def.subtitleBgRadius))));
+        out.subtitleOpacity = Math.max(0.4, Math.min(1.0, mergeNum('subtitleOpacity', def.subtitleOpacity)));
         out.playLoopMode = mergeStr('playLoopMode', def.playLoopMode);
         out.incognitoMode = mergeBool('incognitoMode', def.incognitoMode);
         out.guestRcmdMode = mergeBool('guestRcmdMode', def.guestRcmdMode);
@@ -1970,6 +2014,38 @@ export class PrefsStore {
     if (!next.fullscreenClockShowTime && !next.fullscreenClockShowBattery && !next.fullscreenClockShowNetwork) {
       next.fullscreenClockShowTime = true;
     }
+    if (next.playerSubtitleBtnMode !== 'all' && next.playerSubtitleBtnMode !== 'has_sub' && next.playerSubtitleBtnMode !== 'off') {
+      next.playerSubtitleBtnMode = 'fullscreen';
+    }
+    next.subtitleFontSize = Math.max(11, Math.min(30, Math.round(next.subtitleFontSize)));
+    next.secondarySubFontSize = Math.max(10, Math.min(24, Math.round(next.secondarySubFontSize)));
+    next.secondarySubOpacity = Math.max(0.3, Math.min(1.0, next.secondarySubOpacity));
+    next.subtitleSpacing = Math.max(0, Math.min(16, Math.round(next.subtitleSpacing)));
+    next.subtitleBottomOffsetFs = Math.max(2, Math.min(45, Math.round(next.subtitleBottomOffsetFs)));
+    next.subtitleBottomOffset = Math.max(2, Math.min(35, Math.round(next.subtitleBottomOffset)));
+    if (next.subtitleHorizontalAlign !== 'left' && next.subtitleHorizontalAlign !== 'right') {
+      next.subtitleHorizontalAlign = 'center';
+    }
+    next.subtitleMaxWidthPct = Math.max(50, Math.min(96, Math.round(next.subtitleMaxWidthPct)));
+    if (next.subtitleFontWeight !== 'normal' && next.subtitleFontWeight !== 'bold') {
+      next.subtitleFontWeight = 'medium';
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test(next.subtitleTextColor.trim())) {
+      next.subtitleTextColor = '#FFFFFF';
+    } else {
+      next.subtitleTextColor = next.subtitleTextColor.trim().toUpperCase();
+    }
+    if (next.subtitleStrokeStyle !== 'none' && next.subtitleStrokeStyle !== 'outline') {
+      next.subtitleStrokeStyle = 'shadow';
+    }
+    next.subtitleBgOpacity = Math.max(0, Math.min(0.95, next.subtitleBgOpacity));
+    if (!/^#[0-9a-fA-F]{6}$/.test(next.subtitleBgColor.trim())) {
+      next.subtitleBgColor = '#000000';
+    } else {
+      next.subtitleBgColor = next.subtitleBgColor.trim().toUpperCase();
+    }
+    next.subtitleBgRadius = Math.max(0, Math.min(18, Math.round(next.subtitleBgRadius)));
+    next.subtitleOpacity = Math.max(0.4, Math.min(1.0, next.subtitleOpacity));
     next.itemEnterAnim = Motion.normalizeItemEnterAnim(next.itemEnterAnim);
     next.topBarMaskStyle = normalizeTopBarMaskStyle(next.topBarMaskStyle);
     next.topBarGlassMask = next.topBarMaskStyle !== 'none';
@@ -2074,6 +2150,12 @@ export class PrefsStore {
     AppStorage.setOrCreate('hidePlayerProgressBar', cfg.hidePlayerProgressBar);
     AppStorage.setOrCreate('portraitFsProgressPos', cfg.portraitFsProgressPos === 'safe' ? 'safe' : 'bottom');
     AppStorage.setOrCreate('playerControlBarStyle', cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean');
+    AppStorage.setOrCreate(
+      'playerSubtitleBtnMode',
+      (cfg.playerSubtitleBtnMode === 'all' || cfg.playerSubtitleBtnMode === 'has_sub' || cfg.playerSubtitleBtnMode === 'off')
+        ? cfg.playerSubtitleBtnMode
+        : 'fullscreen'
+    );
     AppStorage.setOrCreate(
       'fullscreenClockMode',
       (cfg.fullscreenClockMode === 'controls_only' || cfg.fullscreenClockMode === 'always') ? cfg.fullscreenClockMode : 'off'

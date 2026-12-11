@@ -129,6 +129,7 @@ export struct StoryPage {
   @StorageLink('commentEnterToSend') commentEnterToSend: boolean = PrefsStore.settings().commentEnterToSend;
   @StorageLink('storyTwoFingerImmersive') storyTwoFingerImmersive: boolean = PrefsStore.settings().storyTwoFingerImmersive;
   @StorageLink('storyHideImmersiveBtn') storyHideImmersiveBtn: boolean = PrefsStore.settings().storyHideImmersiveBtn;
+  @StorageLink('centerPlayBtn') centerPlayBtn: boolean = PrefsStore.settings().centerPlayBtn;
   @StorageLink('centerPlayBtnMinimal') centerPlayBtnMinimal: boolean = PrefsStore.settings().centerPlayBtnMinimal;
   @StorageLink('authRefreshTick') @Watch('onAuthRefresh') authRefreshTick: number = 0;
 
@@ -7544,8 +7545,8 @@ export struct StoryPage {
                     })
                 }
 
-                // 暂停大播放按钮（跟随画面中心挂载并绑定点击，避免全屏 HitTestMode.None 外层+默认命中子容器阻断底层点击，点按 0ms 立即续播）
-                if (idx === this.currentIndex && !this.isPlaying && !this.isBuffering && this.playError === '') {
+                // 暂停大播放按钮（受「暂停时显示中央暂停图标」开关控制；跟随画面中心挂载并绑定点击，点按 0ms 立即续播）
+                if (idx === this.currentIndex && this.centerPlayBtn && !this.isPlaying && !this.isBuffering && this.playError === '') {
                   if (!this.centerPlayBtnMinimal && this.useNativeStoryCtrlGlass()) {
                     WithTheme({ colorMode: ThemeColorMode.DARK }) {
                       Tabs({ barPosition: BarPosition.End }) {

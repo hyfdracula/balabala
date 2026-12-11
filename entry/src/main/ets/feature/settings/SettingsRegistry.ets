@@ -328,6 +328,28 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
     simpleId: 'play_settings'
   },
   {
+    id: 'sr_player_subtitle_btn',
+    title: '播放控件显示 AI 字幕按钮（自定义竖屏半屏 / 全屏 / 仅可用时 / 隐藏）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: 'AI字幕 字幕按钮 播放控件 控件按钮 自定义按钮 字幕入口 手动开启 字幕 竖屏字幕 全屏字幕 语音转写',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
+    id: 'sr_player_center_pause_btn',
+    title: '暂停时显示中央暂停图标（普通播放页 / Story 竖屏无遮挡开关）',
+    subtitle: '播放与手势 → 播放设置 → 画面与全屏',
+    keywords: '暂停 暂停图标 中央暂停 中央暂停图标 中央播放按钮 暂停按钮 中间暂停 中间图标 隐藏暂停 无遮挡 Story暂停',
+    group: '播放与手势',
+    route: 'settings_player',
+    anchorId: 'screen_panel',
+    basic: true,
+    simpleId: 'play_settings'
+  },
+  {
     id: 'sr_player_screen_panel',
     title: '全屏旋转、锁屏按钮、控制栏布局与画面比例',
     subtitle: '播放与手势 → 播放设置 → 画面与全屏',
@@ -407,9 +429,9 @@ export const SETTINGS_SEARCH_INDEX: SearchableSettingItem[] = [
   },
   {
     id: 'sr_subtitle',
-    title: 'CC / AI 字幕与双语字幕样式',
-    subtitle: '播放与手势 → 弹幕与字幕 → 字幕与双语样式',
-    keywords: '字幕 CC AI字幕 双语字幕 副字幕 行距 字幕字号 自动字幕',
+    title: 'CC / AI 字幕位置与样式自定义（横屏距底位置 / 字号 / 颜色 / 底框 / 描边 / 双语）',
+    subtitle: '播放与手势 → 弹幕与字幕 → AI / CC 字幕与自定义样式',
+    keywords: '字幕 CC AI字幕 横屏字幕 字幕位置 字幕靠下 距底 距离 高度 垂直位置 水平对齐 行宽 字幕字号 字体粗细 颜色 黄字 描边 投影 阴影 底框 背景 透明 无底框 圆角 预设 双语字幕 副字幕 行距 自动字幕 字幕按钮',
     group: '播放与手势',
     route: 'settings_danmaku',
     anchorId: 'subtitle',

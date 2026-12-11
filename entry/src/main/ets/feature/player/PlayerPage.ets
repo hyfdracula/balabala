@@ -234,6 +234,7 @@ import { PlayerCommentTabView } from './PlayerCommentTab';
 import { PlayerIntroTabView, PlayerRelatedTabView } from './PlayerIntroTab';
 import { PlayerAiTabView } from './PlayerAiTab';
 import { formatSpeedBadgeText, PlayerFsFloatingPanel } from './PlayerFsFloatingPanel';
+import { playerAdjustSubtitlePosFs, playerComputeSubtitleBottomPad, playerComputeSubtitleFloorPad, playerResolveQuickSubtitleAction, playerSetSubtitleBtnMode, playerShouldShowSubtitleCtrlBtn, playerShouldShowSubtitlePillInTopBar, playerSubtitleCtrlBtnLabel, PlayerSubtitleCtrlPill, PlayerSubtitleOverlay, PlayerSubtitleSheetHost, playerToggleCenterPlayBtn } from './PlayerSubtitleSheet';
 import { makeSettingsAnchorParam } from '../settings/SettingsRegistry';
 import { IDLE_SHEET_OPTS, FlyerTransform, playerComputeFlyerTransform, playerScalePresetLabel, playerComputeSlideSeekDeltaMs, playerResolveDefaultAspectMode, playerExportSubtitles, playerChapterIndexAtMs, playerBuildSponsorConfigSig, playerMergeDanmakuItems, playerResolveFullscreenTargetQuality, playerPickAsrAudioUrls, playerResolveCurrentUserMid, playerCloneCommentWithVote, playerCloneCommentWithReplyDelta } from './PlayerPureHelpers';
 
@@ -274,6 +275,7 @@ export struct PlayerPage {
   @StorageLink('screenCornerBL') screenCornerBL: number = SafeArea.getBottomCornerRadiusVp(true);
   @StorageLink('screenCornerBR') screenCornerBR: number = SafeArea.getBottomCornerRadiusVp(false);
   @StorageLink('playerControlBarStyle') playerControlBarStyle: string = PrefsStore.settings().playerControlBarStyle;
+  @StorageLink('playerSubtitleBtnMode') playerSubtitleBtnMode: string = PrefsStore.settings().playerSubtitleBtnMode;
   @StorageLink('fullscreenClockMode') @Watch('onFullscreenClockModeChange') fullscreenClockMode: string = PrefsStore.settings().fullscreenClockMode;
   @StorageLink('fullscreenClockShowTime') @Watch('onFullscreenClockModeChange') fullscreenClockShowTime: boolean = PrefsStore.settings().fullscreenClockShowTime;
   @StorageLink('fullscreenClockShowBattery') @Watch('onFullscreenClockModeChange') fullscreenClockShowBattery: boolean = PrefsStore.settings().fullscreenClockShowBattery;
@@ -556,12 +558,9 @@ export struct PlayerPage {
   @State private subtitleCues: SubtitleCue[] = [];
   @State private secondarySubtitleCues: SubtitleCue[] = [];
   @State private subtitleOn: boolean = true;
-  @State private subtitleFontSize: number = 14;
-  @State private secondarySubFontSize: number = 12;
-  @State private secondarySubOpacity: number = 0.85;
-  @State private subtitleSpacing: number = 4;
   @State private activeSubtitleText: string = '';
   @State private activeSecondarySubText: string = '';
+  private lastGlobalSubtitleOn: boolean = PrefsStore.settings().subtitleOn;
   @State private aiSubMode: string = 'summary'; // 'summary' | 'chat'
   @State private aiContextCues: SubtitleCue[] = [];
   @State private aiContextSource: string = ''; // '' | 'official' | 'asr'
@@ -724,6 +723,8 @@ export struct PlayerPage {
 
   @State private qualitySheetOpen: boolean = false;
   @State private speedSheetOpen: boolean = false;
+  @State private subtitleSheetOpen: boolean = false;
+  private subtitleSheetInitialTab: string = 'tracks';
   @State private fsFloatingPanel: string = ''; // '' | 'speed' | 'quality' | 'subtitle'
   @State private dmSheetOpen: boolean = false;
   @State private dmSettingsSheetOpen: boolean = false;
@@ -1695,11 +1696,8 @@ export struct PlayerPage {
     this.descExpanded = cfg.defaultExpandDesc;
     this.commentSortMode = cfg.defaultCommentSort === 2 ? 2 : 3;
     this.subtitleOn = cfg.subtitleOn;
+    this.lastGlobalSubtitleOn = cfg.subtitleOn;
     this.lastSubtitlePref = cfg.subtitlePref;
-    this.subtitleFontSize = cfg.subtitleFontSize;
-    this.secondarySubFontSize = cfg.secondarySubFontSize;
-    this.secondarySubOpacity = cfg.secondarySubOpacity;
-    this.subtitleSpacing = cfg.subtitleSpacing;
     this.playLoopMode = cfg.playLoopMode;
     this.episodeSortDesc = PrefsStore.loadBangumiEpisodeSortDesc();
     this.autoRotateMode = resolveAutoRotateMode(cfg);
@@ -4370,6 +4368,7 @@ export struct PlayerPage {
     return this.fsFloatingPanel !== '' ||
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
+      this.subtitleSheetOpen ||
       this.noteSheetOpen ||
       this.dmSheetOpen ||
       this.favSheetOpen ||
@@ -4447,6 +4446,10 @@ export struct PlayerPage {
     }
     if (this.speedSheetOpen) {
       this.speedSheetOpen = false;
+      return true;
+    }
+    if (this.subtitleSheetOpen) {
+      this.subtitleSheetOpen = false;
       return true;
     }
     if (this.episodeSheetOpen) {
@@ -4669,9 +4672,27 @@ export struct PlayerPage {
     return this.isCleanTitleBarMode() && (this.stageW >= 460 || !this.canSwitchEpisodeList());
   }
 
-  private showSubtitlePillInBottomBar(): boolean {
-    return this.isCleanTitleBarMode() && this.param.isLive !== true &&
-      (this.stageW >= 500 || !this.canSwitchEpisodeList());
+  private hasSubtitleOrAsrAvailable(): boolean { return this.subtitleTracks.length > 0 || this.subtitleCues.length > 0 || this.isAsrConfigured(); }
+  private isSubtitleCtrlBtnEnabled(): boolean { return playerShouldShowSubtitleCtrlBtn(this.param.isLive === true, this.audioOnlyMode, this.playerSubtitleBtnMode, this.hasSubtitleOrAsrAvailable()); }
+  private showSubtitlePillInBottomBar(): boolean { return this.isCleanTitleBarMode() && this.isSubtitleCtrlBtnEnabled(); }
+  private showSubtitlePillInTopBar(): boolean { return playerShouldShowSubtitlePillInTopBar(this.isCleanTitleBarMode(), this.isFullscreen, this.isWideSplitLayout(), this.playerSubtitleBtnMode, this.isSubtitleCtrlBtnEnabled()); }
+  private isSubtitleCtrlBtnActive(): boolean { return this.aiAsrLoading || (this.subtitleOn && this.activeSubIdx >= 0 && this.subtitleTracks.length > 0); }
+  private subtitleControlsFloorPad(): number { return playerComputeSubtitleFloorPad(this.isFullscreen, this.shouldShowHighEnergyBar(), this.useTwoRowBottomBar() && !this.hidePlayerProgressBar, this.isPortraitFullscreen() || this.isWideSplitLayout(), this.bottomInset); }
+  private effectiveSubtitleBottomPad(): number { return playerComputeSubtitleBottomPad(this.effectiveStageH(), this.isFullscreen || this.isWideSplitLayout(), this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive(), this.subtitleControlsFloorPad(), PrefsStore.settings()); }
+
+  private openSubtitleSheet(tab: string = 'tracks'): void {
+    this.fsFloatingPanel = ''; this.moreSheetOpen = false;
+    this.subtitleSheetInitialTab = tab === 'style' ? 'style' : 'tracks';
+    this.subtitleSheetOpen = true; this.clearHideTimer();
+  }
+
+  private quickToggleSubtitleByLongPress(): void {
+    const act: number = playerResolveQuickSubtitleAction(this.param.isLive === true, this.audioOnlyMode, this.subtitleOn, this.activeSubIdx, this.subtitleTracks, this.isAsrConfigured());
+    if (act === -2) { return; }
+    if (act === -1) { Haptics.toggle(false); void this.selectSubtitleTrack(-1); }
+    else if (act >= 0) { Haptics.toggle(true); void this.selectSubtitleTrack(act); }
+    else if (act === -3) { Haptics.tap(); void this.triggerManualAsrSubtitle(false, true); }
+    else { Haptics.tap(); this.openSubtitleSheet('tracks'); }
   }
 
   private canShowFsFloatingPanel(): boolean {
@@ -4706,9 +4727,9 @@ export struct PlayerPage {
     this.speedSheetOpen = true;
   }
 
-  private openSubtitleControl(): void {
+  private openSubtitleControl(preferTab: string = 'tracks'): void {
     Haptics.tap();
-    if (this.canShowFsFloatingPanel()) {
+    if (this.canShowFsFloatingPanel() && preferTab !== 'style') {
       this.fsFloatingPanel = this.fsFloatingPanel === 'subtitle' ? '' : 'subtitle';
       if (this.fsFloatingPanel !== '') {
         this.clearHideTimer();
@@ -4717,7 +4738,7 @@ export struct PlayerPage {
       }
       return;
     }
-    this.moreSheetOpen = true;
+    this.openSubtitleSheet(preferTab);
   }
 
   private fsFloatingPanelAnchorX(): number {
@@ -4874,7 +4895,8 @@ export struct PlayerPage {
     }
     const hasStoryPill: boolean = this.isPortraitVideo() && !this.isFullscreen;
     const hasVrPill: boolean = this.isVrVideo || this.vrModeActive;
-    const extraRight: number = (hasStoryPill ? 120 : 0) + (hasVrPill ? 46 : 0);
+    const hasSubPill: boolean = this.showSubtitlePillInTopBar();
+    const extraRight: number = (hasStoryPill ? 120 : 0) + (hasVrPill ? 46 : 0) + (hasSubPill ? 54 : 0);
     return this.stageW >= (340 + extraLeft + extraRight);
   }
 
@@ -5845,16 +5867,13 @@ export struct PlayerPage {
     if (cfg.aiSummaryOn && this.aiError.indexOf('已在设置中关闭') >= 0) {
       this.aiError = '';
     }
-    this.subtitleFontSize = cfg.subtitleFontSize;
-    this.secondarySubFontSize = cfg.secondarySubFontSize;
-    this.secondarySubOpacity = cfg.secondarySubOpacity;
-    this.subtitleSpacing = cfg.subtitleSpacing;
-    const subOnChanged: boolean = this.subtitleOn !== cfg.subtitleOn;
+    const subOnChanged: boolean = this.lastGlobalSubtitleOn !== cfg.subtitleOn;
     const subPrefChanged: boolean = this.lastSubtitlePref !== cfg.subtitlePref;
     if (subPrefChanged) {
       this.lastSubtitlePref = cfg.subtitlePref;
     }
     if (subOnChanged) {
+      this.lastGlobalSubtitleOn = cfg.subtitleOn;
       this.subtitleOn = cfg.subtitleOn;
       if (!this.subtitleOn) {
         this.activeSubIdx = -1;
@@ -6079,7 +6098,9 @@ export struct PlayerPage {
     const hasSub: boolean = this.subtitleOn && !this.audioOnlyMode &&
       (this.activeSubtitleText !== '' || this.activeSecondarySubText !== '');
     if (hasSub) {
-      return this.controlsVisible ? 104 : 62;
+      const cap: number = Math.max(88, Math.round(this.effectiveStageH() * 0.55));
+      const dynamicAvoid: number = this.effectiveSubtitleBottomPad() + 44;
+      return Math.min(cap, Math.max(this.controlsVisible ? 104 : 62, dynamicAvoid));
     }
     return this.controlsVisible ? 52 : 10;
   }
@@ -6406,6 +6427,9 @@ export struct PlayerPage {
     this.activeSubtitleText = '';
     this.activeSecondarySubText = '';
     this.userPickedSubtitleManually = false;
+    const cfg: AppSettings = PrefsStore.settings();
+    this.subtitleOn = cfg.subtitleOn;
+    this.lastGlobalSubtitleOn = cfg.subtitleOn;
     this.aiContextCues = [];
     this.aiContextSource = '';
     this.aiAsrLoading = false;
@@ -6461,6 +6485,7 @@ export struct PlayerPage {
   }
 
   private openAsrSettingsFromPlayer(): void {
+    this.subtitleSheetOpen = false;
     this.moreSheetOpen = false;
     this.fsFloatingPanel = '';
     if (this.isFullscreen) {
@@ -6525,25 +6550,19 @@ export struct PlayerPage {
       this.secondarySubtitleCues = [];
       this.activeSubtitleText = '';
       this.activeSecondarySubText = '';
-      const cfg: AppSettings = PrefsStore.settings();
-      cfg.subtitleOn = false;
-      PrefsStore.saveSettings(cfg);
-      Toast.info('已关闭字幕');
+      Toast.info('已关闭当前视频字幕');
       return;
     }
     const reqCid: number = this.currentCid;
     this.subtitleOn = true;
     this.activeSubIdx = idx;
-    const cfg: AppSettings = PrefsStore.settings();
-    cfg.subtitleOn = true;
-    PrefsStore.saveSettings(cfg);
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
     if (this.secondarySubIdx === idx) {
       this.secondarySubIdx = -1;
       this.secondarySubtitleCues = [];
       this.activeSecondarySubText = '';
     }
-    if (track.id === ASR_LOCAL_TRACK_ID) {
+    if (track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__') {
       let cues: SubtitleCue[] = this.asrSubtitleCues;
       if (cues.length === 0) {
         const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(this.currentBvid, reqCid);
@@ -6594,7 +6613,7 @@ export struct PlayerPage {
     this.subtitleOn = true;
     this.secondarySubIdx = idx;
     const track: SubtitleTrackMeta = this.subtitleTracks[idx];
-    if (track.id === ASR_LOCAL_TRACK_ID) {
+    if (track.id === ASR_LOCAL_TRACK_ID || track.url === '__asr__') {
       let cues: SubtitleCue[] = this.asrSubtitleCues;
       if (cues.length === 0) {
         const cached: AsrCachedSubtitleRecord | null = AiClientApi.loadAsrSubtitleCache(this.currentBvid, reqCid);
@@ -11039,6 +11058,7 @@ export struct PlayerPage {
       this.downloadSheetOpen ||
       this.qualitySheetOpen ||
       this.speedSheetOpen ||
+      this.subtitleSheetOpen ||
       this.episodeSheetOpen ||
       this.favSheetOpen ||
       this.medalSheetOpen;
@@ -12017,11 +12037,6 @@ export struct PlayerPage {
       }
       this.subtitleCues = cues;
       this.syncSubtitleAtMs(this.currentMs);
-      const cfgSave: AppSettings = PrefsStore.settings();
-      if (!cfgSave.subtitleOn) {
-        cfgSave.subtitleOn = true;
-        PrefsStore.saveSettings(cfgSave);
-      }
     }
   }
 
@@ -14872,6 +14887,9 @@ export struct PlayerPage {
       subtitleOn: this.subtitleOn,
       activeSubIdx: this.activeSubIdx,
       secondarySubIdx: this.secondarySubIdx,
+      subtitleBottomOffsetFs: this.settingsRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
+      playerSubtitleBtnMode: this.playerSubtitleBtnMode,
+      centerPlayBtn: this.centerPlayBtn,
       asrConfigured: this.isAsrConfigured(),
       asrLoading: this.aiAsrLoading,
       asrStatusHint: this.aiAsrHint,
@@ -15021,6 +15039,15 @@ export struct PlayerPage {
       },
       onOpenAsrSettings: () => {
         this.openAsrSettingsFromPlayer();
+      },
+      onOpenSubtitleStyleSheet: () => {
+        this.openSubtitleSheet('style');
+      },
+      onSetPlayerSubtitleBtnMode: (mode: string) => {
+        playerSetSubtitleBtnMode(mode);
+      },
+      onToggleCenterPlayBtn: () => {
+        playerToggleCenterPlayBtn();
       },
       onSetAutoRotateMode: (rm: string) => {
         this.setAutoRotateMode(rm);
@@ -15815,6 +15842,23 @@ export struct PlayerPage {
                 this.openSpeedControl();
               })
 
+            if (this.showSubtitlePillInTopBar()) {
+              PlayerSubtitleCtrlPill({
+                btnId: 'player_top_subtitle_btn',
+                label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, true, this.stageW),
+                active: this.isSubtitleCtrlBtnActive() || this.fsFloatingPanel === 'subtitle',
+                available: this.hasSubtitleOrAsrAvailable(),
+                boldInactive: this.isFullscreen,
+                fontSize: this.ctrlTopPillFont(),
+                padH: (!this.isFullscreen && this.stageW < 360) ? 5.5 : this.ctrlTopPillPadH(),
+                padV: this.ctrlTopPillPadV(),
+                immersive: this.isPlayerControlsImmersiveActive(),
+                inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
+                onTap: () => { this.fsSubtitleAnchorX = 0; this.openSubtitleControl(); },
+                onLongTap: () => { this.quickToggleSubtitleByLongPress(); }
+              })
+            }
+
             if (this.showWideFullscreenPills() && !this.vrModeActive) {
               Text(this.aspectLabel())
                 .fontSize(this.ctrlTopPillFont())
@@ -16312,48 +16356,21 @@ export struct PlayerPage {
           })
 
         if (this.showSubtitlePillInBottomBar()) {
-          Text('字幕')
-            .id('player_fs_subtitle_btn')
-            .fontSize(this.ctrlBotPillFont())
-            .maxFontScale(1.15)
-            .fontWeight((this.subtitleOn && this.subtitleTracks.length > 0) || this.fsFloatingPanel === 'subtitle'
-              ? FontWeight.Bold
-              : FontWeight.Medium)
-            .fontColor((this.fsFloatingPanel === 'subtitle' || (this.subtitleOn && this.subtitleTracks.length > 0))
-              ? Tokens.accent
-              : Mat.videoCtrlFg(
-                this.isPlayerControlsImmersiveActive(),
-                inScope,
-                this.materialQuality,
-                this.subtitleTracks.length > 0 ? '#FFFFFF' : '#CCFFFFFF'
-              ))
-            .maxLines(1)
-            .padding({
-              left: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
-              right: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
-              top: this.ctrlBotPillPadV(),
-              bottom: this.ctrlBotPillPadV()
-            })
-            .borderRadius(Tokens.rPill)
-            .backgroundColor(Mat.videoCtrlBg(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality, '#66000000'))
-            .backgroundEffect(Mat.videoCtrlEffect(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .border(this.fsFloatingPanel === 'subtitle'
-              ? { width: 0.8, color: Tokens.accent }
-              : Mat.videoCtrlBorder(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .shadow(Mat.videoCtrlShadow(this.isPlayerControlsImmersiveActive(), inScope, this.materialQuality))
-            .systemMaterial(Mat.videoCtrl(this.isPlayerControlsImmersiveActive(), true, inScope, this.themeDark, this.materialQuality))
-            .flexShrink(0)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
-            .onAreaChange((_o: Area, n: Area) => {
-              const x: number = Number(n.position.x);
-              const w: number = Number(n.width);
-              if (Number.isFinite(x) && Number.isFinite(w) && w > 0) {
-                this.fsSubtitleAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2;
-              }
-            })
-            .onClick(() => {
-              this.openSubtitleControl();
-            })
+          PlayerSubtitleCtrlPill({
+            btnId: 'player_fs_subtitle_btn',
+            label: playerSubtitleCtrlBtnLabel(this.aiAsrLoading, false, this.stageW),
+            active: this.isSubtitleCtrlBtnActive() || this.fsFloatingPanel === 'subtitle',
+            available: this.hasSubtitleOrAsrAvailable(),
+            boldInactive: true,
+            fontSize: this.ctrlBotPillFont(),
+            padH: this.stageW >= 660 ? this.ctrlBotPillPadH() : 9,
+            padV: this.ctrlBotPillPadV(),
+            immersive: this.isPlayerControlsImmersiveActive(),
+            inScope: inScope, themeDark: this.themeDark, materialQuality: this.materialQuality,
+            onMeasureX: (x: number, w: number) => { this.fsSubtitleAnchorX = this.controlsBottomHorizontalPad(true) + x + w / 2; },
+            onTap: () => { this.openSubtitleControl(); },
+            onLongTap: () => { this.quickToggleSubtitleByLongPress(); }
+          })
         }
       }
 
@@ -18774,46 +18791,19 @@ export struct PlayerPage {
               .hitTestBehavior(HitTestMode.None)
           }
 
-          // CC / AI 外挂双语字幕实时叠加层（支持主/副双轨独立字号与透明度）
+          // CC / AI 外挂双语字幕实时叠加层（独立组件监听 settingsRev 响应全部自定义样式与位置）
           if (this.subtitleOn && (this.activeSubtitleText !== '' || this.activeSecondarySubText !== '') && !this.audioOnlyMode) {
-            Column({ space: this.subtitleSpacing }) {
-              Blank()
-              if (this.activeSubtitleText !== '') {
-                Text(this.activeSubtitleText)
-                  .fontSize(this.isFullscreen ? this.subtitleFontSize + 3 : this.subtitleFontSize)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#FFFFFF')
-                  .textAlign(TextAlign.Center)
-                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                  .borderRadius(6)
-                  .backgroundColor('#99000000')
-                  .constraintSize({ maxWidth: '88%' })
-              }
-              if (this.activeSecondarySubText !== '') {
-                Text(this.activeSecondarySubText)
-                  .fontSize(this.isFullscreen ? this.secondarySubFontSize + 2 : this.secondarySubFontSize)
-                  .fontWeight(FontWeight.Normal)
-                  .fontColor('#F2FFFFFF')
-                  .opacity(this.secondarySubOpacity)
-                  .textAlign(TextAlign.Center)
-                  .padding({ left: 9, right: 9, top: 3, bottom: 3 })
-                  .borderRadius(6)
-                  .backgroundColor('#80000000')
-                  .constraintSize({ maxWidth: '86%' })
-              }
-            }
-            .width('100%')
-            .height('100%')
-            .padding({
-              bottom: this.controlsVisible
-                ? ((this.isFullscreen
-                  ? (this.shouldShowHighEnergyBar() ? 80 : 70)
-                  : (this.shouldShowHighEnergyBar() ? 60 : 52)) + ((this.useTwoRowBottomBar() && !this.hidePlayerProgressBar) ? 24 : 0))
-                : 14
+            PlayerSubtitleOverlay({
+              activeSubtitleText: this.activeSubtitleText,
+              activeSecondarySubText: this.activeSecondarySubText,
+              isFullscreen: this.isFullscreen,
+              isLandscapeFs: this.isLandscapeFullscreen(),
+              isWideSplit: this.isWideSplitLayout(),
+              stageH: this.effectiveStageH(),
+              controlsActive: this.controlsVisible && !this.screenLocked && !this.isVideoCollapsedActive(),
+              controlsFloorPad: this.subtitleControlsFloorPad(),
+              overlayOpacity: this.heroPopFrozen ? 0 : this.heroOverlayOpacity
             })
-            .alignItems(HorizontalAlign.Center)
-            .opacity(this.heroPopFrozen ? 0 : this.heroOverlayOpacity)
-            .hitTestBehavior(HitTestMode.None)
           }
 
           // 全自定义手势交互层（锁屏时仅响应单击呼出解锁钮；支持三区双击累加、中区竖滑进退全屏、长按上滑锁定+左右调速、横滑上滑取消与智感拇指侧映射）
@@ -20715,6 +20705,7 @@ export struct PlayerPage {
               subtitleOn: this.subtitleOn,
               activeSubIdx: this.activeSubIdx,
               secondarySubIdx: this.secondarySubIdx,
+              subtitleBottomOffsetFs: this.settingsRev >= 0 ? PrefsStore.settings().subtitleBottomOffsetFs : 9,
               asrConfigured: this.isAsrConfigured(),
               asrLoading: this.aiAsrLoading,
               asrStatusHint: this.aiAsrHint,
@@ -20738,8 +20729,11 @@ export struct PlayerPage {
               onTriggerAsr: (forceRefresh: boolean) => {
                 void this.triggerManualAsrSubtitle(forceRefresh, true);
               },
+              onAdjustSubtitlePosFs: (deltaPct: number) => {
+                playerAdjustSubtitlePosFs(deltaPct);
+              },
               onOpenSubtitleSettings: () => {
-                this.dmSettingsSheetOpen = true;
+                this.openSubtitleSheet('style');
               },
               onDismiss: () => {
                 this.fsFloatingPanel = '';
@@ -21517,6 +21511,23 @@ export struct PlayerPage {
             .onAppear(() => {
               this.mountedSheetsMask |= 32768;
             })
+        }
+        if (this.subtitleSheetOpen || (this.mountedSheetsMask & 65536) !== 0) {
+          PlayerSubtitleSheetHost({
+            open: $subtitleSheetOpen, initialTab: this.subtitleSheetInitialTab,
+            subtitleTracks: this.subtitleTracks, hasSubtitleCues: this.subtitleCues.length > 0,
+            subtitleOn: this.subtitleOn, activeSubIdx: this.activeSubIdx, secondarySubIdx: this.secondarySubIdx,
+            asrLoading: this.aiAsrLoading, asrHint: this.aiAsrHint, asrError: this.aiAsrError,
+            bottomInset: this.bottomInset,
+            buildSheetOpts: (open: boolean) => this.cachedSheetOpts('subtitle', open, () => this.toolSheetOpts(() => {
+              this.subtitleSheetOpen = false; this.scheduleAutoHideControls();
+            }, undefined, 580, 0.72)),
+            onSelectSubtitleTrack: (idx: number) => { void this.selectSubtitleTrack(idx); },
+            onSelectSecondarySubtitleTrack: (idx: number) => { void this.selectSecondarySubtitleTrack(idx); },
+            onGenerateAsrSubtitle: () => { void this.triggerManualAsrSubtitle(this.hasAsrSubtitleTrack(), true); },
+            onOpenAsrSettings: () => { this.openAsrSettingsFromPlayer(); },
+            onExportSubtitles: (fmt: 'srt' | 'vtt') => { this.exportSubtitles(fmt); }
+          }).onAppear(() => { this.mountedSheetsMask |= 65536; })
         }
       }
       .id('balabala_player_key_host')

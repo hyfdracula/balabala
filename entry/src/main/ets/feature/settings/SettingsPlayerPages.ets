@@ -25,6 +25,11 @@ import {
   networkSymbolOf,
   readCompactBatteryStatus
 } from '../player/PlayerModels';
+import {
+  normalizeSubtitleBtnMode,
+  subtitleCtrlBtnModeShortLabel,
+  subtitleStyleSummaryText
+} from '../player/PlayerSubtitleSheet';
 import { SettingsGesturePage } from './SettingsGesturePage';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import { SettingsSponsorPage } from './SettingsSponsorPage';
@@ -222,6 +227,13 @@ const PORTRAIT_FS_PROGRESS_POS_OPTS: PickOption[] = [
 const PLAYER_CTRL_BAR_STYLE_OPTS: PickOption[] = [
   { id: 'clean', label: '简洁顶栏（默认）', desc: '全屏与宽屏顶栏仅保留返回、长标题与「更多」，弹幕开关与发弹幕合并至底栏，倍速/清晰度置底栏并收纳进「更多」' },
   { id: 'classic', label: '经典顶栏（原样式）', desc: '保留原版视频顶栏全部弹幕、画质、倍速、比例与投屏快捷按钮' }
+];
+
+const PLAYER_SUBTITLE_BTN_MODE_OPTS: PickOption[] = [
+  { id: 'all', label: '全部画面显示（含竖屏半屏）', desc: '竖屏半屏、横屏全屏与平板分栏均在播放控件展示 AI 字幕按钮，方便随时手动开启；长按可一键开关' },
+  { id: 'fullscreen', label: '仅全屏与宽屏显示（默认）', desc: '全屏与宽屏分栏在播放控件展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
+  { id: 'has_sub', label: '仅含字幕 / 可转写视频显示', desc: '仅当视频包含官方字幕轨或已配置语音转写 API 时显示按钮（竖屏与全屏均生效）' },
+  { id: 'off', label: '隐藏控件按钮', desc: '不在播放控件栏展示字幕按钮，仅通过「更多」工具箱切换字幕' }
 ];
 
 const PLAYER_PROGRESS_BAR_MODE_OPTS: PickOption[] = [
@@ -929,6 +941,16 @@ export struct SettingsPlayerPage {
         selectedId: this.cfg.playerControlBarStyle === 'classic' ? 'classic' : 'clean',
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.playerControlBarStyle = id === 'classic' ? 'classic' : 'clean'; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subtitleBtnMode') {
+      OptionSheetContent({
+        title: '播放控件显示 AI 字幕按钮',
+        options: PLAYER_SUBTITLE_BTN_MODE_OPTS,
+        selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerSubtitleBtnMode = normalizeSubtitleBtnMode(id); });
           this.sheetOpen = false;
         }
       })
@@ -1767,6 +1789,21 @@ export struct SettingsPlayerPage {
                   showArrow: false,
                   onTap: () => { this.openSheet('fullscreenClockMode'); }
                 })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放控件显示 AI 字幕按钮',
+                  subtitle: '可自定义在竖屏半屏、全屏或仅含字幕视频时显示 AI 字幕快捷按钮',
+                  valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('subtitleBtnMode'); }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '暂停时显示中央暂停图标',
+                  subtitle: '默认在画面中央显示暂停/播放图标；关闭后暂停画面中央保持无遮挡（普通播放页与 Story 竖屏同步生效）',
+                  isOn: this.cfg.centerPlayBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
+                })
               }
             }
             .width('100%')
@@ -1859,6 +1896,30 @@ export struct SettingsPlayerPage {
                   valueText: this.cfg.playerControlBarStyle === 'classic' ? '经典顶栏' : '简洁顶栏',
                   showArrow: false,
                   onTap: () => { this.openSheet('ctrlBarStyle'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: '播放控件显示 AI 字幕按钮',
+                  subtitle: '自定义 AI 字幕按钮在竖屏半屏、全屏/宽屏或仅含字幕视频时的显示策略（长按可一键开关）',
+                  valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
+                  showArrow: false,
+                  onTap: () => { this.openSheet('subtitleBtnMode'); }
+                })
+                SettingsDivider()
+                SettingsLinkRow({
+                  title: 'AI 字幕位置与样式自定义',
+                  subtitle: '前往「弹幕与字幕」调节横屏距底位置、字号、颜色、底框、描边与风格预设',
+                  valueText: subtitleStyleSummaryText(this.cfg),
+                  onTap: () => {
+                    this.stack.pushPathByName('settings_danmaku', makeSettingsAnchorParam('subtitle'));
+                  }
+                })
+                SettingsDivider()
+                SettingsToggleRow({
+                  title: '暂停时显示中央暂停图标',
+                  subtitle: '暂停时在画面中央显示大播放图标（普通播放页与 Story 竖屏同步生效）；关闭后画面中央保持无遮挡',
+                  isOn: this.cfg.centerPlayBtn,
+                  onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
                 })
                 SettingsDivider()
                 SettingsLinkRow({

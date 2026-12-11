@@ -43,6 +43,7 @@ export struct PlayerFsFloatingPanel {
   @Prop subtitleOn: boolean = false;
   @Prop activeSubIdx: number = -1;
   @Prop secondarySubIdx: number = -1;
+  @Prop subtitleBottomOffsetFs: number = 9;
   @Prop asrConfigured: boolean = false;
   @Prop asrLoading: boolean = false;
   @Prop asrStatusHint: string = '';
@@ -55,6 +56,7 @@ export struct PlayerFsFloatingPanel {
   onSelectSubtitleTrack: (idx: number) => void = () => {};
   onSelectSecondarySubtitleTrack: (idx: number) => void = () => {};
   onTriggerAsr: (forceRefresh: boolean) => void = () => {};
+  onAdjustSubtitlePosFs: (deltaPct: number) => void = () => {};
   onOpenSubtitleSettings: () => void = () => {};
   onDismiss: () => void = () => {};
 
@@ -73,7 +75,7 @@ export struct PlayerFsFloatingPanel {
   }
 
   private panelWidth(): number {
-    const raw: number = this.panelKind === 'speed' ? 172 : 216;
+    const raw: number = this.panelKind === 'speed' ? 172 : (this.panelKind === 'subtitle' ? 236 : 216);
     return Math.min(raw, Math.max(148, this.stageW - 32));
   }
 
@@ -96,9 +98,9 @@ export struct PlayerFsFloatingPanel {
     }
     const asrExtraH: number = this.isLive ? 0 : 46;
     if (this.subtitleTracks.length === 0) {
-      return 100 + asrExtraH;
+      return 146 + asrExtraH;
     }
-    let h: number = 45 + this.subtitleTracks.length * 45.5 + 8 + asrExtraH;
+    let h: number = 45 + this.subtitleTracks.length * 45.5 + 98 + asrExtraH;
     if (this.subtitleTracks.length > 1 && this.subtitleOn) {
       h += 28 + 42 + Math.max(0, this.subtitleTracks.length - 1) * 42.5;
     }
@@ -441,44 +443,15 @@ export struct PlayerFsFloatingPanel {
     Column() {
       if (this.subtitleTracks.length === 0) {
         Row({ space: 6 }) {
-          Text('当前视频暂无外挂字幕')
+          Text('当前视频暂无官方外挂字幕')
             .fontSize(13.5)
             .fontColor(this.itemSubFg())
             .maxLines(1)
         }
         .width('100%')
-        .height(46)
+        .height(44)
         .padding({ left: 18, right: 16 })
         .alignItems(VerticalAlign.Center)
-
-        this.asrSubtitleActionRow()
-
-        Row()
-          .width('100%')
-          .height(0.5)
-          .backgroundColor(this.dividerColor())
-          .margin({ left: 16, right: 16 })
-
-        Row({ space: 6 }) {
-          SymbolGlyph($r('sys.symbol.gearshape'))
-            .fontSize(14)
-            .fontColor([Tokens.accent])
-          Text('弹幕与字幕设置')
-            .fontSize(14.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Tokens.accent)
-          Blank()
-        }
-        .width('100%')
-        .height(45)
-        .padding({ left: 18, right: 16 })
-        .alignItems(VerticalAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-        .onClick(() => {
-          Haptics.tap();
-          this.onDismiss();
-          this.onOpenSubtitleSettings();
-        })
       } else {
         Row({ space: 6 }) {
           Text('关闭字幕')
@@ -544,7 +517,7 @@ export struct PlayerFsFloatingPanel {
             })
           }
           .width('100%')
-        }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub1_' + tr.id + '_' + idx + '_' + (this.subtitleOn && this.activeSubIdx === idx ? '1' : '0'))
+        }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub1_' + tr.id + '_' + tr.lanDoc + '_' + idx + '_' + (this.subtitleOn && this.activeSubIdx === idx ? '1' : '0'))
 
         if (this.subtitleTracks.length > 1 && this.subtitleOn) {
           Row() {
@@ -614,11 +587,89 @@ export struct PlayerFsFloatingPanel {
               }
               .width('100%')
             }
-          }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub2_' + tr.id + '_' + idx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === idx ? '1' : '0'))
+          }, (tr: SubtitleTrackMeta, idx: number) => 'fsp_sub2_' + tr.id + '_' + tr.lanDoc + '_' + idx + '_' + this.activeSubIdx + '_' + (this.secondarySubIdx === idx ? '1' : '0'))
         }
-
-        this.asrSubtitleActionRow()
       }
+
+      // 自备语音转写兜底入口（无官方字幕或需要重新转写时一键生成/刷新画面字幕）
+      this.asrSubtitleActionRow()
+
+      // 横屏距底位置快捷微调行（一键上移/下移，实时所见即所得）
+      Row()
+        .width('100%')
+        .height(0.5)
+        .backgroundColor(this.dividerColor())
+        .margin({ left: 16, right: 16 })
+
+      Row({ space: 6 }) {
+        Text('距底')
+          .fontSize(13)
+          .fontColor(this.itemSubFg())
+        Blank()
+        Text('下移')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.itemFg(false))
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.themeDark ? '#24FFFFFF' : '#14000000')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tick();
+            this.onAdjustSubtitlePosFs(-3);
+          })
+        Text(this.subtitleBottomOffsetFs + '%')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Tokens.accent)
+          .width(34)
+          .textAlign(TextAlign.Center)
+        Text('上移')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.itemFg(false))
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(Tokens.rPill)
+          .backgroundColor(this.themeDark ? '#24FFFFFF' : '#14000000')
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+          .onClick(() => {
+            Haptics.tick();
+            this.onAdjustSubtitlePosFs(3);
+          })
+      }
+      .width('100%')
+      .height(44)
+      .padding({ left: 18, right: 14 })
+      .alignItems(VerticalAlign.Center)
+
+      Row()
+        .width('100%')
+        .height(0.5)
+        .backgroundColor(this.dividerColor())
+        .margin({ left: 16, right: 16 })
+
+      // 直达完整字幕位置与样式自定义抽屉
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+          .fontSize(14)
+          .fontColor([Tokens.accent])
+        Text('字幕位置与样式自定义')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Tokens.accent)
+        Blank()
+      }
+      .id('player_fs_subtitle_style_btn')
+      .width('100%')
+      .height(45)
+      .padding({ left: 18, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+      .onClick(() => {
+        Haptics.tap();
+        this.onDismiss();
+        this.onOpenSubtitleSettings();
+      })
     }
     .width('100%')
     .padding({ top: 4, bottom: 4 })

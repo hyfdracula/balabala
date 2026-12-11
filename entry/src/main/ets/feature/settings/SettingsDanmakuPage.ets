@@ -17,6 +17,25 @@ import {
 } from '../../core/storage/PrefsStore';
 import { makeSettingsAnchorParam } from './SettingsRegistry';
 import {
+  SUBTITLE_ALIGN_CHOICES,
+  SUBTITLE_BG_COLORS,
+  SUBTITLE_FS_POS_QUICKS,
+  SUBTITLE_PRESETS,
+  SUBTITLE_STROKE_CHOICES,
+  SUBTITLE_TEXT_COLORS,
+  SUBTITLE_WEIGHT_CHOICES,
+  SubtitleChoice,
+  SubtitleColorChoice,
+  SubtitlePosQuickChoice,
+  SubtitlePresetChoice,
+  SubtitlePreviewCard,
+  applySubtitlePresetTo,
+  detectSubtitlePreset,
+  normalizeSubtitleBtnMode,
+  resetSubtitleStyleDefaultsTo,
+  subtitleCtrlBtnModeShortLabel
+} from '../player/PlayerSubtitleSheet';
+import {
   OptionSheetContent,
   PickOption,
   SettingsDivider,
@@ -78,6 +97,13 @@ const SUB_PREF_OPTS: PickOption[] = [
   { id: 'zh_fallback', label: '优先中文，无中文时回退首轨', desc: '存在中文轨时优先挂载中文，无中文轨时自动挂载接口首条外语字幕' },
   { id: 'first', label: '自动加载首轨', desc: '不限语言，自动挂载接口返回的首条字幕' },
   { id: 'manual', label: '仅手动开启', desc: '进入视频不自动拉取字幕，需在工具箱内手动选择' }
+];
+
+const SUB_BTN_MODE_OPTS: PickOption[] = [
+  { id: 'all', label: '全部画面显示（含竖屏半屏）', desc: '竖屏半屏、横屏全屏与平板分栏均在播放控件展示 AI 字幕按钮，长按可一键开关' },
+  { id: 'fullscreen', label: '仅全屏与宽屏显示（默认）', desc: '全屏与宽屏分栏在播放控件展示 AI 字幕按钮，竖屏半屏保持精简顶栏' },
+  { id: 'has_sub', label: '仅含字幕 / 可转写视频显示', desc: '仅当当前视频含官方字幕轨或已配置语音转写 API 时显示按钮' },
+  { id: 'off', label: '隐藏控件按钮', desc: '不在播放控件栏展示字幕按钮，仅在「更多」工具箱中切换' }
 ];
 
 function optLabelOf(list: PickOption[], id: string): string {
@@ -352,6 +378,16 @@ export struct SettingsDanmakuPage {
         selectedId: this.cfg.subtitlePref,
         onPick: (id: string) => {
           this.save((c: AppSettings) => { c.subtitlePref = id; });
+          this.sheetOpen = false;
+        }
+      })
+    } else if (this.sheetKind === 'subBtnMode') {
+      OptionSheetContent({
+        title: '播放控件显示 AI 字幕按钮',
+        options: SUB_BTN_MODE_OPTS,
+        selectedId: normalizeSubtitleBtnMode(this.cfg.playerSubtitleBtnMode),
+        onPick: (id: string) => {
+          this.save((c: AppSettings) => { c.playerSubtitleBtnMode = normalizeSubtitleBtnMode(id); });
           this.sheetOpen = false;
         }
       })
@@ -895,13 +931,80 @@ export struct SettingsDanmakuPage {
               .onAreaChange((_o: Area, n: Area) => { this.recordAnchor('dm_pakku', n); })
             }
 
-            SettingsGroupTitle({ label: this.simpleSettingsMode ? '字幕' : '字幕与双语样式' })
+            SettingsGroupTitle({ label: this.simpleSettingsMode ? 'AI / CC 字幕' : 'AI / CC 字幕与自定义样式' })
             Column() {
+              // 实时字幕预览画布 + 一键风格预设 + 重置
+              Column({ space: 10 }) {
+                SubtitlePreviewCard({
+                  fontSize: this.cfg.subtitleFontSize,
+                  secondaryFontSize: this.cfg.secondarySubFontSize,
+                  secondaryOpacity: this.cfg.secondarySubOpacity,
+                  spacing: this.cfg.subtitleSpacing,
+                  bottomOffsetFs: this.cfg.subtitleBottomOffsetFs,
+                  horizontalAlign: this.cfg.subtitleHorizontalAlign,
+                  maxWidthPct: this.cfg.subtitleMaxWidthPct,
+                  fontWeightMode: this.cfg.subtitleFontWeight,
+                  textColor: this.cfg.subtitleTextColor,
+                  strokeStyle: this.cfg.subtitleStrokeStyle,
+                  bgOpacity: this.cfg.subtitleBgOpacity,
+                  bgColor: this.cfg.subtitleBgColor,
+                  bgRadius: this.cfg.subtitleBgRadius,
+                  overallOpacity: this.cfg.subtitleOpacity,
+                  showSecondary: !this.simpleSettingsMode,
+                  cardHeight: this.simpleSettingsMode ? 104 : 122
+                })
+
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(SUBTITLE_PRESETS, (ps: SubtitlePresetChoice) => {
+                    Text(ps.label)
+                      .fontSize(12)
+                      .fontWeight(detectSubtitlePreset(this.cfg) === ps.id ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(detectSubtitlePreset(this.cfg) === ps.id ? Tokens.accentInk : Tokens.fg)
+                      .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                      .margin({ right: 6, bottom: 6 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(detectSubtitlePreset(this.cfg) === ps.id ? Tokens.accent : Tokens.surface2)
+                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.save((c: AppSettings) => { applySubtitlePresetTo(c, ps.id); });
+                        Toast.info('已应用「' + ps.label + '」字幕预设');
+                      })
+                  }, (ps: SubtitlePresetChoice) => 'sd_sp_' + ps.id + '_' + (detectSubtitlePreset(this.cfg) === ps.id ? '1' : '0'))
+
+                  Text('重置')
+                    .fontSize(12)
+                    .fontColor(Tokens.dim)
+                    .padding({ left: 11, right: 11, top: 6.5, bottom: 6.5 })
+                    .margin({ bottom: 6 })
+                    .borderRadius(Tokens.rPill)
+                    .backgroundColor(Tokens.surface2)
+                    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+                    .onClick(() => {
+                      Haptics.soft();
+                      this.save((c: AppSettings) => { resetSubtitleStyleDefaultsTo(c); });
+                      Toast.info('已恢复字幕默认位置与样式');
+                    })
+                }
+                .width('100%')
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 12, bottom: 8 })
+
+              SettingsDivider()
               SettingsToggleRow({
                 title: '默认开启 CC / AI 字幕',
-                subtitle: '视频包含字幕轨时自动挂载渲染',
+                subtitle: '视频包含字幕轨时自动挂载渲染；关闭后仍可通过播放控件 AI 字幕按钮随时手动开启',
                 isOn: this.cfg.subtitleOn,
                 onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.subtitleOn = v; }); }
+              })
+              SettingsDivider()
+              SettingsLinkRow({
+                title: '播放控件显示 AI 字幕按钮',
+                subtitle: '与「播放设置」双向同步，可自定义在竖屏半屏、全屏或仅含字幕视频时显示快捷按钮',
+                valueText: subtitleCtrlBtnModeShortLabel(this.cfg.playerSubtitleBtnMode),
+                showArrow: false,
+                onTap: () => { this.openSheet('subBtnMode'); }
               })
               if (!this.simpleSettingsMode) {
                 SettingsDivider()
@@ -914,25 +1017,225 @@ export struct SettingsDanmakuPage {
                 })
               }
               SettingsDivider()
-              Column({ space: 6 }) {
+              Column({ space: 8 }) {
                 Row() {
-                  Text('主字幕字号').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                  Text('横屏 / 全屏字幕距底位置（越大越靠上）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.cfg.subtitleBottomOffsetFs + '%').fontSize(Tokens.fsCaption).fontWeight(FontWeight.Bold).fontColor(Tokens.accent)
+                }.width('100%')
+                Slider({ value: this.cfg.subtitleBottomOffsetFs, min: 2, max: 45, step: 1 })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.subtitleBottomOffsetFs = Math.round(v); });
+                  })
+
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(SUBTITLE_FS_POS_QUICKS, (q: SubtitlePosQuickChoice) => {
+                    Text(q.label)
+                      .fontSize(11)
+                      .fontWeight(this.cfg.subtitleBottomOffsetFs === q.pct ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.cfg.subtitleBottomOffsetFs === q.pct ? Tokens.accentInk : Tokens.fg)
+                      .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                      .margin({ right: 6, bottom: 6 })
+                      .borderRadius(Tokens.rPill)
+                      .backgroundColor(this.cfg.subtitleBottomOffsetFs === q.pct ? Tokens.accent : Tokens.surface2)
+                      .onClick(() => {
+                        Haptics.tick();
+                        this.save((c: AppSettings) => { c.subtitleBottomOffsetFs = q.pct; });
+                      })
+                  }, (q: SubtitlePosQuickChoice) => 'sd_pq_' + q.pct + '_' + (this.cfg.subtitleBottomOffsetFs === q.pct ? '1' : '0'))
+                }.width('100%')
+
+                if (!this.simpleSettingsMode) {
+                  Row() {
+                    Text('竖屏 / 半屏字幕距底位置').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.subtitleBottomOffset + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: this.cfg.subtitleBottomOffset, min: 2, max: 35, step: 1 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.subtitleBottomOffset = Math.round(v); });
+                    })
+                }
+
+                Row() {
+                  Text('主字幕字号（全屏自动 +3vp）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
                   Blank()
                   Text(this.cfg.subtitleFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                 }.width('100%')
-                Slider({ value: this.cfg.subtitleFontSize, min: 11, max: 24, step: 1 })
+                Slider({ value: this.cfg.subtitleFontSize, min: 11, max: 30, step: 1 })
                   .selectedColor(Tokens.accent)
                   .onChange((v: number) => {
                     this.save((c: AppSettings) => { c.subtitleFontSize = Math.round(v); });
                   })
 
+                Row() {
+                  Text('底框背景透明度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                  Blank()
+                  Text(this.cfg.subtitleBgOpacity <= 0.01 ? '无底框' : (Math.round(this.cfg.subtitleBgOpacity * 100) + '%'))
+                    .fontSize(Tokens.fsCaption)
+                    .fontColor(Tokens.accent)
+                }.width('100%')
+                Slider({ value: Math.round(this.cfg.subtitleBgOpacity * 100), min: 0, max: 95, step: 5 })
+                  .selectedColor(Tokens.accent)
+                  .onChange((v: number) => {
+                    this.save((c: AppSettings) => { c.subtitleBgOpacity = Math.round(v) / 100; });
+                  })
+
                 if (!this.simpleSettingsMode) {
+                  Text('字体粗细').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width('100%')
+                  Row({ space: 8 }) {
+                    ForEach(SUBTITLE_WEIGHT_CHOICES, (opt: SubtitleChoice) => {
+                      Text(opt.label)
+                        .fontSize(12)
+                        .fontWeight(this.cfg.subtitleFontWeight === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.cfg.subtitleFontWeight === opt.id ? Tokens.accentInk : Tokens.fg)
+                        .layoutWeight(1)
+                        .textAlign(TextAlign.Center)
+                        .padding({ top: 6.5, bottom: 6.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.cfg.subtitleFontWeight === opt.id ? Tokens.accent : Tokens.surface2)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.save((c: AppSettings) => { c.subtitleFontWeight = opt.id; });
+                        })
+                    }, (opt: SubtitleChoice) => 'sd_sw_' + opt.id + '_' + (this.cfg.subtitleFontWeight === opt.id ? '1' : '0'))
+                  }.width('100%')
+
+                  Row() {
+                    Text('主字幕颜色').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Row({ space: 8 }) {
+                      ForEach(SUBTITLE_TEXT_COLORS, (clr: SubtitleColorChoice) => {
+                        Stack({ alignContent: Alignment.Center }) {
+                          Row()
+                            .width(22)
+                            .height(22)
+                            .borderRadius(11)
+                            .backgroundColor(clr.hex)
+                            .border({
+                              width: this.cfg.subtitleTextColor.toUpperCase() === clr.hex ? 2.2 : 0.8,
+                              color: this.cfg.subtitleTextColor.toUpperCase() === clr.hex ? Tokens.accent : Tokens.line
+                            })
+                        }
+                        .width(26)
+                        .height(26)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.save((c: AppSettings) => { c.subtitleTextColor = clr.hex; });
+                        })
+                      }, (clr: SubtitleColorChoice) => 'sd_stc_' + clr.hex + '_' + (this.cfg.subtitleTextColor.toUpperCase() === clr.hex ? '1' : '0'))
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  Text('描边与投影').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width('100%')
+                  Row({ space: 8 }) {
+                    ForEach(SUBTITLE_STROKE_CHOICES, (opt: SubtitleChoice) => {
+                      Text(opt.label)
+                        .fontSize(12)
+                        .fontWeight(this.cfg.subtitleStrokeStyle === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.cfg.subtitleStrokeStyle === opt.id ? Tokens.accentInk : Tokens.fg)
+                        .layoutWeight(1)
+                        .textAlign(TextAlign.Center)
+                        .padding({ top: 6.5, bottom: 6.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.cfg.subtitleStrokeStyle === opt.id ? Tokens.accent : Tokens.surface2)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.save((c: AppSettings) => { c.subtitleStrokeStyle = opt.id; });
+                        })
+                    }, (opt: SubtitleChoice) => 'sd_sst_' + opt.id + '_' + (this.cfg.subtitleStrokeStyle === opt.id ? '1' : '0'))
+                  }.width('100%')
+
+                  Text('水平对齐').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width('100%')
+                  Row({ space: 8 }) {
+                    ForEach(SUBTITLE_ALIGN_CHOICES, (opt: SubtitleChoice) => {
+                      Text(opt.label)
+                        .fontSize(12)
+                        .fontWeight(this.cfg.subtitleHorizontalAlign === opt.id ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.cfg.subtitleHorizontalAlign === opt.id ? Tokens.accentInk : Tokens.fg)
+                        .layoutWeight(1)
+                        .textAlign(TextAlign.Center)
+                        .padding({ top: 6.5, bottom: 6.5 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.cfg.subtitleHorizontalAlign === opt.id ? Tokens.accent : Tokens.surface2)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.save((c: AppSettings) => { c.subtitleHorizontalAlign = opt.id; });
+                        })
+                    }, (opt: SubtitleChoice) => 'sd_sal_' + opt.id + '_' + (this.cfg.subtitleHorizontalAlign === opt.id ? '1' : '0'))
+                  }.width('100%')
+
+                  Row() {
+                    Text('字幕最大行宽').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(this.cfg.subtitleMaxWidthPct + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: this.cfg.subtitleMaxWidthPct, min: 50, max: 96, step: 2 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.subtitleMaxWidthPct = Math.round(v); });
+                    })
+
+                  if (this.cfg.subtitleBgOpacity > 0.01) {
+                    Text('底框色调').fontSize(Tokens.fsBody).fontColor(Tokens.fg).width('100%')
+                    Flex({ wrap: FlexWrap.Wrap }) {
+                      ForEach(SUBTITLE_BG_COLORS, (clr: SubtitleColorChoice) => {
+                        Row({ space: 5 }) {
+                          Row()
+                            .width(13)
+                            .height(13)
+                            .borderRadius(6.5)
+                            .backgroundColor(clr.hex)
+                            .border({ width: 0.8, color: '#66FFFFFF' })
+                          Text(clr.name)
+                            .fontSize(11.5)
+                            .fontWeight(this.cfg.subtitleBgColor.toUpperCase() === clr.hex ? FontWeight.Bold : FontWeight.Normal)
+                            .fontColor(this.cfg.subtitleBgColor.toUpperCase() === clr.hex ? Tokens.accent : Tokens.fg)
+                        }
+                        .padding({ left: 9, right: 10, top: 5.5, bottom: 5.5 })
+                        .margin({ right: 8, bottom: 6 })
+                        .borderRadius(Tokens.rPill)
+                        .backgroundColor(this.cfg.subtitleBgColor.toUpperCase() === clr.hex ? Tokens.accentSoft : Tokens.surface2)
+                        .onClick(() => {
+                          Haptics.tick();
+                          this.save((c: AppSettings) => { c.subtitleBgColor = clr.hex; });
+                        })
+                      }, (clr: SubtitleColorChoice) => 'sd_sbc_' + clr.hex + '_' + (this.cfg.subtitleBgColor.toUpperCase() === clr.hex ? '1' : '0'))
+                    }.width('100%')
+
+                    Row() {
+                      Text('底框圆角').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                      Blank()
+                      Text(this.cfg.subtitleBgRadius + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                    }.width('100%')
+                    Slider({ value: this.cfg.subtitleBgRadius, min: 0, max: 18, step: 1 })
+                      .selectedColor(Tokens.accent)
+                      .onChange((v: number) => {
+                        this.save((c: AppSettings) => { c.subtitleBgRadius = Math.round(v); });
+                      })
+                  }
+
+                  Row() {
+                    Text('整体字幕不透明度').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
+                    Blank()
+                    Text(Math.round(this.cfg.subtitleOpacity * 100) + '%').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
+                  }.width('100%')
+                  Slider({ value: Math.round(this.cfg.subtitleOpacity * 100), min: 40, max: 100, step: 5 })
+                    .selectedColor(Tokens.accent)
+                    .onChange((v: number) => {
+                      this.save((c: AppSettings) => { c.subtitleOpacity = Math.round(v) / 100; });
+                    })
+
                   Row() {
                     Text('副字幕字号（双语）').fontSize(Tokens.fsBody).fontColor(Tokens.fg)
                     Blank()
                     Text(this.cfg.secondarySubFontSize + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                   }.width('100%')
-                  Slider({ value: this.cfg.secondarySubFontSize, min: 10, max: 20, step: 1 })
+                  Slider({ value: this.cfg.secondarySubFontSize, min: 10, max: 24, step: 1 })
                     .selectedColor(Tokens.accent)
                     .onChange((v: number) => {
                       this.save((c: AppSettings) => { c.secondarySubFontSize = Math.round(v); });
@@ -954,7 +1257,7 @@ export struct SettingsDanmakuPage {
                     Blank()
                     Text(this.cfg.subtitleSpacing + ' vp').fontSize(Tokens.fsCaption).fontColor(Tokens.accent)
                   }.width('100%')
-                  Slider({ value: this.cfg.subtitleSpacing, min: 0, max: 12, step: 1 })
+                  Slider({ value: this.cfg.subtitleSpacing, min: 0, max: 16, step: 1 })
                     .selectedColor(Tokens.accent)
                     .onChange((v: number) => {
                       this.save((c: AppSettings) => { c.subtitleSpacing = Math.round(v); });

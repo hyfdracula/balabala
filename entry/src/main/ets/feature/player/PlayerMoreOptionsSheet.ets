@@ -26,6 +26,11 @@ import {
   progressBarModeLabel,
   sleepLabelOf
 } from './PlayerModels';
+import {
+  SUBTITLE_CTRL_BTN_MODES,
+  normalizeSubtitleBtnMode,
+  subtitleCtrlBtnModeShortLabel
+} from './PlayerSubtitleSheet';
 import { PlayerMoreToolTile } from './PlayerWidgets';
 
 /** 播放页更多工具箱浮层（画面比例/缩放、快捷磁贴、大肥鱼净化、VR、双语字幕、自动旋转、循环与定时关闭） */
@@ -60,6 +65,9 @@ export struct PlayerMoreOptionsSheetView {
   @Prop subtitleOn: boolean = false;
   @Prop activeSubIdx: number = -1;
   @Prop secondarySubIdx: number = -1;
+  @Prop subtitleBottomOffsetFs: number = 9;
+  @Prop playerSubtitleBtnMode: string = 'fullscreen';
+  @Prop centerPlayBtn: boolean = true;
   @Prop asrConfigured: boolean = false;
   @Prop asrLoading: boolean = false;
   @Prop asrStatusHint: string = '';
@@ -110,6 +118,9 @@ export struct PlayerMoreOptionsSheetView {
   onSelectSecondarySubtitleTrack: (idx: number) => void = () => {};
   onTriggerAsr: (forceRefresh: boolean) => void = () => {};
   onOpenAsrSettings: () => void = () => {};
+  onOpenSubtitleStyleSheet: () => void = () => {};
+  onSetPlayerSubtitleBtnMode: (mode: string) => void = () => {};
+  onToggleCenterPlayBtn: () => void = () => {};
   onSetAutoRotateMode: (rm: string) => void = () => {};
   onToggleAutoRotateLargeScreenFs: () => void = () => {};
   onToggleAutoRotateReturnComments: () => void = () => {};
@@ -498,34 +509,43 @@ export struct PlayerMoreOptionsSheetView {
         }.width('100%')
       }
 
-      // 3. CC / AI 外挂双语字幕切换、自备语音转写兜底与 SRT / VTT 导出（点播视频始终展示，兼容 0 官方轨）
+      // 3. CC / AI 外挂双语字幕切换、自备语音转写兜底、位置/样式自定义与 SRT / VTT 导出（点播视频始终展示，兼容 0 官方轨）
       if (!this.isLive) {
         Column({ space: 8 }) {
-          Row() {
-            Text('CC / AI 双语字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Row({ space: 6 }) {
+            Text('CC / AI 字幕').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
             Blank()
             if (this.hasSubtitleCues) {
-              Row({ space: 6 }) {
-                Text('导出 SRT')
-                  .fontSize(11)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .onClick(() => {
-                    this.onExportSubtitles('srt');
-                  })
-                Text('导出 VTT')
-                  .fontSize(11)
-                  .fontColor(Tokens.accent)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .borderRadius(Tokens.rPill)
-                  .backgroundColor(Tokens.accentSoft)
-                  .onClick(() => {
-                    this.onExportSubtitles('vtt');
-                  })
-              }
+              Text('SRT')
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => {
+                  this.onExportSubtitles('srt');
+                })
+              Text('VTT')
+                .fontSize(11)
+                .fontColor(Tokens.accent)
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(Tokens.rPill)
+                .backgroundColor(Tokens.accentSoft)
+                .onClick(() => {
+                  this.onExportSubtitles('vtt');
+                })
             }
+            Text('位置与样式 (' + this.subtitleBottomOffsetFs + '%)')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Tokens.accent)
+              .padding({ left: 9, right: 9, top: 3.5, bottom: 3.5 })
+              .borderRadius(Tokens.rPill)
+              .backgroundColor(Tokens.accentSoft)
+              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+              .onClick(() => {
+                this.onOpenSubtitleStyleSheet();
+              })
           }.width('100%')
 
           if (this.asrLoading) {
@@ -653,6 +673,60 @@ export struct PlayerMoreOptionsSheetView {
           }
         }.width('100%')
       }
+
+      // 3.5 播放控件自定义（AI 字幕按钮显示范围 + 暂停中央图标开关）
+      Column({ space: 8 }) {
+        Row() {
+          Text('播放控件显示').fontSize(Tokens.fsFoot).fontWeight(FontWeight.Medium).fontColor(Tokens.fg)
+          Blank()
+          Text('即时生效').fontSize(11).fontColor(Tokens.dim)
+        }.width('100%')
+
+        if (!this.isLive) {
+          Column({ space: 6 }) {
+            Text('AI 字幕控件按钮')
+              .fontSize(11.5)
+              .fontColor(Tokens.dim)
+              .width('100%')
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(SUBTITLE_CTRL_BTN_MODES, (m: string) => {
+                Text(subtitleCtrlBtnModeShortLabel(m))
+                  .fontSize(Tokens.fsCaption)
+                  .fontWeight(normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? Tokens.accentInk : Tokens.fg)
+                  .padding({ left: 12, right: 12, top: 6.5, bottom: 6.5 })
+                  .margin({ right: 8, bottom: 6 })
+                  .borderRadius(Tokens.rPill)
+                  .backgroundColor(normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? Tokens.accent : Tokens.surface2)
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+                  .onClick(() => {
+                    this.onSetPlayerSubtitleBtnMode(m);
+                  })
+              }, (m: string) => 'msbm_' + m + '_' + (normalizeSubtitleBtnMode(this.playerSubtitleBtnMode) === m ? '1' : '0'))
+            }.width('100%')
+          }.width('100%')
+        }
+
+        Row({ space: 8 }) {
+          Text('暂停时中央暂停图标')
+            .fontSize(12)
+            .fontColor(Tokens.dim)
+          Blank()
+          Text(this.centerPlayBtn ? '显示（默认）' : '已隐藏')
+            .fontSize(Tokens.fsCaption)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.centerPlayBtn ? Tokens.accentInk : Tokens.fg)
+            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .borderRadius(Tokens.rPill)
+            .backgroundColor(this.centerPlayBtn ? Tokens.accent : Tokens.surface2)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
+            .onClick(() => {
+              this.onToggleCenterPlayBtn();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }.width('100%')
 
       // 4. 横屏视频旋转自动全屏
       Column({ space: 8 }) {

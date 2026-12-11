@@ -451,10 +451,10 @@ export struct SettingsGesturePage {
               })
               SettingsDivider()
               SettingsToggleRow({
-                title: '中央播放按钮',
-                subtitle: '暂停时在画面中央显示大播放按钮，关闭后中央保持干净',
+                title: '暂停时显示中央暂停图标',
+                subtitle: '暂停时在画面中央显示大播放图标（与「播放设置」同步，普通播放页与 Story 竖屏生效）；关闭后中央保持无遮挡',
                 isOn: this.cfg.centerPlayBtn,
-                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }); }
+                onChanged: (v: boolean) => { this.save((c: AppSettings) => { c.centerPlayBtn = v; }, false); }
               })
               SettingsDivider()
               SettingsToggleRow({
