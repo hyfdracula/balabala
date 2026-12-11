@@ -8,6 +8,7 @@ import {
   StoryAiNoticePill
 } from '../../common/AiContentLabel';
 import { AppCtx } from '../../common/AppCtx';
+import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { ChargeContentLabel, ChargeCoverBadge } from '../../common/ChargeContentLabel';
 import { BiliLinkNavigator } from '../../common/BiliLinkNavigator';
 import { DafeiyuCommentBanner } from '../../common/DafeiyuCommentBanner';
@@ -83,6 +84,7 @@ import {
   VrController,
   vrProjectionLabel
 } from '../../core/player/VrController';
+import { AvatarCache } from '../../core/storage/AvatarCache';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
 import {
   applyFavDeltaToFolders,
@@ -3783,15 +3785,14 @@ export struct StoryPage {
       this.favLoading = false;
       this.setStoryFavedKey(key, initIds.length > 0);
       let needCovers: boolean = false;
-      const limit: number = Math.min(16, merged.length);
-      for (let i = 0; i < limit; i++) {
+      for (let i = 0; i < merged.length; i++) {
         if (merged[i].mediaCount > 0 && merged[i].cover === '') {
           needCovers = true;
           break;
         }
       }
       if (needCovers) {
-        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 16);
+        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 0, mid);
         if (!this.pageDisposed && token === this.favSessionToken) {
           this.favFolders = filled;
         }
@@ -4246,6 +4247,7 @@ export struct StoryPage {
         this.commentServerTotal = meta.serverTotalCount;
         this.commentsHasMore = meta.ok && !meta.closed && meta.hasMore;
         this.commentsLoading = false;
+        AvatarCache.prefetchComments(list, 24);
         this.scheduleStoryMainAvatarScan(list, true);
       } else {
         if (!meta.ok) {
@@ -4274,6 +4276,7 @@ export struct StoryPage {
           this.commentFilteredOutCount = 0;
           this.commentPage = reqPage;
           this.commentsHasMore = meta.hasMore;
+          AvatarCache.prefetchComments(list, 24);
           this.scheduleStoryMainAvatarScan(list, false);
         } else if (meta.hasMore) {
           this.commentPage = reqPage;
@@ -4437,6 +4440,7 @@ export struct StoryPage {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
+          AvatarCache.prefetchComments(list, 20);
           this.scheduleStorySubAvatarScan(list, true);
         }
         this.subHasMore = list.length >= 10;
@@ -4471,6 +4475,7 @@ export struct StoryPage {
         this.subReplies = merged;
         this.subPage = nextPage;
         this.subHasMore = added > 0 && more.length >= 10;
+        AvatarCache.prefetchComments(more, 20);
         this.scheduleStorySubAvatarScan(more, false);
       } else {
         this.subHasMore = false;
@@ -5913,20 +5918,18 @@ export struct StoryPage {
                   .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 } else {
                 Row({ space: 10 }) {
-                  Image(sc.avatar)
-                    .width(30)
-                    .height(30)
-                    .borderRadius(15)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
+                  CachedAvatarImage({
+                    srcUrl: sc.avatar,
+                    avatarSize: 30,
+                    onTap: () => {
                       if (sc.mid > 0) {
                         Haptics.tap();
                         this.commentSheetOpen = false;
                         const up: UpSpaceRouteParam = { mid: sc.mid, name: sc.uname, face: sc.avatar };
                         this.stack.pushPathByName('up_space', up);
                       }
-                    })
+                    }
+                  })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -6462,20 +6465,18 @@ export struct StoryPage {
                   .padding({ left: 16, right: 16, top: 2, bottom: 2 })
                 } else {
                 Row({ space: 10 }) {
-                  Image(c.avatar)
-                    .width(32)
-                    .height(32)
-                    .borderRadius(16)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
+                  CachedAvatarImage({
+                    srcUrl: c.avatar,
+                    avatarSize: 32,
+                    onTap: () => {
                       if (c.mid > 0) {
                         Haptics.tap();
                         this.commentSheetOpen = false;
                         const up: UpSpaceRouteParam = { mid: c.mid, name: c.uname, face: c.avatar };
                         this.stack.pushPathByName('up_space', up);
                       }
-                    })
+                    }
+                  })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {

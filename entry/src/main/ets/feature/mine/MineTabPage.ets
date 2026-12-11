@@ -518,11 +518,12 @@ export struct MineTabPage {
       cover: item.cover,
       ownerName: item.tname !== '' ? item.tname : '追番',
       ownerMid: 0,
-      ownerFace: '',
+      ownerFace: item.cover,
       duration: 0,
       isBangumi: true,
       seasonId: item.aid,
-      epId: 0
+      epId: 0,
+      bangumiFollowed: true
     };
     pushFreshPlayerRoute(this.stack, p);
   }

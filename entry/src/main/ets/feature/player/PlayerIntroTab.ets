@@ -218,6 +218,12 @@ export struct PlayerIntroTabView {
     return this.isCompactSplit ? 10 : (this.isWideSplit ? Tokens.pagePad : resolvePagePad(this.panelWinW));
   }
 
+  private isCinemaSubtitle(): boolean {
+    const s: string = this.ownerSubtitle;
+    return s.startsWith('影视') || s.startsWith('电影') || s.startsWith('电视剧') ||
+      s.startsWith('纪录片') || s.startsWith('综艺');
+  }
+
   build() {
     List({ scroller: this.scroller, space: 10 }) {
       ListItem() {
@@ -260,9 +266,12 @@ export struct PlayerIntroTabView {
 
           Text(
             this.isBangumi
-              ? (this.bangumiFollowed ? '已追番' : '追番')
+              ? (this.bangumiFollowed
+                ? (this.isCinemaSubtitle() ? '已追剧' : '已追番')
+                : (this.isCinemaSubtitle() ? '追剧' : '追番'))
               : (this.ownerFollowed ? '已关注' : '关注')
           )
+            .id('player_follow_action_btn')
             .fontSize(Tokens.fsCaption)
             .fontWeight(FontWeight.Medium)
             .fontColor(

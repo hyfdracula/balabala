@@ -53,6 +53,13 @@ export interface VideoRelationState {
   dislike: boolean;
 }
 
+export interface BangumiUserStatus {
+  ok: boolean;
+  followed: boolean;
+  login: boolean;
+  followStatus: number;
+}
+
 export interface VideoActionResult {
   ok: boolean;
   code: number;
@@ -628,7 +635,7 @@ function parseCommentObj(
     type: type,
     mid: commentMid,
     uname: member !== null ? asStr(member['uname']) : '用户',
-    avatar: member !== null ? Format.imgUrl(asStr(member['avatar']), 100) : '',
+    avatar: member !== null ? Format.avatarUrl(asStr(member['avatar']), 96) : '',
     level: levelInfo !== null ? asNum(levelInfo['current_level']) : 0,
     content: contentObj !== null ? asStr(contentObj['message']) : '',
     likeCount: asNum(raw['like']),
@@ -855,6 +862,7 @@ export class BiliVideoApi {
     let finalSeasonId: number = seasonId;
     let finalSeasonTitle: string = seasonTitle;
     let finalSeasonEps: VideoSeasonEpisode[] = seasonEps;
+    let resolvedBangumiFollowed: boolean | undefined = undefined;
     if (redirectEpId > 0 || redirectSeasonId > 0) {
       const bgmDetail: VideoDetailModel | null = await BiliVideoApi.fetchBangumiDetail(redirectSeasonId, redirectEpId);
       if (bgmDetail !== null && bgmDetail.seasonEpisodes !== undefined && bgmDetail.seasonEpisodes.length > 0) {
@@ -862,6 +870,7 @@ export class BiliVideoApi {
         finalSeasonId = bgmDetail.seasonId ?? redirectSeasonId;
         finalSeasonTitle = bgmDetail.seasonTitle ?? '';
         finalSeasonEps = bgmDetail.seasonEpisodes;
+        resolvedBangumiFollowed = bgmDetail.bangumiFollowed;
         if (resolvedEpId <= 0 && bgmDetail.epId !== undefined && bgmDetail.epId > 0) {
           resolvedEpId = bgmDetail.epId;
         }
@@ -897,6 +906,7 @@ export class BiliVideoApi {
       seasonEpisodes: finalSeasonEps,
       isBangumi: isBangumiVideo ? true : undefined,
       epId: resolvedEpId > 0 ? resolvedEpId : undefined,
+      bangumiFollowed: resolvedBangumiFollowed,
       redirectUrl: redirectUrl !== '' ? redirectUrl : undefined,
       staffMids: staffMids,
       is360: is360Video,
@@ -4352,6 +4362,32 @@ export class BiliVideoApi {
     }
     const sid: number = asNum(r['season_id'], seasonId);
     const sTitle: string = asStr(r['season_title'] ?? r['title']);
+    const seasonTypeNum: number = asNum(r['type'] ?? r['season_type'] ?? r['show_season_type'], 0);
+    let seasonTypeLabel: string = '影视';
+    if (seasonTypeNum === 1) {
+      seasonTypeLabel = '番剧';
+    } else if (seasonTypeNum === 4) {
+      seasonTypeLabel = '国创';
+    } else if (seasonTypeNum === 2) {
+      seasonTypeLabel = '电影';
+    } else if (seasonTypeNum === 3) {
+      seasonTypeLabel = '纪录片';
+    } else if (seasonTypeNum === 5) {
+      seasonTypeLabel = '电视剧';
+    } else if (seasonTypeNum === 7) {
+      seasonTypeLabel = '综艺';
+    }
+    const userStatus: Record<string, Object> | null = asObj(r['user_status']);
+    let bgmFollowed: boolean | undefined = undefined;
+    if (userStatus !== null) {
+      const usFollow: number = asNum(userStatus['follow'], -1);
+      const usLogin: number = asNum(userStatus['login'], 0);
+      if (usFollow === 1) {
+        bgmFollowed = true;
+      } else if (usFollow === 0 && usLogin === 1) {
+        bgmFollowed = false;
+      }
+    }
     return {
       bvid: curEp !== null ? curEp.bvid : '',
       aid: curEp !== null ? curEp.aid : 0,
@@ -4361,7 +4397,7 @@ export class BiliVideoApi {
       cover: Format.imgUrl(asStr(r['cover']), 960),
       duration: curEp !== null ? curEp.duration : 0,
       pubdate: 0,
-      tname: asStr(r['season_type'] === 1 ? '番剧' : '影视'),
+      tname: seasonTypeLabel,
       ownerMid: 0,
       ownerName: sTitle,
       ownerFace: Format.imgUrl(asStr(r['cover']), 120),
@@ -4377,7 +4413,36 @@ export class BiliVideoApi {
       seasonTitle: sTitle,
       seasonEpisodes: eps,
       isBangumi: true,
-      epId: curEp !== null && curEp.epId !== undefined && curEp.epId > 0 ? curEp.epId : (epId > 0 ? epId : undefined)
+      epId: curEp !== null && curEp.epId !== undefined && curEp.epId > 0 ? curEp.epId : (epId > 0 ? epId : undefined),
+      bangumiFollowed: bgmFollowed
+    };
+  }
+
+  /** 查询当前登录账号对指定番剧 / 影视的实时追番状态（绕过 /season 匿名 CDN 缓存） */
+  static async fetchBangumiUserStatus(seasonId: number): Promise<BangumiUserStatus> {
+    const cleanSid: number = Math.floor(seasonId);
+    if (!Number.isFinite(cleanSid) || cleanSid <= 0 || !BiliHttp.hasLoginCookie()) {
+      return { ok: false, followed: false, login: false, followStatus: 0 };
+    }
+    const res: HttpJsonResult = await BiliHttp.getJson(
+      BILI_API_BASE + '/pgc/view/web/season/user/status',
+      { 'season_id': String(cleanSid) }
+    );
+    if (!res.ok || res.raw === null) {
+      return { ok: false, followed: false, login: false, followStatus: 0 };
+    }
+    const r: Record<string, Object> | null = asObj(res.raw['result']);
+    if (r === null) {
+      return { ok: false, followed: false, login: false, followStatus: 0 };
+    }
+    const followed: boolean = asNum(r['follow'], 0) === 1;
+    const login: boolean = asNum(r['login'], 0) === 1;
+    const followStatus: number = asNum(r['follow_status'], 0);
+    return {
+      ok: true,
+      followed: followed,
+      login: login,
+      followStatus: followStatus
     };
   }
 

@@ -1,6 +1,7 @@
 import { AiCommentGuard } from '../core/filter/AiCommentGuard';
 import { PrefsStore } from '../core/storage/PrefsStore';
 import { AiCommentTagBadge } from './AiContentLabel';
+import { CachedAvatarImage } from './CachedAvatarImage';
 import { CommentImageStrip } from './CommentPicHelper';
 import { Format } from './Format';
 import { Haptics } from './Haptics';
@@ -109,17 +110,15 @@ export struct SubReplyRootBlock {
       // 1. 楼主原评论区
       Row({ space: 10 }) {
         if (this.root.avatar !== '') {
-          Image(this.root.avatar)
-            .width(34)
-            .height(34)
-            .borderRadius(17)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(Tokens.surface2)
-            .onClick(() => {
+          CachedAvatarImage({
+            srcUrl: this.root.avatar,
+            avatarSize: 34,
+            onTap: () => {
               if (this.root.mid > 0 && this.onOpenUpSpace !== undefined) {
                 this.onOpenUpSpace(this.root);
               }
-            })
+            }
+          })
         } else {
           Stack({ alignContent: Alignment.Center }) {
             SymbolGlyph($r('sys.symbol.person_fill'))

@@ -1,5 +1,6 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -457,18 +458,16 @@ export struct PlayerCommentTabView {
                 })
               } else {
                 Row({ space: (this.isCompactHeight || this.isShortPanel) ? 8 : 10 }) {
-                  Image(c.avatar)
-                    .width((this.isCompactHeight || this.isShortPanel) ? 30 : 34)
-                    .height((this.isCompactHeight || this.isShortPanel) ? 30 : 34)
-                    .borderRadius((this.isCompactHeight || this.isShortPanel) ? 15 : 17)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
+                  CachedAvatarImage({
+                    srcUrl: c.avatar,
+                    avatarSize: (this.isCompactHeight || this.isShortPanel) ? 30 : 34,
+                    onTap: () => {
                       if (c.mid > 0) {
                         Haptics.tap();
                         this.onOpenUpSpace(c);
                       }
-                    })
+                    }
+                  })
                   Column({ space: (this.isCompactHeight || this.isShortPanel) ? 4 : 5 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -807,6 +806,7 @@ export struct PlayerCommentTabView {
         }
         .layoutWeight(1)
         .width('100%')
+        .cachedCount(6)
         .contentStartOffset(this.isPanelImmersive ? this.contentTopPad : 0)
         .padding({
           left: this.isCompactSplit ? 10 : Tokens.pagePad,

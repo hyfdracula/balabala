@@ -123,8 +123,26 @@ export class Format {
     } else if (u.startsWith('http://')) {
       u = 'https://' + u.substring(7);
     }
-    if (widthPx > 0 && u.indexOf('@') < 0 && (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0)) {
+    if (widthPx > 0 && u.indexOf('@') < 0 && u.indexOf('?') < 0 && u.indexOf('#') < 0 &&
+      (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0)) {
       u = u + '@' + widthPx + 'w.webp';
+    }
+    return u;
+  }
+
+  /**
+   * 规范化 B 站评论区 / 用户圆形小头像链接：
+   * 附加官方标准方形缩略后缀 `@96w_96h_1c_1s.webp`，提升 CDN 边缘命中率并将单张头像体积压缩至 1~4 KB。
+   */
+  static avatarUrl(raw: string, sizePx: number = 96): string {
+    const u: string = Format.imgUrl(raw, 0);
+    if (u === '') {
+      return '';
+    }
+    const cleanSize: number = Math.max(48, Math.floor(sizePx));
+    if (u.indexOf('@') < 0 && u.indexOf('?') < 0 && u.indexOf('#') < 0 &&
+      (u.indexOf('hdslb.com') >= 0 || u.indexOf('biliimg.com') >= 0)) {
+      return u + '@' + cleanSize + 'w_' + cleanSize + 'h_1c_1s.webp';
     }
     return u;
   }

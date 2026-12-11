@@ -1,5 +1,6 @@
 import { AiCommentFoldBar } from '../../common/AiCommentFoldBar';
 import { AiCommentTagBadge } from '../../common/AiContentLabel';
+import { CachedAvatarImage } from '../../common/CachedAvatarImage';
 import { CommentImageStrip, CommentPicStrip } from '../../common/CommentPicHelper';
 import { Format } from '../../common/Format';
 import { Haptics } from '../../common/Haptics';
@@ -288,15 +289,13 @@ export struct PlayerSubReplySheetView {
                 .padding({ left: 18, right: 18, top: 2, bottom: 2 })
               } else {
                 Row({ space: 10 }) {
-                  Image(c.avatar)
-                    .width(32)
-                    .height(32)
-                    .borderRadius(16)
-                    .objectFit(ImageFit.Cover)
-                    .backgroundColor(Tokens.surface2)
-                    .onClick(() => {
+                  CachedAvatarImage({
+                    srcUrl: c.avatar,
+                    avatarSize: 32,
+                    onTap: () => {
                       this.onOpenUpSpace(c);
-                    })
+                    }
+                  })
                   Column({ space: 4 }) {
                     Row({ space: 6 }) {
                       Flex({ direction: FlexDirection.Row, wrap: FlexWrap.NoWrap, alignItems: ItemAlign.Center }) {
@@ -592,6 +591,7 @@ export struct PlayerSubReplySheetView {
         }
         .layoutWeight(1)
         .width('100%')
+        .cachedCount(6)
         .padding({ top: ((this.subForceShowRoot || PrefsStore.settings().subReplyShowRoot) && this.hasSubRoot) ? 0 : 10, bottom: 8 })
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.None)
@@ -675,15 +675,13 @@ export struct PlayerSubReplySheetView {
                     } else {
                       Row({ space: 10 }) {
                         Column({ space: 4 }) {
-                          Image(dc.avatar)
-                            .width(32)
-                            .height(32)
-                            .borderRadius(16)
-                            .objectFit(ImageFit.Cover)
-                            .backgroundColor(Tokens.surface2)
-                            .onClick(() => {
+                          CachedAvatarImage({
+                            srcUrl: dc.avatar,
+                            avatarSize: 32,
+                            onTap: () => {
                               this.onOpenUpSpace(dc);
-                            })
+                            }
+                          })
                           if (dIdx < this.subDialogReplies.length - 1) {
                             Row()
                               .width(2)
@@ -979,6 +977,7 @@ export struct PlayerSubReplySheetView {
               }
               .layoutWeight(1)
               .width('100%')
+              .cachedCount(6)
               .padding({ bottom: 8 })
               .scrollBar(BarState.Off)
               .edgeEffect(EdgeEffect.None)

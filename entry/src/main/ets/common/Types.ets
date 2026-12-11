@@ -32,6 +32,7 @@ export interface PlayerRouteParam {
   isBangumi?: boolean;
   seasonId?: number;
   epId?: number;
+  bangumiFollowed?: boolean;
   playlist?: VideoCardItem[];
   playlistIndex?: number;
   videoWidth?: number;
@@ -412,6 +413,7 @@ export interface VideoDetailModel {
   tags?: string[];
   isBangumi?: boolean;
   epId?: number;
+  bangumiFollowed?: boolean;
   redirectUrl?: string;
   staffMids?: number[];
   is360?: boolean;

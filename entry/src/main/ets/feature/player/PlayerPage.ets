@@ -102,6 +102,7 @@ import {
   RepostVideoResult
 } from '../../core/api/BiliUserApi';
 import {
+  BangumiUserStatus,
   BiliVideoApi,
   CommentDialogPage,
   CommentFetchMeta,
@@ -163,6 +164,7 @@ import {
 import { VrSurfaceView } from '../../core/player/VrSurfaceView';
 import { CastManager, CastMediaRequest, CastStateSnapshot } from '../../core/cast/CastManager';
 import { CastDevice } from '../../core/cast/DlnaCastClient';
+import { AvatarCache } from '../../core/storage/AvatarCache';
 import { HomeRcmdCache } from '../../core/storage/HomeRcmdCache';
 import { OfflineCacheManager, OfflineDownloadRequest } from '../../core/storage/OfflineCacheManager';
 import { AppSettings, PrefsStore } from '../../core/storage/PrefsStore';
@@ -629,6 +631,11 @@ export struct PlayerPage {
   private ownerStatsSeq: number = 0;
   private ownerFollowTouched: boolean = false;
   @State private bangumiFollowed: boolean = false;
+  private bangumiFollowedSeasonId: number = 0;
+  private bangumiFollowTouched: boolean = false;
+  private bangumiFollowPending: boolean = false;
+  private bangumiFollowSyncSeq: number = 0;
+  private bangumiFollowServerSyncedSid: number = 0;
   @State private currentEpId: number = 0;
   @State private playlistItems: VideoCardItem[] = [];
   @State private playlistIdx: number = -1;
@@ -1710,6 +1717,10 @@ export struct PlayerPage {
       this.playlistIdx = this.param.playlistIndex !== undefined ? this.param.playlistIndex : 0;
     }
     this.currentEpId = this.param.epId !== undefined ? this.param.epId : 0;
+    if (this.param.isBangumi === true && this.param.bangumiFollowed === true) {
+      this.bangumiFollowed = true;
+      this.bangumiFollowedSeasonId = this.param.seasonId ?? 0;
+    }
     const hasCommentJump: boolean = this.param.commentJump !== undefined;
     if (hasCommentJump && this.param.commentJump !== undefined) {
       this.pendingCommentJump = this.param.commentJump;
@@ -7370,6 +7381,7 @@ export struct PlayerPage {
       this.commentServerTotal = meta.serverTotalCount;
       this.loadingCommentOid = '';
       this.commentsLoading = false;
+      AvatarCache.prefetchComments(list, 24);
       this.scheduleMainAvatarScan(list, true);
       if (this.pendingCommentJump !== null) {
         void this.consumePendingCommentJump(cleanOid, sessionSeq);
@@ -7443,6 +7455,7 @@ export struct PlayerPage {
       }
     }
     this.subReplyTarget = (matchedSub !== null && jump.autoReply !== false) ? matchedSub : null;
+    AvatarCache.prefetchComments([rootItem].concat(thread.replies), 24);
     this.subSheetOpen = true;
     if (matchedIdx >= 0) {
       const targetListIdx: number = matchedIdx + 1; // 0 号位为楼主原评论卡片
@@ -7518,6 +7531,7 @@ export struct PlayerPage {
           this.comments = merged;
           this.commentFilteredOutCount = 0;
           this.commentHasMore = meta.hasMore;
+          AvatarCache.prefetchComments(more, 24);
           this.scheduleMainAvatarScan(more, false);
           if (added > 0 || !meta.hasMore) {
             break;
@@ -7547,12 +7561,31 @@ export struct PlayerPage {
       return;
     }
     if (this.detail !== null && this.detail.isBangumi === true && (this.detail.seasonId ?? 0) > 0) {
+      if (this.bangumiFollowPending) {
+        return;
+      }
+      const sid: number = this.detail.seasonId ?? 0;
       const nextFollow: boolean = !this.bangumiFollowed;
-      void BiliVideoApi.followBangumi(this.detail.seasonId ?? 0, nextFollow).then((ok: boolean) => {
+      const isCinema: boolean = this.detail.tname === '影视' || this.detail.tname === '电影' ||
+        this.detail.tname === '电视剧' || this.detail.tname === '纪录片' || this.detail.tname === '综艺';
+      const actionNoun: string = isCinema ? '追剧' : '追番';
+      this.bangumiFollowPending = true;
+      void BiliVideoApi.followBangumi(sid, nextFollow).then((ok: boolean) => {
+        this.bangumiFollowPending = false;
+        if (this.pageDisposed) {
+          return;
+        }
         if (ok) {
           this.bangumiFollowed = nextFollow;
+          this.bangumiFollowedSeasonId = sid;
+          this.bangumiFollowTouched = true;
+          this.bangumiFollowServerSyncedSid = sid;
+          AppStorage.setOrCreate('bangumiFollowLastChange', String(sid) + ':' + (nextFollow ? '1' : '0'));
+          AppStorage.setOrCreate('bangumiFollowTick', Date.now());
           Haptics.success();
-          Toast.ok(nextFollow ? '已加入追番' : '已取消追番');
+          Toast.ok(nextFollow ? ('已加入' + actionNoun) : ('已取消' + actionNoun));
+        } else {
+          Toast.err(nextFollow ? (actionNoun + '失败，请稍后重试') : ('取消' + actionNoun + '失败，请稍后重试'));
         }
       });
       return;
@@ -8322,6 +8355,17 @@ export struct PlayerPage {
     this.resetPreviewShotState(false);
     this.onlineTotal = '';
     this.clearOwnerCardStats();
+    if (seasonId > 0 && seasonId !== this.bangumiFollowedSeasonId) {
+      this.bangumiFollowed = (!this.switchedInPlace && this.param.isBangumi === true &&
+        this.param.bangumiFollowed === true && (this.param.seasonId ?? 0) === seasonId);
+      this.bangumiFollowedSeasonId = seasonId;
+      this.bangumiFollowTouched = false;
+      this.bangumiFollowServerSyncedSid = 0;
+    }
+    this.bangumiFollowPending = false;
+    if (seasonId > 0) {
+      this.syncBangumiFollowStatus(seasonId, sessionSeq);
+    }
     this.currentAid = preferredAid > 0 ? Math.floor(preferredAid) : 0;
     this.resetCommentStateForSwitch(true);
 
@@ -8351,6 +8395,20 @@ export struct PlayerPage {
       return;
     }
     this.detail = detail;
+    const resolvedSid: number = detail.seasonId ?? seasonId;
+    if (resolvedSid > 0) {
+      if (resolvedSid !== this.bangumiFollowedSeasonId) {
+        this.bangumiFollowedSeasonId = resolvedSid;
+        this.bangumiFollowTouched = false;
+        this.bangumiFollowServerSyncedSid = 0;
+      }
+      if (!this.bangumiFollowTouched && this.bangumiFollowServerSyncedSid !== resolvedSid && detail.bangumiFollowed !== undefined) {
+        this.bangumiFollowed = detail.bangumiFollowed;
+      }
+      if (resolvedSid !== seasonId) {
+        this.syncBangumiFollowStatus(resolvedSid, sessionSeq);
+      }
+    }
     this.currentBvid = detail.bvid;
     this.currentAid = detail.aid;
     this.currentCid = detail.cid;
@@ -8499,10 +8557,41 @@ export struct PlayerPage {
       this.liked = false;
       this.coined = false;
       this.faved = false;
+      this.bangumiFollowed = false;
+      this.bangumiFollowServerSyncedSid = 0;
       return;
     }
     const targetAid: number = this.currentAid > 0 ? this.currentAid : (this.detail !== null ? this.detail.aid : 0);
     this.syncVideoRelation(this.currentBvid, targetAid, this.videoSessionSeq);
+    const activeSid: number = this.detail !== null && this.detail.isBangumi === true
+      ? (this.detail.seasonId ?? 0)
+      : (this.param.isBangumi === true ? (this.param.seasonId ?? 0) : 0);
+    if (activeSid > 0) {
+      this.bangumiFollowTouched = false;
+      this.bangumiFollowServerSyncedSid = 0;
+      this.syncBangumiFollowStatus(activeSid, this.videoSessionSeq);
+    }
+  }
+
+  private syncBangumiFollowStatus(seasonId: number, sessionSeq: number): void {
+    const cleanSid: number = Math.floor(seasonId);
+    if (this.pageDisposed || this.param.isLive === true || cleanSid <= 0 || !BiliHttp.hasLoginCookie()) {
+      return;
+    }
+    const reqSeq: number = ++this.bangumiFollowSyncSeq;
+    void BiliVideoApi.fetchBangumiUserStatus(cleanSid).then((st: BangumiUserStatus) => {
+      if (this.pageDisposed || reqSeq !== this.bangumiFollowSyncSeq || sessionSeq !== this.videoSessionSeq) {
+        return;
+      }
+      if (this.bangumiFollowTouched || this.bangumiFollowPending) {
+        return;
+      }
+      if (st.ok && (st.login || st.followed)) {
+        this.bangumiFollowed = st.followed;
+        this.bangumiFollowedSeasonId = cleanSid;
+        this.bangumiFollowServerSyncedSid = cleanSid;
+      }
+    });
   }
 
   private syncVideoRelation(bvid: string, aid: number, sessionSeq: number): void {
@@ -9770,6 +9859,18 @@ export struct PlayerPage {
         this.currentEpId = resolvedEp;
       }
       this.panelTabs = buildPlayerPanelTabs(PrefsStore.settings(), true);
+      const detailSid: number = detail.seasonId ?? 0;
+      if (detailSid > 0) {
+        if (detailSid !== this.bangumiFollowedSeasonId) {
+          this.bangumiFollowed = detail.bangumiFollowed === true;
+          this.bangumiFollowedSeasonId = detailSid;
+          this.bangumiFollowTouched = false;
+          this.bangumiFollowServerSyncedSid = 0;
+        } else if (!this.bangumiFollowTouched && this.bangumiFollowServerSyncedSid !== detailSid && detail.bangumiFollowed !== undefined) {
+          this.bangumiFollowed = detail.bangumiFollowed;
+        }
+        this.syncBangumiFollowStatus(detailSid, this.videoSessionSeq);
+      }
       if (this.playError !== '' && ((detail.seasonId ?? 0) > 0 || this.currentEpId > 0)) {
         void this.loadBangumiSession(detail.seasonId ?? 0, this.currentEpId, detail.aid, true);
         return;
@@ -10587,6 +10688,10 @@ export struct PlayerPage {
     this.coinPending = false;
     this.triplePending = false;
     this.bangumiFollowed = false;
+    this.bangumiFollowedSeasonId = safeSid;
+    this.bangumiFollowTouched = false;
+    this.bangumiFollowPending = false;
+    this.bangumiFollowServerSyncedSid = 0;
     this.descExpanded = PrefsStore.settings().defaultExpandDesc;
     this.currentBvid = '';
     this.currentAid = 0;
@@ -13304,17 +13409,16 @@ export struct PlayerPage {
       if (this.currentTargetMatchesAid(aid)) {
         this.faved = initIds.length > 0;
       }
-      // 异步补全尚未缓存封面的收藏夹首图，避免阻塞列表交互
+      // 异步补全所有尚未缓存封面的收藏夹首图（不限前 16 个），避免阻塞列表交互
       let needCovers: boolean = false;
-      const limit: number = Math.min(16, merged.length);
-      for (let i = 0; i < limit; i++) {
+      for (let i = 0; i < merged.length; i++) {
         if (merged[i].mediaCount > 0 && merged[i].cover === '') {
           needCovers = true;
           break;
         }
       }
       if (needCovers) {
-        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 16);
+        const filled: FavFolderItem[] = await BiliUserApi.fillFavFolderCovers(merged, 0, mid);
         if (!this.pageDisposed && token === this.favSessionToken) {
           this.favFolders = filled;
         }
@@ -13720,6 +13824,7 @@ export struct PlayerPage {
     this.subReplyUploading = false;
     this.subEmoteOpen = false;
     this.subReplies = c.subReplies.slice();
+    AvatarCache.prefetchComments([c].concat(c.subReplies), 16);
     this.subPage = 1;
     this.subHasMore = true;
     this.subLoadingMore = false;
@@ -13733,6 +13838,7 @@ export struct PlayerPage {
       if (this.subRoot !== null && this.subRoot.rpid === targetRpid) {
         if (list.length > 0) {
           this.subReplies = list;
+          AvatarCache.prefetchComments(list, 20);
           this.scheduleSubAvatarScan(list, true);
         }
         this.subHasMore = list.length >= 10;
@@ -13790,6 +13896,7 @@ export struct PlayerPage {
         this.subDialogNextMinFloor = page.nextMinFloor;
         this.subDialogNextOffset = page.nextOffset;
         this.subDialogHasMore = page.hasMore;
+        AvatarCache.prefetchComments(page.items, 20);
         this.scheduleSubAvatarScan(page.items, false);
         let anchorIdx: number = -1;
         for (let i = 0; i < page.items.length; i++) {
@@ -14048,6 +14155,7 @@ export struct PlayerPage {
         this.subReplies = merged;
         this.subPage = nextPage;
         this.subHasMore = added > 0 && more.length >= 10;
+        AvatarCache.prefetchComments(more, 20);
         this.scheduleSubAvatarScan(more, false);
       } else {
         this.subHasMore = false;
@@ -17942,7 +18050,7 @@ export struct PlayerPage {
     PlayerIntroTabView({
       hasDetail: this.detail !== null,
       isLive: this.param.isLive === true,
-      isBangumi: this.detail !== null && this.detail.isBangumi === true,
+      isBangumi: this.detail !== null ? this.detail.isBangumi === true : this.param.isBangumi === true,
       ownerMid: this.detail !== null ? this.detail.ownerMid : this.param.ownerMid,
       ownerName: this.detail !== null ? this.detail.ownerName : this.param.ownerName,
       ownerFace: this.detail !== null && this.detail.ownerFace !== '' ? this.detail.ownerFace : this.param.ownerFace,

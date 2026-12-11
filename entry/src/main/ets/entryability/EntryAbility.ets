@@ -29,6 +29,7 @@ import { BiliHttp } from '../core/net/BiliHttp';
 import { bvToAv } from '../core/net/Md5';
 import { AvPlayerController } from '../core/player/AvPlayerController';
 import { LocalMpdServer } from '../core/player/DashMpdBuilder';
+import { AvatarCache } from '../core/storage/AvatarCache';
 import { HomeRcmdCache } from '../core/storage/HomeRcmdCache';
 import { AppSettings, PrefsStore } from '../core/storage/PrefsStore';
 
@@ -52,9 +53,9 @@ export default class EntryAbility extends UIAbility {
 
   private configureImageMemoryCache(): void {
     try {
-      // ArkUI 默认不开启解码后内存图缓存（0），显式启用 LRU 内存与原始数据缓存以消除刷新/切页重解码闪烁
-      App.setImageCacheCount(160);
-      App.setImageRawDataCacheSize(32 * 1024 * 1024);
+      // ArkUI 默认不开启解码后内存图缓存（0），显式启用较大 LRU 内存与原始数据缓存以加速评论头像与封面复用
+      App.setImageCacheCount(260);
+      App.setImageRawDataCacheSize(48 * 1024 * 1024);
     } catch (_e) {
     }
   }
@@ -68,6 +69,7 @@ export default class EntryAbility extends UIAbility {
     DiagLog.record('APP', 'onCreate');
     BiliHttp.initCookies();
     HomeRcmdCache.init(this.context);
+    AvatarCache.init(this.context);
     void BiliHttp.ensureBuvid();
     void BiliHttp.getWbiMixinKey(false);
     AvPlayerController.warmPool();

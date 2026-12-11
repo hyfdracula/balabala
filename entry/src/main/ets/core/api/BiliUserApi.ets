@@ -153,6 +153,20 @@ export interface FavFolderPageResult {
   totalCount: number;
 }
 
+export interface BangumiFollowPageResult {
+  items: VideoCardItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  ok: boolean;
+}
+
+interface FavCreatedFolderMeta {
+  cover: string;
+  intro: string;
+}
+
 export interface DynamicPortalResult {
   ups: DynamicUpItem[];
   liveUps: DynamicLiveUpItem[];
@@ -2766,9 +2780,73 @@ export class BiliUserApi {
   }
 
   /**
-   * 为缺少封面的非空收藏夹并行补全首个视频真实封面，返回新数组便于 ArkUI 响应式刷新。
+   * 批量分页拉取 /x/v3/fav/folder/created/list 获取收藏夹自带封面与简介，
+   * 仅需 1~2 次请求即可覆盖几十个收藏夹，避免逐夹并发打 /resource/list 触发限流或超过数量上限。
    */
-  static async fillFavFolderCovers(folders: FavFolderItem[], maxCount: number = 16): Promise<FavFolderItem[]> {
+  private static async fetchFavFolderCreatedMetaMap(
+    mid: number,
+    targetCount: number
+  ): Promise<Map<number, FavCreatedFolderMeta>> {
+    const map: Map<number, FavCreatedFolderMeta> = new Map<number, FavCreatedFolderMeta>();
+    const cleanMid: number = Math.floor(mid);
+    if (!Number.isFinite(cleanMid) || cleanMid <= 0) {
+      return map;
+    }
+    const pageSize: number = 20;
+    const maxPages: number = Math.min(25, Math.max(2, Math.ceil(Math.max(pageSize, targetCount) / pageSize) + 1));
+    for (let pn = 1; pn <= maxPages; pn++) {
+      const res: HttpJsonResult = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v3/fav/folder/created/list',
+        {
+          'up_mid': String(cleanMid),
+          'pn': String(pn),
+          'ps': String(pageSize),
+          'platform': 'web'
+        }
+      );
+      if (!res.ok || res.raw === null) {
+        break;
+      }
+      const data: Record<string, Object> | null = asObj(res.raw['data']);
+      const list = data !== null ? data['list'] : undefined;
+      if (!Array.isArray(list) || list.length === 0) {
+        break;
+      }
+      for (let i = 0; i < list.length; i++) {
+        const obj: Record<string, Object> | null = asObj(list[i] as Object);
+        if (obj === null) {
+          continue;
+        }
+        const id: number = asNum(obj['id']);
+        if (id <= 0) {
+          continue;
+        }
+        const cov: string = Format.imgUrl(asStr(obj['cover']), 480);
+        const intro: string = asStr(obj['intro']);
+        map.set(id, { cover: cov, intro: intro });
+      }
+      const hasMoreFlag: boolean = data !== null && data['has_more'] === true;
+      const totalCnt: number = data !== null ? asNum(data['count']) : 0;
+      if (!hasMoreFlag && (totalCnt <= 0 || pn * pageSize >= totalCnt) && list.length < pageSize) {
+        break;
+      }
+      if (!hasMoreFlag && totalCnt > 0 && pn * pageSize >= totalCnt) {
+        break;
+      }
+    }
+    return map;
+  }
+
+  /**
+   * 为缺少封面的非空收藏夹补全真实封面（不限 16 个）：
+   * 1. 先通过 created/list 批量分页拿到大部分收藏夹自带封面；
+   * 2. 对仍缺封面的非空收藏夹（如默认收藏夹）以受控 4 路并发拉取首个有效视频封面，杜绝并发风控漏图。
+   */
+  static async fillFavFolderCovers(
+    folders: FavFolderItem[],
+    maxCount: number = 0,
+    midHint: number = 0
+  ): Promise<FavFolderItem[]> {
     const out: FavFolderItem[] = [];
     for (let i = 0; i < folders.length; i++) {
       const src: FavFolderItem = folders[i];
@@ -2783,42 +2861,98 @@ export class BiliUserApi {
         favState: src.favState
       });
     }
-    const tasks: Array<Promise<void>> = [];
-    const limit: number = Math.min(maxCount, out.length);
+    const limit: number = maxCount > 0 ? Math.min(maxCount, out.length) : Math.min(200, out.length);
+    let missingAny: boolean = false;
     for (let i = 0; i < limit; i++) {
-      const folder: FavFolderItem = out[i];
-      if (folder.mediaCount <= 0 || folder.cover !== '') {
-        continue;
+      if (out[i].mediaCount > 0 && out[i].cover === '') {
+        missingAny = true;
+        break;
       }
-      tasks.push(BiliUserApi.fetchFavFolderFirstCover(folder.id).then((cov: string) => {
-        if (cov !== '') {
-          folder.cover = cov;
-        }
-      }));
     }
-    if (tasks.length > 0) {
-      await Promise.all(tasks);
+    if (!missingAny) {
+      return out;
+    }
+
+    const effectiveMid: number = midHint > 0
+      ? midHint
+      : (out.length > 0 && out[0].mid > 0 ? out[0].mid : BiliHttp.cookieMid());
+    if (effectiveMid > 0) {
+      const bulkMap: Map<number, FavCreatedFolderMeta> = await BiliUserApi.fetchFavFolderCreatedMetaMap(effectiveMid, limit);
+      for (let i = 0; i < limit; i++) {
+        const f: FavFolderItem = out[i];
+        const meta: FavCreatedFolderMeta | undefined = bulkMap.get(f.id);
+        if (meta !== undefined) {
+          if (f.cover === '' && meta.cover !== '') {
+            f.cover = meta.cover;
+          }
+          if (f.intro === '' && meta.intro !== '') {
+            f.intro = meta.intro;
+          }
+        }
+      }
+    }
+
+    const needFallback: FavFolderItem[] = [];
+    for (let i = 0; i < limit; i++) {
+      if (out[i].mediaCount > 0 && out[i].cover === '') {
+        needFallback.push(out[i]);
+      }
+    }
+    if (needFallback.length > 0) {
+      let cursor: number = 0;
+      const workerCount: number = Math.min(4, needFallback.length);
+      const workers: Array<Promise<void>> = [];
+      for (let w = 0; w < workerCount; w++) {
+        workers.push((async (): Promise<void> => {
+          while (cursor < needFallback.length) {
+            const idx: number = cursor;
+            cursor += 1;
+            const folder: FavFolderItem = needFallback[idx];
+            const cov: string = await BiliUserApi.fetchFavFolderFirstCover(folder.id);
+            if (cov !== '') {
+              folder.cover = cov;
+            }
+          }
+        })());
+      }
+      await Promise.all(workers);
     }
     return out;
   }
 
   /**
-   * 获取用户创建的收藏夹，并自动为前 16 个有内容的收藏夹拉取「首个视频真实封面」，
-   * 彻底取代纯色列表图标（解决反馈群里 Xun_Yan 提出的“收藏夹 AI 味重”问题）。
+   * 获取用户创建的全部收藏夹，并为所有有内容的收藏夹补全真实封面。
    */
   static async fetchFavFoldersWithFirstCovers(mid: number, rid: number = 0): Promise<FavFolderItem[]> {
     const folders: FavFolderItem[] = await BiliUserApi.fetchFavFolders(mid, rid);
     if (folders.length === 0) {
       return [];
     }
-    return await BiliUserApi.fillFavFolderCovers(folders, 16);
+    return await BiliUserApi.fillFavFolderCovers(folders, 0, mid);
   }
 
   private static async fetchFavFolderFirstCover(mediaId: number): Promise<string> {
-    const res: HttpJsonResult = await BiliHttp.getJson(
+    const reqParams: Record<string, string> = {
+      'media_id': String(mediaId),
+      'pn': '1',
+      'ps': '5',
+      'platform': 'web'
+    };
+    let res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/v3/fav/resource/list',
-      { 'media_id': String(mediaId), 'pn': '1', 'ps': '1', 'platform': 'web' }
+      reqParams
     );
+    if ((!res.ok || res.raw === null) && (res.code === -509 || res.statusCode === 412 || res.statusCode === 0)) {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(() => {
+          resolve();
+        }, 220);
+      });
+      res = await BiliHttp.getJson(
+        BILI_API_BASE + '/x/v3/fav/resource/list',
+        reqParams
+      );
+    }
     if (!res.ok || res.raw === null) {
       return '';
     }
@@ -2827,13 +2961,28 @@ export class BiliUserApi {
       return '';
     }
     const medias = data['medias'];
+    let fallbackCover: string = '';
     if (Array.isArray(medias) && medias.length > 0) {
-      const first: Record<string, Object> | null = asObj(medias[0] as Object);
-      if (first !== null) {
-        const cov: string = Format.imgUrl(asStr(first['cover']), 480);
-        if (cov !== '') {
+      for (let i = 0; i < medias.length; i++) {
+        const item: Record<string, Object> | null = asObj(medias[i] as Object);
+        if (item === null) {
+          continue;
+        }
+        const cov: string = Format.imgUrl(asStr(item['cover']), 480);
+        if (cov === '') {
+          continue;
+        }
+        if (fallbackCover === '') {
+          fallbackCover = cov;
+        }
+        const attr: number = asNum(item['attr'], 0);
+        const title: string = asStr(item['title']);
+        if (attr !== 9 && title !== '已失效视频') {
           return cov;
         }
+      }
+      if (fallbackCover !== '') {
+        return fallbackCover;
       }
     }
     const info: Record<string, Object> | null = asObj(data['info']);
@@ -2931,21 +3080,37 @@ export class BiliUserApi {
     return res.items;
   }
 
-  static async fetchBangumiFollows(mid: number, type: number = 1, page: number = 1): Promise<VideoCardItem[]> {
+  static async fetchBangumiFollowsPage(
+    mid: number,
+    type: number = 1,
+    page: number = 1,
+    pageSize: number = 30
+  ): Promise<BangumiFollowPageResult> {
+    const cleanPage: number = Math.max(1, Math.floor(page));
+    const cleanPs: number = Math.min(30, Math.max(15, Math.floor(pageSize)));
     if (mid <= 0) {
-      return [];
+      return { items: [], total: 0, page: cleanPage, pageSize: cleanPs, hasMore: false, ok: false };
     }
     const res: HttpJsonResult = await BiliHttp.getJson(
       BILI_API_BASE + '/x/space/bangumi/follow/list',
-      { 'type': String(type), 'vmid': String(mid), 'pn': String(page), 'ps': '20' }
+      {
+        'type': String(type),
+        'vmid': String(mid),
+        'pn': String(cleanPage),
+        'ps': String(cleanPs),
+        'follow_status': '0'
+      }
     );
     if (!res.ok || res.raw === null) {
-      return [];
+      return { items: [], total: 0, page: cleanPage, pageSize: cleanPs, hasMore: false, ok: false };
     }
     const data: Record<string, Object> | null = asObj(res.raw['data']);
+    const total: number = data !== null ? Math.max(0, asNum(data['total'])) : 0;
+    const serverPn: number = data !== null ? Math.max(1, asNum(data['pn'], cleanPage)) : cleanPage;
+    const serverPs: number = data !== null ? Math.max(1, asNum(data['ps'], cleanPs)) : cleanPs;
     const list = data !== null ? data['list'] : undefined;
     if (!Array.isArray(list)) {
-      return [];
+      return { items: [], total: total, page: serverPn, pageSize: serverPs, hasMore: false, ok: true };
     }
     const out: VideoCardItem[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -2953,15 +3118,21 @@ export class BiliUserApi {
       if (obj === null) {
         continue;
       }
+      const sid: number = asNum(obj['season_id']);
+      if (sid <= 0) {
+        continue;
+      }
       const newEp: Record<string, Object> | null = asObj(obj['new_ep']);
+      const progressStr: string = asStr(obj['progress']).trim();
+      const indexShow: string = newEp !== null ? asStr(newEp['index_show']).trim() : '';
       out.push({
-        id: 'pgc_' + asStr(obj['season_id']) + '_' + i,
+        id: 'pgc_' + String(type) + '_' + String(sid),
         bvid: '',
-        aid: asNum(obj['season_id']),
+        aid: sid,
         cid: 0,
         title: asStr(obj['title']),
         cover: Format.imgUrl(asStr(obj['cover']), 400),
-        ownerName: asStr(obj['progress'] !== '' ? obj['progress'] : (newEp !== null ? newEp['index_show'] : '')),
+        ownerName: progressStr !== '' ? progressStr : indexShow,
         ownerMid: 0,
         ownerFace: '',
         viewCount: 0,
@@ -2973,10 +3144,27 @@ export class BiliUserApi {
         badgeText: asStr(obj['badge']),
         isLive: false,
         roomId: 0,
-        progressSec: 0
+        progressSec: 0,
+        isBangumi: true,
+        seasonId: sid
       });
     }
-    return out;
+    const hasMore: boolean = list.length > 0 && (
+      total > 0 ? (serverPn * serverPs < total) : (list.length >= serverPs)
+    );
+    return {
+      items: out,
+      total: total,
+      page: serverPn,
+      pageSize: serverPs,
+      hasMore: hasMore,
+      ok: true
+    };
+  }
+
+  static async fetchBangumiFollows(mid: number, type: number = 1, page: number = 1): Promise<VideoCardItem[]> {
+    const res: BangumiFollowPageResult = await BiliUserApi.fetchBangumiFollowsPage(mid, type, page, 30);
+    return res.items;
   }
 
   private static clearedUnreadMap: Map<string, ClearedUnreadEntry> = new Map<string, ClearedUnreadEntry>();

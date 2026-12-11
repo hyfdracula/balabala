@@ -27,7 +27,7 @@ import {
   PlayerRouteParam,
   VideoCardItem
 } from '../../common/Types';
-import { BiliUserApi } from '../../core/api/BiliUserApi';
+import { BangumiFollowPageResult, BiliUserApi } from '../../core/api/BiliUserApi';
 import { BiliHttp } from '../../core/net/BiliHttp';
 
 const FAV_TABS: SegmentOption[] = [
@@ -53,15 +53,28 @@ export struct FavoritesPage {
 
   @State private activeTab: string = 'folder';
   @State private folders: FavFolderItem[] = [];
+  @State private failedFolderCoverIds: number[] = [];
   @State private bangumis: VideoCardItem[] = [];
+  @State private bangumiPage: number = 1;
+  @State private bangumiTotal: number = 0;
+  @State private bangumiHasMore: boolean = false;
+  @State private bangumiLoadingMore: boolean = false;
   @State private cinemas: VideoCardItem[] = [];
+  @State private cinemaPage: number = 1;
+  @State private cinemaTotal: number = 0;
+  @State private cinemaHasMore: boolean = false;
+  @State private cinemaLoadingMore: boolean = false;
   @State private loading: boolean = true;
   @State private createSheetOpen: boolean = false;
   @State private newFolderTitle: string = '';
   @State private newFolderIntro: string = '';
   @State private newFolderPrivate: boolean = false;
   @State private hdrEntered: boolean = true;
+  @StorageLink('bangumiFollowTick') @Watch('onBangumiFollowTick') bangumiFollowTick: number = 0;
   private sweepTimer: number = -1;
+  private loadSeq: number = 0;
+  private lastBangumiMoreErrAt: number = 0;
+  private lastCinemaMoreErrAt: number = 0;
 
   aboutToAppear(): void {
     this.activeTab = this.initialTab !== '' ? this.initialTab : 'folder';
@@ -85,19 +98,225 @@ export struct FavoritesPage {
   }
 
   private async loadAll(): Promise<void> {
+    const seq: number = ++this.loadSeq;
     this.loading = true;
+    this.failedFolderCoverIds = [];
+    this.bangumiLoadingMore = false;
+    this.cinemaLoadingMore = false;
     const mid: number = BiliHttp.cookieMid();
     if (mid > 0) {
       const res = await Promise.all([
         BiliUserApi.fetchFavFoldersWithFirstCovers(mid),
-        BiliUserApi.fetchBangumiFollows(mid, 1),
-        BiliUserApi.fetchBangumiFollows(mid, 2)
+        BiliUserApi.fetchBangumiFollowsPage(mid, 1, 1, 30),
+        BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 30)
       ]);
+      if (seq !== this.loadSeq) {
+        return;
+      }
       this.folders = res[0];
-      this.bangumis = res[1];
-      this.cinemas = res[2];
+      const bgmRes: BangumiFollowPageResult = res[1];
+      this.bangumis = bgmRes.items;
+      this.bangumiPage = bgmRes.page;
+      this.bangumiTotal = bgmRes.total;
+      this.bangumiHasMore = bgmRes.hasMore;
+      const cinRes: BangumiFollowPageResult = res[2];
+      this.cinemas = cinRes.items;
+      this.cinemaPage = cinRes.page;
+      this.cinemaTotal = cinRes.total;
+      this.cinemaHasMore = cinRes.hasMore;
     }
     this.loading = false;
+  }
+
+  private onBangumiFollowTick(): void {
+    const change: string = AppStorage.get<string>('bangumiFollowLastChange') ?? '';
+    const sep: number = change.indexOf(':');
+    if (sep <= 0) {
+      return;
+    }
+    const sid: number = Number(change.substring(0, sep));
+    const stateStr: string = change.substring(sep + 1);
+    if (!Number.isFinite(sid) || sid <= 0) {
+      return;
+    }
+    if (stateStr === '0') {
+      const nextBgm: VideoCardItem[] = this.bangumis.filter((it: VideoCardItem) => it.aid !== sid);
+      if (nextBgm.length !== this.bangumis.length) {
+        this.bangumis = nextBgm;
+        if (this.bangumiTotal > 0) {
+          this.bangumiTotal = Math.max(nextBgm.length, this.bangumiTotal - 1);
+        }
+      }
+      const nextCin: VideoCardItem[] = this.cinemas.filter((it: VideoCardItem) => it.aid !== sid);
+      if (nextCin.length !== this.cinemas.length) {
+        this.cinemas = nextCin;
+        if (this.cinemaTotal > 0) {
+          this.cinemaTotal = Math.max(nextCin.length, this.cinemaTotal - 1);
+        }
+      }
+    } else if (stateStr === '1') {
+      const existsInBgm: boolean = this.bangumis.some((it: VideoCardItem) => it.aid === sid);
+      const existsInCin: boolean = this.cinemas.some((it: VideoCardItem) => it.aid === sid);
+      if (!existsInBgm && !existsInCin && BiliHttp.cookieMid() > 0) {
+        void this.refreshFollowListsQuietly();
+      }
+    }
+  }
+
+  private async refreshFollowListsQuietly(): Promise<void> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0) {
+      return;
+    }
+    const seq: number = this.loadSeq;
+    const res = await Promise.all([
+      BiliUserApi.fetchBangumiFollowsPage(mid, 1, 1, 30),
+      BiliUserApi.fetchBangumiFollowsPage(mid, 2, 1, 30)
+    ]);
+    if (seq !== this.loadSeq) {
+      return;
+    }
+    if (res[0].ok) {
+      this.bangumis = res[0].items;
+      this.bangumiPage = res[0].page;
+      this.bangumiTotal = res[0].total;
+      this.bangumiHasMore = res[0].hasMore;
+    }
+    if (res[1].ok) {
+      this.cinemas = res[1].items;
+      this.cinemaPage = res[1].page;
+      this.cinemaTotal = res[1].total;
+      this.cinemaHasMore = res[1].hasMore;
+    }
+  }
+
+  private async loadMoreFollows(isBangumi: boolean): Promise<void> {
+    const mid: number = BiliHttp.cookieMid();
+    if (mid <= 0 || this.loading) {
+      return;
+    }
+    if (isBangumi) {
+      if (this.bangumiLoadingMore || !this.bangumiHasMore) {
+        return;
+      }
+      if (this.lastBangumiMoreErrAt > 0 && (Date.now() - this.lastBangumiMoreErrAt) < 1500) {
+        return;
+      }
+      this.bangumiLoadingMore = true;
+    } else {
+      if (this.cinemaLoadingMore || !this.cinemaHasMore) {
+        return;
+      }
+      if (this.lastCinemaMoreErrAt > 0 && (Date.now() - this.lastCinemaMoreErrAt) < 1500) {
+        return;
+      }
+      this.cinemaLoadingMore = true;
+    }
+    const seq: number = this.loadSeq;
+    const nextPage: number = (isBangumi ? this.bangumiPage : this.cinemaPage) + 1;
+    const followType: number = isBangumi ? 1 : 2;
+    try {
+      const res: BangumiFollowPageResult = await BiliUserApi.fetchBangumiFollowsPage(mid, followType, nextPage, 30);
+      if (seq !== this.loadSeq) {
+        return;
+      }
+      if (!res.ok) {
+        if (isBangumi) {
+          this.lastBangumiMoreErrAt = Date.now();
+          this.bangumiLoadingMore = false;
+        } else {
+          this.lastCinemaMoreErrAt = Date.now();
+          this.cinemaLoadingMore = false;
+        }
+        Toast.info('加载更多失败，请稍后重试');
+        return;
+      }
+      const existing: VideoCardItem[] = isBangumi ? this.bangumis : this.cinemas;
+      const seen: Set<number> = new Set<number>();
+      for (let i = 0; i < existing.length; i++) {
+        seen.add(existing[i].aid);
+      }
+      const merged: VideoCardItem[] = existing.slice();
+      let added: number = 0;
+      for (let i = 0; i < res.items.length; i++) {
+        if (!seen.has(res.items[i].aid)) {
+          seen.add(res.items[i].aid);
+          merged.push(res.items[i]);
+          added += 1;
+        }
+      }
+      const hasMoreNext: boolean = res.hasMore && added > 0;
+      if (isBangumi) {
+        this.lastBangumiMoreErrAt = 0;
+        this.bangumis = merged;
+        this.bangumiPage = res.page;
+        if (res.total > 0) {
+          this.bangumiTotal = res.total;
+        }
+        this.bangumiHasMore = hasMoreNext;
+        this.bangumiLoadingMore = false;
+      } else {
+        this.lastCinemaMoreErrAt = 0;
+        this.cinemas = merged;
+        this.cinemaPage = res.page;
+        if (res.total > 0) {
+          this.cinemaTotal = res.total;
+        }
+        this.cinemaHasMore = hasMoreNext;
+        this.cinemaLoadingMore = false;
+      }
+    } catch (_e) {
+      if (isBangumi) {
+        this.lastBangumiMoreErrAt = Date.now();
+        this.bangumiLoadingMore = false;
+      } else {
+        this.lastCinemaMoreErrAt = Date.now();
+        this.cinemaLoadingMore = false;
+      }
+    }
+  }
+
+  private markFolderCoverFailed(folderId: number): void {
+    if (this.failedFolderCoverIds.indexOf(folderId) < 0) {
+      this.failedFolderCoverIds = this.failedFolderCoverIds.concat([folderId]);
+    }
+  }
+
+  @Builder
+  followListFooter() {
+    Row() {
+      if (this.activeTab === 'bangumi' ? this.bangumiLoadingMore : this.cinemaLoadingMore) {
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color(Tokens.accent)
+          Text('正在加载更多...')
+            .fontSize(Tokens.fsCaption)
+            .fontColor(Tokens.dim2)
+        }
+      } else if (this.activeTab === 'bangumi' ? this.bangumiHasMore : this.cinemaHasMore) {
+        Text('上拉或点击加载更多')
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .onClick(() => {
+            void this.loadMoreFollows(this.activeTab === 'bangumi');
+          })
+      } else {
+        Text(
+          '已加载全部 · 共 ' +
+          String(Math.max(
+            this.activeTab === 'bangumi' ? this.bangumiTotal : this.cinemaTotal,
+            (this.activeTab === 'bangumi' ? this.bangumis : this.cinemas).length
+          )) +
+          (this.activeTab === 'bangumi' ? ' 部追番' : ' 部追剧')
+        )
+          .fontSize(Tokens.fsCaption)
+          .fontColor(Tokens.dim2)
+      }
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 10 })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
   }
 
   private submitCreateFolder(): void {
@@ -339,13 +558,16 @@ export struct FavoritesPage {
                   ListItem() {
                     Column({ space: 6 }) {
                       Stack({ alignContent: Alignment.BottomEnd }) {
-                        if (f.cover !== '') {
+                        if (f.cover !== '' && this.failedFolderCoverIds.indexOf(f.id) < 0) {
                           Image(f.cover)
                             .width('100%')
                             .aspectRatio(1.65)
                             .borderRadius(Tokens.rMd)
                             .objectFit(ImageFit.Cover)
                             .backgroundColor(Tokens.surface2)
+                            .onError(() => {
+                              this.markFolderCoverFailed(f.id);
+                            })
                         } else {
                           Stack({ alignContent: Alignment.Center }) {
                             SymbolGlyph($r('sys.symbol.play_square'))
@@ -394,9 +616,10 @@ export struct FavoritesPage {
                       this.stack.pushPathByName('fav_detail', p);
                     })
                   }
-                }, (f: FavFolderItem) => String(f.id))
+                }, (f: FavFolderItem) => String(f.id) + '_' + f.cover + '_' + f.mediaCount + '_' + f.title + '_' + (this.failedFolderCoverIds.indexOf(f.id) >= 0 ? 'e' : 'ok'))
               }
               .lanes(resolveFolderColumns(this.winWidthVp), 10)
+              .cachedCount(6)
               .contentStartOffset(this.favContentTopPad())
               .contentEndOffset(this.bottomInset + 24)
               .width('100%')
@@ -420,81 +643,105 @@ export struct FavoritesPage {
                 .justifyContent(FlexAlign.Center)
               } else {
                 List({ space: 10 }) {
-                  ForEach(this.activeTab === 'bangumi' ? this.bangumis : this.cinemas, (item: VideoCardItem) => {
-                    ListItem() {
-                      Row({ space: 12 }) {
-                        Image(item.cover)
-                          .id('hl_fav_bgm_' + item.id)
-                          .width(74)
-                          .height(100)
-                          .borderRadius(Tokens.rMd)
-                          .objectFit(ImageFit.Cover)
-                          .backgroundColor(Tokens.surface2)
-                        Column({ space: 6 }) {
-                          Text(item.title)
-                            .fontSize(Tokens.fsSub)
-                            .fontWeight(FontWeight.Medium)
-                            .fontColor(Tokens.fg)
-                            .maxLines(2)
-                          if (item.ownerName !== '') {
-                            Text(item.ownerName)
-                              .fontSize(Tokens.fsCaption)
-                              .fontColor(Tokens.dim2)
-                          }
-                          if (item.badgeText !== '') {
-                            Text(item.badgeText)
-                              .fontSize(10.5)
-                              .fontColor(Tokens.accent)
-                              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
-                              .borderRadius(Tokens.rPill)
-                              .backgroundColor(Tokens.accentSoft)
-                          }
-                        }
-                        .alignItems(HorizontalAlign.Start)
-                        .layoutWeight(1)
-                      }
-                      .width('100%')
-                      .padding(10)
-                      .borderRadius(Tokens.rCard)
-                      .backgroundColor(Mat.cardBg(this.hdsOn))
-                      .border(Mat.cardBorder(this.hdsOn))
-                      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-                      .onClick(() => {
-                        if (item.aid > 0) {
-                          Haptics.tap();
-                          HeroTransition.captureForPlayer(
-                            this.getUIContext(),
-                            'hl_fav_bgm_' + item.id,
-                            Tokens.rMd,
-                            HeroTransition.playerMatchKey('', 0, item.aid, 0)
-                          );
-                          const p: PlayerRouteParam = {
-                            bvid: '',
-                            aid: 0,
-                            cid: 0,
-                            title: item.title,
-                            cover: item.cover,
-                            ownerName: item.tname !== '' ? item.tname : '追番',
-                            ownerMid: 0,
-                            ownerFace: '',
-                            duration: 0,
-                            isBangumi: true,
-                            seasonId: item.aid,
-                            epId: 0
-                          };
-                          pushFreshPlayerRoute(this.stack, p);
-                        }
-                      })
+                  ListItemGroup({
+                    space: 10,
+                    footer: () => {
+                      this.followListFooter();
                     }
-                  }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
+                  }) {
+                    ForEach(this.activeTab === 'bangumi' ? this.bangumis : this.cinemas, (item: VideoCardItem) => {
+                      ListItem() {
+                        Row({ space: 12 }) {
+                          Image(item.cover)
+                            .id('hl_fav_bgm_' + item.id)
+                            .width(74)
+                            .height(100)
+                            .borderRadius(Tokens.rMd)
+                            .objectFit(ImageFit.Cover)
+                            .backgroundColor(Tokens.surface2)
+                          Column({ space: 6 }) {
+                            Text(item.title)
+                              .fontSize(Tokens.fsSub)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Tokens.fg)
+                              .maxLines(2)
+                            if (item.ownerName !== '') {
+                              Text(item.ownerName)
+                                .fontSize(Tokens.fsCaption)
+                                .fontColor(Tokens.dim2)
+                            }
+                            if (item.badgeText !== '') {
+                              Text(item.badgeText)
+                                .fontSize(10.5)
+                                .fontColor(Tokens.accent)
+                                .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                                .borderRadius(Tokens.rPill)
+                                .backgroundColor(Tokens.accentSoft)
+                            }
+                          }
+                          .alignItems(HorizontalAlign.Start)
+                          .layoutWeight(1)
+                        }
+                        .width('100%')
+                        .padding(10)
+                        .borderRadius(Tokens.rCard)
+                        .backgroundColor(Mat.cardBg(this.hdsOn))
+                        .border(Mat.cardBorder(this.hdsOn))
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+                        .onClick(() => {
+                          if (item.aid > 0) {
+                            Haptics.tap();
+                            HeroTransition.captureForPlayer(
+                              this.getUIContext(),
+                              'hl_fav_bgm_' + item.id,
+                              Tokens.rMd,
+                              HeroTransition.playerMatchKey('', 0, item.aid, 0)
+                            );
+                            const p: PlayerRouteParam = {
+                              bvid: '',
+                              aid: 0,
+                              cid: 0,
+                              title: item.title,
+                              cover: item.cover,
+                              ownerName: item.tname !== '' ? item.tname : (this.activeTab === 'cinema' ? '追剧' : '追番'),
+                              ownerMid: 0,
+                              ownerFace: item.cover,
+                              duration: 0,
+                              isBangumi: true,
+                              seasonId: item.aid,
+                              epId: 0,
+                              bangumiFollowed: true
+                            };
+                            pushFreshPlayerRoute(this.stack, p);
+                          }
+                        })
+                      }
+                    }, (item: VideoCardItem) => item.id + '_' + item.progressSec)
+                  }
                 }
                 .lanes(resolveListColumns(this.winWidthVp), 10)
+                .cachedCount(6)
                 .contentStartOffset(this.favContentTopPad())
                 .contentEndOffset(this.bottomInset + 20)
                 .width('100%')
                 .height('100%')
                 .padding({ left: resolvePagePad(this.winWidthVp), right: resolvePagePad(this.winWidthVp) })
                 .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring)
+                .onScrollVisibleContentChange((_start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+                  const isBgm: boolean = this.activeTab === 'bangumi';
+                  const curLen: number = isBgm ? this.bangumis.length : this.cinemas.length;
+                  if (curLen <= 0) {
+                    return;
+                  }
+                  if (end.itemGroupArea === ListItemGroupArea.IN_FOOTER_AREA ||
+                    (end.itemIndexInGroup !== undefined && curLen >= 6 && end.itemIndexInGroup >= curLen - 4)) {
+                    void this.loadMoreFollows(isBgm);
+                  }
+                })
+                .onReachEnd(() => {
+                  void this.loadMoreFollows(this.activeTab === 'bangumi');
+                })
               }
             }
             .width('100%')
